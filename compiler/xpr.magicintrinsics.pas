@@ -101,6 +101,8 @@ var
   RecursiveDefaultCall: XTree_Invoke;
   FieldIdent: XTree_Identifier;
   skipFields: PtrInt;
+  savedCtx: TCompilerContext;
+  savedDocPos: TDocPos;
 begin
   if Length(Args) <> 1 then
     ctx.RaiseException('The "default" intrinsic expects exactly one argument (a variable)', FDocPos);
@@ -109,6 +111,8 @@ begin
   TargetType := TargetArgNode.ResType();
 
   DefaultValueNode := nil;
+  savedCtx    := ctx;
+  savedDocPos := FDocPos;
 
   case TargetType.BaseType of
     xtInt8..xtUInt64, xtBool, xtAnsiChar, xtUnicodeChar:
@@ -174,10 +178,10 @@ begin
 
         for i := 0 to ThisClass.FieldNames.High do
         begin
-          FieldIdent := XTree_Identifier.Create(ThisClass.FieldNames.Data[i], ctx, FDocPos);
-          FieldNode  := XTree_Field.Create(TargetArgNode, FieldIdent, ctx, FDocPos);
-          RecursiveDefaultCall := XTree_Invoke.Create(
-            XTree_Identifier.Create('default', ctx, FDocPos), [FieldNode], ctx, FDocPos
+          FieldIdent := XTree_Identifier.Create(ThisClass.FieldNames.Data[i], savedCtx, savedDocPos);
+          FieldNode  := XTree_Field.Create(TargetArgNode, FieldIdent, savedCtx, savedDocPos);
+          RecursiveDefaultCall := XTree_Default.Create(
+            nil, [FieldNode], savedCtx, savedDocPos
           );
           try
             RecursiveDefaultCall.Compile(NullResVar, Flags);

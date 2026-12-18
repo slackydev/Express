@@ -227,13 +227,52 @@ const
     'loc.SetLen(0)'                                            + LineEnding;
 
   SRC_CONCAT =
-    'if(self = nil) then return Other.Copy()'                      + LineEnding +
-    'if(Other = nil) then return self.Copy()'                      + LineEnding +
-    'var lenA := self.Len()'                                       + LineEnding +
-    'var lenB := Other.Len()'                                      + LineEnding +
-    'result.SetLen(lenA + lenB)'                                   + LineEnding +
-    'memmove(addr(self[0]), addr(result[0]), SizeOf(self[0])*lenA)'   + LineEnding +
-    'memmove(addr(other[0]), addr(result[lenA]), SizeOf(other[0])*lenB)' + LineEnding;
+    'if(self = nil) then return Other.Copy()'                             + LineEnding +
+    'if(Other = nil) then return self.Copy()'                             + LineEnding +
+    'var lenA := self.Len()'                                              + LineEnding +
+    'var lenB := Other.Len()'                                             + LineEnding +
+    'if(lenA + lenB <= 0) then return nil'                                + LineEnding +
+    'result.SetLen(lenA + lenB)'                                          + LineEnding +
+    'if(lenA > 0) then'                                                   + LineEnding +
+    '  memmove(addr(self[0]), addr(result[0]), SizeOf(self[0])*lenA)'     + LineEnding +
+    'if(lenB > 0) then'                                                   + LineEnding +
+    '  memmove(addr(Other[0]), addr(result[lenA]), SizeOf(Other[0])*lenB)'+ LineEnding;
+
+  SRC_CONCAT_MANAGED =
+    'if(self = nil) then return Other.Copy()'                             + LineEnding +
+    'if(Other = nil) then return self.Copy()'                             + LineEnding +
+    'var lenA := self.Len()'                                              + LineEnding +
+    'var lenB := Other.Len()'                                             + LineEnding +
+    'if(lenA + lenB <= 0) then return nil'                                + LineEnding +
+    'result.SetLen(lenA + lenB)'                                          + LineEnding +
+    JIT_RC_STATE                                                          + LineEnding +
+    'for(var i := 0; i < lenA; i += 1) do'                                + LineEnding +
+    '  result[i] := self[i]'                                              + LineEnding +
+    'for(var i := 0; i < lenB; i += 1) do'                                + LineEnding +
+    '  result[lenA + i] := Other[i]'                                      + LineEnding;
+
+  SRC_CONCAT_ITEM =
+    'if(self = nil) then'                                                 + LineEnding +
+    '  result.SetLen(1)'                                                  + LineEnding +
+    '  result[0] := Item'                                                 + LineEnding +
+    '  return'                                                            + LineEnding +
+    'var l := self.Len()'                                                 + LineEnding +
+    'result.SetLen(l + 1)'                                                + LineEnding +
+    'if(l > 0) then'                                                      + LineEnding +
+    '  memmove(addr(self[0]), addr(result[0]), SizeOf(self[0]) * l)'      + LineEnding +
+    'result[l] := Item'                                                   + LineEnding;
+
+  SRC_CONCAT_ITEM_MANAGED =
+    'if(self = nil) then'                                                 + LineEnding +
+    '  result.SetLen(1)'                                                  + LineEnding +
+    '  result[0] := Item'                                                 + LineEnding +
+    '  return'                                                            + LineEnding +
+    'var l := self.Len()'                                                 + LineEnding +
+    'result.SetLen(l + 1)'                                                + LineEnding +
+    JIT_RC_STATE                                                          + LineEnding +
+    'for(var i := 0; i < l; i += 1) do'                                   + LineEnding +
+    '  result[i] := self[i]'                                              + LineEnding +
+    'result[l] := Item'                                                   + LineEnding;
 
   SRC_SUM =
     'if(self = nil) then return 0'           + LineEnding +
@@ -311,16 +350,6 @@ const
   SRC_REVERSED =
     'Result := self.Copy()'  + LineEnding +
     'Result.Reverse()'       + LineEnding;
-
-  SRC_CONCAT_ITEM =
-    'if(self = nil) then'                                                    + LineEnding +
-    '  result.SetLen(1)'                                                     + LineEnding +
-    '  result[0] := Item'                                                    + LineEnding +
-    '  return result'                                                        + LineEnding +
-    'var l := self.Len()'                                                    + LineEnding +
-    'result.SetLen(l + 1)'                                                   + LineEnding +
-    'memmove(addr(self[0]), addr(result[0]), SizeOf(self[0]) * l)'           + LineEnding +
-    'result[l] := Item'                                                      + LineEnding;
 
 type
   TTypeIntrinsics = class(TIntrinsics)
@@ -1182,7 +1211,7 @@ var
   ArgNames: TStringArray;
   ArgPass: TPassArgsBy;
   ArgTypes: XTypeArray;
-  ToLine: string;
+  ToLine, CopyLines: string;
   a: XType;
 begin
   if SelfType = nil then Exit(nil);
@@ -1198,22 +1227,34 @@ begin
     ArgNames := ['Start'];
     ArgPass  := [pbCopy];
     ArgTypes := [IntType];
-    ToLine   := 'var len := self.Len() - Start';
+    ToLine   := 'if(Start < 0) then Start := 0'                                  + LineEnding +
+                'var len := self.Len() - Start';
   end else
   begin
     ArgNames := ['Start', 'Stop'];
     ArgPass  := [pbCopy, pbCopy];
     ArgTypes := [IntType, IntType];
-    ToLine   := 'if(Stop = -1) then stop := self.Len()'           + LineEnding +
+    ToLine   := 'if(Start < 0) then Start := 0'                                  + LineEnding +
+                'if((Stop = -1) or (Stop > self.Len())) then Stop := self.Len()' + LineEnding +
                 'var len := Stop - Start';
   end;
 
+  if (not (SelfType is XType_String)) and
+     (SelfType as XType_Array).ItemType.IsManagedType(FContext) then
+    CopyLines :=
+      'for(var i := 0; i < len; i += 1) do' + LineEnding +
+      '  result[i] := self[Start + i]'      + LineEnding
+  else
+    CopyLines :=
+      'memmove(addr(self[Start]), addr(result[0]), SizeOf(self[0])*len)' + LineEnding;
+
   Body := ExprList();
   Body.List += Parse('__internal__', FContext,
-    'if(self = nil) then return nil'                  + LineEnding +
-    ToLine                                            + LineEnding +
-    'result.SetLen(len)'                              + LineEnding +
-    'memmove(addr(self[Start]), addr(result[0]), SizeOf(self[0])*len)'+ LineEnding);
+    'if(self = nil) then return nil' + LineEnding +
+    ToLine                           + LineEnding +
+    'if(len <= 0) then return nil'   + LineEnding +
+    'result.SetLen(len)'             + LineEnding +
+    CopyLines);
 
   Result := FunctionDef('Slice', ArgNames, ArgPass, ArgTypes, SelfType, Body);
   Result.SelfType := SelfType;
@@ -1224,18 +1265,31 @@ end;
 function TTypeIntrinsics.GenerateCopy(SelfType: XType; Args: array of XType): XTree_Function;
 var
   Body: XTree_ExprList;
+  CopyBody: string;
 begin
   if SelfType = nil then Exit(nil);
   if not (SelfType is XType_Array) then Exit(nil);
   if Length(Args) <> 0 then Exit(nil);
 
+  if (not (SelfType is XType_String)) and
+     (SelfType as XType_Array).ItemType.IsManagedType(FContext) then
+    CopyBody :=
+      'if(self = nil) then return nil'                + LineEnding +
+      'var l := self.Len()'                           + LineEnding +
+      'if(l <= 0) then return nil'                    + LineEnding +
+      'result.SetLen(l)'                              + LineEnding +
+      'for(var i := 0; i < l; i += 1) do'             + LineEnding +
+      '  result[i] := self[i]'                        + LineEnding
+  else
+    CopyBody :=
+      'if(self = nil) then return nil'                + LineEnding +
+      'var l := self.Len()'                           + LineEnding +
+      'if(l <= 0) then return nil'                    + LineEnding +
+      'result.SetLen(l)'                              + LineEnding +
+      'memmove(addr(self[0]), addr(result[0]), SizeOf(self[0])*l)' + LineEnding;
+
   Body := ExprList();
-  Body.List += Parse('__internal__', FContext,
-    'if(self = nil) then return nil'                          + LineEnding +
-    'result.SetLen(self.Len())'                               + LineEnding +
-    'var l := self.Len()'                                     + LineEnding +
-    'memmove(addr(self[0]), addr(result[0]), SizeOf(self[0])*l)' + LineEnding
-  );
+  Body.List += Parse('__internal__', FContext, CopyBody);
 
   Result := FunctionDef('Copy', [], nil, [], SelfType, Body);
   Result.SelfType := SelfType;
@@ -1295,7 +1349,7 @@ begin
 
   Body := ExprList();
   Body.List += Parse('__internal__', FContext,
-    'if(self.Len() != Other.Len()) then return False'  + LineEnding +
+    'if(self.Len() != Other.Len()) then return True'  + LineEnding +
     'var h := self.High()'                             + LineEnding +
     JIT_RC_STATE                                       + LineEnding +
     'for(var i:=0; i<=h; i += 1) do'                   + LineEnding +
@@ -1558,7 +1612,10 @@ begin
   if not ItemType.Equals(Args[0]) then Exit;
 
   Body := ExprList();
-  Body.List += Parse('__internal__', FContext, SRC_CONCAT_ITEM);
+  if (not (SelfType is XType_String)) and ItemType.IsManagedType(FContext) then
+    Body.List += Parse('__internal__', FContext, SRC_CONCAT_ITEM_MANAGED)
+  else
+    Body.List += Parse('__internal__', FContext, SRC_CONCAT_ITEM);
 
   Result := FunctionDef('Concat', ['Item'], [pbCopy], [ItemType], SelfType, Body);
   Result.SelfType := SelfType;
@@ -1578,7 +1635,7 @@ begin
 
   ItemType := (SelfType as XType_Array).ItemType;
 
-  // Single-item overload: arr.Concat(scalar) — no intermediate array allocation
+  // Single-item overload: arr.Concat(scalar) - no intermediate array allocation
   if ItemType.Equals(Args[0]) then
   begin
     Result := GenerateConcatItem(SelfType, Args);
@@ -1590,7 +1647,11 @@ begin
   if not SelfType.Equals(Args[0]) then Exit;
 
   Body := ExprList();
-  Body.List += Parse('__internal__', FContext, SRC_CONCAT);
+  if (not (SelfType is XType_String)) and ItemType.IsManagedType(FContext) then
+    Body.List += Parse('__internal__', FContext, SRC_CONCAT_MANAGED)
+  else
+    Body.List += Parse('__internal__', FContext, SRC_CONCAT);
+
   Result := FunctionDef('Concat', ['Other'], [pbCopy], [SelfType], SelfType, Body);
   Result.SelfType := SelfType;
   Result.InternalFlags := [];
@@ -1636,6 +1697,9 @@ begin
     'while i <= h do'                                    + LineEnding +
     '  if self[i] = #37 then'                            + LineEnding +  // '%'
     '    i += 1'                                         + LineEnding +
+    '    if i > h then'                                  + LineEnding +
+    '      res += ' + Q+'%'+Q                            + LineEnding +
+    '      break'                                        + LineEnding +
     '    if self[i] = #37 then'                          + LineEnding +  // '%%'
     '      res += ' + Q+'%'+Q                            + LineEnding +
     '      i += 1'                                       + LineEnding +
@@ -1644,6 +1708,9 @@ begin
     '      while (i <= h) and (self[i] < #65) do'        + LineEnding +  // < 'A'
     '        spec += self[i]'                            + LineEnding +
     '        i += 1'                                     + LineEnding +
+    '      if i > h then'                                + LineEnding +
+    '        res += spec'                                + LineEnding +
+    '        break'                                      + LineEnding +
     '      spec += self[i]'                              + LineEnding +
     '      i += 1'                                       + LineEnding;
 
@@ -1786,18 +1853,22 @@ begin
   if SelfType is XType_Enum then
   begin
     EnumT := XType_Enum(SelfType);
-    SetLength(Branches, Length(EnumT.MemberNames)-1);
-    for i := 0 to High(EnumT.MemberNames) - 1 do
+    if Length(EnumT.MemberNames) > 1 then
     begin
-      Branches[i].Labels.Init([IntLiteral(EnumT.MemberValues[i])]);
-      Branches[i].Body := ExprList([ReturnStmt(TypeCast(EnumT, IntLiteral(EnumT.MemberValues[i + 1])))]);
-    end;
+      SetLength(Branches, Length(EnumT.MemberNames)-1);
+      for i := 0 to High(EnumT.MemberNames) - 1 do
+      begin
+        Branches[i].Labels.Init([IntLiteral(EnumT.MemberValues[i])]);
+        Branches[i].Body := ExprList([ReturnStmt(TypeCast(EnumT, IntLiteral(EnumT.MemberValues[i + 1])))]);
+      end;
 
-    Body.List += XTree_Case.Create(
-      SelfId(),
-      Branches,
-      ExprList([ReturnStmt(TypeCast(EnumT, BinOp(op_ADD, SelfId(),IntLiteral(1))))]),  // out-of-range fallback
-      FContext, FDocPos);
+      Body.List += XTree_Case.Create(
+        SelfId(),
+        Branches,
+        ExprList([ReturnStmt(TypeCast(EnumT, BinOp(op_ADD, SelfId(),IntLiteral(1))))]),  // out-of-range fallback
+        FContext, FDocPos);
+    end else
+      Body.List += ReturnStmt(TypeCast(EnumT, BinOp(op_ADD, SelfId(), IntLiteral(1))));
   end
   else
     // All other ordinals: self + 1
@@ -1817,7 +1888,7 @@ var
 begin
   Result := nil;
   if SelfType = nil then Exit;
-  if Length(Args) > 0 then Exit;        // Next takes no arguments
+  if Length(Args) > 0 then Exit;        // Next/Prev takes no arguments
   if not (SelfType.BaseType in XprOrdinalTypes) then Exit;
 
   Body := ExprList();
@@ -1825,25 +1896,30 @@ begin
   if SelfType is XType_Enum then
   begin
     EnumT := XType_Enum(SelfType);
-    SetLength(Branches, Length(EnumT.MemberNames)-1);
-
-    for i := 1 to High(EnumT.MemberNames) do
+    if Length(EnumT.MemberNames) > 1 then
     begin
-      Branches[i-1].Labels.Init([IntLiteral(EnumT.MemberValues[i])]);
-      Branches[i-1].Body := ExprList([ReturnStmt(TypeCast(EnumT, IntLiteral(EnumT.MemberValues[i - 1])))]);
-    end;
+      SetLength(Branches, Length(EnumT.MemberNames)-1);
 
-    Body.List += XTree_Case.Create(
-      SelfId(),
-      Branches,
-      ExprList([ReturnStmt(TypeCast(EnumT, BinOp(op_SUB, SelfId(),IntLiteral(1))))]),  // out-of-range fallback
-      FContext, FDocPos);
+      for i := 1 to High(EnumT.MemberNames) do
+      begin
+        Branches[i-1].Labels.Init([IntLiteral(EnumT.MemberValues[i])]);
+        Branches[i-1].Body := ExprList([ReturnStmt(TypeCast(EnumT, IntLiteral(EnumT.MemberValues[i - 1])))]);
+      end;
+
+      Body.List += XTree_Case.Create(
+        SelfId(),
+        Branches,
+        ExprList([ReturnStmt(TypeCast(EnumT, BinOp(op_SUB, SelfId(),IntLiteral(1))))]),  // out-of-range fallback
+        FContext, FDocPos);
+    end
+    else
+      Body.List += ReturnStmt(TypeCast(EnumT, BinOp(op_SUB, SelfId(), IntLiteral(1))));
   end
   else
     // All other ordinals: self - 1
     Body.List += ReturnStmt(BinOp(op_SUB, SelfId(), IntLiteral(1)));
 
-  Result := FunctionDef('Next', [], nil, [], SelfType, Body);
+  Result := FunctionDef('Prev', [], nil, [], SelfType, Body);
   Result.SelfType := SelfType;
   Result.InternalFlags := [];
 end;
