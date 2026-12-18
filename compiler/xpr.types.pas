@@ -138,12 +138,12 @@ const
     SizeOf(Pointer)
   );
 
-  ArithOps    = [op_ADD..op_XOR];
-  AssignOps   = [op_ASGN..op_AsgnXOR];
-  CompoundOps = [op_AsgnAdd..op_AsgnXOR];
-  LogicalOps  = [op_AND..op_OR];
-  UnaryOps    = [op_NOT..op_USUB];
-  ComparisonOps = [op_EQ..op_NEQ];
+  ArithOps      = [op_ADD..op_XOR];
+  AssignOps     = [op_ASGN..op_AsgnSHR];
+  CompoundOps   = [op_AsgnAdd..op_AsgnSHR];
+  LogicalOps    = [op_AND, op_OR, op_EQ, op_GT, op_GTE, op_LT, op_LTE, op_NEQ];
+  UnaryOps      = [op_NOT..op_USUB];
+  ComparisonOps = [op_EQ, op_GT, op_GTE, op_LT, op_LTE, op_NEQ];
 
   XprBoolTypes    = [xtBool];
   XprCharTypes    = [xtAnsiChar..xtUnicodeChar];
@@ -633,6 +633,7 @@ begin
   TokenToOperatorArr[tkGT]    := op_GT;
   TokenToOperatorArr[tkGTE]   := op_GTE;
   TokenToOperatorArr[tkIN]    := op_IN;
+  TokenToOperatorArr[tkKW_IN]    := op_IN;
   TokenToOperatorArr[tkKW_IF] := op_If;
   TokenToOperatorArr[tkLT]    := op_LT;
   TokenToOperatorArr[tkLTE]   := op_LTE;
@@ -658,6 +659,8 @@ begin
   TokenToOperatorArr[tkMUL_ASGN]  := op_AsgnMUL;
   TokenToOperatorArr[tkMINUS_ASGN]:= op_AsgnSUB;
   TokenToOperatorArr[tkXOR_ASGN]  := op_AsgnXOR;
+  TokenToOperatorArr[tkSHL_ASGN]  := op_AsgnSHL;
+  TokenToOperatorArr[tkSHR_ASGN]  := op_AsgnSHR;
 
   //TokenToOperatorArr[tkASGNMULADD] := op_AsgnMulAdd;
   TokenToOperatorArr[tkINDEX]          := op_Index;

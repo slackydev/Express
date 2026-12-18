@@ -117,7 +117,7 @@ type
   end;
 var
   c: Char;
-  startPos, P, P2: Int32;
+  startPos, startLine, P, P2: Int32;
   identStr, dir, arg: string;
   tok: ETokenKind;
   Defines: TStringArray;
@@ -399,6 +399,7 @@ begin
       // -- string literals --
       '''':
         begin
+          startLine := Result.DocPos.Line;
           startPos := Result.Pos;
           Inc(Result.Pos);
           while (Result.Current <> #0) do
@@ -407,6 +408,9 @@ begin
               if Result.Peek(1) = '''' then Inc(Result.Pos) else Break;
             Result.Next_CheckNewline();
           end;
+          if Result.Current = #0 then
+            raise Exception.Create('Unterminated string literal at line ' + IntToStr(startLine));
+          
           identStr := Copy(Result.Data, startPos + 1, Result.Pos - startPos - 1);
           identStr := StringReplace(identStr, '''''', '''', [rfReplaceAll]);
           Result.Append(tkSTRING, identStr);

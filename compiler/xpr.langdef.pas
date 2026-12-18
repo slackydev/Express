@@ -33,7 +33,7 @@ type
   end;
 
 const
-  BinPrecedence: array [0..36] of TOperatorDef = (
+  BinPrecedence: array [0..41] of TOperatorDef = (
     // Level 0: Assignments
     (OP:tkASGN;       Prec:0;   Assoc:-1),
     (OP:tkPLUS_ASGN;  Prec:0;   Assoc:-1),
@@ -43,23 +43,29 @@ const
     (OP:tkBND_ASGN;   Prec:0;   Assoc:-1),
     (OP:tkBOR_ASGN;   Prec:0;   Assoc:-1),
     (OP:tkXOR_ASGN;   Prec:0;   Assoc:-1),
-
+    (OP:tkMOD_ASGN;   Prec:0;   Assoc:-1),
+    (OP:tkSHL_ASGN;   Prec:0;   Assoc:-1),
+    (OP:tkSHR_ASGN;   Prec:0;   Assoc:-1),
+    
     // Level 1: Ternary If Expression
     (OP:tkKW_IF;Prec:1;   Assoc:-1),
 
      // Level 2 & 3: Logical Operators
-    (OP:tkAND;  Prec:2;   Assoc:-1),
-    (OP:tkOR;   Prec:3;   Assoc:-1),
+    (OP:tkOR;   Prec:2;   Assoc: 1),
+    (OP:tkAND;  Prec:3;   Assoc: 1),
 
     // level 4: Dynamic cast
-    (OP:tkKW_AS;Prec:4;   Assoc:1),
+    (OP:tkKW_AS;Prec:4;   Assoc: 1),
 
     // Level 5: Equality Operators
     (OP:tkEQ;         Prec:5;   Assoc:1),
     (OP:tkNE;         Prec:5;   Assoc:1),
     (OP:tkKW_IS;      Prec:5;   Assoc:1),
     (OP:tkKW_ISNOT;   Prec:5;   Assoc:1),
-
+    (OP:tkIN;         Prec:5;   Assoc:1),
+    (OP:tkKW_IN;      Prec:5;   Assoc:1),
+    (OP:tkKW_NOTIN;      Prec:5;   Assoc:1),
+    
     // Level 6: Relational Operators
     (OP:tkLT;         Prec:6;   Assoc:1),
     (OP:tkGT;         Prec:6;   Assoc:1),
@@ -86,11 +92,11 @@ const
     // Level 10: Hidden, unary operators own this space.
 
     // Level 11: Exponentiation
-    (OP:tkPOW;        Prec:11;  Assoc:1),
-
-    // Level 12: Other high-precedence operators
-    (OP:tkIN;         Prec:12;  Assoc:1),
-
+    (OP:tkPOW;        Prec:11;  Assoc:0),
+    
+    // Level 12: Other high precedence
+    
+    
     // Level 13: Member Access and Function Call (highest precedence)
     (OP:tkDOT;         Prec:13;  Assoc:1),
     (OP:tkINDEX;       Prec:13;  Assoc:1),
@@ -171,10 +177,22 @@ end;
 
 function GetEvalRes(OP: EOperator; Left, Right: EExpressBaseType): EExpressBaseType;
 begin
-  if      (OP in ArithOps) then
+  if (OP in ArithOps) then
     Result := CommonArithmeticCast(Left, Right)
-  else if (OP in LogicalOps) then
-    Result := xtBool
+  else if (OP in [op_AND, op_OR]) then
+  begin
+    if (Left in XprBoolTypes) and (Right in XprBoolTypes) then
+      Result := xtBool
+    else
+      Result := xtUnknown;
+  end
+  else if (OP in ComparisonOps) then
+  begin
+    if CommonArithmeticCast(Left, Right) <> xtUnknown then
+      Result := xtBool
+    else
+      Result := xtUnknown;
+  end
   else if (OP = op_USUB) and (Left in XprIntTypes) then
     Result := xtInt
   else if (OP = op_USUB) and (Left in XprFloatTypes) then
@@ -185,8 +203,6 @@ begin
     Result := Left
   else
     Result := xtUnknown;
-
-//Result := EvalResArr[OP, Left, Right];
 end;
 
 function HashEToken(constref x:ETokenKind): UInt32;

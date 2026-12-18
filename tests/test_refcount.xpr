@@ -188,6 +188,7 @@ type TStrRecArr = array of TStrRec
 func test_array_of_records()
   var a: TStrRecArr
   a.SetLen(5)
+  
   a[0].data.setlen(5)
   a[1].data.setlen(5)
   a[2].data.setlen(5)

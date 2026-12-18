@@ -895,10 +895,15 @@ begin
   PType := Args[0] as XType_Pointer;
 
   Body := ExprList();
-  Body.List += Parse('__main__', FContext,
-    'if(right^ != nil)then'  + LineEnding +
-    '  left^ := right^;'     + LineEnding
-  );
+  if PType.ItemType is XType_Record then
+    Body.List += Parse('__internal__', FContext,
+      'left^ := right^;' + LineEnding
+    )
+  else
+    Body.List += Parse('__internal__', FContext,
+      'if(right^ != nil)then'  + LineEnding +
+      '  left^ := right^;'     + LineEnding
+    );
 
   if FuncName = '' then
     Result := FunctionDef('__passign__', ['left','right'], [pbRef,pbRef], [PType,PType], nil, Body)

@@ -257,6 +257,7 @@ var
   err: EExpressError;
 begin
   ClearCompilation;
+  FContext.MainFileContents := ACode;
   EnsureSystemImported;
 
   StartHeapUsed := GetFPCHeapStatus().CurrHeapUsed;

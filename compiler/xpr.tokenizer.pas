@@ -189,7 +189,7 @@ const
   NoDocPos:TDocPos = (Document:'__main__'; Line:-1; Column:-1);
   tkINDEX = tkLSQUARE;
 
-  ReservedWords: array [0..64] of TReservedName = (
+  ReservedWords: array [0..63] of TReservedName = (
       (Value: 'as';       Token: tkKW_AS),
       (Value: 'at';       Token: tkKW_AT),
       (Value: 'array';    Token: tkKW_ARRAY),
@@ -255,7 +255,6 @@ const
       (Value: 'shr';   Token: tkSHR),
       (Value: 'sar';   Token: tkSAR),
       (Value: 'xor';   Token: tkXOR),
-      (Value: 'in';    Token: tkIN),
       (Value: 'not';   Token: tkNOT)
   );
 
@@ -564,23 +563,46 @@ end;
 
 procedure TTokenizer.AddChar();
 var
-  i:Int32;
+  i: Int32;
+  val: Int64;
+  numStr: string;
 begin
   i := pos;
   Inc(pos);
-  while self.Current in ['0'..'9'] do Inc(pos);
-  self.Append(tkCHAR, Chr(StrToInt(Copy(data, i+1, pos-i-1))));
+  if self.Current = '$' then
+  begin
+    Inc(pos);
+    while self.Current in ['0'..'9', 'a'..'f', 'A'..'F'] do Inc(pos);
+    if pos = i + 2 then
+      raise Exception.Create('Invalid hexadecimal character literal "#$" at line ' + IntToStr(DocPos.Line));
+    numStr := '$' + Copy(data, i + 2, pos - i - 2);
+  end else
+  begin
+    while self.Current in ['0'..'9'] do Inc(pos);
+    if pos = i + 1 then
+      raise Exception.Create('Invalid character literal "#" at line ' + IntToStr(DocPos.Line));
+    numStr := Copy(data, i + 1, pos - i - 1);
+  end;
+
+  val := StrToInt64Def(numStr, -1);
+  if (val < 0) or (val > 255) then
+    raise Exception.Create('Character literal out of range (0..255) at line ' + IntToStr(DocPos.Line));
+
+  self.Append(tkCHAR, Chr(val));
 end;
 
 
 procedure TTokenizer.AddString();
 var
-  i:Int32;
+  i, startLine: Int32;
   str: string;
 begin
   i := pos;
+  startLine := DocPos.Line;
   Inc(pos);
   while (Current <> data[i]) and (Current <> #0) do Next_CheckNewline;
+  if Current = #0 then
+    raise Exception.Create('Unterminated string literal at line ' + IntToStr(startLine));
   str := Copy(data, i+1, pos-i-1);
   Self.Append(tkSTRING, str);
   Inc(pos);
@@ -589,65 +611,69 @@ end;
 
 procedure TTokenizer.HandleComment();
 var
-  CommentDepth: Integer;
+  CommentDepth, startLine: Integer;
 begin
   // Case 1: Single-line comment `// ...`
   if (data[pos] = '/') and (Peek(1) = '/') then
   begin
-    Inc(pos, 2); // Skip the '//'
+    Inc(pos, 2);
     while not (Current in [#10, #13, #0]) do
       Inc(pos);
-    Exit; // We're done with this comment.
+    Exit;
   end;
 
   // Case 2: Brace-style comments `{ ... }`
   if data[pos] = '{' then
   begin
+    startLine := DocPos.Line;
     CommentDepth := 1;
-    Inc(pos); // Consume the opening '{'
+    Inc(pos);
 
     while (Current <> #0) and (CommentDepth > 0) do
     begin
       if Current = '{' then
-        Inc(CommentDepth);
-      if Current = '}' then
+        Inc(CommentDepth)
+      else if Current = '}' then
         Dec(CommentDepth);
 
-      // We must always advance, even if it's not a brace.
-      // Use Next_CheckNewline to correctly handle line endings.
       Next_CheckNewline;
     end;
 
-    // The loop exits *after* consuming the final '}'. No extra Inc(pos) is needed.
+    if CommentDepth > 0 then
+      raise Exception.Create('Unterminated comment "{" at line ' + IntToStr(startLine));
+
     Exit;
   end;
 
   // Case 3: Parenthesis-star comments `(* ... *)`
   if (data[pos] = '(') and (Peek(1) = '*') then
   begin
+    startLine := DocPos.Line;
     CommentDepth := 1;
-    Inc(pos, 2); // Consume the opening '(*'
+    Inc(pos, 2);
 
     while (Current <> #0) and (CommentDepth > 0) do
     begin
       if (Current = '(') and (Peek(1) = '*') then
       begin
         Inc(CommentDepth);
-        Inc(pos, 2); // Consume the nested '(*'
-        Continue;    // Restart the loop to avoid double-counting
+        Inc(pos, 2);
+        Continue;
       end;
 
       if (Current = '*') and (Peek(1) = ')') then
       begin
         Dec(CommentDepth);
-        Inc(pos, 2); // Consume the closing '*)'
+        Inc(pos, 2);
         Continue;
       end;
 
       Next_CheckNewline;
     end;
 
-    // The loop exits *after* consuming the final '*)'. No extra Inc(pos) is needed.
+    if CommentDepth > 0 then
+      raise Exception.Create('Unterminated comment "(*" at line ' + IntToStr(startLine));
+
     Exit;
   end;
 end;
@@ -768,7 +794,9 @@ begin
           else
             self.AppendInc(tkGT, data[pos], 1);
       '!':if Test('!=') then
-            self.AppendInc(tkNE, data[pos]+data[pos+1], 2);
+            self.AppendInc(tkNE, data[pos]+data[pos+1], 2)
+          else
+            raise Exception.Create('Invalid symbol "'+data[pos]+'" at line '+ IntToStr(DocPos.Line));
         //else
         //  self.AppendInc(tkINV, data[pos], 1);
       '=':

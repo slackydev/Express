@@ -55,9 +55,11 @@ type
     FContext:   TCompilerContext;
     FLooping:   Int32;
     FInFunction:Int32;
-
+    FStopAtIn: Boolean;
+    
     FLineInsenstive: specialize TArrayList<Boolean>;
 
+    
     // -- Indentation helpers --------------------------------------------------
     // Column of the first non-newline token at or after Pos.
     function TokenIndentAt(Pos: Int32): Int32;
@@ -227,6 +229,7 @@ begin
   FPos         := 0;
   FLooping     := 0;
   FInFunction  := 0;
+  FStopAtIn    := False;
   FLineInsenstive.Init([False]);
 end;
 
@@ -361,6 +364,7 @@ end;
 function TParser.OperatorPrecedence(): Int8;
 var def: TOperatorPrecedence = (prec: -1; assoc: 0);
 begin
+  if FStopAtIn and (Current.Token = tkKW_IN) then Exit(-1);
   Result := PrecedenceMap.GetDef(Current.Token, def).prec;
 end;
 
@@ -1242,11 +1246,16 @@ begin
     items.Add(XTree_Destructure.Create(nodes, FContext, _pos));
   end else
   begin
-    repeat
-      items.Add(ParseExpression(isInsensitive, False));
-    until (not NextIf(tkCOMMA)) or (DeclareVar = 2);
+    FStopAtIn := True;
+    try
+      repeat
+        items.Add(ParseExpression(isInsensitive, False));
+      until (not NextIf(tkCOMMA)) or (DeclareVar = 2);
+    finally
+      FStopAtIn := False;
+    end;
   end;
-
+  
   if not NextIf(tkKW_IN) then
   begin
     FPos := OldFPos;
@@ -2556,8 +2565,14 @@ begin
       else if precedence = nextPrecedence then
         Right := RHSExpr(Right, precedence + OperatorAssoc());
     end;
-
-    Left := Merge(AsOperator(op.Token), Left, Right);
+    
+    if op.Token = tkKW_NOTIN then
+      Left := XTree_UnaryOp.Create(
+        op_not,
+        XTree_BinaryOp.Create(op_IN, Left, Right, FContext, op.DocPos),
+        FContext, op.DocPos)
+    else
+      Left := Merge(AsOperator(op.Token), Left, Right);
   end;
 
   Result := Left;

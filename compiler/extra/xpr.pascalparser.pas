@@ -2208,7 +2208,7 @@ begin
           Left := XTree_Field.Create(Left, Right, FContext, Doc);
         end;
       op_Asgn: Left := XTree_Assign.Create(op_Asgn, Left, Right, FContext, Doc);
-      op_AsgnAdd..op_AsgnXOR:
+      op_AsgnAdd..op_AsgnSHR:
         begin
           binOp := CompoundToBinaryOp(CurrentOP);
           if binOp = op_Unknown then
