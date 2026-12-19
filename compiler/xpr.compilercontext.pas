@@ -47,7 +47,7 @@ type
     constructor Create(ABaseType: EExpressBaseType=xtUnknown);
     destructor Destroy; override;
     function Size(): SizeInt; virtual;
-    function Alignment(): SizeInt;
+    function Alignment(): SizeInt; virtual;
     procedure Assert(); virtual;
     function Hash(): string; virtual;
     function EvalCode(OP: EOperator; Other: XType): EIntermediate; virtual;
@@ -482,8 +482,12 @@ begin
     op_GT:   Result := '__GT__';
     op_LTE:  Result := '__LTE__';
     op_GTE:  Result := '__GTE__';
-    op_AND:  Result := '__BND__';
-    op_OR:   Result := '__BOR__';
+    op_AND:  Result := '__AND__';
+    op_OR:   Result := '__OR__';
+    op_BND:  Result := '__BND__';
+    op_BOR:  Result := '__BOR__';
+    op_INV:  Result := '__INV__';
+    op_NOT:  Result := '__NOT__';
     op_XOR:  Result := '__XOR__';
     op_SHL:  Result := '__SHL__';
     op_SHR:  Result := '__SHR__';
@@ -841,21 +845,28 @@ begin
 
   for i:=1 to Scope do
   begin
-    Result.vars[i]   := VarDecl[i].Copy();
-    Result.types[i]  := TypeDecl[i].Copy();
+    Result.vars[i]   := VarDecl[i].DeepCopy();
+    Result.types[i]  := TypeDecl[i].DeepCopy();
     Result.stack[i]  := StackPosArr[i];
   end;
 end;
 
 procedure TCompilerContext.SetMiniContext(MCTX: TMiniContext);
 var
-  i: Int32;
+  i,oldScope: Int32;
 begin
+  oldScope := self.Scope;
   Self.Scope := High(MCTX.vars);
   Self.NameScopeDepth := MCTX.NameScopeDepth;
 
   Self.FCompilingStack.Init(MCTX.CompilingStack.RawOfManaged());
-  SElf.FNamespaceStack.Init(MCTX.NamespaceStack.RawOfManaged());
+  Self.FNamespaceStack.Init(MCTX.NamespaceStack.RawOfManaged());
+
+  for i := Scope + 1 to oldScope do
+  begin
+    Self.VarDecl[i].Free;
+    Self.TypeDecl[i].Free;
+  end;
 
   SetLength(Self.VarDecl, Scope+1);
   SetLength(Self.TypeDecl, Scope+1);
@@ -865,8 +876,8 @@ begin
   begin
     Self.VarDecl[i].Free;
     Self.TypeDecl[i].Free;
-    Self.VarDecl[i]           := MCTX.vars[i].Copy();
-    Self.TypeDecl[i]          := MCTX.types[i].Copy();
+    Self.VarDecl[i]           := MCTX.vars[i].DeepCopy();
+    Self.TypeDecl[i]          := MCTX.types[i].DeepCopy();
     Self.StackPosArr[i]       := MCTX.Stack[i];
   end;
 end;
@@ -1284,6 +1295,7 @@ end;
 function TCompilerContext.GetType(BaseType: EExpressBaseType): XType;
 var i: Int32;
 begin
+  if BaseType = xtUnknown then Exit(nil);
   for i := Scope downto GLOBAL_SCOPE do
   begin
     if TypeDecl[i] = nil then Continue;
@@ -1889,6 +1901,8 @@ begin
           for k := 0 to Items[i][j].val.High() do
           begin
             Decoded := DecodeVarIndex(Items[i][j].val.data[k]);
+            //if Decoded.Depth > NameScopeDepth then Continue;
+
             xprVar := Variables.Data[Decoded.Index];
             if xprVar.IsTemporary then Continue;
             if xprVar.Reference  then Continue;
@@ -2261,6 +2275,8 @@ begin
         for k:=0 to Items[i][j].val.High() do
         begin
           Decoded := DecodeVarIndex(Items[i][j].val.data[k]);
+          //if Decoded.Depth > NameScopeDepth then Continue;
+
           xprVar := Self.Variables.Data[Decoded.Index];
 
           if (xprVar.VarType.IsManagedType(Self)) then
@@ -2335,56 +2351,71 @@ begin
   if FromType.Equals(ToType) then
     Exit(0);
 
-  (*
-  // -- Callable -> callable conversion
-  if ((FromType is XType_Method) or (FromType is XType_Lambda)) and
-     ((ToType is XType_Method) or (ToType is XType_Lambda)) then
+  // --- String conversions ---
+  if (FromType is XType_String) or (ToType is XType_String) then
   begin
-    if FromType is XType_Lambda then
-      FromMethod := XType_Lambda(FromType).FieldTypes.Data[0] as XType_Method
-    else
-      FromMethod := XType_Method(FromType);
-
-    if ToType is XType_Lambda then
-      ToMethod := XType_Lambda(ToType).FieldTypes.Data[0] as XType_Method
-    else
-      ToMethod := XType_Method(ToType);
-
-    // If the argument has implied captured parameters that the
-    // parameter type doesn't account for, signatures are incompatible.
-    // A capturing nested func cannot satisfy a clean callable parameter.
-    if Length(FromMethod.Params) > FromMethod.RealParamcount then
-      Exit(-1);
-
-    // Real parameter counts and types must match
-    if FromMethod.RealParamcount <> Length(ToMethod.Params) then
-      Exit(-1);
-
-    Exit(0);  // compatible callable
-  end;
-  *)
-
-  // stricter array/string handling
-  // foo(nil)
-  if (FromType is XType_String) or (FromType is XType_String) then
-  begin
-    if (ToType.BaseType = xtPointer) and (XType_Pointer(ToType).ItemType = nil) then
-      Exit(200); // "wild" pointer, less ideal, but still legal
-
+    if (FromType is XType_Char) and (ToType is XType_String) then
+      Exit(50); // allowed via bcCh2Str, less preferred than Char overload
+    if (FromType.BaseType = xtPointer) and (XType_Pointer(FromType).ItemType = nil) and
+       (ToType is XType_String) then
+      Exit(10); // nil -> String
+    if (FromType is XType_String) and (ToType.BaseType = xtPointer) and
+       (XType_Pointer(ToType).ItemType = nil) then
+      Exit(200); // String -> untyped Pointer
     Exit(-1);
   end;
 
-  // --- Pointer logic ---
-  if (FromType is XType_Pointer) and (ToType is XType_Pointer) then
+  // --- Class conversions (check BEFORE pointer logic) ---
+  if (FromType is XType_Class) or (ToType is XType_Class) then
   begin
-    // Both are pointers -> recurse on what they point to.
+    if (FromType is XType_Class) and (ToType is XType_Class) and ToType.CanAssign(FromType) then
+      Exit(5);
+    if (FromType.BaseType = xtPointer) and (XType_Pointer(FromType).ItemType = nil) and
+       (ToType is XType_Class) then
+      Exit(10); // nil -> Class
+    if (FromType is XType_Class) and (ToType.BaseType = xtPointer) and
+       (XType_Pointer(ToType).ItemType = nil) then
+      Exit(200); // Class -> untyped Pointer
+    Exit(-1);
+  end;
+
+  // --- Callable conversions (check BEFORE pointer logic) ---
+  if (FromType is XType_Method) or (FromType is XType_Lambda) or
+     (ToType is XType_Method) or (ToType is XType_Lambda) then
+  begin
+    if (FromType.BaseType = xtPointer) and (XType_Pointer(FromType).ItemType = nil) then
+      Exit(10); // nil -> method/lambda
+    if ((FromType is XType_Method) or (FromType is XType_Lambda)) and
+       (ToType.BaseType = xtPointer) and (XType_Pointer(ToType).ItemType = nil) then
+      Exit(200); // callable -> untyped Pointer
+    if ToType.CanAssign(FromType) then
+      Exit(10);
+    Exit(-1);
+  end;
+
+  // --- Array conversions (check BEFORE pointer logic) ---
+  if (FromType is XType_Array) or (ToType is XType_Array) then
+  begin
+    if (FromType is XType_Array) and (ToType is XType_Array) and FromType.Equals(ToType) then
+      Exit(0);
+    if (FromType.BaseType = xtPointer) and (XType_Pointer(FromType).ItemType = nil) and
+       (ToType is XType_Array) then
+      Exit(10); // nil -> array
+    if (FromType is XType_Array) and (ToType.BaseType = xtPointer) and
+       (XType_Pointer(ToType).ItemType = nil) then
+      Exit(200); // array -> untyped Pointer
+    Exit(-1);
+  end;
+
+  // --- Raw pointer logic (only pure xtPointer) ---
+  if (FromType.BaseType = xtPointer) and (ToType.BaseType = xtPointer) then
+  begin
     if (XType_Pointer(FromType).ItemType = nil) then
       Exit(0); // nil is assignable to any pointer
 
     if (XType_Pointer(ToType).ItemType = nil) then
       Exit(200); // "wild" pointer, less ideal, but still legal
 
-    // Delegate comparison to the underlying types
     Result := GetConversionCost(XType_Pointer(FromType).ItemType,
                                 XType_Pointer(ToType).ItemType);
     Exit;
@@ -2393,11 +2424,6 @@ begin
   // pointer := anything else is not permitted autocast in a call.
   if (ToType is XType_Pointer) then
     Exit(-1);
-
-  // --- Class conversions ---
-  if (FromType is XType_Class) and (ToType is XType_Class) and
-     (ToType.CanAssign(FromType)) then
-    Exit(5);
 
   // --- Integer widening ---
   if (FromType.BaseType in XprIntTypes) and (ToType.BaseType in XprIntTypes) and
@@ -2532,10 +2558,8 @@ const
 
     if (ArgType is XType_Class) and (ParamType is XType_Class) then
     begin
-      if ArgType.CanAssign(ParamType) then
-        Result := 10;
       if ParamType.CanAssign(ArgType) then
-        Result := 200;
+        Result := 10;
     end;
   end;
 
@@ -2639,6 +2663,7 @@ const
       begin
         BestScore := TotalScore;
         BestCandidate := CandidateVar;
+        Ambiguous := False;
       end
       else if TotalScore = BestScore then
       begin
@@ -2716,6 +2741,8 @@ var
   newFT: XTypeList;
   newP: XTypeArray;
   changed: Boolean;
+  oldRec: XType_Record;
+  oldM: XType_Method;
 begin
   if PseudoType = nil then Exit;
 
@@ -2768,19 +2795,26 @@ begin
 
     xtRecord:
       begin
+        oldRec := XType_Record(PseudoType);
         changed := False;
         newFT.Init([]);
-        for i := 0 to XType_Record(PseudoType).FieldTypes.High do
+        for i := 0 to oldRec.FieldTypes.High do
         begin
-          inner := XType_Record(PseudoType).FieldTypes.Data[i];
+          inner := oldRec.FieldTypes.Data[i];
           Self.ResolveToFinalType(inner);
           newFT.Add(inner);
-          if inner <> XType_Record(PseudoType).FieldTypes.Data[i] then changed := True;
+          if inner <> oldRec.FieldTypes.Data[i] then changed := True;
         end;
         if changed then
         begin
-          PseudoType := XType_Record.Create(XType_Record(PseudoType).FieldNames, newFT);
-          PseudoType.Name := XType_Record(PseudoType).Name;
+          if oldRec is XType_Lambda then
+            PseudoType := XType_Lambda.Create(oldRec.FieldNames, newFT)
+          else
+          begin
+            PseudoType := XType_Record.Create(oldRec.FieldNames, newFT);
+            XType_Record(PseudoType).Aligned := oldRec.Aligned;
+          end;
+          PseudoType.Name := oldRec.Name;
           Self.AddManagedType(PseudoType);
         end else
           newFT.Free;
@@ -2788,32 +2822,37 @@ begin
 
     xtMethod:
       begin
+        oldM := XType_Method(PseudoType);
         changed := False;
-        inner := XType_Method(PseudoType).ReturnType;
+        inner := oldM.ReturnType;
         Self.ResolveToFinalType(inner);
-        if inner <> XType_Method(PseudoType).ReturnType then changed := True;
+        if inner <> oldM.ReturnType then changed := True;
 
-        SetLength(newP, Length(XType_Method(PseudoType).Params));
-        for i := 0 to High(XType_Method(PseudoType).Params) do
+        SetLength(newP, Length(oldM.Params));
+        for i := 0 to High(oldM.Params) do
         begin
-          newP[i] := XType_Method(PseudoType).Params[i];
+          newP[i] := oldM.Params[i];
           Self.ResolveToFinalType(newP[i]);
-          if newP[i] <> XType_Method(PseudoType).Params[i] then changed := True;
+          if newP[i] <> oldM.Params[i] then changed := True;
         end;
 
         if changed then
         begin
           inner := XType_Method.Create(
-            XType_Method(PseudoType).Name,
+            oldM.Name,
             newP,
-            XType_Method(PseudoType).Passing,
+            oldM.Passing,
             inner,
-            XType_Method(PseudoType).TypeMethod);
-          XType_Method(inner).ClassMethod := XType_Method(PseudoType).ClassMethod;
-          XType_Method(inner).ParamNames := XType_Method(PseudoType).ParamNames;
-          XType_Method(inner).CallingConvention := XType_Method(PseudoType).CallingConvention;
-          XType_Method(inner).RealParamcount := XType_Method(PseudoType).RealParamcount;
-          XType_Method(inner).AccessStyle := XType_Method(PseudoType).AccessStyle;
+            oldM.TypeMethod);
+          XType_Method(inner).ClassMethod       := oldM.ClassMethod;
+          XType_Method(inner).ParamNames        := oldM.ParamNames;
+          XType_Method(inner).ParamDefaults     := oldM.ParamDefaults;
+          XType_Method(inner).CallingConvention := oldM.CallingConvention;
+          XType_Method(inner).RealParamcount    := oldM.RealParamcount;
+          XType_Method(inner).AccessStyle       := oldM.AccessStyle;
+          XType_Method(inner).IsNested          := oldM.IsNested;
+          XType_Method(inner).NestingLevel      := oldM.NestingLevel;
+          XType_Method(inner).IsAutocast        := oldM.IsAutocast;
 
           PseudoType := inner;
           Self.AddManagedType(PseudoType);
@@ -2903,7 +2942,7 @@ procedure TCompilerContext.RaiseExceptionFmt(Msg:string; Args: array of const; D
 var
   E: ExpressError;
 begin
-  E := ExpressError.Create(Format(AtPos(DocPos) + Msg+LineEnding+GetLineString(DocPos), Args), DocPos);
+  E := ExpressError.Create(AtPos(DocPos) + Format(Msg, Args) + LineEnding + GetLineString(DocPos), DocPos);
   raise e at get_caller_addr(get_frame);
 end;
 
@@ -2914,7 +2953,7 @@ end;
 
 procedure TCompilerContext.RaiseExceptionFmt(Typ:EExceptionType; Msg:string; Args: array of const; DocPos: TDocPos);
 begin
-  xpr.Errors.RaiseExceptionFmt(Typ, Msg+LineEnding+GetLineString(DocPos), Args, DocPos);
+  xpr.Errors.RaiseException(Typ, Format(Msg, Args) + LineEnding + GetLineString(DocPos), DocPos);
 end;
 
 // ----------------------------------------------------------------------------
@@ -2924,8 +2963,6 @@ var
   _lambdafields: XStringList;
   _lambdatypes: XTypeList;
 begin
-  AddType('Unknown', XType.Create(xtUnknown), True);
-
   AddType(BT2S(xtBool),        XType_Bool.Create(xtBool), True);
   AddType(BT2S(xtAnsiChar),    XType_Char.Create(xtAnsiChar), True);
   AddType(BT2S(xtUnicodeChar), XType_Char.Create(xtUnicodeChar), True);
@@ -3012,8 +3049,8 @@ begin
       end;
     'inline':
       case DirectiveValue of
-        'on' : FSettings.CanInline := True;
-        'off': FSettings.CanInline := False;
+        'on',  'true' : FSettings.CanInline := True;
+        'off', 'false': FSettings.CanInline := False;
       else
         RaiseException('Unknown inline setting', CurrentDocPos());
       end;
@@ -3375,7 +3412,7 @@ begin
   FillChar(Result, SizeOf(TInstruction), 0);
   Result.Code  := OP;
   Result.nArgs := Length(args);
-  for i:=0 to Min(High(Result.Args), Result.nArgs)-1 do
+  for i:=0 to Min(High(Result.Args), Result.nArgs-1) do
   begin
     Result.Args[i].Arg := args[i].Addr;
     if(args[i].VarType <> nil) then
@@ -3458,6 +3495,7 @@ var
   newFT:      XTypeList;
   changed:    Boolean;
 begin
+  /// XXX Todo E2 presevation
   if T = nil then Exit(nil);
 
   // Direct type param placeholder: T, K, V, U ...
@@ -3466,6 +3504,18 @@ begin
     for i := 0 to High(Params) do
       if XprCase(T.Name) = XprCase(Params[i]) then
         Exit(Concretes[i]);
+    Exit(T);
+  end;
+
+  if (T.BaseType = xtPointer) and (XType_Pointer(T).ItemType <> nil) then
+  begin
+    inner := SubstTypeParams(XType_Pointer(T).ItemType, Params, Concretes);
+    if inner <> XType_Pointer(T).ItemType then
+    begin
+      Result := XType_Pointer.Create(inner);
+      Self.AddManagedType(Result);
+      Exit;
+    end;
     Exit(T);
   end;
 
@@ -3483,7 +3533,13 @@ begin
     end;
     if changed then
     begin
-      Result := XType_Record.Create(REC.FieldNames, newFT);
+      if REC is XType_Lambda then
+        Result := XType_Lambda.Create(REC.FieldNames, newFT)
+      else
+      begin
+        Result := XType_Record.Create(REC.FieldNames, newFT);
+        XType_Record(Result).Aligned := REC.Aligned;
+      end;
       Result.Name := REC.Name;
       Self.AddManagedType(Result);
       Exit;
@@ -3524,7 +3580,13 @@ begin
       Result := XType_Method.Create(TM.Name, newP, newPassing, newRet, TM.TypeMethod);
       XType_Method(Result).RealParamcount    := TM.RealParamcount;
       XType_Method(Result).ParamNames        := TM.ParamNames;
+      XType_Method(Result).ParamDefaults     := TM.ParamDefaults;
       XType_Method(Result).CallingConvention := TM.CallingConvention;
+      XType_Method(Result).ClassMethod       := TM.ClassMethod;
+      XType_Method(Result).AccessStyle       := TM.AccessStyle;
+      XType_Method(Result).IsNested          := TM.IsNested;
+      XType_Method(Result).NestingLevel      := TM.NestingLevel;
+      XType_Method(Result).IsAutocast        := TM.IsAutocast;
       Self.AddManagedType(Result);
       Exit;
     end;

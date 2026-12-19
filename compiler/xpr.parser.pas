@@ -157,6 +157,7 @@ type
     function ParseIdentList(Insensitive: Boolean): XIdentNodeList;
     function ParseAtom(): XTree_Node;
     function ParseInterpolatedString(const S: string): XTree_Node;
+    function IsDestructureAhead(): Boolean;
     function ParsePrimary(): XTree_Node;
     function RHSExpr(Left: XTree_Node; leftPrecedence: Int8=0): XTree_Node;
     function ParseExpression(ExpectSeparator: Boolean=True; PostParse: Boolean=True): XTree_Node;
@@ -352,6 +353,7 @@ end;
 
 procedure TParser.ConsumeSeparator();
 begin
+  if FTokenizer.Tokens[FPos].Token = tkUNKNOWN then Exit;
   if not (FTokenizer.Tokens[FPos].Token in SEPARATORS) then
     RaiseExceptionFmt(eExpectedButFound,
       ['semicolon or newline', TokenToString(FTokenizer.Tokens[FPos].Token)])
@@ -816,7 +818,7 @@ begin
           if BlockParentIndent >= 0 then
             recParentIndent := BlockParentIndent
           else
-            recParentIndent := DocPos.Column;
+            recParentIndent := LineStartIndent(kwLine); // DocPos.Column;
 
           SkipTokens(SEPARATORS);
           while CurrentIndent() > recParentIndent do
@@ -885,16 +887,21 @@ begin
           Consume(tkRPARENTHESES);
         end;
 
-        if NextIf(tkCOLON) then
+        if Current.Token = tkCOLON then
+        begin
+          Next();
           RetType := ParseAddType('', False);
+        end;
 
         Result := XType_Method.Create('', ArgTypes, ArgPass, RetType, False);
 
-        if NextIf(tkSEMI) then
+        if Current.Token = tkSEMI then
         begin
-          callingconv := Current.Value;
-          if NextIf(tkIDENT) then
+          Next();
+          if Current.Token = tkIDENT then
           begin
+            callingconv := Current.Value;
+            Next();
             XType_Method(Result).CallingConvention := XprCase(callingConv);
             if StrToABI(callingConv) <> FFI_UNKNOWN_ABI then
               XType_Method(Result).BaseType := xtExternalMethod;
@@ -1012,7 +1019,7 @@ end;
 function TParser.ParseSwitch(): XTree_Case;
 var
   myIndent:      Int32;
-  Expression:    XTree_Node;
+  lbl, Expression:    XTree_Node;
   Branches:      specialize TArrayList<TCaseBranch>;
   CurrentBranch: TCaseBranch;
   ElseBody:      XTree_Node;
@@ -1057,7 +1064,10 @@ begin
           // Parse comma-separated labels
           repeat
             SkipNewline;
-            CurrentBranch.Labels.Add(ParseAtom());
+            lbl := ParseExpression(False, False);
+            if lbl = nil then
+              RaiseException('Expected case label expression');
+            CurrentBranch.Labels.Add(lbl);
           until not NextIf(tkCOMMA);
 
           Consume(tkCOLON);
@@ -1074,7 +1084,7 @@ begin
     end;
   end;
 
-  if Current.Token = tkKW_ELSE then
+  if (Current.Token = tkKW_ELSE) and (CurrentIndent() = myIndent) then
   begin
     Next(); // consume 'else'
     ElseBody := ParseBlockAsExprList(myIndent);
@@ -1148,9 +1158,7 @@ begin
     if CurrentIndent() <> myIndent then
       RaiseException('`until` must be at the same indentation as `repeat`');
     Consume(tkKW_UNTIL);
-    Consume(tkLPARENTHESES);
     Condition := ParseExpression(False);
-    Consume(tkRPARENTHESES);
 
     Result := XTree_Repeat.Create(Condition, Body, FContext, DocPos);
   finally
@@ -1449,7 +1457,7 @@ var
 
       // Optional default value:  param: Type = expr
       defaultExpr := nil;
-      if NextIf(tkASGN) then
+      if NextIf([tkASGN, tkEQ]) then
         defaultExpr := ParseExpression(False, False);
 
       SkipTokens(SEPARATORS);
@@ -1652,7 +1660,7 @@ begin
   if NextIf(tkCOLON) then
   begin
     Typ := ParseAddType('', False);
-    if NextIf(tkEQ) then Right := ParseExpression(False)
+    if NextIf([tkEQ, tkASGN]) then Right := ParseExpression(False)
     else ConsumeSeparator();
   end else
   begin
@@ -1840,7 +1848,7 @@ begin
       begin
         SetInsesitive();
         Typ := ParseAddType('', True, Length(TypeParams) > 0, declIndent);
-        Typ.Name := Name;
+        if Typ.Name = '' then Typ.Name := Name;
         ResetInsesitive();
         TypeDecl := XTree_TypeDecl.Create(Name, Typ, FContext, DocPos);
         TypeDecl.TypeParams      := TypeParams;
@@ -1889,7 +1897,7 @@ begin
   begin
     SetInsesitive();
     Typ := ParseAddType('', True, Length(TypeParams) > 0, myIndent);
-    Typ.Name := Name;
+    if Typ.Name = '' then Typ.Name := Name;
     ResetInsesitive();
     TypeDecl := XTree_TypeDecl.Create(Name, Typ, FContext, DocPos);
     TypeDecl.TypeParams      := TypeParams;
@@ -1950,50 +1958,52 @@ begin
   Consume(tkLSQUARE);
   SkipTokens(SEPARATORS);
   SetInsesitive();
+  try
+    Items := nil;
+    DocStart := DocPos;
 
-  Items := nil;
-  DocStart := DocPos;
+    // inclusive range array generation
+    // 1) intarr := [0..100]
+    if (Current.Token = tkINTEGER) and (Peek(1).Token = tkDOTDOT) and (Peek(2).Token = tkINTEGER) then
+    begin
+      StartExpr := XTree_Int.Create(Current.Value, FContext, Current.DocPos);
+      Consume(tkINTEGER);
+      Consume(tkDOTDOT);
 
-  // inclusive range array generation
-  // 1) intarr := [0..100]
-  if (Current.Token = tkINTEGER) and (Peek(1).Token = tkDOTDOT) and (Peek(2).Token = tkINTEGER) then
-  begin
-    StartExpr := XTree_Int.Create(Current.Value, FContext, Current.DocPos);
-    Consume(tkINTEGER);
-    Consume(tkDOTDOT);
+      EndExpr := XTree_Int.Create(Current.Value, FContext, Current.DocPos);
+      Consume(tkINTEGER);
+      Consume(tkRSQUARE);
 
-    EndExpr := XTree_Int.Create(Current.Value, FContext, Current.DocPos);
-    Consume(tkINTEGER);
+      Exit(XTree_ListComp.Create(
+        XTree_Identifier.Create('#', FContext, DocStart),
+        nil,
+        StartExpr, EndExpr,
+        nil,
+        XTree_Identifier.Create('#', FContext, DocStart),
+        True, True,
+        FContext, DocStart)
+      );
+    end;
+
+
+    if Current.Token = tkRSQUARE then
+    begin
+      Next();
+      Exit(XTree_InitializerList.Create(Items, FContext, DocStart));
+    end;
+
+    repeat
+      Expr := ParseExpression(False, False);
+      if Expr = nil then RaiseException('Expected an expression inside initializer list.');
+      Items += Expr;
+      SkipNewline;
+    until not NextIf(tkCOMMA);
+
     Consume(tkRSQUARE);
-
-    Exit(XTree_ListComp.Create(
-      XTree_Identifier.Create('#', FContext, DocStart),
-      nil,
-      StartExpr, EndExpr,
-      nil,
-      XTree_Identifier.Create('#', FContext, DocStart),
-      True, True,
-      FContext, DocStart)
-    );
+    Result := XTree_InitializerList.Create(Items, FContext, DocStart);
+  finally
+    ResetInsesitive();
   end;
-
-
-  if Current.Token = tkRSQUARE then
-  begin
-    Next();
-    Exit(XTree_InitializerList.Create(Items, FContext, DocStart));
-  end;
-
-  repeat
-    Expr := ParseExpression(False, False);
-    if Expr = nil then RaiseException('Expected an expression inside initializer list.');
-    Items += Expr;
-    SkipNewline;
-  until not NextIf(tkCOMMA);
-
-  ResetInsesitive();
-  Consume(tkRSQUARE);
-  Result := XTree_InitializerList.Create(Items, FContext, DocStart);
 end;
 
 // -- Destructure list ---------------------------------------------------------
@@ -2293,6 +2303,44 @@ end;
 
 // -- Primary expressions -------------------------------------------------------
 
+// Solves O(n^2) parsing in Primary expressions when faced with "("
+function TParser.IsDestructureAhead(): Boolean;
+var
+  p, depth: Int32;
+  hasComma: Boolean;
+begin
+  Result := False;
+  p := FPos;
+  depth := 1;
+  hasComma := False;
+
+  while p < Length(FTokenizer.Tokens) do
+  begin
+    case FTokenizer.Tokens[p].Token of
+      tkLPARENTHESES: Inc(depth);
+      tkRPARENTHESES:
+        begin
+          Dec(depth);
+          if depth = 0 then
+          begin
+            Inc(p);
+            while (p < Length(FTokenizer.Tokens)) and
+                  (FTokenizer.Tokens[p].Token = tkNEWLINE) do
+              Inc(p);
+            Result := hasComma and (p < Length(FTokenizer.Tokens)) and
+                      (FTokenizer.Tokens[p].Token = tkASGN);
+            Exit;
+          end;
+        end;
+      tkCOMMA:
+        if depth = 1 then hasComma := True;
+      tkUNKNOWN:
+        Exit(False);
+    end;
+    Inc(p);
+  end;
+end;
+
 function TParser.ParsePrimary(): XTree_Node;
 var
   op:            TToken;
@@ -2366,11 +2414,10 @@ begin
   else if Current.Token = tkLPARENTHESES then
   begin
     Next();
-    InitialPos := Self.FPos;
-    Result     := Self.ParseDestructureList();
-    if Result = nil then
+    if IsDestructureAhead() then
+      Result := Self.ParseDestructureList()
+    else
     begin
-      Self.FPos := InitialPos;
       SetInsesitive();
       Result := ParseExpression(False);
       Consume(tkRPARENTHESES);
@@ -2586,13 +2633,11 @@ begin
 
   if not PostParse then Exit;
 
-  SetInsesitive();
-  if NextIf(tkNEWLINE) then
+  if (not IsInsesitive()) and (Current.Token = tkNEWLINE) then
   begin
-    ResetInsesitive();
+    Next();
     Exit;
   end;
-  ResetInsesitive();
 
   if ExpectSeparator then ConsumeSeparator();
 end;

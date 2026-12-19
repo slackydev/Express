@@ -80,7 +80,7 @@ type
     function ToString(): string; override;
     function Equals(Other: XType): Boolean; override;
     function Hash(): string; override;
-    function Alignment(): SizeInt;
+    function Alignment(): SizeInt; override;
   end;
 
   XType_Pointer = class(XType_Integer)
@@ -202,7 +202,9 @@ uses
 
 function XType_Numeric.CanAssign(Other: XType): Boolean;
 begin
-  Result := (Other is XType_Numeric) or (Other is XType_Char);
+  if (Other is XType_Pointer) then
+    Exit((Self.BaseType in [xtInt, xtUInt]) and (Other.BaseType in [xtPointer, xtMethod]));
+  Result := (Other is XType_Numeric) or (Other is XType_Char);;
   Result := Result and not(Other is XType_Array) and not(Other is XType_Class);
 end;
 
@@ -250,6 +252,8 @@ end;
 
 function XType_Ordinal.CanAssign(Other: XType): Boolean;
 begin
+  if (Other is XType_Pointer) then
+    Exit((Self.BaseType in [xtInt, xtUInt]) and (Other.BaseType in [xtPointer, xtMethod]));
   Result := Other is XType_Ordinal;
   Result := Result and not(Other is XType_Array) and not(Other is XType_Class);
 end;
@@ -560,6 +564,10 @@ end;
 function XType_Pointer.Equals(Other: XType): Boolean;
 begin
   if not (Other is XType_Pointer) then Exit(False);
+
+  //  reject non-xtPointer types so ^T does not equal array of T and Pointer does not equal XType_Class
+  if (Self.BaseType <> xtPointer) or (Other.BaseType <> xtPointer) then Exit(False);
+
   // Two pointer types are equal if they point to the same type.
   // nil PointsTo means it's a generic, untyped pointer.
   if (Self.ItemType = nil) or ((Other as XType_Pointer).ItemType = nil) then
@@ -597,7 +605,7 @@ end;
 function XType_Array.CanAssign(Other: XType): Boolean;
 begin
   Result := ((Other is XType_Array) and (XType_Array(Other).ItemType.Equals(Self.ItemType)))
-         or ((Other is XType_Pointer) and not (Other is XType_Array) and (XType_Pointer(Other).ItemType = nil));
+         or (((Other.BaseType = xtPointer) and (XType_Pointer(Other).ItemType = nil)) and not (Other is XType_Array) and (XType_Pointer(Other).ItemType = nil));
 
   Result := Result and not(Other is XType_String);
 end;
@@ -681,7 +689,7 @@ begin
     Exit(False);
 
   Result := (Other is XType_String) and (XType_String(Other).ItemType = Self.ItemType);
-  Result := Result or ((Other is XType_Pointer));
+  Result := Result or ((Other.BaseType = xtPointer) and (XType_Pointer(Other).ItemType = nil));
   Result := Result or (Other is XType_Char);   // we can assign char to string through dynamic cast
 end;
 
@@ -796,7 +804,9 @@ begin
 
   Result := (Func.ClassMethod    = Self.ClassMethod)
         and (Func.RealParamcount = Self.RealParamcount)
-        and (Func.ReturnType     = Self.ReturnType);
+        and (((Func.ReturnType = nil) and (Self.ReturnType = nil)) or
+             ((Func.ReturnType <> nil) and (Self.ReturnType <> nil) and
+              Self.ReturnType.Equals(Func.ReturnType)));
   if not Result then Exit(False);
 
   selfParam := 0;
@@ -928,7 +938,9 @@ begin
 
   Result := (Func.ClassMethod     = False)
         and (Func.RealParamcount  = SelfMethod.RealParamcount)
-        and (Func.ReturnType      = SelfMethod.ReturnType);
+        and (((Func.ReturnType = nil) and (SelfMethod.ReturnType = nil)) or
+             ((Func.ReturnType <> nil) and (SelfMethod.ReturnType <> nil) and
+              SelfMethod.ReturnType.Equals(Func.ReturnType)));
 
   if not Result then Exit(False);
 
@@ -1216,7 +1228,9 @@ begin
   else if (MinV >= -128)   and (MaxV <= 127)   then Self.BaseType := xtInt8
   else if (MinV >= 0)      and (MaxV <= $FFFF) then Self.BaseType := xtUInt16
   else if (MinV >= -32768) and (MaxV <= 32767) then Self.BaseType := xtInt16
-  else                                              Self.BaseType := xtInt32;
+  else if (MinV >= 0) and (MaxV <= $FFFFFFFF) then Self.BaseType := xtUInt32
+  else if (MinV >= Low(Int32)) and (MaxV <= High(Int32)) then Self.BaseType := xtInt32
+  else Self.BaseType := xtInt64;
 end;
 
 // Only same-enum-type assignment is implicit.
