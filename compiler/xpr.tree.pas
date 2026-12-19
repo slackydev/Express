@@ -1434,7 +1434,10 @@ begin
   inherited Create(ACTX, DocPos);
 
   Self.StrValue := AValue;
-  Self.Value    := AValue.ToInt64();
+  // Report overflow as a compile error at the literal, not a bare EConvertError.
+  if not TryStrToInt64(AValue, Self.Value) then
+    ACTX.RaiseExceptionFmt('Integer literal `%s` is out of range (Int64: %d..%d)',
+      [AValue, Low(Int64), High(Int64)], DocPos);
   Self.Expected := SmallestIntSize(Value, xtInt);
 end;
 
@@ -10232,6 +10235,77 @@ var
     begin
       for i := 0 to High(XTree_Print(Node).Args) do
         Scan(XTree_Print(Node).Args[i]);
+      Exit;
+    end;
+
+    // -- Nodes the scan used to skip, so captures inside them were missed ----
+    if Node is XTree_InitializerList then
+    begin
+      for i := 0 to High(XTree_InitializerList(Node).Items) do
+        Scan(XTree_InitializerList(Node).Items[i]);
+      Exit;
+    end;
+
+    if Node is XTree_NamedArg then
+    begin
+      Scan(XTree_NamedArg(Node).Value);
+      Exit;
+    end;
+
+    if Node is XTree_Destructure then
+    begin
+      // as an assignment target: (a, b) := ...
+      for i := 0 to High(XTree_Destructure(Node).Targets) do
+        Scan(XTree_Destructure(Node).Targets[i]);
+      Exit;
+    end;
+
+    if Node is XTree_TryFinally then
+    begin
+      Scan(XTree_TryFinally(Node).TryBody);
+      Scan(XTree_TryFinally(Node).FinallyBody);
+      Exit;
+    end;
+
+    if Node is XTree_ForTo then
+    begin
+      Scan(XTree_ForTo(Node).StartExpr);
+      Scan(XTree_ForTo(Node).EndExpr);
+      Scan(XTree_ForTo(Node).StepExpr);
+      if XTree_ForTo(Node).DeclareIdent and (XTree_ForTo(Node).LoopVar is XTree_Identifier) then
+        Declared.Include(XprCase(XTree_Identifier(XTree_ForTo(Node).LoopVar).Name))
+      else
+        Scan(XTree_ForTo(Node).LoopVar);
+      Scan(XTree_ForTo(Node).Body);
+      Exit;
+    end;
+
+    if Node is XTree_With then
+    begin
+      for i := 0 to High(XTree_With(Node).Subjects) do
+        Scan(XTree_With(Node).Subjects[i]);
+      Scan(XTree_With(Node).Body);
+      Exit;
+    end;
+
+    if Node is XTree_ListComp then
+    begin
+      Scan(XTree_ListComp(Node).Collection);
+      Scan(XTree_ListComp(Node).StartExpr);
+      Scan(XTree_ListComp(Node).EndExpr);
+      if XTree_ListComp(Node).DeclareVar then
+      begin
+        if XTree_ListComp(Node).ItemVar is XTree_Identifier then
+          Declared.Include(XprCase(XTree_Identifier(XTree_ListComp(Node).ItemVar).Name))
+        else if XTree_ListComp(Node).ItemVar is XTree_Destructure then
+          for i := 0 to High(XTree_Destructure(XTree_ListComp(Node).ItemVar).Targets) do
+            if XTree_Destructure(XTree_ListComp(Node).ItemVar).Targets[i] is XTree_Identifier then
+              Declared.Include(XprCase(XTree_Identifier(
+                XTree_Destructure(XTree_ListComp(Node).ItemVar).Targets[i]).Name));
+      end else
+        Scan(XTree_ListComp(Node).ItemVar);
+      Scan(XTree_ListComp(Node).FilterExpr);
+      Scan(XTree_ListComp(Node).YieldExpr);
       Exit;
     end;
 
