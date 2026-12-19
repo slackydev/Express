@@ -634,6 +634,9 @@ begin
   TokenToOperatorArr[tkGTE]   := op_GTE;
   TokenToOperatorArr[tkIN]    := op_IN;
   TokenToOperatorArr[tkKW_IN]    := op_IN;
+  // `a not in b`: the parser wraps this as not (a in b); the mapping only has
+  // to exist so AsOperator accepts the token.
+  TokenToOperatorArr[tkKW_NOTIN] := op_IN;
   TokenToOperatorArr[tkKW_IF] := op_If;
   TokenToOperatorArr[tkLT]    := op_LT;
   TokenToOperatorArr[tkLTE]   := op_LTE;
