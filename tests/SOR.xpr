@@ -10,7 +10,7 @@ func RandomVector(p_n: Int32): TFloatArray
 
 func RandomMatrix(p_m, p_n: Int32): TFloatMatrix
   Result.SetLen(p_m)
-  for (var i := 0; i < p_m; i += 1)
+  for (var i := 0; i < p_m; i += 1) do
     Result[i] := RandomVector(p_n)
 
 func SOR_num_flops(p_m, p_n, p_num_iterations: Int): Float

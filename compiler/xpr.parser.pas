@@ -1113,7 +1113,7 @@ begin
   Condition := ParseExpression(False);
   //Consume(tkRPARENTHESES);
 
-  Consume(tkKW_DO); // 'do' is optional but consumed if present
+  Consume(tkKW_DO); // enforce structure
 
   Inc(FLooping);
   try

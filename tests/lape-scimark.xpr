@@ -147,13 +147,13 @@ func TRandom.NextDouble(): Float
 
 func RandomVector(p_n: Int32; ref p_r: TRandom): TFloatArray
   Result.SetLen(p_n)
-  for (var i := 0; i < p_n; i += 1)
+  for (var i := 0; i < p_n; i += 1) do
     Result[i] := p_r.NextDouble()
 
 
 func RandomMatrix(p_m, p_n: Int32; ref p_r: TRandom): T2DFloatArray
   Result.SetLen(p_m)
-  for (var i := 0; i < p_m; i += 1)
+  for (var i := 0; i < p_m; i += 1) do
     Result[i] := RandomVector(p_n, p_r)
 
 
@@ -288,7 +288,7 @@ func MonteCarlo_integrate(num_samples: Int32): Float
     var x: float = Random()
     var y: float = Random()
     
-    if (x*x + y*y <= 1.0)
+    if (x*x + y*y <= 1.0) then
       under_curve += 1
 
   return float(under_curve) / num_samples * 4.0
@@ -360,7 +360,7 @@ type
     var r: TRandom
     var flops: TFloatArray
     
-    func Create()
+    constructor Create()
       self.r.Initialize(RANDOM_SEED)
       self.flops.SetLen(6) // 0 for composite, 1-5 for tests
 
