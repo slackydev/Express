@@ -2179,13 +2179,14 @@ begin
       else if op.Token = tkPLUS then StepOp := op_Add
       else StepOp := AsOperator(op.Token);
 
-      Result := XTree_UnaryOp.Create(
-        StepOp,
-        RHSExpr(ParsePrimary(), 8),
-        FContext, Doc);
-      // Pascal's `not` is bitwise on integers
+      // Pascal's `not` is logical on booleans and bitwise on integers
       if StepOp = op_NOT then
-        XTree_UnaryOp(Result).OrdinalNotIsBitwise := True;
+        Result := XTree_DualNot.Create(RHSExpr(ParsePrimary(), 8), FContext, Doc)
+      else
+        Result := XTree_UnaryOp.Create(
+          StepOp,
+          RHSExpr(ParsePrimary(), 8),
+          FContext, Doc);
     end else
       FContext.RaiseExceptionFmt(
         'Unexpected token in expression: `%s`', [Current.ToString], Doc);

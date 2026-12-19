@@ -757,9 +757,6 @@ type
   XTree_UnaryOp = class(XTree_Node)
     Left: XTree_Node;
     OP: EOperator;
-    // Semantic option, chosen by the frontend: `not` on an ordinal operand
-    // is bitwise (op_INV) rather than a boolean test. Off for Express.
-    OrdinalNotIsBitwise: Boolean;
 
     constructor Create(Operation:EOperator; ALeft: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     function ToString(offset:string=''): string; override;
@@ -768,6 +765,14 @@ type
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
     function DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
     function CompileLValue(Dest: TXprVar): TXprVar; override;
+    function Copy(): XTree_Node; override;
+  end;
+
+  // `not` that is logical on booleans and bitwise on integers, as in Pascal.
+  // A frontend that wants this builds this node instead of a plain op_NOT.
+  XTree_DualNot = class(XTree_UnaryOp)
+    constructor Create(ALeft: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
+    function ResType(): XType; override;
     function Copy(): XTree_Node; override;
   end;
 
@@ -7766,14 +7771,7 @@ begin
 
       op_NOT:
         begin
-          // `not` that is logical on booleans and bitwise on integers
-          if Self.OrdinalNotIsBitwise and (leftType.BaseType in XprIntTypes) then
-          begin
-            Self.OP := op_INV;
-            FResType := leftType;
-          end
-          else
-            FResType := ctx.GetType(xtBool);
+          FResType := ctx.GetType(xtBool);
         end;
 
       op_INV:
@@ -10098,7 +10096,32 @@ end;
 function XTree_UnaryOp.Copy(): XTree_Node;
 begin
   Result := XTree_UnaryOp.Create(Self.OP, Self.Left.Copy, FContext, FDocPos);
-  XTree_UnaryOp(Result).OrdinalNotIsBitwise := Self.OrdinalNotIsBitwise;
+  Result.FSettings := Self.FSettings;
+end;
+
+{ XTree_DualNot }
+constructor XTree_DualNot.Create(ALeft: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos);
+begin
+  inherited Create(op_NOT, ALeft, ACTX, DocPos);
+end;
+
+function XTree_DualNot.ResType(): XType;
+var leftType: XType;
+begin
+  // Settle the operator once the operand type is known, then let the
+  // plain unary node do the rest.
+  if (FResType = nil) and (Self.OP = op_NOT) and (Self.Left <> nil) then
+  begin
+    leftType := Self.Left.ResType();
+    if (leftType <> nil) and (leftType.BaseType in XprIntTypes) then
+      Self.OP := op_INV;
+  end;
+  Result := inherited ResType();
+end;
+
+function XTree_DualNot.Copy(): XTree_Node;
+begin
+  Result := XTree_DualNot.Create(Self.Left.Copy, FContext, FDocPos);
   Result.FSettings := Self.FSettings;
 end;
 
