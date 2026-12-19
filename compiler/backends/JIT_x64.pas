@@ -123,6 +123,10 @@ type
     procedure SHR_Reg_CL(DestReg: EReg);
     procedure SAR_Reg_CL(DestReg: EReg);
     procedure NEG_Reg(Reg: EReg);
+    procedure SHL_Reg32_CL(DestReg: EReg);
+    procedure SHR_Reg32_CL(DestReg: EReg);
+    procedure SAR_Reg32_CL(DestReg: EReg);
+    procedure Normalize_Int_Reg(Reg: EReg; BaseType: EExpressBaseType);
     procedure LEA_Reg_Mem(DestReg, BaseReg, IndexReg: EReg; Scale: Byte);
 
     // Float moves
@@ -621,6 +625,30 @@ procedure TJitEmitter.SHL_Reg_CL(DestReg: EReg); begin WriteBytes([$48,$D3,$E0+O
 procedure TJitEmitter.SHR_Reg_CL(DestReg: EReg); begin WriteBytes([$48,$D3,$E8+Ord(DestReg)]); end;
 procedure TJitEmitter.SAR_Reg_CL(DestReg: EReg); begin WriteBytes([$48,$D3,$F8+Ord(DestReg)]); end;
 procedure TJitEmitter.NEG_Reg(Reg: EReg); begin WriteBytes([$48,$F7,$D8+Ord(Reg)]); end;
+
+// 32-bit shifts: the CPU masks the count to 5 bits, as the interpreter's
+// 8/16/32-bit shifts do, and the upper half of the register is cleared.
+procedure TJitEmitter.SHL_Reg32_CL(DestReg: EReg); begin WriteBytes([$D3,$E0+Ord(DestReg)]); end;
+procedure TJitEmitter.SHR_Reg32_CL(DestReg: EReg); begin WriteBytes([$D3,$E8+Ord(DestReg)]); end;
+procedure TJitEmitter.SAR_Reg32_CL(DestReg: EReg); begin WriteBytes([$D3,$F8+Ord(DestReg)]); end;
+
+// Bring a register back to the canonical form Load_Int_Operand gives a value
+// of this type: sign-extended for signed, zero-extended for unsigned. Results
+// are computed at 64 bits, so without this an Int32 that overflowed, or a
+// UInt8 that wrapped, keeps its extra high bits in the register.
+procedure TJitEmitter.Normalize_Int_Reg(Reg: EReg; BaseType: EExpressBaseType);
+var m: Byte;
+begin
+  m := $C0 + (Ord(Reg) shl 3) + Ord(Reg);
+  case BaseJITType(BaseType) of
+    xtInt8:   WriteBytes([$48,$0F,$BE, m]); // movsx  r64, r8
+    xtInt16:  WriteBytes([$48,$0F,$BF, m]); // movsx  r64, r16
+    xtInt32:  WriteBytes([$48,$63, m]);     // movsxd r64, r32
+    xtUInt8:  WriteBytes([$48,$0F,$B6, m]); // movzx  r64, r8
+    xtUInt16: WriteBytes([$48,$0F,$B7, m]); // movzx  r64, r16
+    xtUInt32: WriteBytes([$89, m]);         // mov    r32, r32
+  end;
+end;
 
 procedure TJitEmitter.LEA_Reg_Mem(DestReg, BaseReg, IndexReg: EReg; Scale: Byte);
 var sb: Byte;

@@ -448,10 +448,26 @@ begin
           gDest := GPRAlloc.GetResultReg(bc.Args[2], GPRAlloc.MaskOf(rcx) or GPRAlloc.MaskOf(gA));
           if gA <> gDest then Emitter.MOV_Reg_Reg(gDest, gA);
 
-          case code of
-            bcSHL, bcSHL_i32, bcSHL_u32, bcSHL_i64, bcSHL_u64: Emitter.SHL_Reg_CL(gDest);
-            bcSHR, bcSHR_i32, bcSHR_u32, bcSHR_i64, bcSHR_u64: Emitter.SHR_Reg_CL(gDest);
-            bcSAR, bcSAR_i32, bcSAR_u32, bcSAR_i64, bcSAR_u64: Emitter.SAR_Reg_CL(gDest);
+          if arg_type in [xtInt64, xtUInt64] then
+            case code of
+              bcSHL, bcSHL_i32, bcSHL_u32, bcSHL_i64, bcSHL_u64: Emitter.SHL_Reg_CL(gDest);
+              bcSHR, bcSHR_i32, bcSHR_u32, bcSHR_i64, bcSHR_u64: Emitter.SHR_Reg_CL(gDest);
+              bcSAR, bcSAR_i32, bcSAR_u32, bcSAR_i64, bcSAR_u64: Emitter.SAR_Reg_CL(gDest);
+            end
+          else
+          begin
+            // narrower operands shift at 32 bits, like the interpreter.
+            // Its Sar on UInt16 treats bit 15 as the sign (FPC picks the
+            // SmallInt overload), so sign-extend from it first.
+            if code in [bcSAR, bcSAR_i32, bcSAR_u32, bcSAR_i64, bcSAR_u64] then
+              case arg_type of
+                xtUInt16: Emitter.Normalize_Int_Reg(gDest, xtInt16);
+              end;
+            case code of
+              bcSHL, bcSHL_i32, bcSHL_u32, bcSHL_i64, bcSHL_u64: Emitter.SHL_Reg32_CL(gDest);
+              bcSHR, bcSHR_i32, bcSHR_u32, bcSHR_i64, bcSHR_u64: Emitter.SHR_Reg32_CL(gDest);
+              bcSAR, bcSAR_i32, bcSAR_u32, bcSAR_i64, bcSAR_u64: Emitter.SAR_Reg32_CL(gDest);
+            end;
           end;
           GPRAlloc.SetResult(gDest, bc.Args[2]);
         end;

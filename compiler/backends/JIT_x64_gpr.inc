@@ -386,6 +386,9 @@ begin
     end;
   end;
 
+  // keep narrow integers at their declared width in the register
+  Emitter^.Normalize_Int_Reg(GPR_POOL[fi], bt);
+
   for i := 0 to 4 do
     if (i <> fi) and Slots[i].IsSet and (Slots[i].Offset = dest.Data.Addr) and (Slots[i].Pos = dest.Pos) then
       ClearSlotAt(i);
