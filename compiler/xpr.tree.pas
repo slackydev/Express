@@ -8149,8 +8149,9 @@ begin
     if RightVar = NullResVar then
       ctx.RaiseException('Right operand failed to compile for arithmetic operation', Right.FDocPos);
 
-    // validate compatibility
-    if Left.ResType().ResType(OP, Right.ResType(), FContext) <> nil then
+    // validate compatibility. CommonTypeVar is nil when the common base type
+    // has no single type (two classes, two arrays): compare those as they are.
+    if (CommonTypeVar <> nil) and (Left.ResType().ResType(OP, Right.ResType(), FContext) <> nil) then
     begin
       // do after compile both sides
       LeftVar  := ctx.EmitUpcastIfNeeded(LeftVar.IfRefDeref(ctx), CommonTypeVar, False);
@@ -8597,6 +8598,96 @@ var
       Self.Emit(GetInstr(icMOV, [LeftVar, RightVar]), FDocPos);
   end;
 
+  // Index expressions that can be evaluated twice without changing the result.
+  function IsPureIndexExpr(Node: XTree_Node): Boolean;
+  begin
+    if (Node is XTree_Identifier) or (Node is XTree_Const) or (Node is XTree_VarStub) then
+      Exit(True);
+    if Node is XTree_Field then
+      Exit(IsPureIndexExpr(XTree_Field(Node).Left) and (XTree_Field(Node).Right is XTree_Identifier));
+    if Node is XTree_UnaryOp then
+      Exit(IsPureIndexExpr(XTree_UnaryOp(Node).Left));
+    if (Node is XTree_BinaryOp) and not (Node is XTree_Assign) then
+      Exit(IsPureIndexExpr(XTree_BinaryOp(Node).Left) and IsPureIndexExpr(XTree_BinaryOp(Node).Right));
+    if Node is XTree_Index then
+      Exit(IsPureIndexExpr(XTree_Index(Node).Expr) and
+           (Length(XTree_Index(Node).Indices) = 1) and IsPureIndexExpr(XTree_Index(Node).Indices[0]));
+    Result := False;
+  end;
+
+  // `a[f()] += x` is parsed as Assign(a[f()], BinOp(a[f()], x)) with one
+  // shared target node, so f() ran twice. Evaluate impure indices along the
+  // target chain once, into temps, and swap VarStubs in. Saved entries are
+  // put back by RestoreIndices.
+  procedure HoistIndices(Node: XTree_Node; var Saved: array of XTree_Node; var Owners: array of XTree_Index; var Slots: array of Int32; var Count: Int32);
+  var
+    k: Int32;
+    Idx: XTree_Index;
+    Tmp: TXprVar;
+  begin
+    while Node <> nil do
+    begin
+      if Node is XTree_Index then
+      begin
+        Idx := XTree_Index(Node);
+        for k := 0 to High(Idx.Indices) do
+          if (Count <= High(Saved)) and not IsPureIndexExpr(Idx.Indices[k]) then
+          begin
+            Tmp := Idx.Indices[k].Compile(NullResVar, []).IfRefDeref(ctx);
+            Saved[Count]  := Idx.Indices[k];
+            Owners[Count] := Idx;
+            Slots[Count]  := k;
+            Inc(Count);
+            Idx.Indices[k] := XTree_VarStub.Create(Tmp, ctx, Idx.Indices[k].FDocPos);
+          end;
+        Node := Idx.Expr;
+      end
+      else if Node is XTree_Field then
+        Node := XTree_Field(Node).Left
+      else
+        Node := nil;
+    end;
+  end;
+
+  function CompileCompoundOnce(): TXprVar;
+  var
+    Saved: array[0..15] of XTree_Node;
+    Owners: array[0..15] of XTree_Index;
+    Slots: array[0..15] of Int32;
+    Count, k: Int32;
+  begin
+    Count := 0;
+    HoistIndices(Left, Saved, Owners, Slots, Count);
+    try
+      Result := Self.Compile(Dest, Flags);
+    finally
+      for k := Count - 1 downto 0 do
+      begin
+        Owners[k].Indices[Slots[k]].Free;
+        Owners[k].Indices[Slots[k]] := Saved[k];
+      end;
+    end;
+  end;
+
+  function NeedsHoist(Node: XTree_Node): Boolean;
+  var k: Int32;
+  begin
+    while Node <> nil do
+    begin
+      if Node is XTree_Index then
+      begin
+        for k := 0 to High(XTree_Index(Node).Indices) do
+          if not IsPureIndexExpr(XTree_Index(Node).Indices[k]) then Exit(True);
+        Node := XTree_Index(Node).Expr;
+      end
+      else if Node is XTree_Field then
+        Node := XTree_Field(Node).Left
+      else
+        Node := nil;
+    end;
+    Result := False;
+  end;
+
 var
   argz: XTypeArray;
   func: TXprVar;
@@ -8618,6 +8709,11 @@ begin
     ctx.RaiseException(eSyntaxError, 'Right hand side of assignment cannot be nil', FDocPos);
   if Left is XTree_Const then // just fuck off
     ctx.RaiseException(eSyntaxError, eExpectedVar, Left.FDocPos);
+
+  // Compound assignment (x op= y) shares the target node with the RHS.
+  if (Right is XTree_BinaryOp) and not (Right is XTree_Assign) and
+     (XTree_BinaryOp(Right).Left = Left) and NeedsHoist(Left) then
+    Exit(CompileCompoundOnce());
 
   // Force a manual sync of the stack pos from local up to global BEFORE
   // the right-hand side evaluates any potential closure functions or global hints.
