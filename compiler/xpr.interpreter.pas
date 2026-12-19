@@ -816,7 +816,7 @@ end;
 function TInterpreter.BoundsCheck(pc: PBytecodeInstruction): Int32;
 var
   Arr: Pointer;
-  Index: PtrInt;
+  Index, High: PtrInt;
 begin
   Result := 0;
   arr := PPointer(MEMBASE_0)^;
@@ -841,10 +841,16 @@ begin
       raise Exception.Create('Impossible illegal index-operand');
   end;
 
-  if Index > TArrayRec((arr-SizeOf(SizeInt)*2)^).High then
+  // Strings store their Length where arrays store High.
+  High := TArrayRec((arr-SizeOf(SizeInt)*2)^).High;
+  if pc^.Args[0].BaseType in XprStringTypes then
+    Dec(High);
+
+  // Negative also catches UInt64 indexes >= 2^63.
+  if (Index < 0) or (Index > High) then
   begin
     Self.CurrentException := PPointer(MEMBASE_2)^;
-    Self.WriteExceptionStr(Self.CurrentException, Format('Out of range: Index=%d for Array[0..%d]', [Index, TArrayRec((Arr-SizeOf(SizeInt)*2)^).High]));
+    Self.WriteExceptionStr(Self.CurrentException, Format('Out of range: Index=%d for Array[0..%d]', [Index, High]));
     Exit(1);
   end;
 end;

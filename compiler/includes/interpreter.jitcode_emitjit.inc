@@ -504,6 +504,9 @@ begin
           loc^ := rel;
 
           Emitter.MOV_Reg_Mem_i64(rdx, rcx, -SizeOf(SizeInt));
+          // Strings store their Length where arrays store High.
+          if bc.Args[0].BaseType in XprStringTypes then
+            Emitter.ADD_Reg_Imm32(rdx, -1);
 
           case BaseIntType(bc.Args[1].BaseType) of
             xtInt32:  Emitter.MOVSXD_Reg_Mem_i32(rax, rbx, bc.Args[1].Data.Addr);
@@ -511,8 +514,9 @@ begin
             else      Emitter.MOV_Reg_Mem_i64(rax, rbx, bc.Args[1].Data.Addr);
           end;
 
+          // Unsigned compare also rejects negative indexes (empty arrays are nil, so High >= 0).
           Emitter.CMP_Reg_Reg(rax, rdx);
-          loc := Emitter.Jcc_Rel32(jle);
+          loc := Emitter.Jcc_Rel32(jbe);
 
           Emitter.MOV_Reg_Imm32(rax, i + 1);
           loc2 := Emitter.JMP_Rel32;
