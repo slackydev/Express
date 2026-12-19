@@ -154,7 +154,7 @@ type
     function ParseClassDecl(const ClsName, GenericParams: string): XTree_ClassDecl;
 
     // -- variable / constant declarations ----------------------------------
-    function ParseVarBlock(IsConst: Boolean): XNodeArray;
+    function ParseVarBlock(IsConst: Boolean; InStatement: Boolean = False): XNodeArray;
 
     // -- routines ----------------------------------------------------------
     function ParseRoutine(IsFunction: Boolean; IsConstructor: Boolean = False;
@@ -198,6 +198,7 @@ function ParsePascal(Tokenizer: TTokenizer; ctx: TCompilerContext = nil): XTree_
 var
   Parser: TPascalParser;
   OldNoHints: Boolean;
+  PCharT: XType;
 begin
   if ctx = nil then
     ctx := TCompilerContext.Create(Tokenizer.Data);
@@ -227,6 +228,11 @@ begin
   ctx.AddType('longbool',  ctx.GetType(xtBool));
   ctx.AddType('wordbool',  ctx.GetType(xtBool));
   ctx.AddType('bytebool',  ctx.GetType(xtBool));
+  ctx.AddType('widestring', ctx.GetType(xtUnicodeString));
+  PCharT := XType_Pointer.Create(ctx.GetType(xtAnsiChar));
+  ctx.AddManagedType(PCharT);
+  ctx.AddType('pchar',     PCharT);
+  ctx.AddType('pansichar', PCharT);
 
   // Pascal reads globals from routines freely and Lape gives no such hints,
   // so Pascal source starts with hints off; {$hints on} turns them back on.
@@ -1056,6 +1062,14 @@ begin
 
     // Anything else is unexpected - try to recover by skipping
     if Current.Token in [tkDOT, tkSEMI] then begin Next(); Continue; end;
+
+    // Lape runs statements written between declarations, outside begin..end
+    if Current.Token in [tkIDENT, tkKW_IF, tkKW_FOR, tkKW_WHILE, tkKW_REPEAT, tkKW_CASE, tkKW_TRY, tkKW_WITH] then
+    begin
+      RootNodes += ParseStatement();
+      NextIf(tkSEMI);
+      Continue;
+    end;
 
     FContext.RaiseExceptionFmt(
       'Unexpected token in top-level: `%s`', [Current.ToString], DocPos);
@@ -1953,7 +1967,8 @@ end;
 //  Var / const blocks
 // -----------------------------------------------------------------------------
 
-function TPascalParser.ParseVarBlock(IsConst: Boolean): XNodeArray;
+// InStatement: one `var x := e` (Oxygene style) among statements; the caller takes the `;`
+function TPascalParser.ParseVarBlock(IsConst: Boolean; InStatement: Boolean = False): XNodeArray;
 var
   Idents: XIdentNodeList;
   VarType: XType;
@@ -1985,6 +2000,7 @@ begin
       if (VarType <> nil) and (InitExpr = nil) then
         Result += StaticInit(XTree_Identifier.Create(Idents.Data[i].Name, FContext, DocPos), VarType, DocPos);
     end;
+    if InStatement then Exit;
     Consume(tkSEMI);
   end;
 end;
@@ -2438,6 +2454,14 @@ begin
 
   if Current.Token = tkKW_BEGIN then Exit(ParseBlock());
 
+  // Oxygene style inline declaration:  var x := 1;  var y: Int32;
+  if Current.Token in [tkKW_VAR, tkKW_CONST] then
+  begin
+    Args := ParseVarBlock(Current.Token = tkKW_CONST, True);
+    if Length(Args) = 1 then Exit(Args[0]);
+    Exit(XTree_ExprList.Create(Args, FContext, Doc));
+  end;
+
   // -- Check for goto / label placement before the expression parser ---------
   if Current.Token = tkIDENT then
   begin
@@ -2522,7 +2546,13 @@ begin
            (inv.SelfExpr <> nil) then
         begin
           Result := XTree_Pass.Create(FContext, Result.FDocPos);
-        end;
+        end
+        // FillMem(buf, ...) on a static array fills its items, not the array's handle
+        else if (inv.Method is XTree_Identifier) and (inv.SelfExpr = nil) and
+           ((XprCase(XTree_Identifier(inv.Method).Name) = 'fillmem') or
+            (XprCase(XTree_Identifier(inv.Method).Name) = 'fillchar')) and
+           (Length(inv.Args) > 0) and (Length(StaticDimsOf(StaticTypeOf(inv.Args[0]))) > 0) then
+          inv.Args[0] := XTree_Index.Create(inv.Args[0], XTree_Int.Create('0', FContext, Doc), FContext, Doc);
       end;
     end;
   end;

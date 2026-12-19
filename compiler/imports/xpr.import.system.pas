@@ -282,6 +282,7 @@ begin
   ctx.AddExternalFunc(@_FloatToStr, 'FloatToStr', [tFloat], [pbCopy], tString);
   ctx.AddExternalFunc(@_PtrToStr,   'PtrToStr',   [tPointer], [pbCopy], tString);
   ctx.AddExternalFunc(@_StrToInt,   'StrToInt',   [tString], [pbCopy], tInt);
+  ctx.AddExternalFunc(@_IntToHex,   'IntToHex',   [tInt, tInt], [pbCopy, pbCopy], tString);
   ctx.AddExternalFunc(@_StrToIntDef, 'StrToIntDef', [tString, tInt], [pbCopy, pbCopy], tInt);
   ctx.AddExternalFunc(@_Halt, 'Halt', [], [], nil);
   ctx.AddExternalFunc(@_StrToIntDef, 'StrToInt',  [tString, tInt], [pbCopy, pbCopy], tInt);

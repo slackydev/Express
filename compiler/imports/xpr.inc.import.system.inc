@@ -181,6 +181,11 @@ begin
   Int64(Result^) := StrToInt64Def(AnsiString(Params^[0]^), Int64(Params^[1]^));
 end;
 
+procedure _IntToHex(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  AnsiString(Result^) := IntToHex(Int64(Params^[0]^), Int64(Params^[1]^));
+end;
+
 procedure _StrToFloat(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
   Double(Result^) := StrToFloatDef(PAnsiString(Params^[0])^, 0.0);

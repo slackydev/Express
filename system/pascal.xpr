@@ -56,6 +56,14 @@ func Swap<T>(ref x,y: T): string
 @inline
 func Copy<T>(x: T): T;
   Result := x.Copy()
+
+// Copy(s, index, count): index is 0-based, strings too
+func Copy<T>(x: T; start: Int): T;
+  Result := x.Slice(start)
+
+func Copy<T>(x: T; start, count: Int): T;
+  if (count <= 0) then return Result
+  Result := x.Slice(start, start + count)
   
   
 type 
@@ -213,3 +221,10 @@ func Hypot(x, y: Double): Double
 func FreeMem<T>(ref p: T)
   var q := Pointer(p)
   FreeMem(q)
+
+// Lape FillMem(var mem; count; value = 0) and Delphi FillChar(var mem; count; value)
+func FillMem<T>(ref p: T; size: Int; v: Int = 0)
+  FillByte(Addr(p), size, v)
+
+func FillChar<T>(ref p: T; size: Int; v: Int)
+  FillByte(Addr(p), size, v)
