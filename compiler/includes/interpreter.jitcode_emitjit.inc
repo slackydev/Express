@@ -723,17 +723,44 @@ begin
           reg1 := XMMAlloc.GetReg(bc.Args[0]);
           reg2 := XMMAlloc.GetReg(bc.Args[1], [reg1]);
 
-          if arg_type = xtSingle then Emitter.UCOMISS_XMM_XMM(reg1, reg2)
-          else                        Emitter.UCOMISD_XMM_XMM(reg1, reg2);
+          // An unordered compare (NaN) sets ZF, PF and CF. seta/setae are
+          // False then, so < and <= swap the operands and use those; = and
+          // <> also test PF.
+          if code in [bcLT, bcLT_f32, bcLT_f64, bcLTE, bcLTE_f32, bcLTE_f64] then
+          begin
+            if arg_type = xtSingle then Emitter.UCOMISS_XMM_XMM(reg2, reg1)
+            else                        Emitter.UCOMISD_XMM_XMM(reg2, reg1);
+          end else
+          begin
+            if arg_type = xtSingle then Emitter.UCOMISS_XMM_XMM(reg1, reg2)
+            else                        Emitter.UCOMISD_XMM_XMM(reg1, reg2);
+          end;
 
           gDest := GPRAlloc.GetResultReg(bc.Args[2], 0);
 
           case code of
-            bcEQ, bcEQ_f32, bcEQ_f64:   Emitter.SETcc(sete,  gDest);
-            bcNE, bcNE_f32, bcNE_f64:   Emitter.SETcc(setne, gDest);
-            bcLT, bcLT_f32, bcLT_f64:   Emitter.SETcc(setb,  gDest);
-            bcGT, bcGT_f32, bcGT_f64:   Emitter.SETcc(seta,  gDest);
-            bcLTE, bcLTE_f32, bcLTE_f64: Emitter.SETcc(setbe, gDest);
+            bcEQ, bcEQ_f32, bcEQ_f64, bcNE, bcNE_f32, bcNE_f64:
+            begin
+              gC := GPRAlloc.GetScratch(GPRAlloc.MaskOf(gDest));
+              if code in [bcEQ, bcEQ_f32, bcEQ_f64] then
+              begin
+                Emitter.SETcc(sete,  gDest);
+                Emitter.SETcc(setnp, gC);
+                Emitter.MOVZX_Reg_Reg_u8(gDest);
+                Emitter.MOVZX_Reg_Reg_u8(gC);
+                Emitter.AND_Reg_Reg(gDest, gC);
+              end else
+              begin
+                Emitter.SETcc(setne, gDest);
+                Emitter.SETcc(setp,  gC);
+                Emitter.MOVZX_Reg_Reg_u8(gDest);
+                Emitter.MOVZX_Reg_Reg_u8(gC);
+                Emitter.OR_Reg_Reg(gDest, gC);
+              end;
+            end;
+            bcLT, bcLT_f32, bcLT_f64:    Emitter.SETcc(seta,  gDest);
+            bcGT, bcGT_f32, bcGT_f64:    Emitter.SETcc(seta,  gDest);
+            bcLTE, bcLTE_f32, bcLTE_f64: Emitter.SETcc(setae, gDest);
             bcGTE, bcGTE_f32, bcGTE_f64: Emitter.SETcc(setae, gDest);
           end;
           Emitter.MOVZX_Reg_Reg_u8(gDest);

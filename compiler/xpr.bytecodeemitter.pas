@@ -1302,6 +1302,32 @@ var
     //    Exit(k);
   end;
 
+  // Every function body is wrapped in one try (its cleanup handler). A second
+  // IncTry means a user try/except/finally, which Clone cannot carry over:
+  // it turns the handlers into icERROR and cuts the body short.
+  function HasUserTry(From: Int32): Boolean;
+  var
+    k, nTry: Int32;
+    Instr: TInstruction;
+  begin
+    Result := False;
+    nTry := 0;
+    for k := From to Self.Intermediate.Code.Size - 1 do
+    begin
+      Instr := Self.Intermediate.Code.Data[k];
+      if (Instr.Code = icPASS) and (Instr.nArgs > 0) and
+         (Instr.Args[0].Pos in [mpImm, mpConst]) and
+         (Instr.Args[0].BaseType in XprStringTypes) then
+        Exit;
+      if Instr.Code in [icIncTry, icGET_EXCEPTION, icUNSET_EXCEPTION] then
+      begin
+        if Instr.Code <> icIncTry then Exit(True);
+        Inc(nTry);
+        if nTry > 1 then Exit(True);
+      end;
+    end;
+  end;
+
   function IsCandidate(const Instr: TInstruction): Boolean;
   var
     funcIdx, fl: Int32;
@@ -1317,6 +1343,7 @@ var
     if not Self.Intermediate.Settings.Data[fl].CanInline then Exit;
     if fl >= Self.Intermediate.Code.Size then Exit;
     if Self.Intermediate.Code.Data[fl].Code <> icNEWFRAME then Exit;
+    if HasUserTry(fl) then Exit;
     Result := Self.Intermediate.Code.Data[fl].Args[0].Arg <= INLINE_MAX_FRAME_SZ;
   end;
 

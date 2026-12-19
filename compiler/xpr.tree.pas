@@ -1230,7 +1230,7 @@ begin
 
       arguments := strval.Split([';']);
 
-      if Length(arguments) = 1 then
+      if (Length(arguments) = 1) and (name <> 'opt') then
         //@jit('max') || @native('kernel32.dll::GetTickCount')
         Values.Add(name, strval)
       else if name = 'opt' then
