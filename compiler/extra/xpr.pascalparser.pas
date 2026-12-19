@@ -602,7 +602,7 @@ begin
     end;
 
     if Current.Token in [tkKW_TYPE, tkKW_VAR, tkKW_CONST,
-                         tkKW_FUNC, tkKW_OPERATOR, tkKW_CONSTRUCTOR] then
+                         tkKW_FUNC, tkKW_OPERATOR, tkKW_CONSTRUCTOR, tkKW_PROPERTY] then
     begin
       DeclNodes := ParseDeclarations();
       for i := 0 to High(DeclNodes) do
@@ -672,7 +672,7 @@ begin
     tkKW_TYPE:        Result := ParseTypeBlock();
     tkKW_VAR:         Result := ParseVarBlock(False);
     tkKW_CONST:       Result := ParseVarBlock(True);
-    tkKW_FUNC, tkKW_OPERATOR:
+    tkKW_FUNC, tkKW_OPERATOR, tkKW_PROPERTY:
       begin
         FuncNode := ParseRoutine(XprCase(Current.Value) = 'function');
         if FuncNode <> nil then Result += FuncNode;
@@ -1385,7 +1385,7 @@ var
   ParamType:   XType;
   Annotations: XTree_ExprList;
   AnnotNode:   XTree_Annotation;
-  IsForward, isOperator: Boolean;
+  IsForward, isOperator, isProperty: Boolean;
   ModName:     string;
   TypeParams:  TStringArray;
   Doc:         TDocPos;
@@ -1415,7 +1415,8 @@ begin
   IsDestructor := (not IsConstructor) and
                   (XprCase(Current.Value) = 'destructor');
   isOperator := Current.Token = tkKW_OPERATOR;
-  Next(); // consume procedure / function / constructor / destructor
+  isProperty := Current.Token = tkKW_PROPERTY;
+  Next(); // consume procedure / function / constructor / destructor / property
 
   if isOperator then
   begin
@@ -1507,7 +1508,7 @@ begin
   end;
 
   // Return type for functions (not for constructor/destructor)
-  if isOperator and (Current.Token = tkCOLON) then IsFunction := True;
+  if (isOperator or isProperty) and (Current.Token = tkCOLON) then IsFunction := True;
 
   if IsFunction and (not IsConstructor) and (not IsDestructor) then
   begin
@@ -1640,6 +1641,7 @@ begin
   (Result as XTree_Function).TypeParams    := TypeParams;
   SetLength((Result as XTree_Function).TypeConstraints, Length((Result as XTree_Function).TypeParams));
   (Result as XTree_Function).Annotations := Annotations;
+  (Result as XTree_Function).isProperty  := isProperty;
   if HasDefaults then (Result as XTree_Function).ArgDefaults := ArgsDefaults;
 
   // Type-bound method
@@ -2456,10 +2458,13 @@ begin
     // Array indexing  a[i] / a[i, j]
     if op.Token = tkLSQUARE then
     begin
+      // a[i, j] is one index node with two indices, as in Express, so
+      // indexed properties see all their arguments
+      cArgs := nil;
       repeat
-        Right := ParseExpression();
-        Left  := XTree_Index.Create(Left, Right, FContext, Doc);
+        cArgs += ParseExpression();
       until not NextIf(tkCOMMA);
+      Left := XTree_Index.Create(Left, cArgs, FContext, Doc);
       Consume(tkRSQUARE);
       Continue;
     end;

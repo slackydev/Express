@@ -5959,7 +5959,7 @@ end;
 function XTree_Index.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
   ArrVar, IndexVar, AddressVar: TXprVar;
-  Index: XTree_Node;
+  Index, Nested: XTree_Node;
   ItemSize, i: Int32;
   CurrentType: XType;
   func: TXprVar;
@@ -6003,6 +6003,21 @@ begin
       end;
       Exit;
     end;
+  end;
+
+  // -- a[i, j] on arrays is a[i][j]; only the first index was read here
+  if Length(Indices) > 1 then
+  begin
+    Nested := XTree_Index.Create(Expr, Indices[0], FContext, FDocPos);
+    Nested.FSettings := Self.FSettings;
+    for i := 1 to High(Indices) - 1 do
+    begin
+      Nested := XTree_Index.Create(Nested, Indices[i], FContext, FDocPos);
+      Nested.FSettings := Self.FSettings;
+    end;
+    Nested := XTree_Index.Create(Nested, Indices[High(Indices)], FContext, FDocPos);
+    Nested.FSettings := Self.FSettings;
+    Exit(Nested.Compile(Dest, Flags));
   end;
 
   // -- Indices[x] ---------------------

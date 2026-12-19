@@ -79,6 +79,7 @@ begin
   PascalKeywordMap.Add('packed',    tkKW_PACKED);
   PascalKeywordMap.Add('procedure', tkKW_FUNC);
   PascalKeywordMap.Add('program',   tkKW_PROGRAM);
+  PascalKeywordMap.Add('property',  tkKW_PROPERTY);
   PascalKeywordMap.Add('raise',     tkKW_RAISE);
   PascalKeywordMap.Add('record',    tkKW_RECORD);
   PascalKeywordMap.Add('repeat',    tkKW_REPEAT);
