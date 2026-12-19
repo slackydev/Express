@@ -771,6 +771,7 @@ type
   XTree_BinaryOp = class(XTree_Node)
     Left, Right: XTree_Node;
     OP: EOperator;
+    InViaContains: Boolean;
 
     constructor Create(Operation:EOperator; ALeft, ARight: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     function ToString(offset:string=''): string; override;
@@ -2555,6 +2556,12 @@ begin
   begin
     MethodNode := XTree_Function(Methods[i]);
     MethodNode.ProcessAnnotations();
+    // `new` only calls a constructor, so a plain method named Create would
+    // be skipped without a word.
+    if (not MethodNode.isConstructor) and (XprCase(MethodNode.Name) = 'create') then
+      ctx.RaiseExceptionFmt(
+        '`Create` is reserved for constructors in class `%s`: declare it as `constructor Create(...)`',
+        [Self.ClassDeclName], MethodNode.FDocPos);
     if MethodNode.isConstructor then MethodNode.Values.Add('virtual', True);
     MethodNode.Values.Add('!classbody', True); // declared inside the class
 
@@ -8025,19 +8032,27 @@ begin
       ctx.RaiseExceptionFmt('Right operand type could not be resolved for operator `%s`', [OperatorToStr(OP)], Right.FDocPos);
 
 
-    // --- Pascals `and`/`or` duality ---
-    if (ctx.FSettings.ModeSwtich = msPascal) then
-    begin
-      if (OP = op_AND) and (leftType.BaseType in XprIntTypes) and (rightType.BaseType in XprIntTypes) then
-        Self.OP := op_BND
-      else if (OP = op_OR) and (leftType.BaseType in XprIntTypes) and (rightType.BaseType in XprIntTypes) then
-        Self.OP := op_BOR;
-    end;
+    // --- Pascal-style `and`/`or` duality: on integers they are bitwise ---
+    if (OP = op_AND) and (leftType.BaseType in XprIntTypes) and (rightType.BaseType in XprIntTypes) then
+      Self.OP := op_BND
+    else if (OP = op_OR) and (leftType.BaseType in XprIntTypes) and (rightType.BaseType in XprIntTypes) then
+      Self.OP := op_BOR;
     // ---------------------------------
 
     FResType := leftType.ResType(OP, rightType, FContext);
     if FResType = nil then
       FResType := TryBinaryOverload(OP, leftType, rightType);
+
+    // x in arr  ->  arr.Contains(x)
+    InViaContains := False;
+    if (FResType = nil) and (OP = op_IN) and (rightType is XType_Array) and
+       not ((rightType.BaseType in XprStringTypes) and (leftType.BaseType in XprStringTypes)) and
+       (leftType.CanAssign(XType_Array(rightType).ItemType) or
+        XType_Array(rightType).ItemType.CanAssign(leftType)) then
+    begin
+      InViaContains := True;
+      FResType := ctx.GetType(xtBool);
+    end;
 
     if FResType = nil then
       ctx.RaiseExceptionFmt(eNotCompatible3, [OperatorToStr(OP), leftType.ToString(), rightType.ToString()], Right.FDocPos);
@@ -8186,13 +8201,31 @@ begin
   if OP in [op_AND, op_OR] then
     Exit(DoShortCircuitOp());
 
+  // x in arr: no operator or overload took it, so ask the array
+  if InViaContains then
+  begin
+    with XTree_Invoke.Create(
+      XTree_Identifier.Create('Contains', ctx, FDocPos), [Left], ctx, FDocPos) do
+    try
+      SelfExpr := Self.Right;
+      Result := Compile(Dest, Flags);
+    finally
+      SelfExpr := nil;
+      Args := nil;
+      Free;
+    end;
+    Exit;
+  end;
+
 
   // ---------------------------------------------------------------------------
   // array = array, and array != array
   // this includes strings, fall back to internal method
   if (OP in [op_EQ, op_NEQ]) and
-     (Left.ResType().BaseType in [xtAnsiString, xtUnicodeString, xtArray]) and
-     (Right.ResType().BaseType = Left.ResType().BaseType) then
+     (((Left.ResType().BaseType in [xtAnsiString, xtUnicodeString, xtArray]) and
+       (Right.ResType().BaseType = Left.ResType().BaseType)) or
+      ((Left.ResType().BaseType = xtRecord) and not (Left.ResType() is XType_Lambda) and
+       Left.ResType().Equals(Right.ResType()))) then
   begin
     if OP = op_EQ then funcstr := '__eq__'
     else               funcstr := '__neq__';

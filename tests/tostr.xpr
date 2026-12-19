@@ -16,7 +16,7 @@ print arr2d
 
 type TClass = class
   var x,y,z: int
-  func create(x,y,z:int)
+  constructor create(x,y,z:int)
     (self.x,self.y,self.z) := [x,y,z]
 
 var inst := new TClass(1,2,3);

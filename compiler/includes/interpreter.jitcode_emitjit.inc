@@ -72,7 +72,44 @@ var
               (bc.Args[0].Data.Addr = prev.Args[3].Data.Addr);
   end;
 
+  // A zero divisor (or -1 for signed, Low div -1) traps in idiv/div. On Win64
+  // there are no unwind tables for JIT code, so the trap kills the process.
+  // Bail out to the interpreter instead: it runs this instruction again and
+  // raises the error as usual. Expects the divisor in rcx, all state spilled.
+  procedure EmitDivGuard(Unsigned: Boolean);
+  var
+    okLoc, bailLoc: PInt32;
+    tgt: Pointer;
+  begin
+    Emitter.TEST_Reg_Reg(rcx, rcx);
+    okLoc := Emitter.Jcc_Rel32(jne);
+    Emitter.MOV_Reg_Imm32(rax, i + 1);
+    bailLoc := Emitter.JMP_Rel32;
+    AddPatch(BailoutPatches, bailLoc, Count);
+    tgt := Emitter.CurrentPosition;
+    okLoc^ := PtrInt(tgt) - PtrInt(okLoc) - 4;
+
+    if not Unsigned then
+    begin
+      Emitter.CMP_Reg_Imm32(rcx, -1);
+      okLoc := Emitter.Jcc_Rel32(jne);
+      Emitter.MOV_Reg_Imm32(rax, i + 1);
+      bailLoc := Emitter.JMP_Rel32;
+      AddPatch(BailoutPatches, bailLoc, Count);
+      tgt := Emitter.CurrentPosition;
+      okLoc^ := PtrInt(tgt) - PtrInt(okLoc) - 4;
+    end;
+  end;
+
 begin
+  // A bail-out resumes the interpreter at the failing instruction. The first
+  // instruction of a trace is overwritten by bcJIT, so resuming there would
+  // re-enter this block forever: leave such a trace to the interpreter.
+  if (Count > 0) and (CodeList^.Code in [bcBCHK,
+       bcDIV, bcDIV_i32, bcDIV_u32, bcDIV_i64, bcDIV_u64,
+       bcMOD, bcMOD_i32, bcMOD_u32, bcMOD_i64, bcMOD_u64]) then
+    Exit(nil);
+
   ExecMem := AllocateExecutableMemory(Count * 100 + 256);
   if ExecMem = nil then Exit(nil);
 
@@ -328,12 +365,14 @@ begin
 
         bcDIV, bcDIV_i32, bcDIV_u32, bcDIV_i64, bcDIV_u64: begin
           GPRAlloc.SpillAll;
+          XMMAlloc.SpillAllDirty;
           GPRAlloc.ForceEvict(rax);
           GPRAlloc.ForceEvict(rcx);
           GPRAlloc.ForceEvict(rdx);
 
           Emitter.Load_Int_Operand(bc.Args[0], rax);
           Emitter.Load_Int_Operand(bc.Args[1], rcx);
+          EmitDivGuard(IsUnsigned(arg_type));
           if IsUnsigned(arg_type) then begin
             Emitter.XOR_Reg_Reg(rdx, rdx);
             Emitter.DIV_Reg(rcx);
@@ -346,12 +385,14 @@ begin
 
         bcMOD, bcMOD_i32, bcMOD_u32, bcMOD_i64, bcMOD_u64: begin
           GPRAlloc.SpillAll;
+          XMMAlloc.SpillAllDirty;
           GPRAlloc.ForceEvict(rax);
           GPRAlloc.ForceEvict(rcx);
           GPRAlloc.ForceEvict(rdx);
 
           Emitter.Load_Int_Operand(bc.Args[0], rax);
           Emitter.Load_Int_Operand(bc.Args[1], rcx);
+          EmitDivGuard(IsUnsigned(arg_type));
           if IsUnsigned(arg_type) then begin
             Emitter.XOR_Reg_Reg(rdx, rdx);
             Emitter.DIV_Reg(rcx);
