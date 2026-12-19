@@ -2041,7 +2041,23 @@ function XTree_InitializerList.ResType(): XType;
 var
   i: Integer;
   ItemType, CommonItemType: XType;
+  RecHint: XType_Record;
 begin
+  // Contextual typing: a list next to a record (r = [1, 2], arr + [1, 2] for an
+  // array of records) is that record, when the field count matches.
+  if (FResTypeHint <> nil) and (Length(Items) > 0) then
+  begin
+    RecHint := nil;
+    if FResTypeHint is XType_Record then
+      RecHint := XType_Record(FResTypeHint)
+    else if (FResTypeHint is XType_Array) and (XType_Array(FResTypeHint).ItemType is XType_Record) and
+            not (Items[0] is XTree_InitializerList) and (Items[0].ResType() <> nil) and
+            not (Items[0].ResType().BaseType in [xtRecord, xtArray]) then
+      RecHint := XType_Record(XType_Array(FResTypeHint).ItemType);
+    if (RecHint <> nil) and (RecHint.FieldNames.Size = Length(Items)) then
+      Exit(RecHint);
+  end;
+
   // This method is now ONLY for INFERENCE MODE.
   // It should only be called when the list is a standalone expression.
   if FResType <> nil then Exit(FResType);
@@ -6156,6 +6172,9 @@ var
 begin
   // -- Indices[x]: -------------------------------------
   ArrVar   := Expr.CompileLValue(NullResVar);
+  // not addressable (a call returning an array): index the value it returns
+  if ArrVar = NullResVar then
+    ArrVar := Expr.Compile(NullResVar, []);
   IndexVar := Indices[0].Compile(NullResVar, []);
 
   // a write into a string literal copies it first

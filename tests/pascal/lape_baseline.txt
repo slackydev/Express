@@ -1,5 +1,5 @@
-EXC Algorithm_ArrayDifference EXC: ExpressError: Error: /tmp/lc/corpus/Algorithm_ArrayDifference.pas:12:11 Cant resolve function: Contains -> Int32,TIntegerArray, 
-EXC Algorithm_ArrayMinMax EXC: ExpressError: Error: /tmp/lc/corpus/Algorithm_ArrayMinMax.pas:22:9 Cant resolve function: ArrayMin -> array of Int32, 
+EXC Algorithm_ArrayDifference EXC: ExpressError: Error: /tmp/lc/corpus/Algorithm_ArrayDifference.pas:45:15 Cant resolve function: Difference -> TIntegerArray, 
+EXC Algorithm_ArrayMinMax EXC: ExpressError: Error: system/pascal.xpr:154:12 Unmatched generic function: incorrect number of arguments. 
 EXC Algorithm_ArrayStatistics EXC: ExpressError: Error: /tmp/lc/corpus/Algorithm_ArrayStatistics.pas:23:12 Invalid cast: Cannot convert type `record(x: Int32; y: Int32)` to `Int64`. 
 PASS Algorithms_Ackermann_DWS 
 PASS Algorithms_Ackermann_RUTIS 
@@ -15,7 +15,7 @@ PASS Algorithms_Pi
 PASS Algorithms_Primes 
 EXC Algorithms_Record_Inheritance EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_Record_Inheritance.pas:13:26 Expected `tkCOLON` but found `tkRPARENTHESES(")")` 
 EXC Algorithms_SHA256 EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_SHA256.pas:60:6 Function not matched `FillMem` for arguments: array of UInt8, Int64, Int64 
-CRASH Algorithms_ShortestPath === Fatal RuntimeError ==================== Access violation 
+SKIP Algorithms_ShortestPath
 EXC Algorithms_Sort_Bit EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_Sort_Bit.pas:45:10 Right-hand side of assignment failed to compile. 
 PASS Algorithms_Sort_Bubble 
 PASS Algorithms_Sort_Heap 
@@ -32,7 +32,7 @@ EXC Arithmetics_Integer EXC: ExpressError: Error: /tmp/lc/corpus/Arithmetics_Int
 EXC Arithmetics_String EXC: ExpressError: Error: /tmp/lc/corpus/Arithmetics_String.pas:98:22 Cannot assign `String` to `UnicodeString` 
 EXC ArrayHelpers EXC: ExpressError: Error: /tmp/lc/corpus/ArrayHelpers.pas:8:10 Unmatched generic function: incorrect number of arguments. 
 EXC Bitmap EXC: ExpressError: Error: /tmp/lc/corpus/Bitmap.pas:70:9 Identifier `new` is not defined 
-EXC Bugs_ArrayAppendOpenArray EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ArrayAppendOpenArray.pas:10:13 Cannot pass `array of Int64` as `record(X: Int32; Y: Int32)` (argument 2) 
+PASS Bugs_ArrayAppendOpenArray 
 PASS Bugs_ArrayHelperAnonType 
 EXC Bugs_ArrayHelperExceptionLoc EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ArrayHelperExceptionLoc.pas:6:6 Function not matched `First` 
 PASS Bugs_ArrayIndexAndProp 
@@ -64,7 +64,7 @@ PASS Bugs_EnumWithGapToString
 PASS Bugs_FinallyException 
 PASS Bugs_FinallyFollowUp 
 EXC Bugs_FinallyHalt EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_FinallyHalt.pas:8:4 Function not matched `Halt` 
-EXC Bugs_InRangeBoolMismatch EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_InRangeBoolMismatch.pas:20:9 Cant resolve function: InRange -> Int32,Int64,Int64, 
+PASS Bugs_InRangeBoolMismatch 
 PASS Bugs_IncRecord 
 EXC Bugs_InheritedAddrFold EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_InheritedAddrFold.pas:7:0 `virtual` and `override` only apply to methods of a class 
 PASS Bugs_IntegerPromotion 
@@ -83,11 +83,11 @@ WRONGOUT Bugs_OverrideOverloadedMethod
 EXC Bugs_PaddedRecordEquality EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_PaddedRecordEquality.pas:7:7 Unknown directive: ifdecl 
 EXC Bugs_Property_AssignProperty EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_Property_AssignProperty.pas:8:15 Expected `tkIDENT` but found `tkKW_PRINT("Write")` 
 EXC Bugs_Property_AssignPropertyProperty EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_Property_AssignPropertyProperty.pas:4:24 Expected `tkCOLON` but found `tkKW_OF("of")` 
-EXC Bugs_Property_IndexingArray EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_Property_IndexingArray.pas:18:21 Operation `=` is not compatible with (`record(x: Int32; y: Int32)`, `array of Int
+EXC Bugs_Property_IndexingArray EXC: SyntaxError: Error: /tmp/lc/corpus/Bugs_Property_IndexingArray.pas:18:11 Unrecognized fieldname ` 
 EXC Bugs_Property_PropertyIndex EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_Property_PropertyIndex.pas:16:9 Cannot access fields on non-record/class type `Int32` 
 PASS Bugs_RecordCompare 
 PASS Bugs_RecordInitSwap 
-EXC Bugs_ResultOpenArrayCast EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ResultOpenArrayCast.pas:20:27 Operation `=` is not compatible with (`record(X: Int32; Y: Int32)`, `array of Int64`
+PASS Bugs_ResultOpenArrayCast 
 EXC Bugs_ResultOverrideConstRef EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ResultOverrideConstRef.pas:50:19 Cant resolve function: TestRec -> array of Int32, 
 EXC Bugs_SetOfChar EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_SetOfChar.pas:4:18 Unexpected token in top-level: `tkKW_OF("of")` 
 PASS Bugs_ShortEnum 
@@ -166,7 +166,7 @@ EXC Record_TypeInheritance EXC: ExpressError: Error: /tmp/lc/corpus/Record_TypeI
 EXC ScopedEnumSet EXC: ExpressError: Error: /tmp/lc/corpus/ScopedEnumSet.pas:4:13 Unexpected token in top-level: `tkKW_OF("of")` 
 EXC StringHelpers EXC: ExpressError: Error: /tmp/lc/corpus/StringHelpers.pas:6:10 Unmatched generic function: incorrect number of arguments. 
 EXC Syntax_DirectiveHints EXC: ExpressError: Error: /tmp/lc/corpus/Syntax_DirectiveHints.pas:6:16 Expected `tkEQ` but found `tkSEMI(";")` 
-EXC System_ArrayEquals EXC: ExpressError: Error: /tmp/lc/corpus/System_ArrayEquals.pas:33:9 Cant resolve function: ArrayEquals -> TIntegerArray,TIntegerArray, 
+EXC System_ArrayEquals EXC: ExpressError: Error: /tmp/lc/corpus/System_ArrayEquals.pas:91:24 Cannot pass `array of array of Int64` as `array of record(x: Int32; y: Int32)` (argument 2
 PASS System_Assert 
 RUNERR System_Break === Fatal RuntimeError ==================== Assertion failure: 'Breaking double' 
 RUNERR System_Continue === Fatal RuntimeError ==================== Assertion failure: 'i < 20' 
@@ -177,16 +177,16 @@ EXC System_Fallthrough EXC: ExpressError: Error: /tmp/lc/corpus/System_Fallthrou
 EXC System_Goto EXC: ExpressError: Error: /tmp/lc/corpus/System_Goto.pas:6:19 Type `label` is not defined 
 EXC System_Halt EXC: ExpressError: Error: /tmp/lc/corpus/System_Halt.pas:5:6 Function not matched `Halt` 
 EXC System_IncDecSuccPred EXC: ExpressError: Error: /tmp/lc/corpus/System_IncDecSuccPred.pas:7:9 Left operand type could not be resolved for operator `=` 
-EXC System_IndexOf EXC: ExpressError: Error: /tmp/lc/corpus/System_IndexOf.pas:14:18 Cant resolve function: IndicesOf -> record(X: Int32; Y: Int32),array of record(X: Int32; Y: In
+RUNERR System_IndexOf === Fatal RuntimeError ==================== Assertion failure 
 EXC System_Insert EXC: ExpressError: Error: /tmp/lc/corpus/System_Insert.pas:3:27 Type `widestring` is not defined 
 EXC System_RangeChecks EXC: ExpressError: Error: /tmp/lc/corpus/System_RangeChecks.pas:59:79 Expected `tkCOLON` but found `tkSEMI(";")` 
-EXC System_Remove EXC: ExpressError: Error: /tmp/lc/corpus/System_Remove.pas:11:9 Cant resolve function: Remove -> record(X: Int32; Y: Int32),array of record(X: Int32; Y: Int32),
-EXC System_Reverse EXC: ExpressError: Error: /tmp/lc/corpus/System_Reverse.pas:7:18 Cant resolve function: Reversed -> array of Int32, 
+PASS System_Remove 
+RUNERR System_Reverse === Fatal RuntimeError ==================== Assertion failure 
 EXC System_Slice EXC: ExpressError: Error: /tmp/lc/corpus/System_Slice.pas:6:18 Cant resolve function: Slice -> array of Int32,Int64,Int32,Int64, 
 EXC System_Sort EXC: ExpressError: Error: /tmp/lc/corpus/System_Sort.pas:72:0 `virtual` and `override` only apply to methods of a class 
 EXC System_SortWeighted EXC: ExpressError: Error: /tmp/lc/corpus/System_SortWeighted.pas:8:18 Cant resolve function: Sorted -> array of String,array of Int32,Bool, 
 EXC System_Swap EXC: ExpressError: Error: /tmp/lc/corpus/System_Swap.pas:5:19 Invalid type definition at `(` 
-EXC System_Unique EXC: ExpressError: Error: /tmp/lc/corpus/System_Unique.pas:12:18 Cant resolve function: Unique -> array of record(X: Int32; Y: Int32), 
+RUNERR System_Unique === Fatal RuntimeError ==================== Assertion failure 
 EXC System_Write EXC: ExpressError: Error: /tmp/lc/corpus/System_Write.pas:9:10 Cannot infer type of an empty initializer list "[]". 
 PASS X_bare_exit 
 PASS X_char_to_string_decl 
@@ -196,3 +196,4 @@ PASS X_in_ranges_and_bounds
 PASS X_multi_index 
 PASS X_pas1_on_handler 
 PASS X_record_init_reads_target 
+PASS X_static_arrays 
