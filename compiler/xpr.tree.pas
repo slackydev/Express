@@ -872,7 +872,8 @@ end;
 function NodeArray(Arr: array of XTree_Node): XNodeArray;
 begin
   SetLength(Result, Length(Arr));
-  Move(Arr[0], Result[0], SizeOf(XTree_Node));
+  if Length(Arr) > 0 then
+    Move(Arr[0], Result[0], Length(Arr) * SizeOf(XTree_Node));
 end;
 
 
@@ -4252,8 +4253,13 @@ begin
     else
     begin
       // 3. Infer: learn from self type and arguments
-      if Length(Self.GenericFunction.ArgTypes) <> Length(ArgTypes) then
+      // fewer arguments are fine when the rest have defaults
+      if (Length(ArgTypes) > Length(Self.GenericFunction.ArgTypes)) then
         ctx.RaiseException('Unmatched generic function: incorrect number of arguments.', DocPos);
+      for i := Length(ArgTypes) to High(Self.GenericFunction.ArgTypes) do
+        if (i > High(Self.GenericFunction.ArgDefaults)) or
+           (Self.GenericFunction.ArgDefaults[i] = nil) then
+          ctx.RaiseException('Unmatched generic function: incorrect number of arguments.', DocPos);
 
       if (Self.GenericFunction.SelfType <> nil) and (ASelfType <> nil) then
         Learn(Self.GenericFunction.SelfType, ASelfType);
@@ -4323,6 +4329,8 @@ begin
       FDocPos
     );
     Result.SingleExpression := Self.GenericFunction.SingleExpression;
+    Result.ArgDefaults      := CopyNodeArray(Self.GenericFunction.ArgDefaults);
+    Result.CallingConvention:= Self.GenericFunction.CallingConvention;
     Result.Annotations      := Self.GenericFunction.Annotations;
     Result.FSettings        := Self.GenericFunction.FSettings;
     Result.TypeParams       := TypeParams;
@@ -5739,12 +5747,14 @@ begin
   MethodStub := XTree_VarStub.Create(Self.ResolvedParentMethod, ctx, FDocPos);
   InvokeNode := XTree_Invoke.Create(MethodStub, Self.Args, ctx, FDocPos);
   InvokeNode.SelfExpr := XTree_Identifier.Create('self', FContext, FDocPos);
+  // The flag is on the parent's shared method type: put it back even when
+  // the call fails to compile, or every later virtual call to it is wrong.
+  wasClassMethod := XType_method(MethodStub.VarDecl.VarType).ClassMethod;
+  XType_method(MethodStub.VarDecl.VarType).ClassMethod := False;
   try
-    wasClassMethod := XType_method(MethodStub.VarDecl.VarType).ClassMethod;
-    XType_method(MethodStub.VarDecl.VarType).ClassMethod := False;
     Result := InvokeNode.Compile(Dest, Flags);
-    XType_method(MethodStub.VarDecl.VarType).ClassMethod := wasClassMethod;
   finally
+    XType_method(MethodStub.VarDecl.VarType).ClassMethod := wasClassMethod;
     InvokeNode.Free;
   end;
 end;

@@ -196,6 +196,7 @@ type
     FNamespaceStack: XStringList;
     FCurrentMethodStack: XTypeList;
     FUnitASTCache: TCompiledFile;
+    FUnitDelayedDone: TCompiledFile;  // keys whose delayed compile has run
     FSettingOverride: specialize TArrayList<TCompilerSettings>;
     FReturnPatchList: array of PtrInt;
 
@@ -587,6 +588,7 @@ begin
   FCurrentMethodStack.Init([]);
 
   FUnitASTCache   := TCompiledFile.Create(@HashStr);
+  FUnitDelayedDone := TCompiledFile.Create(@HashStr);
   FSettings.ModeSwtich := msExpress;
 
   NameScopeDepth := 0;
@@ -607,6 +609,7 @@ begin
   TypeIntrinsics.Free;
   StringConstMap.Free;
   FUnitASTCache.Free;
+  FUnitDelayedDone.Free;
 
   for i := 0 to Intermediate.ClassVMTs.High do
     Intermediate.ClassVMTs.Data[i].Free;
@@ -763,8 +766,10 @@ begin
 
 
   // 1. Check the AST cache. If not found, parse the unit and cache the result.
-  // XXX: Broken (impossible even at the moment..)
-  if (not FUnitASTCache.Get(ResolvedPath+':'+CurrentNamespace+UnitAlias, UnitAST)) then
+  //    A unit already imported under the same name in the same namespace is
+  //    not compiled again (its body would run twice, its functions clash).
+  //    Add and DelayedImportUnit use the same key.
+  if (not FUnitASTCache.Get(UnitPath+':'+CurrentNamespace+UnitAlias, UnitAST)) then
   begin
     UnitCode := LoadFileContents(ResolvedPath);
     if UnitCode = '' then
@@ -818,6 +823,11 @@ begin
 
   if (not FUnitASTCache.Get(UnitPath+':'+CurrentNamespace+UnitAlias, UnitAST)) then
     RaiseExceptionFmt('Internal compiler error: AST for unit `%s` not found during delayed compile.',[UnitPath+':'+CurrentNamespace+UnitAlias], DocPos);
+
+  // a repeated import of the same unit: its delayed part already ran
+  if FUnitDelayedDone.Contains(UnitPath+':'+CurrentNamespace+UnitAlias) then
+    Exit;
+  FUnitDelayedDone.Add(UnitPath+':'+CurrentNamespace+UnitAlias, UnitAST);
 
   if UnitAlias <> '' then FNamespaceStack.Add({CurrentNamespace + }UnitAlias + '::');
   try

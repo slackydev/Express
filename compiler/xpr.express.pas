@@ -77,6 +77,7 @@ type
     procedure EnsureSystemImported;
     function GetVarInfo(const AName: string; out Ptr: Pointer; out Typ: EExpressBaseType): Boolean;
     function XprTypeFromVariant(const AValue: Variant): XType;
+    procedure ReleaseRunState;
     procedure ClearCompilation;
 
   public
@@ -228,8 +229,24 @@ begin
   inherited;
 end;
 
+// Drop what the previous run left behind before a new interpreter replaces
+// it. The JIT blocks stay: the bytecode's bcJIT ops still point at them, and
+// a re-run of the same script uses them.
+procedure TExpress.ReleaseRunState;
+begin
+  if FInterpreter.CurrentException <> nil then
+  begin
+    FInterpreter.ReleaseException(FInterpreter.CurrentException);
+    FInterpreter.CurrentException := nil;
+  end;
+end;
+
 procedure TExpress.ClearCompilation;
 begin
+  // the old bytecode goes away here, so its JIT blocks go with it
+  if Length(FInterpreter.Data) <> 0 then
+    FInterpreter.Free(FEmitter.Bytecode);
+
   FContext.Intermediate.Init();
   FContext.DelayedNodes := [];
   FEmitter := Default(TBytecodeEmitter);
@@ -322,6 +339,7 @@ begin
   if not FIsCompiled then
     raise EExpressError.Create('No script has been compiled for execution.');
 
+  ReleaseRunState;
   FInterpreter := TInterpreter.New(FEmitter, FromPosition, []);
   FInterpreter.HasCreatedJIT := False;
 
@@ -340,6 +358,7 @@ begin
   if not FIsCompiled then
     raise EExpressError.Create('No script has been compiled for execution.');
 
+  ReleaseRunState;
   FInterpreter := TInterpreter.New(FEmitter, 0, []);
   FInterpreter.HasCreatedJIT := False;
 end;
