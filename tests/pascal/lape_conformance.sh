@@ -53,7 +53,8 @@ for f in "$CORPUS"/*.pas; do
   elif echo "$out" | grep -q "^EXC:"; then s=EXC
   elif [ $rc != 0 ]; then s=RC$rc
   elif [ -f "$CORPUS/$b.txt" ]; then
-    if diff -q <(tr -d '\r' < "$CORPUS/$b.txt" | sed -e '$a\') <(echo "$out" | sed -e '$a\') >/dev/null
+    # compare ignoring CRs and trailing blank lines, as Lape's own runner does
+    if [ "$(tr -d '\r' < "$CORPUS/$b.txt")" = "$(echo "$out" | tr -d '\r')" ]
     then s=PASS; else s=WRONGOUT; fi
   else s=PASS; fi
   echo "$s $b $(echo "$out" | grep -m1 -A1 '^EXC:' | tr '\n' ' ' | cut -c1-160)" >> "$RESULTS"

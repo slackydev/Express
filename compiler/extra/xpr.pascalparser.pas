@@ -44,6 +44,7 @@ type
     FTokenizer: TTokenizer;
     FContext:   TCompilerContext;
     FMethodStubs: array of TMethodStubInfo;
+    FTempCounter: Int32; // unique names for parser-made temporaries
 
     // -- token navigation --------------------------------------------------
     function DocPos: TDocPos; inline;
@@ -96,12 +97,13 @@ type
     // -- statements --------------------------------------------------------
     function ParseBlock(): XTree_ExprList;
     function ParseStatement(): XTree_Node;
+    function ParseListStatement(): XTree_Node;
 
     function ParseIf(): XTree_If;
-    function ParseWhile(): XTree_While;
+    function ParseWhile(): XTree_Node;
     function ParseRepeat(): XTree_Repeat;
     function ParseFor(): XTree_Node;
-    function ParseCase(): XTree_Case;
+    function ParseCase(): XTree_Node;
     function ParseTry(): XTree_Node;
     function ParseWith(): XTree_With;
     function ParseRaise(): XTree_Raise;
@@ -127,6 +129,7 @@ uses xpr.Errors, xpr.Utils;
 function ParsePascal(Tokenizer: TTokenizer; ctx: TCompilerContext = nil): XTree_Node;
 var
   Parser: TPascalParser;
+  OldNoHints: Boolean;
 begin
   if ctx = nil then
     ctx := TCompilerContext.Create(Tokenizer.Data);
@@ -148,10 +151,15 @@ begin
   ctx.AddType('byte',      ctx.GetType(xtUInt8));
   ctx.AddType('boolean',   ctx.GetType(xtBool));
 
+  // Pascal reads globals from routines freely and Lape gives no such hints,
+  // so Pascal source starts with hints off; {$hints on} turns them back on.
+  OldNoHints := ctx.FSettings.NoHints;
+  ctx.FSettings.NoHints := True;
   Parser := TPascalParser.Create(Tokenizer, ctx);
   try
     Result := Parser.ParseProgram();
   finally
+    ctx.FSettings.NoHints := OldNoHints;
     Parser.Free();
   end;
 end;
@@ -239,7 +247,7 @@ begin
     'explicitself', 'memoryinit', 'autoobjectify', 'constaddress',
     'loose', 'x', 'extendedsyntax',
     // FPC / Delphi switches with no meaning here
-    'mode', 'modeswitch', 'h', 'longstrings', 'hints', 'notes', 'warnings',
+    'mode', 'modeswitch', 'h', 'longstrings', 'notes', 'warnings',
     'warn', 'apptype', 'codepage', 'smartlink', 'optimization', 'packrecords',
     'align', 'calling', 'typedaddress', 't', 'q', 'overflowchecks':
       Exit;
@@ -548,7 +556,7 @@ begin
         begin
           if Current.Token = tkSEMI then begin Next(); Continue; end;
           if Current.Token in [tkUNKNOWN] then Break;
-          RootNodes += ParseStatement();
+          RootNodes += ParseListStatement();
           NextIf(tkSEMI);
         end;
         Continue;
@@ -884,7 +892,7 @@ begin
     begin
       while Current.Token <> tkRPARENTHESES do
       begin
-        IsRef := NextIf(tkKW_VAR) or NextIfIdent('out');
+        IsRef := NextIf(tkKW_VAR) or NextIfIdent('out') or NextIfIdent('constref');
         if NextIf(tkKW_CONST) then IsRef := False;
 
         // Differentiate between named args "n: Int32" and unnamed args "Int32"
@@ -1341,6 +1349,9 @@ var
   ArgsNames: TStringArray;
   ArgsPass:  TPassArgsBy;
   ArgsTypes: XTypeArray;
+  ArgsDefaults: XNodeArray;
+  DefaultExpr: XTree_Node;
+  HasDefaults: Boolean;
   RetType:   XType;
   Body:      XTree_ExprList;
   LocalDecls:XNodeArray;
@@ -1431,6 +1442,8 @@ begin
   SetLength(ArgsNames, 0);
   SetLength(ArgsPass,  0);
   SetLength(ArgsTypes, 0);
+  ArgsDefaults := nil;
+  HasDefaults := False;
   RetType := nil;
 
   // Parameter list
@@ -1438,9 +1451,9 @@ begin
   begin
     while Current.Token <> tkRPARENTHESES do
     begin
-      // Passing convention
-      IsRef := NextIf(tkKW_VAR) or NextIf(tkKW_REF) or NextIfIdent('out');
-      if NextIfIdent('const') then IsRef := False;
+      // Passing convention: var / out / constref by reference, const by value
+      IsRef := NextIf(tkKW_VAR) or NextIf(tkKW_REF) or NextIfIdent('out') or NextIfIdent('constref');
+      if NextIf(tkKW_CONST) then IsRef := False;
 
       SetLength(ParamIdents, 0);
       repeat
@@ -1451,11 +1464,15 @@ begin
       Consume(tkCOLON);
       ParamType := ParseTypeDefinition();
 
-      // Optional default value  (just parse & discard for now)
-      if NextIf(tkEQ) then ParseExpression();
+      // Optional default value
+      DefaultExpr := nil;
+      if NextIf(tkEQ) or NextIf(tkASGN) then DefaultExpr := ParseExpression();
 
       for i := 0 to High(ParamIdents) do
       begin
+        SetLength(ArgsDefaults, Length(ArgsDefaults) + 1);
+        ArgsDefaults[High(ArgsDefaults)] := DefaultExpr;
+        if DefaultExpr <> nil then HasDefaults := True;
         ArgsNames += ParamIdents[i];
         if IsRef then ArgsPass += pbRef else ArgsPass += pbCopy;
         ArgsTypes += ParamType;
@@ -1531,6 +1548,7 @@ begin
     SetLength((Result as XTree_Function).TypeConstraints, Length((Result as XTree_Function).TypeParams));
     (Result as XTree_Function).Annotations   := Annotations;
     (Result as XTree_Function).IsForwardDecl := True;
+    if HasDefaults then (Result as XTree_Function).ArgDefaults := ArgsDefaults;
     if TypePrefix <> '' then
     begin
       (Result as XTree_Function).SelfType := FContext.GetType(TypePrefix);
@@ -1598,6 +1616,7 @@ begin
   (Result as XTree_Function).TypeParams    := TypeParams;
   SetLength((Result as XTree_Function).TypeConstraints, Length((Result as XTree_Function).TypeParams));
   (Result as XTree_Function).Annotations := Annotations;
+  if HasDefaults then (Result as XTree_Function).ArgDefaults := ArgsDefaults;
 
   // Type-bound method
   if TypePrefix <> '' then
@@ -1632,7 +1651,7 @@ begin
   while not NextIf(tkKW_END) do
   begin
     if Current.Token = tkSEMI then begin Next(); Continue; end;
-    Nodes += ParseStatement();
+    Nodes += ParseListStatement();
     NextIf(tkSEMI);
   end;
   Result := XTree_ExprList.Create(Nodes, FContext, DocPos);
@@ -1648,6 +1667,10 @@ var
   HasParens: Boolean;
 begin
   Doc := DocPos;
+
+  // Empty statement:  if x then ;   case 1: ;   begin end
+  if Current.Token in [tkSEMI, tkKW_END, tkKW_ELSE, tkKW_UNTIL, tkKW_EXCEPT, tkKW_FINALLY] then
+    Exit(XTree_Pass.Create(FContext, Doc));
 
   if Current.Token = tkKW_BEGIN then Exit(ParseBlock());
 
@@ -1741,28 +1764,54 @@ begin
   end;
 end;
 
+{ A statement inside a statement sequence. An empty statement is fine, but a
+  token that ends no sequence here (a stray `else`, say) must not loop. }
+function TPascalParser.ParseListStatement(): XTree_Node;
+var Start: Int32;
+begin
+  Start := FPos;
+  Result := ParseStatement();
+  if (FPos = Start) and not (Current.Token in [tkSEMI]) then
+    FContext.RaiseExceptionFmt('Unexpected `%s`', [Current.Value], DocPos);
+end;
+
 // -----------------------------------------------------------------------------
 //  Individual statement parsers
 // -----------------------------------------------------------------------------
 
+{ Write(a, b:w, x:w:d) / WriteLn(...)  ->  XTree_Write
+  Arguments are joined without a separator; WriteLn adds the line break. }
 function TPascalParser.ParsePrint(): XTree_Print;
-var Args: XNodeArray; Doc: TDocPos; HasParens: Boolean;
+var
+  Args, Widths, Decs: XNodeArray;
+  Doc: TDocPos;
+  IsLn: Boolean;
+  W: XTree_Write;
 begin
   Doc := DocPos;
+  IsLn := XprCase(Current.Value) <> 'write';
   Consume(tkKW_PRINT);
-  SetLength(Args, 0);
-  HasParens := NextIf(tkLPARENTHESES);
-  if HasParens then
+  Args := nil; Widths := nil; Decs := nil;
+  if NextIf(tkLPARENTHESES) then
   begin
     if Current.Token <> tkRPARENTHESES then
-      Args := ParseExpressionList();
+      repeat
+        Args += ParseExpression();
+        // `+= nil` would append nothing, so grow the arrays explicitly
+        SetLength(Widths, Length(Args));
+        SetLength(Decs,   Length(Args));
+        if NextIf(tkCOLON) then
+        begin
+          Widths[High(Widths)] := ParseExpression();
+          if NextIf(tkCOLON) then Decs[High(Decs)] := ParseExpression();
+        end;
+      until not NextIf(tkCOMMA);
     Consume(tkRPARENTHESES);
-  end else
-  begin
-    if not (Current.Token in [tkSEMI, tkKW_END, tkKW_ELSE, tkKW_UNTIL, tkUNKNOWN]) then
-      Args := ParseExpressionList();
   end;
-  Result := XTree_Print.Create(Args, FContext, Doc);
+  W := XTree_Write.Create(Args, IsLn, FContext, Doc);
+  W.Widths   := Widths;
+  W.Decimals := Decs;
+  Result := W;
 end;
 
 function TPascalParser.ParseIf(): XTree_If;
@@ -1770,7 +1819,7 @@ var Cond, ThenBody: XTree_Node; ElseBody: XTree_ExprList; Doc: TDocPos;
 begin
   Doc := DocPos;
   Consume(tkKW_IF);
-  Cond := ParseExpression();
+  Cond := XTree_Truthy.Create(ParseExpression(), FContext, Doc);
   Consume(tkKW_THEN);
   ThenBody := ParseStatement();
   ElseBody := nil;
@@ -1779,15 +1828,26 @@ begin
   Result := XTree_If.Create([Cond], [ThenBody], ElseBody, FContext, Doc);
 end;
 
-function TPascalParser.ParseWhile(): XTree_While;
-var Cond: XTree_Node; Body: XTree_ExprList; Doc: TDocPos;
+{ while c do stmt [else stmt]
+  Lape's else runs when the body never runs; that form is lowered to
+  if c then repeat stmt until not c else stmt, which tests c as often. }
+function TPascalParser.ParseWhile(): XTree_Node;
+var Cond: XTree_Node; Body, ElseBody: XTree_ExprList; Doc: TDocPos;
 begin
   Doc := DocPos;
   Consume(tkKW_WHILE);
-  Cond := ParseExpression();
+  Cond := XTree_Truthy.Create(ParseExpression(), FContext, Doc);
   Consume(tkKW_DO);
   Body := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
-  Result := XTree_While.Create(Cond, Body, FContext, Doc);
+  if Current.Token <> tkKW_ELSE then
+    Exit(XTree_While.Create(Cond, Body, FContext, Doc));
+
+  Next(); // else
+  ElseBody := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
+  Result := XTree_If.Create(
+    [Cond],
+    [XTree_Repeat.Create(XTree_DualNot.Create(Cond.Copy(), FContext, Doc), Body, FContext, Doc)],
+    ElseBody, FContext, Doc);
 end;
 
 function TPascalParser.ParseRepeat(): XTree_Repeat;
@@ -1799,26 +1859,33 @@ begin
   while Current.Token <> tkKW_UNTIL do
   begin
     if Current.Token = tkSEMI then begin Next(); Continue; end;
-    Nodes += ParseStatement();
+    Nodes += ParseListStatement();
     NextIf(tkSEMI);
   end;
   Consume(tkKW_UNTIL);
   Result := XTree_Repeat.Create(
-    ParseExpression(),
+    XTree_Truthy.Create(ParseExpression(), FContext, Doc),
     XTree_ExprList.Create(Nodes, FContext, Doc),
     FContext, Doc
   );
 end;
 
-{ Handles both for..to/downto (→ XTree_ForTo) and for..in (→ XTree_ForIn).
-  Also supports  for var i := lo to hi do  (DeclareIdent = True). }
+{ Handles both for..to/downto (-> XTree_ForTo) and for..in (-> XTree_ForIn).
+  Also supports
+    for var i := lo to hi do        (declares i)
+    for i := lo to hi with step do  (Lape step; `step` is accepted too)
+    for lo to hi do                 (Lape: no counter variable)
+    for ... do stmt else stmt       (Lape: else runs when the loop body never does)
+  The else form is lowered to cached bounds and an if around the loop. }
 function TPascalParser.ParseFor(): XTree_Node;
 var
   IterIdent:   XTree_Identifier;
-  StartExpr, EndExpr, Collection: XTree_Node;
+  StartExpr, EndExpr, StepExpr, Collection: XTree_Node;
   DeclareIdent, IsDownTo: Boolean;
-  Body: XTree_ExprList;
+  Body, ElseBody, Lowered: XTree_ExprList;
   Doc:  TDocPos;
+  LoName, HiName: string;
+  CmpOp: EOperator;
 begin
   Doc := DocPos;
   Consume(tkKW_FOR);
@@ -1826,11 +1893,22 @@ begin
   // Optional 'var' before the loop variable
   DeclareIdent := NextIf(tkKW_VAR);
 
-  IterIdent := XTree_Identifier.Create(Current.Value, FContext, DocPos);
-  Consume(tkIDENT);
+  if (Current.Token = tkIDENT) and (Peek(1).Token in [tkASGN, tkIN, tkCOLON]) then
+  begin
+    IterIdent := XTree_Identifier.Create(Current.Value, FContext, DocPos);
+    Consume(tkIDENT);
+    // for var i: Int32 := ...  (type is inferred; skip the annotation)
+    if NextIf(tkCOLON) then ParseTypeDefinition();
+  end else
+  begin
+    // Lape: for lo to hi do  - count without a visible variable
+    Inc(FTempCounter);
+    IterIdent := XTree_Identifier.Create('!for' + IntToStr(FTempCounter), FContext, DocPos);
+    DeclareIdent := True;
+  end;
 
-  // for x in collection do  →  XTree_ForIn
-  if Current.Token = tkIN then
+  // for x in collection do  ->  XTree_ForIn
+  if (not DeclareIdent or (Current.Token = tkIN)) and (Current.Token = tkIN) then
   begin
     Next(); // consume 'in'
     Collection := ParseExpression();
@@ -1842,8 +1920,8 @@ begin
     Exit;
   end;
 
-  // for i := lo to/downto hi do  →  XTree_ForTo
-  Consume(tkASGN);
+  // for i := lo to/downto hi do  ->  XTree_ForTo
+  if IterIdent.Name[1] <> '!' then Consume(tkASGN);
   StartExpr := ParseExpression();
 
   if NextIf(tkKW_TO) then IsDownTo := False
@@ -1851,25 +1929,65 @@ begin
   else FContext.RaiseException('Expected "to" or "downto"', DocPos);
 
   EndExpr := ParseExpression();
+
+  StepExpr := nil;
+  if NextIf(tkKW_WITH) or NextIfIdent('step') then
+    StepExpr := ParseExpression();
+
   Consume(tkKW_DO);
   Body := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
 
-  Result := XTree_ForTo.Create(
-    IterIdent, StartExpr, EndExpr,
-    nil,          // StepExpr - nil = implicit ±1
-    IsDownTo,
-    DeclareIdent,
-    Body, FContext, Doc);
+  ElseBody := nil;
+  if (Current.Token = tkKW_ELSE) then
+  begin
+    Next();
+    ElseBody := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
+  end;
+
+  if ElseBody = nil then
+    Exit(XTree_ForTo.Create(IterIdent, StartExpr, EndExpr, StepExpr,
+                            IsDownTo, DeclareIdent, Body, FContext, Doc));
+
+  // var !lo := Start; var !hi := End;
+  // if !lo <= !hi then for i := !lo to !hi do Body else ElseBody
+  Inc(FTempCounter);
+  LoName := '!forlo' + IntToStr(FTempCounter);
+  HiName := '!forhi' + IntToStr(FTempCounter);
+  Lowered := XTree_ExprList.Create(FContext, Doc);
+  Lowered.List += XTree_VarDecl.Create(LoName, StartExpr, nil, False, FContext, Doc);
+  Lowered.List += XTree_VarDecl.Create(HiName, EndExpr,   nil, False, FContext, Doc);
+  if IsDownTo then CmpOp := op_GTE else CmpOp := op_LTE;
+  Lowered.List += XTree_If.Create(
+    [XTree_BinaryOp.Create(CmpOp,
+       XTree_Identifier.Create(LoName, FContext, Doc),
+       XTree_Identifier.Create(HiName, FContext, Doc), FContext, Doc)],
+    [XTree_ForTo.Create(IterIdent,
+       XTree_Identifier.Create(LoName, FContext, Doc),
+       XTree_Identifier.Create(HiName, FContext, Doc),
+       StepExpr, IsDownTo, DeclareIdent, Body, FContext, Doc)],
+    ElseBody, FContext, Doc);
+  Result := Lowered;
 end;
 
-function TPascalParser.ParseCase(): XTree_Case;
+{ case expr of labels: stmt; ... [else|otherwise stmts] end
+
+  Labels may be values or ranges (lo..hi). Without ranges this is a plain
+  XTree_Case. With ranges it is lowered to a temporary holding the subject
+  and an if-chain of equality / range tests, so XTree_Case stays as it is. }
+function TPascalParser.ParseCase(): XTree_Node;
 var
-  Expr:          XTree_Node;
+  Expr, Lbl, Hi, Cond, Sub, SubjectRef: XTree_Node;
   Branches:      specialize TArrayList<TCaseBranch>;
   ElseBody:      XTree_Node;
   Cur:           TCaseBranch;
   Doc:           TDocPos;
   ElseNodes:     XNodeArray;
+  HasRanges:     Boolean;
+  LabelHi:       array of array of XTree_Node;
+  Conds, Bodies: XNodeArray;
+  TmpName:       string;
+  i, j:          Int32;
+  Lowered:       XTree_ExprList;
 begin
   Doc := DocPos;
   Consume(tkKW_CASE);
@@ -1877,31 +1995,82 @@ begin
   Consume(tkKW_OF);
   Branches.Init([]);
   ElseBody := nil;
+  HasRanges := False;
+  LabelHi := nil;
 
-  while not (Current.Token in [tkKW_END, tkKW_ELSE, tkUNKNOWN]) do
+  while not (Current.Token in [tkKW_END, tkKW_ELSE, tkUNKNOWN]) and
+        not ((Current.Token = tkIDENT) and (XprCase(Current.Value) = 'otherwise')) do
   begin
+    if Current.Token = tkSEMI then begin Next(); Continue; end;
     Cur.Labels.Init([]);
-    repeat Cur.Labels.Add(ParseExpression()); until not NextIf(tkCOMMA);
+    SetLength(LabelHi, Length(LabelHi) + 1);
+    repeat
+      Lbl := ParseExpression();
+      Hi := nil;
+      if NextIf(tkDOTDOT) then
+      begin
+        Hi := ParseExpression();
+        HasRanges := True;
+      end;
+      Cur.Labels.Add(Lbl);
+      SetLength(LabelHi[High(LabelHi)], Length(LabelHi[High(LabelHi)]) + 1);
+      LabelHi[High(LabelHi)][High(LabelHi[High(LabelHi)])] := Hi;
+    until not NextIf(tkCOMMA);
     Consume(tkCOLON);
-    Cur.Body := ParseStatement();
+    Cur.Body := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
     Branches.Add(Cur);
     NextIf(tkSEMI);
   end;
 
-  if NextIf(tkKW_ELSE) then
+  if NextIf(tkKW_ELSE) or NextIfIdent('otherwise') then
   begin
     SetLength(ElseNodes, 0);
     while not NextIf(tkKW_END) do
     begin
       if Current.Token = tkSEMI then begin Next(); Continue; end;
-      ElseNodes += ParseStatement();
+      ElseNodes += ParseListStatement();
       NextIf(tkSEMI);
     end;
     ElseBody := XTree_ExprList.Create(ElseNodes, FContext, DocPos);
   end else
-    NextIf(tkKW_END);
+    Consume(tkKW_END);
 
-  Result := XTree_Case.Create(Expr, Branches.RawOfManaged(), ElseBody, FContext, Doc);
+  if not HasRanges then
+    Exit(XTree_Case.Create(Expr, Branches.RawOfManaged(), ElseBody, FContext, Doc));
+
+  // Lower: var !caseN := Expr; if (!caseN = a) or ((!caseN >= lo) and (!caseN <= hi)) then ...
+  Inc(FTempCounter);
+  TmpName := '!case' + IntToStr(FTempCounter);
+  Lowered := XTree_ExprList.Create(FContext, Doc);
+  Lowered.List += XTree_VarDecl.Create(TmpName, Expr, nil, False, FContext, Doc);
+
+  SetLength(Conds,  Branches.Size);
+  SetLength(Bodies, Branches.Size);
+  for i := 0 to Branches.High do
+  begin
+    Cond := nil;
+    for j := 0 to Branches.Data[i].Labels.High do
+    begin
+      SubjectRef := XTree_Identifier.Create(TmpName, FContext, Doc);
+      if LabelHi[i][j] = nil then
+        Sub := XTree_BinaryOp.Create(op_EQ, SubjectRef, Branches.Data[i].Labels.Data[j], FContext, Doc)
+      else
+        Sub := XTree_BinaryOp.Create(op_AND,
+          XTree_BinaryOp.Create(op_GTE, SubjectRef, Branches.Data[i].Labels.Data[j], FContext, Doc),
+          XTree_BinaryOp.Create(op_LTE, XTree_Identifier.Create(TmpName, FContext, Doc), LabelHi[i][j], FContext, Doc),
+          FContext, Doc);
+      if Cond = nil then Cond := Sub
+      else Cond := XTree_BinaryOp.Create(op_OR, Cond, Sub, FContext, Doc);
+    end;
+    Conds[i]  := Cond;
+    Bodies[i] := Branches.Data[i].Body;
+  end;
+
+  if ElseBody <> nil then
+    Lowered.List += XTree_If.Create(Conds, Bodies, XTree_ExprList(ElseBody), FContext, Doc)
+  else
+    Lowered.List += XTree_If.Create(Conds, Bodies, nil, FContext, Doc);
+  Result := Lowered;
 end;
 
 { try..except [on E: EType do / catch-all]  →  XTree_Try
@@ -1926,7 +2095,7 @@ begin
   while not (Current.Token in [tkKW_EXCEPT, tkKW_FINALLY, tkUNKNOWN]) do
   begin
     if Current.Token = tkSEMI then begin Next(); Continue; end;
-    TryNodes += ParseStatement();
+    TryNodes += ParseListStatement();
     NextIf(tkSEMI);
   end;
   TryBody := XTree_ExprList.Create(TryNodes, FContext, DocPos);
@@ -1938,7 +2107,7 @@ begin
     while not (Current.Token in [tkKW_END, tkUNKNOWN]) do
     begin
       if Current.Token = tkSEMI then begin Next(); Continue; end;
-      FinNodes += ParseStatement();
+      FinNodes += ParseListStatement();
       NextIf(tkSEMI);
     end;
     Consume(tkKW_END);
@@ -1989,14 +2158,15 @@ begin
       NextIf(tkSEMI);
     end;
 
-    // Optional catch-all after typed handlers
-    if not (Current.Token in [tkKW_END, tkUNKNOWN]) then
+    // Optional catch-all after typed handlers (`else` is optional)
+    NextIf(tkKW_ELSE);
+    if not (Current.Token in [tkKW_END, tkKW_FINALLY, tkUNKNOWN]) then
     begin
       SetLength(ElseNodes, 0);
-      while not (Current.Token in [tkKW_END, tkUNKNOWN]) do
+      while not (Current.Token in [tkKW_END, tkKW_FINALLY, tkUNKNOWN]) do
       begin
         if Current.Token = tkSEMI then begin Next(); Continue; end;
-        ElseNodes += ParseStatement();
+        ElseNodes += ParseListStatement();
         NextIf(tkSEMI);
       end;
       ElseBody := XTree_ExprList.Create(ElseNodes, FContext, DocPos);
@@ -2005,13 +2175,29 @@ begin
   begin
     // Pure catch-all except block (no 'on' handlers)
     SetLength(ElseNodes, 0);
-    while not (Current.Token in [tkKW_END, tkUNKNOWN]) do
+    while not (Current.Token in [tkKW_END, tkKW_FINALLY, tkUNKNOWN]) do
     begin
       if Current.Token = tkSEMI then begin Next(); Continue; end;
-      ElseNodes += ParseStatement();
+      ElseNodes += ParseListStatement();
       NextIf(tkSEMI);
     end;
     ElseBody := XTree_ExprList.Create(ElseNodes, FContext, DocPos);
+  end;
+
+  // try .. except .. finally .. end (Lape) = try-finally around try-except
+  if NextIf(tkKW_FINALLY) then
+  begin
+    SetLength(FinNodes, 0);
+    while not (Current.Token in [tkKW_END, tkUNKNOWN]) do
+    begin
+      if Current.Token = tkSEMI then begin Next(); Continue; end;
+      FinNodes += ParseListStatement();
+      NextIf(tkSEMI);
+    end;
+    Consume(tkKW_END);
+    Exit(XTree_TryFinally.Create(
+      XTree_ExprList.Create(XTree_Try.Create(TryBody, Handlers.RawOfManaged(), ElseBody, FContext, Doc), FContext, Doc),
+      XTree_ExprList.Create(FinNodes, FContext, DocPos), FContext, Doc));
   end;
 
   Consume(tkKW_END);

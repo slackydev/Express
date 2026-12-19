@@ -2900,7 +2900,8 @@ const
     begin
       // Identical signature: last registration wins (user override existing methods).
       // This is intentional - not a true ambiguity, but we should hint!
-      WriteLn(Format('Hint: ('+ DocPos.ToString + ') Ambiguous call to `%s`.', [Name]));
+      if not FSettings.NoHints then
+        WriteLn(Format('Hint: ('+ DocPos.ToString + ') Ambiguous call to `%s`.', [Name]));
     end;
 
     Result := BestCandidate;
@@ -3279,6 +3280,13 @@ begin
         'full':FSettings.JIT := 3;
       else
         RaiseException('Unknown JIT mode', DocPos);
+      end;
+    'hints':
+      case DirectiveValue of
+        'on', 'true':  FSettings.NoHints := False;
+        'off','false': FSettings.NoHints := True;
+      else
+        RaiseException('Unknown hints setting', DocPos);
       end;
     'assertions', 'c':
       case DirectiveValue of

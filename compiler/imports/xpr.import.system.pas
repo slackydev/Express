@@ -236,6 +236,16 @@ begin
   );
 
 
+  // --- Text output helpers (used by XTree_Write) -
+  ctx.ParseNativeDecls(
+    'func __WriteNoLn(s: String)' + LineEnding +
+    'func __PadLeft(s: String; width: Int64): String' + LineEnding +
+    'func __FormatFixed(x: Double; width, decimals: Int64): String' + LineEnding,
+    [Bind('__WriteNoLn',   @_WriteNoLn),
+     Bind('__PadLeft',     @_PadLeft),
+     Bind('__FormatFixed', @_FormatFixed)]
+  );
+
   // --- File & Directory -------------------------
   ctx.ParseNativeDecls(
     'func FileExists(path: String): Bool' + LineEnding +

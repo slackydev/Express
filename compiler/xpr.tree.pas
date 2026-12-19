@@ -776,6 +776,17 @@ type
     function Copy(): XTree_Node; override;
   end;
 
+  // A condition that accepts any ordinal or pointer as well as a Bool:
+  // non-zero / non-nil is true (Lape and C style truthiness).
+  XTree_Truthy = class(XTree_Node)
+    Expr: XTree_Node;
+    constructor Create(AExpr: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
+    function ResType(): XType; override;
+    function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function Copy(): XTree_Node; override;
+  end;
+
   XTree_BinaryOp = class(XTree_Node)
     Left, Right: XTree_Node;
     OP: EOperator;
@@ -808,6 +819,18 @@ type
     function ToString(offset:string=''): string; override;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
     function DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function Copy(): XTree_Node; override;
+  end;
+
+  // Write / WriteLn style output: arguments are joined with no separator,
+  // the line break is optional, and each argument may carry a field width
+  // and (for floats) a number of decimals, as in Pascal's `x:8:2`.
+  // Strings and chars are written as they are, other values through ToStr.
+  XTree_Write = class(XTree_Print)
+    NewLine: Boolean;
+    Widths, Decimals: XNodeArray; // parallel to Args; nil entries = none
+    constructor Create(ArgList: XNodeArray; ANewLine: Boolean; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
+    function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
     function Copy(): XTree_Node; override;
   end;
 
@@ -1694,7 +1717,7 @@ begin
   end
   else if (foundVar.IsGlobal and ctx.IsInsideFunction()) then
   begin
-    if (foundVar.VarType.BaseType <> xtMethod) then
+    if (foundVar.VarType.BaseType <> xtMethod) and not Self.FSettings.NoHints then
     begin
       // XXX we are moving away from this.. bit by bit.
       // Note: JIT doesnt have global support at the moment, none-local path is
@@ -8112,6 +8135,7 @@ begin
   // a wider signed side holds every value of the unsigned one: no surprise
   if XprTypeSize[sgn.BaseType] > XprTypeSize[uns.BaseType] then Exit;
 
+  if Self.FSettings.NoHints then Exit;
   WriteLn(Format('[Hint] Mixing signed `%s` and unsigned `%s` in `%s`: the signed side is treated as unsigned, so negative values become large. Cast one side to make it explicit at %s',
     [sgn.ToString(), uns.ToString(), OperatorToStr(OP), Self.FDocPos.ToString]));
 end;
@@ -10125,6 +10149,44 @@ begin
   Result.FSettings := Self.FSettings;
 end;
 
+{ XTree_Truthy }
+constructor XTree_Truthy.Create(AExpr: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos);
+begin
+  inherited Create(ACTX, DocPos);
+  Self.Expr := AExpr;
+end;
+
+function XTree_Truthy.ResType(): XType;
+begin
+  Result := ctx.GetType(xtBool);
+end;
+
+function XTree_Truthy.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+var T: XType; Test: XTree_Node;
+begin
+  T := Expr.ResType();
+  if (T = nil) or (T.BaseType in XprBoolTypes) or not ((T.BaseType in XprIntTypes) or (T.BaseType = xtPointer)) then
+    Exit(Expr.Compile(Dest, Flags)); // Bool, or let the consumer report the type
+
+  if T.BaseType = xtPointer then
+    Test := XTree_BinaryOp.Create(op_NEQ, Expr, XTree_Pointer.Create('nil', ctx, FDocPos), ctx, FDocPos)
+  else
+    Test := XTree_BinaryOp.Create(op_NEQ, Expr, XTree_Int.Create('0', ctx, FDocPos), ctx, FDocPos);
+  Test.FSettings := Self.FSettings;
+  Result := Test.Compile(Dest, Flags);
+end;
+
+function XTree_Truthy.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+begin
+  Result := Expr.DelayedCompile(Dest, Flags);
+end;
+
+function XTree_Truthy.Copy(): XTree_Node;
+begin
+  Result := XTree_Truthy.Create(Self.Expr.Copy, FContext, FDocPos);
+  Result.FSettings := Self.FSettings;
+end;
+
 { XTree_BinaryOp }
 function XTree_BinaryOp.Copy(): XTree_Node;
 begin
@@ -10143,6 +10205,89 @@ end;
 function XTree_Print.Copy(): XTree_Node;
 begin
   Result := XTree_Print.Create(CopyNodeArray(Self.Args), FContext, FDocPos);
+  Result.FSettings := Self.FSettings;
+end;
+
+{ XTree_Write }
+constructor XTree_Write.Create(ArgList: XNodeArray; ANewLine: Boolean; ACTX: TCompilerContext; DocPos: TDocPos);
+begin
+  inherited Create(ArgList, ACTX, DocPos);
+  Self.NewLine := ANewLine;
+  SetLength(Self.Widths,   Length(ArgList));
+  SetLength(Self.Decimals, Length(ArgList));
+end;
+
+function XTree_Write.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+var
+  i: Int32;
+  argType: XType;
+  argNode, piece, combined: XTree_Node;
+  argVar, combinedVar: TXprVar;
+
+  function Call(const Name: string; const A: XNodeArray): XTree_Node;
+  begin
+    Result := XTree_Invoke.Create(XTree_Identifier.Create(Name, ctx, FDocPos), A, ctx, FDocPos);
+  end;
+
+begin
+  combined := nil;
+  for i := 0 to High(Self.Args) do
+  begin
+    argNode := Self.Args[i];
+    argType := argNode.ResType();
+
+    // Evaluate every argument in order, once, into a stable var
+    argVar := argNode.Compile(NullResVar, Flags).IfRefDeref(ctx);
+    piece  := XTree_VarStub.Create(argVar, ctx, FDocPos);
+
+    if (Length(Self.Decimals) > i) and (Self.Decimals[i] <> nil) and
+       (argType <> nil) and (argType.BaseType in XprFloatTypes) then
+      piece := Call('__FormatFixed', [piece, Self.Widths[i], Self.Decimals[i]])
+    else
+    begin
+      if (argType <> nil) and (argType is XType_Char) then
+        piece := XTree_BinaryOp.Create(op_Add, XTree_String.Create('', ctx, FDocPos), piece, ctx, FDocPos)
+      else if not ((argType <> nil) and (argType.BaseType in [xtAnsiString, xtUnicodeString])) then
+      begin
+        piece := XTree_Invoke.Create(XTree_Identifier.Create('ToStr', ctx, FDocPos), [], ctx, FDocPos);
+        XTree_Invoke(piece).SelfExpr := XTree_VarStub.Create(argVar, ctx, FDocPos);
+      end;
+      if (Length(Self.Widths) > i) and (Self.Widths[i] <> nil) then
+        piece := Call('__PadLeft', [piece, Self.Widths[i]]);
+    end;
+
+    if combined = nil then combined := piece
+    else combined := XTree_BinaryOp.Create(op_Add, combined, piece, ctx, FDocPos);
+  end;
+
+  if combined = nil then
+  begin
+    if Self.NewLine then
+      Self.Emit(GetInstr(icPRINT, [NullResVar, Immediate(0)]), FDocPos);
+    Exit(NullVar);
+  end;
+
+  // a lone char or non-string still needs to become a string
+  if not (combined.ResType().BaseType in [xtAnsiString, xtUnicodeString]) then
+    combined := XTree_BinaryOp.Create(op_Add, XTree_String.Create('', ctx, FDocPos), combined, ctx, FDocPos);
+
+  if Self.NewLine then
+  begin
+    combinedVar := combined.Compile(NullResVar, Flags);
+    if combinedVar.Reference then
+      combinedVar := combinedVar.DerefToTemp(ctx);
+    Self.Emit(GetInstr(icPRINT, [combinedVar, Immediate(combinedVar.VarType.Size)]), FDocPos);
+  end else
+    Call('__WriteNoLn', [combined]).Compile(NullResVar, Flags);
+
+  Result := NullVar;
+end;
+
+function XTree_Write.Copy(): XTree_Node;
+begin
+  Result := XTree_Write.Create(CopyNodeArray(Self.Args), Self.NewLine, FContext, FDocPos);
+  XTree_Write(Result).Widths   := CopyNodeArray(Self.Widths);
+  XTree_Write(Result).Decimals := CopyNodeArray(Self.Decimals);
   Result.FSettings := Self.FSettings;
 end;
 

@@ -6,3 +6,6 @@ Bugs_VariantIf       Variant type
 Method_Objectify     {$autoobjectify}
 ExplicitSelf         {$explicitself}
 Directive_MemoryInit {$memoryinit}
+Algorithms_Spectral-Norm      expected output uses a comma decimal separator (author's locale)
+Bugs_EnumDuplicateName        expects Lape's exact error message
+Bugs_AutoInvoke_ShortCircuit  expects Lape's exact error message

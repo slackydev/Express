@@ -375,6 +375,36 @@ begin
   AnsiString(Result^) := SysUtils.ExtractFileName(PAnsiString(Params^[0])^);
 end;
 
+// Text output without a line break, for Write-style statements (XTree_Write)
+procedure _WriteNoLn(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Write(PAnsiString(Params^[0])^);
+end;
+
+// Right-align a value's text in Width characters (Pascal `x:w`)
+procedure _PadLeft(const Params: PParamArray; const Result: Pointer); cdecl;
+var S: AnsiString; W: Int64;
+begin
+  S := PAnsiString(Params^[0])^;
+  W := PInt64(Params^[1])^;
+  if Length(S) < W then S := StringOfChar(' ', W - Length(S)) + S;
+  PAnsiString(Result)^ := S;
+end;
+
+// Fixed-point float text with Decimals digits, right-aligned (Pascal `x:w:d`)
+procedure _FormatFixed(const Params: PParamArray; const Result: Pointer); cdecl;
+var S: AnsiString; W, D: Int64; FS: TFormatSettings;
+begin
+  FS := DefaultFormatSettings;
+  FS.DecimalSeparator := '.';
+  W := PInt64(Params^[1])^;
+  D := PInt64(Params^[2])^;
+  if D < 0 then D := 0;
+  S := FloatToStrF(PDouble(Params^[0])^, ffFixed, 18, D, FS);
+  if Length(S) < W then S := StringOfChar(' ', W - Length(S)) + S;
+  PAnsiString(Result)^ := S;
+end;
+
 procedure _ExtractFileExt(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
   AnsiString(Result^) := SysUtils.ExtractFileExt(PAnsiString(Params^[0])^);

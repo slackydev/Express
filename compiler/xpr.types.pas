@@ -60,6 +60,7 @@ type
     LoopDepth: Int32;     // later optimizations
     JITPenalty: Int32;    // usercontrol over JIT allocator
     Assertions: Boolean;
+    NoHints: Boolean;     // {$hints off}: suppress compiler hints
   end;
   PCompilerSettings = ^TCompilerSettings;
 
