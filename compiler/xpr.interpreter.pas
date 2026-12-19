@@ -1113,7 +1113,7 @@ end;
 procedure TInterpreter.RunSafe(var BC: TBytecode; ResetExceptions:Boolean=True);
 var
   TryFrame: TCallFrame;
-  IsNativeException, IsFatal, WasSoftStop: Boolean;
+  IsFatal, WasSoftStop: Boolean;
   FinalExceptionPC: Int32;
   ExceptionStack: specialize TArrayList<Int32>;
 
@@ -1211,9 +1211,11 @@ begin
       begin
         if Self.RunCode = VM_RUNNING then Self.RunCode := VM_EXCEPTION; // Native crash
 
-        IsNativeException := (Self.CurrentException = nil);
-        if IsNativeException then
-          TranslateNativeException(E, Self.NativeException);
+        // A script `raise` never reaches here (bcRAISE sets RunCode and
+        // returns), so this is always a native error. CurrentException may
+        // still hold the exception of an enclosing except-block; replace it,
+        // otherwise e.g. `1 div 0` inside a handler re-raises the old one.
+        TranslateNativeException(E, Self.NativeException);
 
         if UnhandledException() then
         begin
