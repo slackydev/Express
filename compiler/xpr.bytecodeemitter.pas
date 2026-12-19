@@ -840,6 +840,26 @@ end;
 procedure TBytecodeEmitter.Fuse();
 var
   i, removals: Int32;
+
+  // FMA+DREF may only fuse when the address is consumed by the DREF alone.
+  // ManagedAssign reuses it a few instructions later for the STORE
+  // (DREF old value, Collect old, STORE new), so look ahead for any use.
+  function AddrUsedLater(at: Int32): Boolean;
+  const
+    LOOKAHEAD = 8;
+  var
+    k, a: Int32;
+    Addr: TOperand;
+  begin
+    Addr := Bytecode.Code.Data[at].Args[3];
+    for k := at + 2 to Min(at + 1 + LOOKAHEAD, Bytecode.Code.High) do
+      for a := 0 to Bytecode.Code.Data[k].nArgs - 1 do
+        if (Bytecode.Code.Data[k].Args[a].Pos = Addr.Pos) and
+           (Bytecode.Code.Data[k].Args[a].Data.Addr = Addr.Data.Addr) then
+          Exit(True);
+    Result := False;
+  end;
+
 begin
   removals := 0;
   if Bytecode.Code.Size < 3 then Exit;
@@ -862,6 +882,9 @@ begin
       continue;
 
     if Bytecode.Code.Data[i+2].Code = bcINCLOCK then
+      continue;
+
+    if AddrUsedLater(i) then
       continue;
 
     if not Intermediate.Code.Data[i].Args[3].IsTemporary then

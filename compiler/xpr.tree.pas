@@ -1003,6 +1003,57 @@ begin
   Result := (XprCase(Typ.Name) = 'free') and (Typ is XType_method) and XType_method(Typ).ClassMethod;
 end;
 
+// Common type of two values for inference (list literals, if-expressions).
+// Simple types and strings use CommonArithmeticCast. Structured types must match,
+// classes widen to their nearest common ancestor, and nil (untyped Pointer)
+// widens to the other side's class or pointer type. Returns nil if there is none.
+function CommonInferredType(ctx: TCompilerContext; A, B: XType): XType;
+const
+  STRUCTURED = [xtPointer, xtRecord, xtArray, xtMethod, xtExternalMethod, xtClass];
+var
+  Base: EExpressBaseType;
+  C: XType_Class;
+
+  function IsNilPtr(T: XType): Boolean;
+  begin
+    Result := (T.BaseType = xtPointer) and (T is XType_Pointer) and (XType_Pointer(T).ItemType = nil);
+  end;
+
+  function IsDescendant(Child, Ancestor: XType_Class): Boolean;
+  begin
+    while Child <> nil do
+    begin
+      if Child = Ancestor then Exit(True);
+      Child := Child.Parent;
+    end;
+    Result := False;
+  end;
+
+begin
+  Result := nil;
+  if (A = nil) or (B = nil) then Exit;
+
+  if (A = B) or (A.Equals(B) and B.Equals(A)) then Exit(A);
+
+  if not (A.BaseType in STRUCTURED) and not (B.BaseType in STRUCTURED) then
+  begin
+    Base := CommonArithmeticCast(A.BaseType, B.BaseType);
+    if Base <> xtUnknown then Result := ctx.GetType(Base);
+    Exit;
+  end;
+
+  if (A is XType_Class) and (B is XType_Class) then
+  begin
+    C := XType_Class(A);
+    while (C <> nil) and not IsDescendant(XType_Class(B), C) do
+      C := C.Parent;
+    Exit(C);
+  end;
+
+  if IsNilPtr(B) and (A.BaseType in [xtPointer, xtClass]) then Exit(A);
+  if IsNilPtr(A) and (B.BaseType in [xtPointer, xtClass]) then Exit(B);
+end;
+
 
 // ============================================================================
 // List of expressions and statements
@@ -1940,7 +1991,6 @@ function XTree_InitializerList.ResType(): XType;
 var
   i: Integer;
   ItemType, CommonItemType: XType;
-  CommonBaseType: EExpressBaseType;
 begin
   // This method is now ONLY for INFERENCE MODE.
   // It should only be called when the list is a standalone expression.
@@ -1953,14 +2003,11 @@ begin
   for i := 1 to High(Items) do
   begin
     ItemType := Items[i].ResType();
-
-    // CommonArithmeticCast is dangerzone, allows WILD casts.. like pointers to int
-    // effectively anything goes. This should be changed or safeguarded.
-    CommonBaseType := CommonArithmeticCast(CommonItemType.BaseType, ItemType.BaseType);
-    if CommonBaseType = xtUnknown then
+    ItemType := CommonInferredType(ctx, CommonItemType, ItemType);
+    if ItemType = nil then
       ctx.RaiseExceptionFmt('Incompatible types in initializer list: Cannot find a common type between `%s` and `%s`.',
-        [CommonItemType.ToString(), ItemType.ToString()], FDocPos);
-    CommonItemType := ctx.GetType(CommonBaseType);
+        [CommonItemType.ToString(), Items[i].ResType().ToString()], FDocPos);
+    CommonItemType := ItemType;
   end;
 
   FResType := XType_Array.Create(CommonItemType);
@@ -2006,10 +2053,13 @@ begin
   try
     // zero fill
     if (Dest = NullResVar) and TargetType.IsManagedType(ctx) then
-    begin
       Self.Emit(GetInstr(icFILL, [TargetVar, Immediate(TargetType.Size()), Immediate(0)]), FDocPos);
+
+    // Element stores must refcount even when the target is a temporary
+    // (XTree_Assign passes one as Dest). Index LValues inherit IsTemporary
+    // from the array, and a temporary LValue skips ManagedAssign.
+    if TargetType.IsManagedType(ctx) then
       TargetStub.VarDecl.IsTemporary := False;
-    end;
 
     case TargetType.BaseType of
       xtArray, xtAnsiString, xtUnicodeString:
@@ -2904,7 +2954,6 @@ end;
 function XTree_IfExpr.ResType(): XType;
 var
   thenType, elseType: XType;
-  commonBaseType: EExpressBaseType;
 begin
   if FResType = nil then
   begin
@@ -2914,16 +2963,11 @@ begin
     if (thenType = nil) or (elseType = nil) then
       ctx.RaiseException('Both branches of an if-expression must return a value', FDocPos);
 
-    // Use the same logic as binary operations to find the common type
-    // This may be invalid (int := str), but assign should catch it then.
-    commonBaseType := CommonArithmeticCast(thenType.BaseType, elseType.BaseType);
-
-    if commonBaseType = xtUnknown then
+    FResType := CommonInferredType(ctx, thenType, elseType);
+    if FResType = nil then
        ctx.RaiseExceptionFmt(
         'Incompatible types in branches of if-expression: `%s` and `%s` have no common type',
         [thenType.ToString(), elseType.ToString()], FDocPos);
-
-    FResType := FContext.GetType(commonBaseType);
   end;
   Result := FResType;
 end;
