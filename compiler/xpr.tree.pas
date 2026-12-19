@@ -2610,7 +2610,10 @@ begin
   FResType := Result;
 
   if Result = nil then
-    RaiseException('Undefined class type', FDocPos);
+    ctx.RaiseExceptionFmt('Undefined class type `%s`', [Self.ClassIdent], FDocPos);
+
+  if not (Result is XType_Class) then
+    ctx.RaiseExceptionFmt('`new` needs a class type, but `%s` is of kind %s', [Self.ClassIdent, BT2S(Result.BaseType)], FDocPos);
 end;
 
 function XTree_ClassCreate.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
@@ -2634,6 +2637,11 @@ begin
 
   if Self.ClassTyp = nil then
     Self.ClassTyp := ctx.GetType(Self.ClassIdent);
+
+  if Self.ClassTyp = nil then
+    ctx.RaiseExceptionFmt('Undefined class type `%s`', [Self.ClassIdent], FDocPos);
+  if not (Self.ClassTyp is XType_Class) then
+    ctx.RaiseExceptionFmt('`new` needs a class type, but `%s` is of kind %s', [Self.ClassIdent, BT2S(Self.ClassTyp.BaseType)], FDocPos);
 
   // 1. Determine the destination variable for the new object pointer.
   if Dest = NullResVar then

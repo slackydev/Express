@@ -93,6 +93,9 @@ type
     NativeException, CurrentException: Pointer;
 
     RunCode: Byte;
+    // A host soft stop seen by Run. Run resets RunCode on each re-entry so
+    // cleanup code can finish; this keeps the stop alive across those runs.
+    SoftStopPending: Boolean;
     RecursionDepth: Int32;
     ProgramStart: PtrUInt;
 
@@ -1229,6 +1232,7 @@ begin
   for i:=0 to High(Args) do Self.ArgStack.Push(Args[i]);
 
   // run unsafe
+  Self.SoftStopPending := False;
   Self.Run(BC);
   Result := Self.RunCode;
   SetExceptionMask(OldMask);
@@ -1304,6 +1308,7 @@ begin
   ExceptionStack.Init([]);
   IsFatal := False;
   WasSoftStop := False;
+  Self.SoftStopPending := False;
 
   //as per IEEE 754
   OldMask := GetExceptionMask;
@@ -1446,7 +1451,11 @@ begin
   // Set up the PC and start blasting
   pc := @BC.Code.Data[ProgramCounter];
 
-  // reset as VM_RUNNING from whatever state was.
+  // reset as VM_RUNNING from whatever state was, but remember a soft stop:
+  // RunSafe re-enters here to run cleanup frames, and the stop must resume
+  // once they are done (see bcRET_RAISE).
+  if Self.RunCode = VM_SOFT_STOP then
+    Self.SoftStopPending := True;
   Self.RunCode := VM_RUNNING;
 
   WHILE_CASE_ENTER:
@@ -1991,8 +2000,9 @@ begin
         begin
           TSuperMethod(pc^.Args[4].Data.Addr)();
 
-          // merge
-          while True do
+          // merge; leave the jump to the main loop when a stop is requested,
+          // so its backward-jump check can end a loop made only of these
+          while Self.RunCode = VM_RUNNING do
             case pc^.Code of
               bcJZ: if not PBoolean(MEMBASE_0)^ then Inc(pc, pc^.Args[1].Data.i32+1) else Inc(pc);
               bcJNZ:if     PBoolean(MEMBASE_0)^ then Inc(pc, pc^.Args[1].Data.i32+1) else Inc(pc);
@@ -2236,7 +2246,9 @@ begin
               Exit;
             end;
 
-            if Self.RunCode <> VM_SOFT_STOP then
+            if Self.SoftStopPending then
+              Self.RunCode := VM_SOFT_STOP
+            else if Self.RunCode <> VM_SOFT_STOP then
               Self.RunCode := VM_EXCEPTION;
 
             pc := nil;
