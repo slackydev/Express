@@ -221,7 +221,7 @@ type
     function  isEqual(Reg: EXMMReg; Operand: TOperand): Boolean;
     procedure Spill(Reg: EXMMReg);
     function  FindVIP(Operand: TOperand; out Reg: EXMMReg): Boolean;
-    function  FindFree: EXMMReg;
+    function  FindFree(out Reg: EXMMReg): Boolean;
     function  Evict(Exclude: TXMMRegSet = []): EXMMReg;
   public
     procedure Init(AEmitter: PJitEmitter);
@@ -914,12 +914,13 @@ begin
   Result := False;
 end;
 
-function TXMMRegisterAllocator.FindFree: EXMMReg;
+function TXMMRegisterAllocator.FindFree(out Reg: EXMMReg): Boolean;
 var i: EXMMReg;
 begin
+  Reg := Low(EXMMReg);
   for i := EXMMReg(Ord(Low(EXMMReg))+Length(Self.VIPMap)) to High(EXMMReg) do
-    if not Isset(i) then Exit(i);
-  Result := EXMMReg(255);
+    if not Isset(i) then begin Reg := i; Exit(True); end;
+  Result := False;
 end;
 (*
 function TXMMRegisterAllocator.Evict(Exclude: TXMMRegSet): EXMMReg;
@@ -1072,8 +1073,7 @@ end;
 
 function TXMMRegisterAllocator.Allocate(): EXMMReg;
 begin
-  Result := Self.FindFree;
-  if Ord(Result) = 255 then Result := Self.Evict();
+  if not Self.FindFree(Result) then Result := Self.Evict();
 end;
 
 procedure TXMMRegisterAllocator.SetResult(Reg: EXMMReg; const dest_arg: TOperand);

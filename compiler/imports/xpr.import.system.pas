@@ -285,7 +285,7 @@ begin
   ctx.AddExternalFunc(@_ThreadSuspend, 'ThreadSuspend', [tInt], [pbCopy], tUInt32);
   ctx.AddExternalFunc(@_ThreadResume,  'ThreadResume',  [tInt], [pbCopy], tUInt32);
   ctx.AddExternalFunc(@_ThreadClose,   'ThreadClose',   [tInt], [pbCopy], tUInt32);
-  ctx.AddExternalFunc(@_ThreadID,      'GetThreadID',   [], [], tUInt32);
+  ctx.AddExternalFunc(@_ThreadID,      'GetThreadID',   [], [], tUInt64);
 
   TCS := XType_Pointer.Create(nil);  // opaque pointer
   TCS.Name := 'TCriticalSection';
