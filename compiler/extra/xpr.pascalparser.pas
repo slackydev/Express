@@ -1200,6 +1200,9 @@ begin
       BaseType := ParseTypeDefinition();
       PtrType := XType_Pointer.Create(BaseType);
       FContext.AddManagedType(PtrType);
+      SetLength(FNamedTypes, Length(FNamedTypes) + 1);
+      FNamedTypes[High(FNamedTypes)].Name := XprCase(TypeName);
+      FNamedTypes[High(FNamedTypes)].T    := PtrType;
       Result += XTree_TypeDecl.Create(TypeName, PtrType, FContext, Doc);
       NextIf(tkSEMI);
       Continue;
@@ -3036,6 +3039,13 @@ begin
       if NextIf(tkCOMMA) then Step := ParseExpression()
       else Step := XTree_Int.Create('1', FContext, Doc);
       Consume(tkRPARENTHESES);
+      // a typed pointer steps by its element size, as in Pascal (Express steps bytes)
+      PType := ResolveParseType(StaticTypeOf(LValue));
+      if (PType is XType_Pointer) and not (PType is XType_Array) and (XType_Pointer(PType).ItemType <> nil) then
+        Step := XTree_BinaryOp.Create(op_MUL, Step,
+                  XTree_Invoke.Create(XTree_Identifier.Create('SizeOf', FContext, Doc),
+                    [XTree_UnaryOp.Create(op_DEREF, LValue.Copy(), FContext, Doc)], FContext, Doc),
+                  FContext, Doc);
       StepOp := op_ADD;
       if not IsInc then StepOp := op_SUB;
       Exit(XTree_Assign.Create(op_Asgn, LValue,
@@ -3070,6 +3080,23 @@ begin
         Next(); Next(); Next(); Next();
         Exit(LValue);
       end;
+    end;
+
+    // Format(fmt, [a, b])  ->  fmt.Format(a, b): the string method takes the values directly
+    if (S = 'format') and (Peek(1).Token = tkLPARENTHESES) then
+    begin
+      Next(); Consume(tkLPARENTHESES);
+      Args := ParseExpressionList();
+      Consume(tkRPARENTHESES);
+      if (Length(Args) = 2) and (Args[1] is XTree_InitializerList) and
+         (Length(XTree_InitializerList(Args[1]).Items) > 0) then
+      begin
+        Result := XTree_Invoke.Create(XTree_Identifier.Create('Format', FContext, Doc),
+                    XTree_InitializerList(Args[1]).Items, FContext, Doc);
+        XTree_Invoke(Result).SelfExpr := Args[0];
+        Exit;
+      end;
+      Exit(XTree_Invoke.Create(XTree_Identifier.Create('Format', FContext, Doc), Args, FContext, Doc));
     end;
 
     // Ord(x)  ->  Int64(x): any ordinal (the system Ord only takes a Char)

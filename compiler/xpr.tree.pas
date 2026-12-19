@@ -5105,8 +5105,13 @@ begin
       Func := ctx.ResolveMethod(
         XTree_Identifier(Method).Name, Arguments,
         ctx.WithStack.Data[i].ObjVar.VarType, rettype,
-        ExplicitTypeParams, Self.FDocPos, ArgNames
+        ExplicitTypeParams, Self.FDocPos, ArgNames, True
       );
+
+      // only a method of the subject's type binds it as Self: a free (generic)
+      // function can also match with the subject as its first argument
+      if (Func <> NullVar) and not ((Func.VarType is XType_Method) and XType_Method(Func.VarType).TypeMethod) then
+        Func := NullVar;
 
       if Func <> NullVar then
       begin
@@ -7657,7 +7662,13 @@ begin
   begin
     if Subjects[i] <> nil then
     begin
-      SubjVar := Subjects[i].Compile(NullResVar, Flags);
+      // with a[i] do / with p^ do: work on the element itself, not a copy
+      SubjVar := NullResVar;
+      if (Subjects[i] is XTree_Index) or
+         ((Subjects[i] is XTree_UnaryOp) and (XTree_UnaryOp(Subjects[i]).OP = op_DEREF)) then
+        SubjVar := Subjects[i].CompileLValue(NullResVar);
+      if SubjVar = NullResVar then
+        SubjVar := Subjects[i].Compile(NullResVar, Flags);
       WithRec.ObjVar := SubjVar;
       ctx.WithStack.Add(WithRec);
     end;

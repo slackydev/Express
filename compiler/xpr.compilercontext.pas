@@ -382,7 +382,7 @@ type
     function GenerateIntrinsics(Name: string; Arguments: array of XType; SelfType: XType; CompileAs: string = ''): XTree_Node;
     function ResolveMethod(Name: string; Arguments: XTypeArray; SelfType, RetType: XType;
                            ExplicitTypeParams: XTypeArray; DocPos:TDocPos;
-                           ArgNames: TStringArray = nil): TXprVar;
+                           ArgNames: TStringArray = nil; SkipFreeGenerics: Boolean = False): TXprVar;
     function SpecializeType(SourceName, ConcreteTypeName: string;
                             ExplicitParams: XTypeArray; DocPos: TDocPos): XType;
     // Recursively substitute type params in a type structure, creating new objects.
@@ -2690,7 +2690,7 @@ end;
 
 function TCompilerContext.ResolveMethod(Name: string; Arguments: XTypeArray; SelfType, RetType: XType;
                                         ExplicitTypeParams: XTypeArray; DocPos: TDocPos;
-                                        ArgNames: TStringArray = nil): TXprVar;
+                                        ArgNames: TStringArray = nil; SkipFreeGenerics: Boolean = False): TXprVar;
 var
   intrinsic, generics: XTree_Node;
 const
@@ -2919,7 +2919,8 @@ begin
 
     if intrinsic <> nil then
       Result := XTree_Function(intrinsic).MethodVar
-    else if Self.GenericMap.Get(XprCase(Name), generics) then
+    else if Self.GenericMap.Get(XprCase(Name), generics) and
+            not (SkipFreeGenerics and (XTree_GenericFunction(generics).GenericFunction.SelfType = nil)) then
     begin
       Func := XTree_GenericFunction(generics).CopyMethod(Arguments, SelfType, RetType, ExplicitTypeParams, DocPos);
 

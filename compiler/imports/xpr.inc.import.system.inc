@@ -331,6 +331,16 @@ begin
   Double(Result^) := ArcTan(Double(Params^[0]^));
 end;
 
+procedure _ArcSin(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Double(Result^) := ArcSin(Double(Params^[0]^));
+end;
+
+procedure _ArcCos(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Double(Result^) := ArcCos(Double(Params^[0]^));
+end;
+
 procedure _ArcTan2(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
   Double(Result^) := ArcTan2(Double(Params^[0]^), Double(Params^[1]^));

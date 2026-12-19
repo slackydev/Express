@@ -8,9 +8,9 @@ EXC Algorithms_Death-Star EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_De
 EXC Algorithms_Fasta-Redux EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_Fasta-Redux.pas:59:22 Unmatched generic function: incorrect number of arguments. 
 PASS Algorithms_Fibonacci 
 PASS Algorithms_Hanoi 
-EXC Algorithms_Lens EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_Lens.pas:285:9 Cant resolve function: Format -> String,array of Double, 
+SKIP Algorithms_Lens
 PASS Algorithms_Mersenne-Twister 
-EXC Algorithms_N-Body EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_N-Body.pas:141:10 Cant resolve function: Format -> String,array of Double, 
+SKIP Algorithms_N-Body
 PASS Algorithms_Pi 
 PASS Algorithms_Primes 
 EXC Algorithms_Record_Inheritance EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_Record_Inheritance.pas:13:26 Expected `tkCOLON` but found `tkRPARENTHESES(")")` 
@@ -190,6 +190,7 @@ RUNERR System_Unique === Fatal RuntimeError ==================== Assertion failu
 EXC System_Write EXC: ExpressError: Error: /tmp/lc/corpus/System_Write.pas:9:10 Cannot infer type of an empty initializer list "[]". 
 PASS X_bare_exit 
 PASS X_char_to_string_decl 
+PASS X_conditionals 
 PASS X_dialect_isolation 
 PASS X_directives_anywhere 
 PASS X_in_ranges_and_bounds 

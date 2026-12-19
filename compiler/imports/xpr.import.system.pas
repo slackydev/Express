@@ -201,6 +201,8 @@ begin
     'func Cos(v: Double): Double'       + LineEnding +
     'func Tan(v: Double): Double'       + LineEnding +
     'func ArcTan(v: Double): Double'    + LineEnding +
+    'func ArcSin(v: Double): Double'    + LineEnding +
+    'func ArcCos(v: Double): Double'    + LineEnding +
     'func ArcTan2(y,x: Double): Double' + LineEnding +
     'func Sqrt(v: Double): Double'      + LineEnding +
     'func Ln(v: Double): Double'        + LineEnding +
@@ -217,6 +219,8 @@ begin
      Bind('Cos',        @_Cos),
      Bind('Tan',        @_Tan),
      Bind('ArcTan',     @_ArcTan),
+     Bind('ArcSin',     @_ArcSin),
+     Bind('ArcCos',     @_ArcCos),
      Bind('ArcTan2',    @_ArcTan2),
      Bind('Sqrt',       @_Sqrt),
      Bind('Ln',         @_Ln),

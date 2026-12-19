@@ -160,3 +160,7 @@ func ArrayMax<T>(arr: array of T): T
 @inline
 func InRange<T, L, H>(x: T; lo: L; hi: H): Bool
   Result := (x >= lo) and (x <= hi)
+
+@inline
+func Sqr<T>(x: T): T
+  Result := x * x
