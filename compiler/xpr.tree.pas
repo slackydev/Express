@@ -2445,6 +2445,14 @@ begin
       (Self.ResType().BaseType in XprOrdinalTypes) and
       (SourceVar.VarType.BaseType in XprOrdinalTypes) and
       (Self.ResType().Size = SourceVar.VarType.Size)
+    ) or
+    // a record of plain values seen as an ordinal of its size, and back:
+    // UInt32(rgba) for record R, G, B, A: UInt8
+    (
+      (((Self.ResType().BaseType = xtRecord) and (SourceVar.VarType.BaseType in XprOrdinalTypes)) or
+       ((SourceVar.VarType.BaseType = xtRecord) and (Self.ResType().BaseType in XprOrdinalTypes))) and
+      not SourceVar.VarType.IsManagedType(ctx) and not Self.ResType().IsManagedType(ctx) and
+      (Self.ResType().Size = SourceVar.VarType.Size)
     );
 
   if IsReinterpretation then
@@ -7212,7 +7220,8 @@ begin
   // ------------------------------------------------------------------
   // Set up exception handler; handler address is patched below.
   // ------------------------------------------------------------------
-  HandlerStart := Self.Emit(GetInstr(icIncTry, [NullVar]), FDocPos);
+  // The second operand marks the handler as a finally: Halt runs it on its way out
+  HandlerStart := Self.Emit(GetInstr(icIncTry, [NullVar, Immediate(1)]), FDocPos);
 
   // Compile the guaranteed body.
   Unwind.Kind := ukFinally;

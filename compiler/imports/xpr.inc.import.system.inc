@@ -171,6 +171,11 @@ begin
   Int64(Result^) := StrToIntDef(PAnsiString(Params^[0])^, 0);
 end;
 
+procedure _Halt(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  raise EXprHalt.Create('Halt');
+end;
+
 procedure _StrToIntDef(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
   Int64(Result^) := StrToInt64Def(AnsiString(Params^[0]^), Int64(Params^[1]^));

@@ -68,6 +68,7 @@ type
     FVars:        array of TNamedParseType; // variables in scope, innermost last
     FSelfType:    string;                // type of the method being parsed
     FNoArgFuncs:  array of string;       // routines without parameters: a bare name calls them
+    FRoutineNames: TStringArray;         // every free routine so far: @Name is the routine itself
     FNoAutoCall:  Boolean;               // parsing the operand of @
     // record constants (const X = 1 inside a record): lowered to globals named
     // '!Type.X'; FTypeConsts holds 'type.x' -> global name
@@ -93,6 +94,7 @@ type
     function TypeNameOf(Node: XTree_Node): string;
     function StaticMethodFor(Left: XTree_Node; const Member: string): string;
     function IsTypeMethod(const TypeName, Member: string): Boolean;
+    function IsRoutineName(const LowerName: string): Boolean;
     function ResolveParseType(T: XType): XType;
     function StaticDimsOf(T: XType): TStaticDims;
     function StaticTypeOf(Node: XTree_Node): XType;
@@ -1465,7 +1467,8 @@ begin
            ((XprCase(Current.Value) = 'function') or (XprCase(Current.Value) = 'procedure'))) then
   begin
     // Inline function pointer type: function(a, b: Int32): String;
-    IsFunc := (Current.Token = tkKW_FUNC) or (XprCase(Current.Value) = 'function');
+    // `procedure` may come as tkKW_FUNC too: only the word says which it is
+    IsFunc := XprCase(Current.Value) = 'function';
     Next(); // consume 'function' or 'procedure'
 
     SetLength(ArgTypes, 0);
@@ -1517,7 +1520,7 @@ begin
     end;
 
     // Silently skip common Pascal modifiers: 'of object' or 'is nested'
-    if NextIfIdent('of') then Consume(tkIDENT);
+    if NextIf(tkKW_OF) or NextIfIdent('of') then Next();   // object (a keyword token here)
     if NextIfIdent('is') then Consume(tkIDENT);
 
     Result := XType_Method.Create('', ArgTypes, ArgPass, RetType, False);
@@ -2247,6 +2250,9 @@ begin
         Break;
       end;
   end;
+
+  if (TypePrefix = '') and not (isOperator or isProperty) then
+    FRoutineNames += XprCase(FuncName);
 
   if (Length(ArgsNames) = 0) and (TypePrefix = '') and not (isOperator or isProperty) and not IsNoArgFunc(XprCase(FuncName)) then
   begin
@@ -3100,6 +3106,14 @@ begin
          (FStaticKeys[i] = FStaticOwner[i] + '.' + XprCase(Member)) then Exit(FStaticNames[i]);
 end;
 
+function TPascalParser.IsRoutineName(const LowerName: string): Boolean;
+var i: Int32;
+begin
+  for i := 0 to High(FRoutineNames) do
+    if FRoutineNames[i] = LowerName then Exit(True);
+  Result := False;
+end;
+
 function TPascalParser.IsTypeMethod(const TypeName, Member: string): Boolean;
 var i: Int32; Key: string;
 begin
@@ -3631,7 +3645,12 @@ begin
         FNoAutoCall := True;
         LValue := ParsePrimary();
         FNoAutoCall := IsInc;
-        Result := XTree_UnaryOp.Create(op_Addr, RHSExpr(LValue, 8), FContext, Doc);
+        LValue := RHSExpr(LValue, 8);
+        // @Routine: a routine is already its own address (f := @P)
+        if (LValue is XTree_Identifier) and (StaticTypeOf(LValue) = nil) and
+           IsRoutineName(XprCase(XTree_Identifier(LValue).Name)) then
+          Exit(LValue);
+        Result := XTree_UnaryOp.Create(op_Addr, LValue, FContext, Doc);
       end
       else if StepOp = op_NOT then
         Result := XTree_DualNot.Create(RHSExpr(ParsePrimary(), 8), FContext, Doc)
