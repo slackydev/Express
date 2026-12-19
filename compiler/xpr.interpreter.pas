@@ -900,6 +900,10 @@ begin
          xtUInt8:  PFloat64(MEMBASE_0)^ := PUInt8(MEMBASE_1)^;
          xtInt16:  PFloat64(MEMBASE_0)^ := PInt16(MEMBASE_1)^;
          xtUInt16: PFloat64(MEMBASE_0)^ := PUInt16(MEMBASE_1)^;
+         // Bool/Char sources were no-ops here (the JIT converted them)
+         xtBool:        PFloat64(MEMBASE_0)^ := PUInt8(MEMBASE_1)^;
+         xtAnsiChar:    PFloat64(MEMBASE_0)^ := PUInt8(MEMBASE_1)^;
+         xtUnicodeChar: PFloat64(MEMBASE_0)^ := PUInt16(MEMBASE_1)^;
        end;
     xtSingle:
        case pc^.Args[1].BaseType of
@@ -907,6 +911,10 @@ begin
          xtUInt8:  PFloat32(MEMBASE_0)^ := PUInt8(MEMBASE_1)^;
          xtInt16:  PFloat32(MEMBASE_0)^ := PInt16(MEMBASE_1)^;
          xtUInt16: PFloat32(MEMBASE_0)^ := PUInt16(MEMBASE_1)^;
+         // Bool/Char sources were no-ops here (the JIT converted them)
+         xtBool:        PFloat32(MEMBASE_0)^ := PUInt8(MEMBASE_1)^;
+         xtAnsiChar:    PFloat32(MEMBASE_0)^ := PUInt8(MEMBASE_1)^;
+         xtUnicodeChar: PFloat32(MEMBASE_0)^ := PUInt16(MEMBASE_1)^;
        end;
     else
       Move(MEMBASE_1^, MEMBASE_0^, pc^.Args[2].Data.i32);
@@ -925,6 +933,10 @@ begin
          xtUInt8:  PFloat64(Pointer(MEMBASE_0)^)^ := PUInt8(MEMBASE_1)^;
          xtInt16:  PFloat64(Pointer(MEMBASE_0)^)^ := PInt16(MEMBASE_1)^;
          xtUInt16: PFloat64(Pointer(MEMBASE_0)^)^ := PUInt16(MEMBASE_1)^;
+         // Bool/Char sources were no-ops here (the JIT converted them)
+         xtBool:        PFloat64(Pointer(MEMBASE_0)^)^ := PUInt8(MEMBASE_1)^;
+         xtAnsiChar:    PFloat64(Pointer(MEMBASE_0)^)^ := PUInt8(MEMBASE_1)^;
+         xtUnicodeChar: PFloat64(Pointer(MEMBASE_0)^)^ := PUInt16(MEMBASE_1)^;
        end;
     xtSingle:
        case pc^.Args[1].BaseType of
@@ -932,6 +944,10 @@ begin
          xtUInt8:  PFloat32(Pointer(MEMBASE_0)^)^ := PUInt8(MEMBASE_1)^;
          xtInt16:  PFloat32(Pointer(MEMBASE_0)^)^ := PInt16(MEMBASE_1)^;
          xtUInt16: PFloat32(Pointer(MEMBASE_0)^)^ := PUInt16(MEMBASE_1)^;
+         // Bool/Char sources were no-ops here (the JIT converted them)
+         xtBool:        PFloat32(Pointer(MEMBASE_0)^)^ := PUInt8(MEMBASE_1)^;
+         xtAnsiChar:    PFloat32(Pointer(MEMBASE_0)^)^ := PUInt8(MEMBASE_1)^;
+         xtUnicodeChar: PFloat32(Pointer(MEMBASE_0)^)^ := PUInt16(MEMBASE_1)^;
        end;
     else
       Move(MEMBASE_1^, Pointer(MEMBASE_0^)^, pc^.Args[2].Data.i32);
