@@ -787,6 +787,18 @@ type
     function Copy(): XTree_Node; override;
   end;
 
+  // Membership in a list of values and inclusive ranges: x in [a, b..c].
+  // Each Hi[i] is nil for a single value; Left is evaluated once.
+  XTree_InRanges = class(XTree_Node)
+    Left: XTree_Node;
+    Lo, Hi: XNodeArray;
+    constructor Create(ALeft: XTree_Node; ALo, AHi: XNodeArray; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
+    function ResType(): XType; override;
+    function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function Copy(): XTree_Node; override;
+  end;
+
   XTree_BinaryOp = class(XTree_Node)
     Left, Right: XTree_Node;
     OP: EOperator;
@@ -895,7 +907,8 @@ end;
 
 function TransferableData(x: TInstructionData; y: TXprVar): Boolean;
 begin
-  Result := (x.Pos = y.MemPos) and (BaseIntType(x.BaseType) = BaseIntType(y.VarType.BaseType)) and
+  // x must be the very slot y names: only then is the instruction the one that produced y.
+  Result := (x.Addr = y.Addr) and (x.Pos = y.MemPos) and (BaseIntType(x.BaseType) = BaseIntType(y.VarType.BaseType)) and
             (x.NestingLevel = y.NestingLevel) and (x.Reference = y.Reference) and
             (x.IsTemporary = y.IsTemporary);
 end;
@@ -10216,6 +10229,87 @@ end;
 function XTree_Truthy.Copy(): XTree_Node;
 begin
   Result := XTree_Truthy.Create(Self.Expr.Copy, FContext, FDocPos);
+  Result.FSettings := Self.FSettings;
+end;
+
+{ XTree_InRanges }
+constructor XTree_InRanges.Create(ALeft: XTree_Node; ALo, AHi: XNodeArray; ACTX: TCompilerContext; DocPos: TDocPos);
+begin
+  inherited Create(ACTX, DocPos);
+  Self.Left := ALeft;
+  Self.Lo := ALo;
+  Self.Hi := AHi;
+end;
+
+function XTree_InRanges.ResType(): XType;
+begin
+  Result := ctx.GetType(xtBool);
+end;
+
+function XTree_InRanges.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+var
+  i: Int32;
+  Subject: TXprVar;
+  Cond, Sub: XTree_Node;
+
+  function Stub(): XTree_Node;
+  begin
+    Result := XTree_VarStub.Create(Subject, ctx, FDocPos);
+    Result.FSettings := Self.FSettings;
+  end;
+
+  function Bin(Op: EOperator; L, R: XTree_Node): XTree_Node;
+  begin
+    Result := XTree_BinaryOp.Create(Op, L, R, ctx, FDocPos);
+    Result.FSettings := Self.FSettings;
+  end;
+
+begin
+  if Left = nil then
+    ctx.RaiseException('A set with ranges is only supported on the right of `in`', FDocPos);
+  if Length(Lo) = 0 then
+    Exit(XTree_Bool.Create('False', ctx, FDocPos).Compile(Dest, Flags));
+
+  Subject := Left.Compile(NullResVar, Flags);
+  if Subject = NullResVar then
+    ctx.RaiseException('Left operand of `in` failed to compile', Left.FDocPos);
+
+  Cond := nil;
+  for i := 0 to High(Lo) do
+  begin
+    if Hi[i] = nil then
+      Sub := Bin(op_EQ, Stub(), Lo[i])
+    else
+      Sub := Bin(op_AND, Bin(op_GTE, Stub(), Lo[i]), Bin(op_LTE, Stub(), Hi[i]));
+    if Cond = nil then Cond := Sub
+    else Cond := Bin(op_OR, Cond, Sub);
+  end;
+  Result := Cond.Compile(Dest, Flags);
+end;
+
+function XTree_InRanges.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+var i: Int32;
+begin
+  if Left <> nil then Left.DelayedCompile(Dest, Flags);
+  for i := 0 to High(Lo) do
+  begin
+    Lo[i].DelayedCompile(Dest, Flags);
+    if Hi[i] <> nil then Hi[i].DelayedCompile(Dest, Flags);
+  end;
+  Result := NullResVar;
+end;
+
+function XTree_InRanges.Copy(): XTree_Node;
+var i: Int32; L, H: XNodeArray;
+begin
+  SetLength(L, Length(Lo)); SetLength(H, Length(Hi));
+  for i := 0 to High(Lo) do
+  begin
+    L[i] := Lo[i].Copy;
+    if Hi[i] <> nil then H[i] := Hi[i].Copy else H[i] := nil;
+  end;
+  if Left <> nil then Result := XTree_InRanges.Create(Left.Copy, L, H, FContext, FDocPos)
+  else Result := XTree_InRanges.Create(nil, L, H, FContext, FDocPos);
   Result.FSettings := Self.FSettings;
 end;
 

@@ -816,6 +816,8 @@ begin
         Result.InternalFlags := [];
         Exit;
       end
+      else if SelfType.BaseType = xtUInt64 then
+        ReturnNode := Call('UIntToStr', [SelfId()])
       else
         ReturnNode := Call('IntToStr', [SelfId()]);
     end;

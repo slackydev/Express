@@ -112,6 +112,7 @@ type
     // -- expressions -------------------------------------------------------
     function ParseExpression(): XTree_Node;
     function ParsePrimary(): XTree_Node;
+    function IntTypeBound(T: XType; const TypeName: string; High_: Boolean; Doc: TDocPos): XTree_Node;
     function RHSExpr(Left: XTree_Node; leftPrecedence: Int8 = 0): XTree_Node;
     function ParseExpressionList(): XNodeArray;
   end;
@@ -848,6 +849,25 @@ var
   isPacked: Boolean;
 begin
   isPacked := False;
+
+  // Lape/Delphi strict alias:  TFoo = type Double.  Kept as a plain alias for now.
+  if Current.Token = tkKW_TYPE then
+    Next();
+
+  // Integer subrange:  0..64,  -5..5.  Lowered to its base integer type.
+  if (Current.Token = tkINTEGER) or ((Current.Token = tkMINUS) and (Peek(1).Token = tkINTEGER)) then
+  begin
+    while not (Current.Token in [tkDOTDOT, tkUNKNOWN, tkSEMI]) do Next();
+    Consume(tkDOTDOT);
+    NextIf(tkMINUS);
+    if StrToInt64Def(Current.Value, 0) > High(Int32) then
+      Result := FContext.GetType(xtInt64)
+    else
+      Result := FContext.GetType(xtInt32);
+    Consume(tkINTEGER);
+    Exit;
+  end;
+
   if NextIf(tkKW_PACKED) then
   begin
     if Current.Token <> tkKW_RECORD then
@@ -2273,6 +2293,30 @@ begin
   until not NextIf(tkCOMMA);
 end;
 
+{ The lowest or highest value of a built-in integer type, cast to that type.
+  Int64's low bound and UInt64's high bound cannot be written as Int64 literals. }
+function TPascalParser.IntTypeBound(T: XType; const TypeName: string; High_: Boolean; Doc: TDocPos): XTree_Node;
+var V: string;
+begin
+  case T.BaseType of
+    xtInt8:   if High_ then V := '127' else V := '-128';
+    xtInt16:  if High_ then V := '32767' else V := '-32768';
+    xtInt32:  if High_ then V := '2147483647' else V := '-2147483648';
+    xtInt64:  if High_ then V := '9223372036854775807' else V := '';
+    xtUInt8:  if High_ then V := '255' else V := '0';
+    xtUInt16: if High_ then V := '65535' else V := '0';
+    xtUInt32: if High_ then V := '4294967295' else V := '0';
+    xtUInt64: if High_ then V := '-1' else V := '0';
+  end;
+  if V = '' then
+    Result := XTree_BinaryOp.Create(op_SUB,
+      XTree_Int.Create('-9223372036854775807', FContext, Doc),
+      XTree_Int.Create('1', FContext, Doc), FContext, Doc)
+  else
+    Result := XTree_Int.Create(V, FContext, Doc);
+  Result := XTree_Invoke.Create(XTree_Identifier.Create(TypeName, FContext, Doc), [Result], FContext, Doc);
+end;
+
 function TPascalParser.ParsePrimary(): XTree_Node;
 var
   Doc:     TDocPos;
@@ -2282,6 +2326,9 @@ var
   LValue, Step: XTree_Node;
   IsInc:   Boolean;
   S:       string;
+  RangeHi: XNodeArray;
+  HasRange: Boolean;
+  PType:   XType;
   StepOp:  EOperator;
 begin
   Doc := DocPos;
@@ -2320,6 +2367,19 @@ begin
       Exit(XTree_Assign.Create(op_Asgn, LValue,
         XTree_BinaryOp.Create(StepOp, LValue, Step, FContext, Doc),
         FContext, Doc));
+    end;
+
+    // High(Int32), Low(UInt8): bounds of a built-in integer type, as a typed constant
+    if ((S = 'high') or (S = 'low')) and (Peek(1).Token = tkLPARENTHESES) and
+       (Peek(2).Token = tkIDENT) and (Peek(3).Token = tkRPARENTHESES) then
+    begin
+      PType := FContext.GetType(Peek(2).Value);
+      if (PType <> nil) and (PType.BaseType in XprIntTypes) then
+      begin
+        LValue := IntTypeBound(PType, Peek(2).Value, S = 'high', Doc);
+        Next(); Next(); Next(); Next();
+        Exit(LValue);
+      end;
     end;
 
     // Ord(x)  ->  Int64(x): any ordinal (the system Ord only takes a Char)
@@ -2373,11 +2433,24 @@ begin
     // Array literal  [a, b, c]
     tkLSQUARE:
       begin
-        Next(); SetLength(Args, 0);
+        Next(); SetLength(Args, 0); SetLength(RangeHi, 0); HasRange := False;
         if Current.Token <> tkRSQUARE then
-          repeat Args += ParseExpression(); until not NextIf(tkCOMMA);
+          repeat
+            Args += ParseExpression();
+            SetLength(RangeHi, Length(Args));
+            RangeHi[High(RangeHi)] := nil;
+            if NextIf(tkDOTDOT) then
+            begin
+              RangeHi[High(RangeHi)] := ParseExpression();
+              HasRange := True;
+            end;
+          until not NextIf(tkCOMMA);
         Consume(tkRSQUARE);
-        Result := XTree_InitializerList.Create(Args, FContext, Doc);
+        // [a, b..c] is only meaningful as the right side of `in`, which fills in Left
+        if HasRange then
+          Result := XTree_InRanges.Create(nil, Args, RangeHi, FContext, Doc)
+        else
+          Result := XTree_InitializerList.Create(Args, FContext, Doc);
       end;
 
     // Grouped expression  (expr)
@@ -2529,7 +2602,12 @@ begin
             FContext, DocPos);
         end
     else
-      Left := XTree_BinaryOp.Create(AsOperator(op.Token), Left, Right, FContext, Doc);
+      if (op.Token = tkIN) and (Right is XTree_InRanges) and (XTree_InRanges(Right).Left = nil) then
+      begin
+        XTree_InRanges(Right).Left := Left;
+        Left := Right;
+      end else
+        Left := XTree_BinaryOp.Create(AsOperator(op.Token), Left, Right, FContext, Doc);
     end;
   end;
   Result := Left;

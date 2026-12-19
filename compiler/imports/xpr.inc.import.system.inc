@@ -151,6 +151,11 @@ begin
   AnsiString(Result^) := IntToStr(Int64(Params^[0]^));
 end;
 
+procedure _UIntToStr(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  AnsiString(Result^) := IntToStr(UInt64(Params^[0]^));
+end;
+
 procedure _FloatToStr(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
   AnsiString(Result^) := FloatToStr(Double(Params^[0]^));

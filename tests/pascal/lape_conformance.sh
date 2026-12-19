@@ -3,7 +3,7 @@
 #
 # Runs Lape's own test suite (https://github.com/nielsAD/lape, MPL-2.0, fetched
 # at a pinned commit, not vendored) through an Express host and sorts every
-# test into PASS / WRONGOUT / EXC / CRASH / TIMEOUT / SKIP.
+# test into PASS / WRONGOUT / EXC / RUNERR / CRASH / TIMEOUT / SKIP.
 #
 # usage: tests/pascal/lape_conformance.sh <host-binary> [outdir]
 #   <host-binary> runs one file: `host file.pas`, prints the program output,
@@ -51,13 +51,14 @@ for f in "$CORPUS"/*.pas; do
   if   [ $rc = 124 ]; then s=TIMEOUT
   elif echo "$out" | grep -q "^EXC: EAccessViolation\|Access violation\|Runtime error"; then s=CRASH
   elif echo "$out" | grep -q "^EXC:"; then s=EXC
+  elif echo "$out" | grep -q "^=== Fatal RuntimeError"; then s=RUNERR
   elif [ $rc != 0 ]; then s=RC$rc
   elif [ -f "$CORPUS/$b.txt" ]; then
     # compare ignoring CRs and trailing blank lines, as Lape's own runner does
     if [ "$(tr -d '\r' < "$CORPUS/$b.txt")" = "$(echo "$out" | tr -d '\r')" ]
     then s=PASS; else s=WRONGOUT; fi
   else s=PASS; fi
-  echo "$s $b $(echo "$out" | grep -m1 -A1 '^EXC:' | tr '\n' ' ' | cut -c1-160)" >> "$RESULTS"
+  echo "$s $b $(echo "$out" | grep -m1 -A1 '^EXC:\|^=== Fatal RuntimeError' | tr '\n' ' ' | cut -c1-160)" >> "$RESULTS"
 done
 
 echo "Lape conformance ($(grep -c . "$RESULTS") tests):"

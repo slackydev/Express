@@ -13,7 +13,9 @@ changing the Express language. This folder measures that against Lape's own test
   the runner includes them as `X_name`.
 * `lape_baseline.txt` is the latest result. Lape suite: 29/190 on main at d885112,
   34/190 after phase 1 (no crashes left), 56/190 after properties and multi-index
-  (Lape tests only; the `X_` regressions are counted separately).
+  (Lape tests only; the `X_` regressions are counted separately). A script that ends in a
+  runtime error (a failed Assert) counts as RUNERR; before that, 7 such tests counted as passes.
+  56/190 with runtime errors counted, after `in` ranges, subranges and int bounds.
 
 Out of scope by design: 1-indexed strings, Variant, WideString/UnicodeString, string
 copy-on-write beyond literals, and Lape-only switches such as `{$autoobjectify}`.
