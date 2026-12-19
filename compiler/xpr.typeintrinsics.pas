@@ -1011,7 +1011,8 @@ begin
         ExprList([
           Call('__atomic_dec_ref', [SelfIdent]),
           MethodCall(SelfIdent, 'Free', []),
-          MethodCall(SelfIdent, 'Default', []),
+          // by the runtime class: Self may be typed as a parent class
+          Call('__object_finalize', [SelfIdent]),
           VarDecl(['block_start'], FContext.GetType(xtPointer),
             BinOp(op_sub, Id('raw'), IntLiteral(SizeOf(SizeInt)))),
           Call('freemem', [Id('block_start')])

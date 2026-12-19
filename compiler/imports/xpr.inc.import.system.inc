@@ -15,6 +15,13 @@ begin
     {$ENDIF}
 end;
 
+// Releases an object's managed fields by its runtime class (Collect calls
+// this just before freeing the object).
+procedure _ObjectFinalize(const Params: PParamArray); cdecl;
+begin
+  XprFinalizeObject(Pointer(Params^[0]^));
+end;
+
 procedure _AtomicDecRef(const Params: PParamArray); cdecl;
 var p: PSizeInt;
 begin

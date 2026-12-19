@@ -1351,6 +1351,47 @@ var
   VMT, ParentVMT: TVirtualMethodTable;
   ParentID: Int32;
   ClassTyp: XType_Class;
+
+  procedure AddManaged(Table: TVirtualMethodTable; FieldTyp: XType; Offset: PtrInt);
+  var
+    k: Int32;
+    Rec: XType_Record;
+  begin
+    if FieldTyp = nil then Exit;
+    case FieldTyp.BaseType of
+      xtAnsiString, xtUnicodeString, xtArray, xtClass:
+        begin
+          SetLength(Table.ManagedFields, Length(Table.ManagedFields) + 1);
+          Table.ManagedFields[High(Table.ManagedFields)].Offset   := Offset;
+          Table.ManagedFields[High(Table.ManagedFields)].BaseType := FieldTyp.BaseType;
+          Table.ManagedFields[High(Table.ManagedFields)].ElemType := xtUnknown;
+          if (FieldTyp is XType_Array) and (XType_Array(FieldTyp).ItemType <> nil) then
+            Table.ManagedFields[High(Table.ManagedFields)].ElemType := XType_Array(FieldTyp).ItemType.BaseType;
+        end;
+      xtRecord:
+        if FieldTyp is XType_Record then
+        begin
+          Rec := XType_Record(FieldTyp);
+          for k := 0 to Rec.FieldTypes.High do
+            AddManaged(Table, Rec.FieldTypes.Data[k], Offset + Rec.FieldOffset(Rec.FieldNames.Data[k]));
+        end;
+    end;
+  end;
+
+  procedure CollectManagedFields(Table: TVirtualMethodTable; C: XType_Class);
+  var
+    k: Int32;
+    Cur: XType_Class;
+  begin
+    Cur := C;
+    while Cur <> nil do
+    begin
+      for k := 0 to Cur.FieldTypes.High do
+        AddManaged(Table, Cur.FieldTypes.Data[k], C.FieldOffset(Cur.FieldNames.Data[k]));
+      Cur := Cur.Parent;
+    end;
+  end;
+
 begin
   if not(Typ Is XType_Class) then
     RaiseException('AddClass got a none-class type entry');
@@ -1377,6 +1418,8 @@ begin
     ParentVMT := Self.Intermediate.ClassVMTs.Data[ParentID];
     System.Move(ParentVMT.Methods[0], Result.Methods[0], Length(Result.Methods) * SizeOf(Pointer));
   end;
+
+  CollectManagedFields(Result, ClassTyp);
 
   Self.Intermediate.ClassVMTs.Add(Result);
   Self.AddType(Name, ClassTyp, True);

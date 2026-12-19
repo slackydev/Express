@@ -185,6 +185,16 @@ type
   end;
 
 
+
+threadvar
+  // VMTs of the program running on this thread (set by TInterpreter.Run).
+  GActiveVMTs: ^TVMTList;
+
+// Releases the managed fields of a class instance by its runtime class, so a
+// field declared in a subclass is released even when the object is freed
+// through a variable of a parent type.
+procedure XprFinalizeObject(Obj: Pointer);
+
 implementation
 
 uses
@@ -263,6 +273,70 @@ procedure fpc_unicodestr_incr_ref(s: Pointer);
 
 procedure fpc_unicodestr_decr_ref(var s: Pointer);
   [external name 'FPC_UNICODESTR_DECR_REF'];
+
+procedure XprReleaseManaged(var P: Pointer; BaseType, ElemType: EExpressBaseType);
+var
+  k, n: SizeInt;
+  Elems: PPointer;
+begin
+  if P = nil then Exit;
+  case BaseType of
+    xtAnsiString:    fpc_ansistr_decr_ref(P);
+    xtUnicodeString: fpc_unicodestr_decr_ref(P);
+    xtArray:
+      begin
+        // header is [refcount][high] before the elements, as __array_setlength
+        // builds it; a negative refcount marks a constant
+        if PSizeInt(P - 2*SizeOf(SizeInt))^ > 0 then
+        {$IFDEF CPU64}
+          if InterlockedDecrement64(PInt64(P - 2*SizeOf(SizeInt))^) = 0 then
+        {$ELSE}
+          if InterlockedDecrement(PLongInt(P - 2*SizeOf(SizeInt))^) = 0 then
+        {$ENDIF}
+          begin
+            if ElemType in [xtAnsiString, xtUnicodeString, xtArray, xtClass] then
+            begin
+              n := PSizeInt(P - SizeOf(SizeInt))^ + 1;
+              Elems := PPointer(P);
+              for k := 0 to n - 1 do
+                XprReleaseManaged(Elems[k], ElemType, xtUnknown);
+            end;
+            FreeMem(P - 2*SizeOf(SizeInt));
+          end;
+      end;
+    xtClass:
+      begin
+        {$IFDEF CPU64}
+        if InterlockedDecrement64(PInt64(P - 2*SizeOf(SizeInt))^) <= 0 then
+        {$ELSE}
+        if InterlockedDecrement(PLongInt(P - 2*SizeOf(SizeInt))^) <= 0 then
+        {$ENDIF}
+        begin
+          XprFinalizeObject(P);
+          FreeMem(Pointer(PtrUInt(P) - 3*SizeOf(SizeInt)));
+        end;
+      end;
+  end;
+  P := nil;
+end;
+
+procedure XprFinalizeObject(Obj: Pointer);
+var
+  VMTIndex, k: SizeInt;
+  VMT: TVirtualMethodTable;
+  FieldPtr: PPointer;
+begin
+  if (Obj = nil) or (GActiveVMTs = nil) then Exit;
+  VMTIndex := PSizeInt(Obj - 3*SizeOf(SizeInt))^;
+  if (VMTIndex < 0) or (VMTIndex > GActiveVMTs^.High()) then Exit;
+  VMT := GActiveVMTs^.Data[VMTIndex];
+  if VMT = nil then Exit;
+  for k := 0 to High(VMT.ManagedFields) do
+  begin
+    FieldPtr := PPointer(Obj + VMT.ManagedFields[k].Offset);
+    XprReleaseManaged(FieldPtr^, VMT.ManagedFields[k].BaseType, VMT.ManagedFields[k].ElemType);
+  end;
+end;
 
 {$I interpreter.functions.inc}
 
@@ -526,6 +600,7 @@ begin
         {$ENDIF}
         if rc <= 0 then
         begin
+          XprFinalizeObject(Left);
           FreeMem(Pointer(PtrUInt(Left) - 3*SizeOf(SizeInt)));
           Left := nil;
         end;
@@ -1346,6 +1421,7 @@ begin
 
   // Constants cannot be empty - Will always have some data ARRAYLIST_MIN = 32
   ConstPtr := PByte(@BC.Constants.Data[0]);
+  GActiveVMTs := @BC.ClassVMTs;
   MemBases[mpConst]  := ConstPtr;
   MemBases[mpGlobal] := GlobalBase;
   MemBases[mpLocal]  := BasePtr;

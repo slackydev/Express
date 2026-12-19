@@ -1,6 +1,7 @@
 import 'system/threading.xpr' as *
 
 type TMyThread = class(TThread)
+  @override
   func Execute() print 'Hello world from', GetThreadID()
 
 

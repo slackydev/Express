@@ -209,11 +209,20 @@ type
   TVarDeclDictionary = specialize TDictionary<string, XIntList>;
   TIntSet = specialize TDictionary<SizeInt, Boolean>;
 
+  // A managed field of a class instance (offset from the first field), so the
+  // runtime can finalize an object it frees natively.
+  TManagedField = record
+    Offset: PtrInt;
+    BaseType: EExpressBaseType;
+    ElemType: EExpressBaseType; // element type for arrays, else xtUnknown
+  end;
+
   TVirtualMethodTable = class(TObject)
     ParentID: Int32;
     SelfID: Int32;
     {nMethods: Int32}
     Methods: array [0..511] of PtrInt;
+    ManagedFields: array of TManagedField;
 
     constructor Create(ASelfID, AParentID: Int32);
   end;

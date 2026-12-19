@@ -2555,6 +2555,7 @@ begin
     MethodNode := XTree_Function(Methods[i]);
     MethodNode.ProcessAnnotations();
     if MethodNode.isConstructor then MethodNode.Values.Add('virtual', True);
+    MethodNode.Values.Add('!classbody', True); // declared inside the class
 
     MethodNode.SelfType := NewClassType;
     MethodNode.Compile(NullResVar, Flags);
@@ -3411,6 +3412,31 @@ var
     ArgTypes[0] := SelfType;
   end;
 
+  // A plain method with the signature of an inherited virtual one would be
+  // silently bypassed by virtual calls (the base version runs instead).
+  procedure CheckHidesVirtual();
+  var
+    Entries: TVMList;
+    i: Int32;
+    T: XType;
+  begin
+    // type methods declared outside the class (func TCat.Speak) are static by design
+    if not Self.Values.Contains('!classbody') then Exit;
+    T := SelfType;
+    ctx.ResolveToFinalType(T);
+    if not (T is XType_Class) then Exit;
+    if not XType_Class(T).VMT.Get(XprCase(Self.Name), Entries) then Exit;
+    // compare as if it were virtual (Equals also matches the ClassMethod flag)
+    method.ClassMethod := True;
+    try
+      for i := 0 to Entries.High do
+        if Entries.Data[i].MethodDef.Equals(method) then
+          ctx.RaiseExceptionFmt('Method `%s` has the signature of a virtual method in an ancestor class: mark it @override', [Self.Name], FDocPos);
+    finally
+      method.ClassMethod := False;
+    end;
+  end;
+
   procedure ExtendClassVMT();
   var
     ClassT: XType_Class;
@@ -3665,7 +3691,9 @@ begin
   if method.ClassMethod and (SelfType <> nil) and (SelfType is XType_Class) then
   begin
     ExtendClassVMT();
-  end;
+  end
+  else if SelfType <> nil then
+    CheckHidesVirtual();
 
   Result := methodVar;
 
