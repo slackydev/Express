@@ -100,9 +100,9 @@ var
   y, m, d: Word;
 begin
   SysUtils.DecodeDate(Double(Params^[0]^), y, m, d);
-  PInt64(Pointer(Params^[1]^))^ := y;
-  PInt64(Pointer(Params^[2]^))^ := m;
-  PInt64(Pointer(Params^[3]^))^ := d;
+  PInt64(Params^[1])^ := y;
+  PInt64(Params^[2])^ := m;
+  PInt64(Params^[3])^ := d;
 end;
 
 procedure _DecodeTime(const Params: PParamArray); cdecl;
@@ -110,10 +110,10 @@ var
   h, m, s, ms: Word;
 begin
   SysUtils.DecodeTime(Double(Params^[0]^), h, m, s, ms);
-  PInt64(Pointer(Params^[1]^))^ := h;
-  PInt64(Pointer(Params^[2]^))^ := m;
-  PInt64(Pointer(Params^[3]^))^ := s;
-  PInt64(Pointer(Params^[4]^))^ := ms;
+  PInt64(Params^[1])^ := h;
+  PInt64(Params^[2])^ := m;
+  PInt64(Params^[3])^ := s;
+  PInt64(Params^[4])^ := ms;
 end;
 
 procedure _DateTimeToUnix(const Params: PParamArray; const Result: Pointer); cdecl;
@@ -617,7 +617,7 @@ begin
   Int32(Result^) := fpAccept(
     Int32(Params^[0]^),
     PSockAddr(Params^[1]^),
-    PSockLen(Params^[2]^)
+    PSockLen(Params^[2])
   );
 end;
 
@@ -639,7 +639,7 @@ begin
     Int32(Params^[2]^),
     Int32(Params^[3]^),
     PSockAddr(Params^[4]^),
-    PSockLen(Params^[5]^)
+    PSockLen(Params^[5])
   );
 end;
 
@@ -688,7 +688,7 @@ begin
     Int32(Params^[1]^),
     Int32(Params^[2]^),
     Pointer(Params^[3]^),
-    PSockLen(Params^[4]^)
+    PSockLen(Params^[4])
   );
 end;
 
