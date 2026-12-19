@@ -143,6 +143,8 @@ type
     // error handling
     function BuildStackTraceString(const BC: TBytecode): string;
     procedure TranslateNativeException(const FpcException: Exception; ToExceptionClass: Pointer);
+    procedure RaiseFromTemplate(Template: Pointer; const Message: string);
+    procedure ReleaseException(var Obj: Pointer);
     function GetCurrentExceptionString(): string;
     procedure WriteExceptionStr(ToExceptionClass: Pointer; Message: string);
 
@@ -421,7 +423,7 @@ procedure TInterpreter.Free(var BC: TBytecode);
 begin
   if Self.CurrentException <> nil then
   begin
-    Self.DecRef(Self.CurrentException, xtClass);
+    Self.ReleaseException(Self.CurrentException);
     Self.CurrentException := nil;
   end;
 
@@ -777,17 +779,50 @@ end;
 
 procedure TInterpreter.TranslateNativeException(const FpcException: Exception; ToExceptionClass: Pointer);
 begin
-  if ToExceptionClass = nil then Exit;
+  RaiseFromTemplate(ToExceptionClass, FpcException.Message);
+end;
 
-  PAnsiString(ToExceptionClass)^ := FpcException.Message;
-  if Self.CurrentException <> ToExceptionClass then
-  begin
-    if Self.CurrentException <> nil then
-      Self.DecRef(Self.CurrentException, xtClass);
+(*
+  Drops the interpreter's reference to an exception object. The native DecRef
+  frees class memory without finalizing fields, so when this is the last
+  reference, release Message first: it is the first field of every
+  Exception subclass. Without this each range error leaked its message.
+*)
+procedure TInterpreter.ReleaseException(var Obj: Pointer);
+begin
+  if Obj = nil then Exit;
+  if PSizeInt(Obj - 2*SizeOf(SizeInt))^ <= 1 then
+    PAnsiString(Obj)^ := '';
+  Self.DecRef(Obj, xtClass);
+end;
 
-    Self.CurrentException := ToExceptionClass;
-    Self.IncRef(Self.CurrentException, xtClass);
-  end;
+(*
+  Makes a fresh exception object of the template's class (ENativeError,
+  ERangeError) and makes it the current exception. The template itself is
+  never handed out: sharing it let a second native error inside a handler
+  overwrite the outer E.Message, and its refcount was never balanced.
+  Only the header is copied; fields other than Message start zeroed, which
+  is all the built-in templates have.
+*)
+procedure TInterpreter.RaiseFromTemplate(Template: Pointer; const Message: string);
+const
+  HDR = 3 * SizeOf(SizeInt); // [VMT index][refcount][size] precede the fields
+var
+  Obj: Pointer;
+  Size: SizeInt;
+begin
+  if Template = nil then Exit;
+
+  Size := PSizeInt(Template - SizeOf(SizeInt))^;
+  Obj  := AllocMem(Size);
+  Move((Template - HDR)^, Obj^, HDR);
+  Inc(Obj, HDR);
+  PSizeInt(Obj - 2*SizeOf(SizeInt))^ := 1; // owned by CurrentException
+  PAnsiString(Obj)^ := Message;
+
+  if Self.CurrentException <> nil then
+    Self.ReleaseException(Self.CurrentException);
+  Self.CurrentException := Obj;
 end;
 
 function TInterpreter.GetCurrentExceptionString(): string;
@@ -823,8 +858,7 @@ begin
 
   if arr = nil then
   begin
-    Self.CurrentException := PPointer(MEMBASE_2)^;
-    Self.WriteExceptionStr(Self.CurrentException, 'Out of range, array is empty!');
+    Self.RaiseFromTemplate(PPointer(MEMBASE_2)^, 'Out of range, array is empty!');
     Exit(1);
   end;
 
@@ -849,8 +883,7 @@ begin
   // Negative also catches UInt64 indexes >= 2^63.
   if (Index < 0) or (Index > High) then
   begin
-    Self.CurrentException := PPointer(MEMBASE_2)^;
-    Self.WriteExceptionStr(Self.CurrentException, Format('Out of range: Index=%d for Array[0..%d]', [Index, High]));
+    Self.RaiseFromTemplate(PPointer(MEMBASE_2)^, Format('Out of range: Index=%d for Array[0..%d]', [Index, High]));
     Exit(1);
   end;
 end;
@@ -1134,7 +1167,7 @@ var
       WriteLn(Self.BuildStackTraceString(BC));
 
       // release object
-      DecRef(Self.CurrentException, xtClass);
+      Self.ReleaseException(Self.CurrentException);
       Self.CurrentException := nil;
 
       Self.RunCode := VM_HALTED; // Hard stop the VM cleanly
@@ -1252,12 +1285,11 @@ begin
     // -------------------------------------------------
     // Any leftover exception? release
     // This feels a little bit risky
-    if (Self.NativeException <> nil) then
-      Self.DecRef(Self.NativeException, xtClass);
+    // NativeException is a borrowed pointer to the global template (no ref held).
     Self.NativeException := nil;
 
     if (Self.CurrentException <> nil) then
-      Self.DecRef(Self.CurrentException, xtClass);
+      Self.ReleaseException(Self.CurrentException);
     Self.CurrentException := nil;
   end;
 
@@ -1925,7 +1957,7 @@ begin
 
             // However we might need to DecRef CurrentException since we are overwriting it.
             if (Self.CurrentException <> nil) then
-              Self.DecRef(Self.CurrentException, xtClass);
+              Self.ReleaseException(Self.CurrentException);
 
             Self.CurrentException := PPointer(MEMBASE_0)^;
           end;
@@ -1941,7 +1973,7 @@ begin
         begin
           // Decrement other object
           if PPointer(MEMBASE_0)^ <> nil then
-            Self.DecRef(PPointer(MEMBASE_0)^, xtClass);
+            Self.ReleaseException(PPointer(MEMBASE_0)^);
 
           PPointer(MEMBASE_0)^ := Self.CurrentException;
           if Self.CurrentException <> nil then
@@ -1950,7 +1982,7 @@ begin
 
       bcUNSET_EXCEPTION:
         begin
-          DecRef(Self.CurrentException, xtClass); // release our reference
+          Self.ReleaseException(Self.CurrentException); // release our reference
           Self.CurrentException := nil;
         end;
 

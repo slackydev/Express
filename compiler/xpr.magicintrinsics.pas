@@ -96,7 +96,8 @@ var
   DefaultValueNode: XTree_Node;
   i: Integer;
   RecType: XType_Record;
-  ThisClass: XType_Class;
+  ThisClass, FieldClass: XType_Class;
+  HasFields: Boolean;
   FieldNode: XTree_Field;
   RecursiveDefaultCall: XTree_Invoke;
   FieldIdent: XTree_Identifier;
@@ -163,7 +164,18 @@ begin
       // This case arises when default() is called from a record's Default method
       // on a class-typed field that was never assigned (stays nil).
       // Without the guard, the field loop emits code that dereferences nil.
-      if ThisClass.FieldNames.Size > 0 then
+      // FieldNames only holds a class's own fields; inherited ones live on
+      // the parents. Walk the chain, otherwise e.g. ERangeError never
+      // released the Message it inherits from Exception.
+      HasFields := False;
+      FieldClass := ThisClass;
+      while FieldClass <> nil do
+      begin
+        if FieldClass.FieldNames.Size > 0 then HasFields := True;
+        FieldClass := FieldClass.Parent;
+      end;
+
+      if HasFields then
       begin
         // Compile the target once to read the class pointer value
         ClassPtrVar := TargetArgNode.Compile(NullResVar, Flags);
@@ -176,18 +188,23 @@ begin
         skipFields := ctx.Emit(GetInstr(icJZ, [BoolTemp, NullVar]),
                                    ctx.CurrentDocPos(), ctx.FSettings);
 
-        for i := 0 to ThisClass.FieldNames.High do
+        FieldClass := ThisClass;
+        while FieldClass <> nil do
         begin
-          FieldIdent := XTree_Identifier.Create(ThisClass.FieldNames.Data[i], savedCtx, savedDocPos);
-          FieldNode  := XTree_Field.Create(TargetArgNode, FieldIdent, savedCtx, savedDocPos);
-          RecursiveDefaultCall := XTree_Default.Create(
-            nil, [FieldNode], savedCtx, savedDocPos
-          );
-          try
-            RecursiveDefaultCall.Compile(NullResVar, Flags);
-          finally
-            RecursiveDefaultCall.Free;
+          for i := 0 to FieldClass.FieldNames.High do
+          begin
+            FieldIdent := XTree_Identifier.Create(FieldClass.FieldNames.Data[i], savedCtx, savedDocPos);
+            FieldNode  := XTree_Field.Create(TargetArgNode, FieldIdent, savedCtx, savedDocPos);
+            RecursiveDefaultCall := XTree_Default.Create(
+              nil, [FieldNode], savedCtx, savedDocPos
+            );
+            try
+              RecursiveDefaultCall.Compile(NullResVar, Flags);
+            finally
+              RecursiveDefaultCall.Free;
+            end;
           end;
+          FieldClass := FieldClass.Parent;
         end;
 
         ctx.PatchJump(skipFields);
