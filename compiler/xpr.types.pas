@@ -59,8 +59,8 @@ type
     Optimizations: Int32; // maybe a set
     LoopDepth: Int32;     // later optimizations
     JITPenalty: Int32;    // usercontrol over JIT allocator
-    ModeSwtich: (msExpress, msPascal); // Tree compilation style
     Assertions: Boolean;
+    NoHints: Boolean;     // {$hints off}: suppress compiler hints
   end;
   PCompilerSettings = ^TCompilerSettings;
 

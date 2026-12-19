@@ -1,0 +1,29 @@
+# Pascal frontend conformance
+
+The Pascal frontend (`compiler/extra/xpr.pascalparser.pas`) aims to be close to
+[Lape](https://github.com/nielsAD/lape), with some Oxygene-inspired syntax, without
+changing the Express language. This folder measures that against Lape's own test suite.
+
+* `lape_conformance.sh <host> [outdir]` fetches Lape at a pinned commit (MPL-2.0, not
+  vendored), runs all 190 tests through `<host>`, and sorts them into PASS, WRONGOUT,
+  EXC, CRASH, TIMEOUT and SKIP.
+* `probe.lpr` is a minimal host for it: compile one file, run it, print `EXC: ...` on error.
+* `lape_scope.txt` lists Lape tests left out by design, with the reason.
+* `regress/` holds our own Pascal regression tests (`name.pas` + expected `name.txt`);
+  the runner includes them as `X_name`.
+* `lape_baseline.txt` is the latest result. Lape suite: 29/190 on main at d885112,
+  34/190 after phase 1 (no crashes left), 56/190 after properties and multi-index
+  (Lape tests only; the `X_` regressions are counted separately). A script that ends in a
+  runtime error (a failed Assert) counts as RUNERR; before that, 7 such tests counted as passes.
+  56/190 with runtime errors counted, after `in` ranges, subranges and int bounds;
+  64/190 after static arrays and auto-invoke; 68/190 after array helpers and list typing;
+  71/190 after conditional compilation; 75/190 after record inheritance, record
+  constants and static type methods; 79/190 after sets; 84/190 after list literals typed by their parameter; 88/190 after generic overloads and array helpers; 92/190 after Halt, record casts and procedure types; 93/190 (22 left out of scope: goto, fallthrough, strict pointers) after forward pointer types; 96/190 after inline var, top-level statements, FillMem and Copy; 100/190 after the array helpers (system/arrays.xpr, shared with Express); 101/190 after bound method pointers.
+  Lape prints a record as {X = 1}; lape_rewrite.py turns such expectations into Express's (1).
+  Output is compared after trimming trailing whitespace, as Lape's own runner (lptest.pas) does.
+
+Out of scope by design: 1-indexed strings, Variant, WideString/UnicodeString, string
+copy-on-write beyond literals, and Lape-only switches such as `{$autoobjectify}`.
+`/` and `div` are the same operator, as in Oxygene.
+
+Every Pascal change should report the new pass count and leave `tests/run_tests.xpr` unchanged.

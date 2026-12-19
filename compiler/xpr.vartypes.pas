@@ -44,6 +44,7 @@ type
 
   XType_Ordinal = class(XType_Numeric)
     function BaseIntType: EExpressBaseType;
+    function Equals(Other: XType): Boolean; override;
     function EvalCode(OP: EOperator; Other: XType): EIntermediate; override;
     function ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType; override;
     function ToString(): string; override;
@@ -81,6 +82,22 @@ type
     function Equals(Other: XType): Boolean; override;
     function Hash(): string; override;
     function Alignment(): SizeInt; override;
+  end;
+
+  // A set of ordinals 0..255 (Pascal `set of T`): a 256-bit value held in four
+  // UInt64 words s0..s3, so it is stored, copied and compared like a record.
+  // Its operations are type intrinsics (see TTypeIntrinsics.GenerateSetOp).
+  XType_Set = class(XType_Record)
+    ElemType: XType;
+    Lo, Hi: Int64;   // the element range, for iterating and printing
+
+    constructor Create(AElemType, AWordType: XType; ALo, AHi: Int64); reintroduce; virtual;
+    function CanAssign(Other: XType): Boolean; override;
+    function ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType; override;
+    function ElemAccepts(Other: XType): Boolean;
+    function ToString(): string; override;
+    function Equals(Other: XType): Boolean; override;
+    function Hash(): string; override;
   end;
 
   XType_Pointer = class(XType_Integer)
@@ -210,6 +227,14 @@ begin
   Result := Result and not(Other is XType_Array) and not(Other is XType_Class);
 end;
 
+// an enum is only ever equal to itself, also seen from a plain integer
+// (Byte.Equals(TEnumOfByteSize) used to be True and mixed up their methods)
+function XType_Ordinal.Equals(Other: XType): Boolean;
+begin
+  if (Other is XType_Enum) and not (Self is XType_Enum) then Exit(False);
+  Result := inherited Equals(Other);
+end;
+
 function XType_Ordinal.BaseIntType: EExpressBaseType;
 begin
   case BaseType of
@@ -288,6 +313,14 @@ function XType_Char.ResType(OP: EOperator; Other: XType; ctx: TCompilerContext):
 begin
   if (OP = op_ADD) and (other is XType_String) then
     Result := other
+  // char + char concatenates (the code generator already builds a string)
+  else if (OP = op_ADD) and (other is XType_Char) then
+  begin
+    if (Self.BaseType = xtUnicodeChar) or (Other.BaseType = xtUnicodeChar) then
+      Result := ctx.GetType(xtUnicodeString)
+    else
+      Result := ctx.GetType(xtAnsiString);
+  end
   else
     Result := inherited;
 end;
@@ -397,7 +430,8 @@ end;
 
 function XType_Record.ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType;
 begin
-  if OP in [op_ADD..op_XOR] then
+  // records have no built-in order: < > <= >= are the user's operators or nothing
+  if OP in [op_ADD..op_XOR, op_GT, op_GTE, op_LT, op_LTE] then
     Exit(nil);
   Result := inherited;
 end;
@@ -493,6 +527,69 @@ begin
   Result := Result + '}';
 end;
 
+constructor XType_Set.Create(AElemType, AWordType: XType; ALo, AHi: Int64);
+var N: XStringList; T: XTypeList;
+begin
+  N.Init(['s0', 's1', 's2', 's3']);
+  T.Init([AWordType, AWordType, AWordType, AWordType]);
+  inherited Create(N, T);
+  Self.ElemType := AElemType;
+  if ALo < 0 then ALo := 0;
+  if AHi > 255 then AHi := 255;
+  Self.Lo := ALo;
+  Self.Hi := AHi;
+end;
+
+// An element of the set can be one of Other: same ordinal family
+function XType_Set.ElemAccepts(Other: XType): Boolean;
+begin
+  if (Other = nil) or (ElemType = nil) then Exit(False);
+  if (ElemType is XType_Enum) or (Other is XType_Enum) then
+    Exit((ElemType is XType_Enum) and (Other is XType_Enum) and ElemType.Equals(Other));
+  if ElemType.Equals(Other) then Exit(True);
+  if (ElemType.BaseType in XprCharTypes) or (Other.BaseType in XprCharTypes) then
+    Exit((ElemType.BaseType in XprCharTypes) and (Other.BaseType in XprCharTypes));
+  if ElemType.BaseType = xtBool then Exit(Other.BaseType = xtBool);
+  Result := (ElemType.BaseType in XprIntTypes) and (Other.BaseType in XprIntTypes);
+end;
+
+function XType_Set.CanAssign(Other: XType): Boolean;
+begin
+  Result := (Other is XType_Set) and ElemAccepts(XType_Set(Other).ElemType);
+end;
+
+function XType_Set.ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType;
+begin
+  Result := nil;
+  if Other is XType_Set then
+  begin
+    if not ElemAccepts(XType_Set(Other).ElemType) then Exit;
+    case OP of
+      op_ADD, op_SUB, op_MUL:           Result := Self;
+      op_EQ, op_NEQ, op_LTE, op_GTE:   Result := ctx.GetType(xtBool);
+    end;
+  end
+  else if (OP in [op_ADD, op_SUB]) and ElemAccepts(Other) then
+    Result := Self;   // s + e, s - e
+end;
+
+function XType_Set.ToString(): string;
+begin
+  if Self.Name <> '' then Exit(Self.Name);
+  Result := 'set of ' + ElemType.ToString();
+end;
+
+function XType_Set.Equals(Other: XType): Boolean;
+begin
+  Result := (Other is XType_Set) and ElemAccepts(XType_Set(Other).ElemType) and
+            XType_Set(Other).ElemAccepts(ElemType);
+end;
+
+function XType_Set.Hash(): string;
+begin
+  Result := 'set{' + ElemType.Hash() + '}';
+end;
+
 function XType_Record.Alignment(): SizeInt;
 var
   i: Int32;
@@ -512,6 +609,9 @@ end;
 
 
 //--------------
+var
+  PointerDepth: Int32 = 0; // nesting of pointer Hash/Equals, for recursive types
+
 constructor XType_Pointer.Create(APointsTo: XType);
 begin
   Self.BaseType := xtPointer;
@@ -577,26 +677,52 @@ begin
 
   // Two pointer types are equal if they point to the same type.
   // nil PointsTo means it's a generic, untyped pointer.
-  if (Self.ItemType = nil) or ((Other as XType_Pointer).ItemType = nil) then
+  if (Self.ItemType = nil) or ((Other as XType_Pointer).ItemType = nil) or
+     (Self.ItemType = (Other as XType_Pointer).ItemType) then
     Result := (Self.ItemType = (Other as XType_Pointer).ItemType)
+  else if PointerDepth > 8 then
+    // a recursive type (PNode = ^TNode, TNode has a PNode field): stop at identity
+    Result := False
   else
-    Result := Self.ItemType.Equals((Other as XType_Pointer).ItemType);
+  begin
+    Inc(PointerDepth);
+    try
+      Result := Self.ItemType.Equals((Other as XType_Pointer).ItemType);
+    finally
+      Dec(PointerDepth);
+    end;
+  end;
 end;
 
 function XType_Pointer.Hash(): string;
 begin
-  if ItemType <> nil then
-    Result := 'ptr{' + ItemType.Hash() + '}' // e.g., "P[I32]"
-  else
-    Result := 'ptr'; // Untyped pointer
+  if ItemType = nil then
+    Exit('ptr'); // Untyped pointer
+  if PointerDepth > 8 then
+    Exit('ptr{' + ItemType.Name + '}'); // a recursive type: stop by name
+  Inc(PointerDepth);
+  try
+    Result := 'ptr{' + ItemType.Hash() + '}'; // e.g., "P[I32]"
+  finally
+    Dec(PointerDepth);
+  end;
 end;
 
 function XType_Pointer.ToString(): string;
 begin
   if Self.Name <> '' then
     Result := Self.Name
+  else if (ItemType <> nil) and (PointerDepth > 1) then
+    Result := '^' + ItemType.Name // deep or recursive: stop by name
   else if ItemType <> nil then
-    Result := '^' + ItemType.ToString()
+  begin
+    Inc(PointerDepth);
+    try
+      Result := '^' + ItemType.ToString();
+    finally
+      Dec(PointerDepth);
+    end;
+  end
   else
     Result := 'Pointer';
 end;

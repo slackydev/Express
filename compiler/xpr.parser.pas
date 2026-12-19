@@ -2786,7 +2786,7 @@ begin
   hadDirective := False;
   while Current.Token = tkDIRECTIVE do
   begin
-    FContext.ProcessDirective(Current.Value);
+    FContext.ProcessDirective(Current.Value, Current.DocPos);
     Next();
     hadDirective := True;
   end;

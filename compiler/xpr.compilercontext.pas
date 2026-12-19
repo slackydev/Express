@@ -192,6 +192,7 @@ type
     MainFileContents: string;
 
     FSettings: TCompilerSettings;
+    FResolvingTypes: array of XType; // types ResolveToFinalType is inside, for recursive types
     FCompilingStack: XStringList;
     FNamespaceStack: XStringList;
     FCurrentMethodStack: XTypeList;
@@ -382,7 +383,7 @@ type
     function GenerateIntrinsics(Name: string; Arguments: array of XType; SelfType: XType; CompileAs: string = ''): XTree_Node;
     function ResolveMethod(Name: string; Arguments: XTypeArray; SelfType, RetType: XType;
                            ExplicitTypeParams: XTypeArray; DocPos:TDocPos;
-                           ArgNames: TStringArray = nil): TXprVar;
+                           ArgNames: TStringArray = nil; SkipFreeGenerics: Boolean = False; ConcreteOnly: Boolean = False): TXprVar;
     function SpecializeType(SourceName, ConcreteTypeName: string;
                             ExplicitParams: XTypeArray; DocPos: TDocPos): XType;
     // Recursively substitute type params in a type structure, creating new objects.
@@ -402,7 +403,8 @@ type
 
     // ------------------------------------------------------
     procedure RegisterInternals;
-    procedure ProcessDirective(const Directive: string);
+    procedure ProcessDirective(const Directive: string); overload;
+    procedure ProcessDirective(const Directive: string; const DocPos: TDocPos); overload;
     procedure PushSettingOverride(setting: TCompilerSettings);
     function PopSettingOverride(): TCompilerSettings;
     function CurrentSetting(Default: TCompilerSettings): TCompilerSettings;
@@ -646,7 +648,6 @@ begin
 
   FUnitASTCache   := TCompiledFile.Create(@HashStr);
   FUnitDelayedDone := TCompiledFile.Create(@HashStr);
-  FSettings.ModeSwtich := msExpress;
 
   NameScopeDepth := 0;
   DetachedCompile := 0;
@@ -2601,11 +2602,17 @@ var
 begin
   Result := nil;
   TTypeIntrinsics(TypeIntrinsics).FContext := Self;
+  // a set's own operations come first: Len, ToStr and Contains mean something else for it
+  if SelfType is XType_Set then
+    Result := (TypeIntrinsics as TTypeIntrinsics).GenerateSetOp(Name, SelfType, Arguments);
+  if Result = nil then
   case Lowercase(Name) of
     // Core
     '_refcnt': Result := (TypeIntrinsics as TTypeIntrinsics).GenerateRefcount(SelfType, Arguments);
     'high'   : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateHigh(SelfType, Arguments);
     'len'    : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateLen(SelfType, Arguments);
+    'length' : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateLen(SelfType, Arguments);
+    'low'    : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateLow(SelfType, Arguments);
     'setlen' : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateSetLen(SelfType, Arguments);
     'collect': Result := (TypeIntrinsics as TTypeIntrinsics).GenerateCollect(SelfType, Arguments);
     'tostr'  : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateToStr(SelfType, Arguments);
@@ -2619,6 +2626,7 @@ begin
     '__neq__'      : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateNeq(SelfType, Arguments);
 
     'append'  : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateAppend(SelfType, Arguments);
+    '__appendrange__': Result := (TypeIntrinsics as TTypeIntrinsics).GenerateAppendRange(SelfType, Arguments);
     'pop'     : Result := (TypeIntrinsics as TTypeIntrinsics).GeneratePop(SelfType, Arguments);
     'slice'   : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateSlice(SelfType, Arguments);
     'copy'    : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateCopy(SelfType, Arguments);
@@ -2690,7 +2698,7 @@ end;
 
 function TCompilerContext.ResolveMethod(Name: string; Arguments: XTypeArray; SelfType, RetType: XType;
                                         ExplicitTypeParams: XTypeArray; DocPos: TDocPos;
-                                        ArgNames: TStringArray = nil): TXprVar;
+                                        ArgNames: TStringArray = nil; SkipFreeGenerics: Boolean = False; ConcreteOnly: Boolean = False): TXprVar;
 var
   intrinsic, generics: XTree_Node;
 const
@@ -2900,7 +2908,9 @@ const
     begin
       // Identical signature: last registration wins (user override existing methods).
       // This is intentional - not a true ambiguity, but we should hint!
-      WriteLn(Format('Hint: ('+ DocPos.ToString + ') Ambiguous call to `%s`.', [Name]));
+      // not for the compiler's own generated code, which the user cannot change
+      if (not FSettings.NoHints) and (DocPos.Document <> '__internal__') then
+        WriteLn(Format('Hint: ('+ DocPos.ToString + ') Ambiguous call to `%s`.', [Name]));
     end;
 
     Result := BestCandidate;
@@ -2912,14 +2922,18 @@ var
 begin
   Result := Resolve(Self.GetVarList(Name));
 
-  if (Result = NullVar) then
+  // ConcreteOnly: look up what is declared, never instantiate an intrinsic or generic
+  if (Result = NullVar) and not ConcreteOnly then
   begin
     intrinsic := Self.GenerateIntrinsics(name, arguments, selftype);
 
     if intrinsic <> nil then
       Result := XTree_Function(intrinsic).MethodVar
-    else if Self.GenericMap.Get(XprCase(Name), generics) then
+    else if Self.GenericMap.Get(XprCase(Name), generics) and
+            not (SkipFreeGenerics and (XTree_GenericFunction(generics).GenericFunction.SelfType = nil)) then
     begin
+      generics := XTree_GenericFunction(generics).OverloadForArgs(SelfType, Arguments);
+      if generics = nil then Exit(NullVar);
       Func := XTree_GenericFunction(generics).CopyMethod(Arguments, SelfType, RetType, ExplicitTypeParams, DocPos);
 
       CURRENT_SCOPE :=  Func.FContext.Scope;
@@ -2956,7 +2970,12 @@ var
   oldM: XType_Method;
 begin
   if PseudoType = nil then Exit;
-
+  // PNode = ^TNode where TNode holds a PNode: stop where the walk came back round
+  for i := 0 to High(FResolvingTypes) do
+    if FResolvingTypes[i] = PseudoType then Exit;
+  SetLength(FResolvingTypes, Length(FResolvingTypes) + 1);
+  FResolvingTypes[High(FResolvingTypes)] := PseudoType;
+  try
   case PseudoType.BaseType of
     xtUnknown:
       begin
@@ -3085,6 +3104,9 @@ begin
           XType_Class(PseudoType).FieldTypes.Data[i] := inner;
         end;
       end;
+  end;
+  finally
+    SetLength(FResolvingTypes, Length(FResolvingTypes) - 1);
   end;
 end;
 
@@ -3223,6 +3245,11 @@ end;
 
 
 procedure TCompilerContext.ProcessDirective(const Directive: string);
+begin
+  ProcessDirective(Directive, CurrentDocPos());
+end;
+
+procedure TCompilerContext.ProcessDirective(const Directive: string; const DocPos: TDocPos);
 var
   S: TStringArray;
   DirectiveName, DirectiveValue: string;
@@ -3256,14 +3283,14 @@ begin
         'on','true':   FSettings.RangeChecks := True;
         'off','false': FSettings.RangeChecks := False;
       else
-        RaiseException('Unknown rangecheck setting', CurrentDocPos());
+        RaiseException('Unknown rangecheck setting', DocPos);
       end;
     'inline':
       case DirectiveValue of
         'on',  'true' : FSettings.CanInline := True;
         'off', 'false': FSettings.CanInline := False;
       else
-        RaiseException('Unknown inline setting', CurrentDocPos());
+        RaiseException('Unknown inline setting', DocPos);
       end;
     'jit':
       case DirectiveValue of
@@ -3273,18 +3300,25 @@ begin
         'max': FSettings.JIT := 2;
         'full':FSettings.JIT := 3;
       else
-        RaiseException('Unknown JIT mode', CurrentDocPos());
+        RaiseException('Unknown JIT mode', DocPos);
+      end;
+    'hints':
+      case DirectiveValue of
+        'on', 'true':  FSettings.NoHints := False;
+        'off','false': FSettings.NoHints := True;
+      else
+        RaiseException('Unknown hints setting', DocPos);
       end;
     'assertions', 'c':
       case DirectiveValue of
         'on', 'true':  FSettings.Assertions := True;
         'off','false': FSettings.Assertions := False;
       else
-        RaiseException('Unknown assertions setting', CurrentDocPos());
+        RaiseException('Unknown assertions setting', DocPos);
       end;
 
     else
-      RaiseException('Unknown directive: '+DirectiveName, CurrentDocPos());
+      RaiseException('Unknown directive: '+DirectiveName, DocPos);
     end;
 end;
 

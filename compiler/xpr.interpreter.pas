@@ -40,6 +40,11 @@ const
   VM_HALTED    = 255; // Execution has completely finished, or fatally crashed
 
 type
+  // Raised by a native (Halt) to stop the script: the VM unwinds as for a soft
+  // stop, running finally blocks and cleanups but no except handlers.
+  EXprHalt = class(Exception);
+
+type
   TByteArray = array of Byte;
   PByteArray = ^TByteArray;
 
@@ -104,6 +109,7 @@ type
     // A host soft stop seen by Run. Run resets RunCode on each re-entry so
     // cleanup code can finish; this keeps the stop alive across those runs.
     SoftStopPending: Boolean;
+    HaltRequested: Boolean;  // the soft stop is the script's own Halt()
     UnhandledError: Boolean; // set by RunSafe when a script error went unhandled
     RecursionDepth: Int32;
     ProgramStart: PtrUInt;
@@ -1432,7 +1438,9 @@ var
     begin
       WasSoftStop := True;
       // Skip user-defined try..except blocks, keep popping until we find a function cleanup frame
-      while (BC.Code.Data[PtrUInt(TryFrame.ReturnAddress)].Code = bcGET_EXCEPTION) do
+      // (Halt also runs finally blocks)
+      while (BC.Code.Data[PtrUInt(TryFrame.ReturnAddress)].Code = bcGET_EXCEPTION) and
+            not (Self.HaltRequested and (TryFrame.FunctionHeaderPC = 1)) do
       begin
         if TryStack.Top < 0 then
         begin
@@ -1466,6 +1474,7 @@ begin
   IsFatal := False;
   WasSoftStop := False;
   Self.SoftStopPending := False;
+  Self.HaltRequested := False;
 
   //as per IEEE 754
   OldMask := GetExceptionMask;
@@ -1495,6 +1504,15 @@ begin
     except
       on E: Exception do // Catches BOTH native FPC errors and our VM raise
       begin
+        // Halt(): stop the script, unwinding like a soft stop
+        if E is EXprHalt then
+        begin
+          Self.HaltRequested := True;
+          Self.RunCode := VM_SOFT_STOP;
+          if UnhandledException() then Break;
+          Continue;
+        end;
+
         if Self.RunCode = VM_RUNNING then Self.RunCode := VM_EXCEPTION; // Native crash
 
         // A script `raise` never reaches here (bcRAISE sets RunCode and
@@ -2225,7 +2243,9 @@ begin
             Self.CurrentException := PPointer(MEMBASE_0)^;
           end;
 
-          Self.RunCode := VM_EXCEPTION;
+          // the re-raise at the end of a finally run by Halt goes on stopping
+          if Self.SoftStopPending then Self.RunCode := VM_SOFT_STOP
+          else Self.RunCode := VM_EXCEPTION;
           pc := nil;
           continue;
         end;
@@ -2274,7 +2294,12 @@ begin
 
       // try-except looses track of exactly what BC triggered exception
       // TODO XXX
-      bcIncTry: TryStack.Push(Pointer(pc^.args[0].Data.Addr), StackPtr, BasePtr, 0);
+      // a finally handler is pushed with FuncHeaderPC = 1 (see XTree_TryFinally)
+      bcIncTry:
+        if pc^.nArgs > 1 then
+          TryStack.Push(Pointer(pc^.args[0].Data.Addr), StackPtr, BasePtr, PtrUInt(pc^.args[1].Data.Arg))
+        else
+          TryStack.Push(Pointer(pc^.args[0].Data.Addr), StackPtr, BasePtr, 0);
       bcDecTry: TryStack.Pop();
 
       bcINCLOCK: Self.IncRef(PPointer(MEMBASE_0)^, pc^.Args[0].BaseType);

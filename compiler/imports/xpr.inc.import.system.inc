@@ -151,6 +151,11 @@ begin
   AnsiString(Result^) := IntToStr(Int64(Params^[0]^));
 end;
 
+procedure _UIntToStr(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  AnsiString(Result^) := IntToStr(UInt64(Params^[0]^));
+end;
+
 procedure _FloatToStr(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
   AnsiString(Result^) := FloatToStr(Double(Params^[0]^));
@@ -164,6 +169,21 @@ end;
 procedure _StrToInt(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
   Int64(Result^) := StrToIntDef(PAnsiString(Params^[0])^, 0);
+end;
+
+procedure _Halt(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  raise EXprHalt.Create('Halt');
+end;
+
+procedure _StrToIntDef(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int64(Result^) := StrToInt64Def(AnsiString(Params^[0]^), Int64(Params^[1]^));
+end;
+
+procedure _IntToHex(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  AnsiString(Result^) := IntToHex(Int64(Params^[0]^), Int64(Params^[1]^));
 end;
 
 procedure _StrToFloat(const Params: PParamArray; const Result: Pointer); cdecl;
@@ -326,6 +346,16 @@ begin
   Double(Result^) := ArcTan(Double(Params^[0]^));
 end;
 
+procedure _ArcSin(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Double(Result^) := ArcSin(Double(Params^[0]^));
+end;
+
+procedure _ArcCos(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Double(Result^) := ArcCos(Double(Params^[0]^));
+end;
+
 procedure _ArcTan2(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
   Double(Result^) := ArcTan2(Double(Params^[0]^), Double(Params^[1]^));
@@ -373,6 +403,42 @@ end;
 procedure _ExtractFileName(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
   AnsiString(Result^) := SysUtils.ExtractFileName(PAnsiString(Params^[0])^);
+end;
+
+// Text output without a line break, for Write-style statements (XTree_Write)
+procedure _WriteNoLn(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Write(PAnsiString(Params^[0])^);
+end;
+
+// Ordinal string comparison: <0, 0, >0
+procedure _StrCompare(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  PInt64(Result)^ := CompareStr(PAnsiString(Params^[0])^, PAnsiString(Params^[1])^);
+end;
+
+// Right-align a value's text in Width characters (Pascal `x:w`)
+procedure _PadLeft(const Params: PParamArray; const Result: Pointer); cdecl;
+var S: AnsiString; W: Int64;
+begin
+  S := PAnsiString(Params^[0])^;
+  W := PInt64(Params^[1])^;
+  if Length(S) < W then S := StringOfChar(' ', W - Length(S)) + S;
+  PAnsiString(Result)^ := S;
+end;
+
+// Fixed-point float text with Decimals digits, right-aligned (Pascal `x:w:d`)
+procedure _FormatFixed(const Params: PParamArray; const Result: Pointer); cdecl;
+var S: AnsiString; W, D: Int64; FS: TFormatSettings;
+begin
+  FS := DefaultFormatSettings;
+  FS.DecimalSeparator := '.';
+  W := PInt64(Params^[1])^;
+  D := PInt64(Params^[2])^;
+  if D < 0 then D := 0;
+  S := FloatToStrF(PDouble(Params^[0])^, ffFixed, 18, D, FS);
+  if Length(S) < W then S := StringOfChar(' ', W - Length(S)) + S;
+  PAnsiString(Result)^ := S;
 end;
 
 procedure _ExtractFileExt(const Params: PParamArray; const Result: Pointer); cdecl;

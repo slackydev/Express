@@ -201,6 +201,8 @@ begin
     'func Cos(v: Double): Double'       + LineEnding +
     'func Tan(v: Double): Double'       + LineEnding +
     'func ArcTan(v: Double): Double'    + LineEnding +
+    'func ArcSin(v: Double): Double'    + LineEnding +
+    'func ArcCos(v: Double): Double'    + LineEnding +
     'func ArcTan2(y,x: Double): Double' + LineEnding +
     'func Sqrt(v: Double): Double'      + LineEnding +
     'func Ln(v: Double): Double'        + LineEnding +
@@ -217,6 +219,8 @@ begin
      Bind('Cos',        @_Cos),
      Bind('Tan',        @_Tan),
      Bind('ArcTan',     @_ArcTan),
+     Bind('ArcSin',     @_ArcSin),
+     Bind('ArcCos',     @_ArcCos),
      Bind('ArcTan2',    @_ArcTan2),
      Bind('Sqrt',       @_Sqrt),
      Bind('Ln',         @_Ln),
@@ -235,6 +239,18 @@ begin
      //BindOverload('Max',   @_MaxInt,   [tInt64, tInt64]),
   );
 
+
+  // --- Text output helpers (used by XTree_Write) -
+  ctx.ParseNativeDecls(
+    'func __WriteNoLn(s: String)' + LineEnding +
+    'func __PadLeft(s: String; width: Int64): String' + LineEnding +
+    'func __FormatFixed(x: Double; width, decimals: Int64): String' + LineEnding +
+    'func __StrCompare(a, b: String): Int64' + LineEnding,
+    [Bind('__WriteNoLn',   @_WriteNoLn),
+     Bind('__StrCompare',  @_StrCompare),
+     Bind('__PadLeft',     @_PadLeft),
+     Bind('__FormatFixed', @_FormatFixed)]
+  );
 
   // --- File & Directory -------------------------
   ctx.ParseNativeDecls(
@@ -262,9 +278,14 @@ begin
 
   // --- String & Type Conversion ---
   ctx.AddExternalFunc(@_IntToStr,   'IntToStr',   [tInt],   [pbCopy], tString);
+  ctx.AddExternalFunc(@_UIntToStr,  'UIntToStr',  [ctx.GetType(xtUInt64)], [pbCopy], tString);
   ctx.AddExternalFunc(@_FloatToStr, 'FloatToStr', [tFloat], [pbCopy], tString);
   ctx.AddExternalFunc(@_PtrToStr,   'PtrToStr',   [tPointer], [pbCopy], tString);
   ctx.AddExternalFunc(@_StrToInt,   'StrToInt',   [tString], [pbCopy], tInt);
+  ctx.AddExternalFunc(@_IntToHex,   'IntToHex',   [tInt, tInt], [pbCopy, pbCopy], tString);
+  ctx.AddExternalFunc(@_StrToIntDef, 'StrToIntDef', [tString, tInt], [pbCopy, pbCopy], tInt);
+  ctx.AddExternalFunc(@_Halt, 'Halt', [], [], nil);
+  ctx.AddExternalFunc(@_StrToIntDef, 'StrToInt',  [tString, tInt], [pbCopy, pbCopy], tInt);
   ctx.AddExternalFunc(@_StrToFloat, 'StrToFloat', [tString], [pbCopy], tFloat64);
   ctx.AddExternalFunc(@_StrToFloatDef,'StrToFloat',[tString, tFloat64], [pbCopy, pbCopy], tFloat64);
   ctx.AddExternalFunc(@_Ord,        'Ord',        [tChar], [pbCopy], tInt);
@@ -431,6 +452,15 @@ begin
     Free();
   end;
 
+  // generic array helpers (First, Last, Mode, Difference, ...): only what a
+  // script calls is ever compiled
+  with XTree_ImportUnit.Create('system/arrays.xpr', '', ctx, DocPos) do
+  try
+    Compile(NullResVar, []);
+  finally
+    Free();
+  end;
+
   ctx.MainFileContents:=oldFileContents;
 end;
 
@@ -438,6 +468,7 @@ procedure ImportPascalCompatModules(ctx: TCompilerContext);
 var
   DocPos: TDocPos;
   oldFileContents: string;
+  oldNoHints: Boolean;
 begin
   DocPos := SystemDocPos;
 
@@ -446,11 +477,16 @@ begin
   // priority 1, everything refcounted needs this
   // This is imported before exception handling exists, it will cause
   // internal kaboom on failure.
+  // the compat unit is the compiler's own code: no hints from it, also when a
+  // script overrides a routine it calls
+  oldNoHints := ctx.FSettings.NoHints;
+  ctx.FSettings.NoHints := True;
   with XTree_ImportUnit.Create('system/pascal.xpr', '', ctx, DocPos) do
   try
     Compile(NullResVar, []);
   finally
     Free();
+    ctx.FSettings.NoHints := oldNoHints;
   end;
 
   ctx.MainFileContents:=oldFileContents;

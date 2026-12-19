@@ -14,24 +14,25 @@ func Length<T>(arr: T): Int;
 func SetLength<T>(ref arr: T; arg1: Int); 
   arr.SetLen(arg1)
 
-(*
-@inline
 func SetLength<T>(ref arr: T; arg1, arg2: Int); 
   arr.SetLen(arg1, arg2)
 
-@inline
 func SetLength<T>(ref arr: T; arg1, arg2, arg3: Int);
   arr.SetLen(arg1, arg2, arg3)
-
-@inline
-func SetLength<T>(ref arr: T; arg1, arg2, arg3, arg4: Int);
-  arr.SetLen(arg1, arg2, arg3, arg4);
-*)
 
 // Lape
 @inline
 func Sort<T>(ref arr: T); 
   arr.Sort()
+
+// Sort(arr, compare) and Sort(arr, weights)
+func Sort<T, C>(ref arr: T; c: C);
+  arr.Sort(c)
+
+// Sort(arr, weights, ascending)
+func Sort<T, W>(ref arr: T; w: W; ascending: Bool);
+  arr.Sort(w)
+  if not ascending then arr.Reverse()
 
 @inline
 func ToString<T>(x: T): string
@@ -55,9 +56,234 @@ func Swap<T>(ref x,y: T): string
 @inline
 func Copy<T>(x: T): T;
   Result := x.Copy()
+
+// Copy(s, index, count): index is 0-based, strings too
+func Copy<T>(x: T; start: Int): T;
+  Result := x.Slice(start)
+
+func Copy<T>(x: T; start, count: Int): T;
+  if (count <= 0) then return Result
+  Result := x.Slice(start, start + count)
   
   
 type 
   TIntegerArray = array of Int32
   TStringArray  = array of string;
   TDoubleArray  = array of Double;
+
+// --- Operators Pascal code expects ------------------------------------------
+// String ordering
+@inline
+operator < (a, b: String): Bool
+  Result := __StrCompare(a, b) < 0
+
+@inline
+operator > (a, b: String): Bool
+  Result := __StrCompare(a, b) > 0
+
+@inline
+operator <= (a, b: String): Bool
+  Result := __StrCompare(a, b) <= 0
+
+@inline
+operator >= (a, b: String): Bool
+  Result := __StrCompare(a, b) >= 0
+
+// Char and String compare as one-character strings
+@inline
+operator = (a: Char; b: String): Bool
+  Result := ('' + a) = b
+
+@inline
+operator = (a: String; b: Char): Bool
+  Result := a = ('' + b)
+
+@inline
+operator != (a: Char; b: String): Bool
+  Result := ('' + a) != b
+
+@inline
+operator != (a: String; b: Char): Bool
+  Result := a != ('' + b)
+
+// arr + item appends (Lape), arr + arr concatenates
+operator + <T>(a: array of T; b: T): array of T
+  Result := a.Copy()
+  Result.Append(b)
+
+
+@inline
+func Pred<T>(x: T): T
+  Result := x - 1
+
+@inline
+func Succ<T>(x: T): T
+  Result := x + 1
+
+// --- Lape array helpers (free-function forms of the array methods) ----------
+@inline
+func Contains<T, A>(x: T; arr: A): Bool
+  Result := arr.Contains(x)
+
+@inline
+func IndexOf<T, A>(x: T; arr: A): Int
+  Result := arr.IndexOf(x)
+
+func IndicesOf<T, A>(x: T; arr: A): array of Int32
+  for (var i := 0; i < arr.Len(); i += 1) do
+    if (arr[i] = x) then Result.Append(i)
+
+// removes the first x and returns it (the default value when absent)
+func Remove<T, A>(x: T; ref arr: A): T
+  var i := arr.IndexOf(x)
+  if (i >= 0) then
+    Result := arr[i]
+    arr.Delete(i)
+
+@inline
+func Reverse<T>(ref arr: array of T)
+  arr.Reverse()
+
+@inline
+func Reversed<T>(arr: array of T): array of T
+  Result := arr.Reversed()
+
+func Unique<T>(arr: array of T): array of T
+  for (var i := 0; i < arr.Len(); i += 1) do
+    if not Result.Contains(arr[i]) then Result.Append(arr[i])
+
+func ArrayEquals<T>(a, b: array of T): Bool
+  if (a.Len() != b.Len()) then return False
+  for (var i := 0; i < a.Len(); i += 1) do
+    if (a[i] != b[i]) then return False
+  Result := True
+
+@inline
+func ArrayMin<T>(arr: array of T): T
+  Result := arr.Min()
+
+@inline
+func ArrayMax<T>(arr: array of T): T
+  Result := arr.Max()
+
+@inline
+func InRange<T, L, H>(x: T; lo: L; hi: H): Bool
+  Result := (x >= lo) and (x <= hi)
+
+@inline
+func Sqr<T>(x: T): T
+  Result := x * x
+
+// sets
+func Include<S, E>(ref s: S; e: E)
+  s.Include(e)
+
+func Exclude<S, E>(ref s: S; e: E)
+  s.Exclude(e)
+
+// Lape Slice(arr, start, stop, step): stop is exclusive, negative indices count
+// from the end, and a stop of -1 with a negative step runs through index 0
+func Slice<T>(arr: array of T; start, stop, step: Int): array of T
+  var n := arr.Len()
+  if (step = 0) or (n = 0) then return Result
+  var toFirst := (stop = -1) and (step < 0)
+  if (start < 0) then start += n
+  if (stop < 0) then stop += n
+  if toFirst then stop := -1
+  if (step > 0) then
+    if (start < 0) then start := 0
+    if (stop > n) then stop := n
+    while (start < stop) do
+      Result.Append(arr[start])
+      start += step
+  else
+    if (start > n - 1) then start := n - 1
+    if (stop < -1) then stop := -1
+    while (start > stop) do
+      Result.Append(arr[start])
+      start += step
+
+@inline
+func Sorted<T>(arr: array of T): array of T
+  Result := arr.Sorted()
+
+func Sorted<T, C>(arr: array of T; c: C): array of T
+  Result := arr.Sorted(c)
+
+func Sorted<T, W>(arr: array of T; w: W; ascending: Bool): array of T
+  Result := arr.Sorted(w)
+  if not ascending then Result.Reverse()
+
+func Hypot(x, y: Double): Double
+  Result := Sqrt(x * x + y * y)
+
+// FreeMem on a typed pointer (PNode): the native takes an untyped one
+func FreeMem<T>(ref p: T)
+  var q := Pointer(p)
+  FreeMem(q)
+
+// Lape FillMem(var mem; count; value = 0) and Delphi FillChar(var mem; count; value)
+func FillMem<T>(ref p: T; size: Int; v: Int = 0)
+  FillByte(Addr(p), size, v)
+
+func FillChar<T>(ref p: T; size: Int; v: Int)
+  FillByte(Addr(p), size, v)
+
+// Lape Delete(var arr, index, count = rest) on strings and arrays (0-based)
+func Delete<T>(ref arr: T; index: Int)
+  if (index < 0) then index := 0
+  if (index < arr.Len()) then arr := arr.Slice(0, index)
+
+func Delete<T>(ref arr: T; index, count: Int)
+  var n := arr.Len()
+  if (index < 0) then index := 0
+  if (index >= n) or (count <= 0) then return
+  var stop := index + count
+  if (stop >= n) then
+    arr := arr.Slice(0, index)
+  else
+    arr := arr.Slice(0, index).Concat(arr.Slice(stop))
+
+// Lape Insert(item, var arr, index = 0, count = 0): item is one element or
+// an array/string of them, and count elements at index are replaced
+func Insert<E, T>(item: E; ref arr: T; index, count: Int)
+  var n := arr.Len()
+  if (index < 0) then index := 0
+  if (index > n) then index := n
+  var stop := index + count
+  if (count < 0) then stop := index
+  if (stop > n) then stop := n
+  var tail := arr.Slice(stop)
+  if (stop >= n) then tail := arr.Slice(0, 0)
+  arr := arr.Slice(0, index).Concat(item).Concat(tail)
+
+func Insert<E, T>(item: E; ref arr: T; index: Int)
+  Insert(item, arr, index, 0)
+
+func Insert<E, T>(item: E; ref arr: T)
+  Insert(item, arr, 0, 0)
+
+// Lape's free array statistics; numbers give a Double, records their own type
+func ArraySum<T>(arr: array of T): T
+  Result := arr.Sum()
+
+func ArrayMean<T>(arr: array of T): T
+  Result := arr.Mean()
+
+func ArrayMean<T:numeric>(arr: array of T): Double
+  Result := arr.Mean()
+
+func ArrayMedian<T>(arr: array of T): T
+  Result := arr.Median()
+
+func ArrayMedian<T:numeric>(arr: array of T): Double
+  Result := arr.Median()
+
+func ArrayMode<T>(arr: array of T): T
+  Result := arr.Mode()
+
+func ArrayStdev<T:numeric>(arr: array of T): Double
+  Result := arr.StdDev()
+
+func ArrayVariance<T:numeric>(arr: array of T): Double
+  Result := arr.Variance()

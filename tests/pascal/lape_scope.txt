@@ -1,0 +1,25 @@
+# Lape tests left out on purpose. One test name per line, then the reason.
+# Strings stay 0-indexed, there is no Variant/WideString, and Lape-only
+# compiler switches such as {$autoobjectify} or {$explicitself} are not copied.
+Bugs_VariantEq       Variant type
+Bugs_VariantIf       Variant type
+Method_Objectify     {$autoobjectify}
+ExplicitSelf         {$explicitself}
+Directive_MemoryInit {$memoryinit}
+Algorithms_Spectral-Norm      expected output uses a comma decimal separator (author's locale)
+Bugs_EnumDuplicateName        expects Lape's exact error message
+Bugs_AutoInvoke_ShortCircuit  expects Lape's exact error message
+Algorithms_ShortestPath       walks a string with 1-based indices (sMap[1..Length])
+Algorithms_N-Body             expected output uses a comma decimal separator (author's locale)
+Algorithms_Lens               expected output uses a comma decimal separator (author's locale)
+Bugs_ChainAssignment          chained assignment a := b := x (Lape gimmick, not supported by design)
+Bugs_ChangeConstantDynArray   chained assignment a := b := [1]
+Algorithms_Sort_Bit           chained assignment l := Lo := Low(Arr)
+System_Sort                   Variant arrays
+StringHelpers                 1-based string helpers (s.Low = 1, IndexOf positions)
+System_Write                  1-based string indexing ('hoi'[1])
+MethodOfType_Static           expects Lape's exact error message
+System_Goto                   goto and label (not supported by design)
+System_Fallthrough            case fallthrough (not supported by design)
+Operators_StrictPointer       strict pointer types (not planned)
+Operators_StrictPointer2      strict pointer types (not planned)

@@ -64,8 +64,10 @@ const
     '    return i'                                   + LineEnding +
     'return -1'                                      + LineEnding;
 
+  // returns the item it took out
   SRC_DELETE =
     'if(self = nil) then return'                        + LineEnding +
+    'Result := self[Index]'                             + LineEnding +
     'var h := self.High()'                              + LineEnding +
     JIT_RC_STATE                                        + LineEnding +
     'for(var j := Index; j < h; j += 1) do'             + LineEnding +
@@ -397,6 +399,7 @@ type
     function GenerateRefcount(SelfType: XType; Args: array of XType): XTree_Function;
     function GenerateHigh(SelfType: XType; Args: array of XType): XTree_Function;
     function GenerateLen(SelfType: XType; Args: array of XType): XTree_Function;
+    function GenerateLow(SelfType: XType; Args: array of XType): XTree_Function;
     function GenerateToStr(SelfType: XType; Args: array of XType): XTree_Function;
     function GeneratePtrAssign(SelfType: XType; Args: array of XType; FuncName: string = ''): XTree_Function;
     function GeneratePtrDispose(SelfType: XType; Args: array of XType; FuncName: string = ''): XTree_Function;
@@ -411,6 +414,7 @@ type
     function GenerateSetLen(SelfType: XType; Args: array of XType): XTree_Function;
 
     function GenerateAppend(SelfType: XType; Args: array of XType): XTree_Function;
+    function GenerateAppendRange(SelfType: XType; Args: array of XType): XTree_Function;
     function GeneratePop(SelfType: XType; Args: array of XType): XTree_Function;
     function GenerateSlice(SelfType: XType; Args: array of XType): XTree_Function;
     function GenerateCopy(SelfType: XType; Args: array of XType): XTree_Function;
@@ -445,6 +449,11 @@ type
     function GenerateVariance(SelfType: XType; Args: array of XType): XTree_Function;
     function GenerateStdDev(SelfType: XType; Args: array of XType): XTree_Function;
     function GenerateMedian(SelfType: XType; Args: array of XType): XTree_Function;
+
+    // sets (XType_Set): Include, Exclude, IncludeRange, Contains, Len, ToArray,
+    // ToStr, and the operators __setunion__, __setdiff__, __setinter__,
+    // __setwith__, __setwithout__ and __setsubset__
+    function GenerateSetOp(const Name: string; SelfType: XType; Args: array of XType): XTree_Function;
   end;
 
 implementation
@@ -756,6 +765,15 @@ begin
   Result.SelfType := SelfType;
 end;
 
+// arr.Low: the first index, 0
+function TTypeIntrinsics.GenerateLow(SelfType: XType; Args: array of XType): XTree_Function;
+begin
+  Result := nil;
+  if (SelfType = nil) or (Length(Args) > 0) or not (SelfType is XType_Array) then Exit;
+  Result := FunctionDef('Low', [], nil, [], FContext.GetType(xtInt), ExprList([ReturnStmt(IntLiteral(0))]));
+  Result.SelfType := SelfType;
+end;
+
 function TTypeIntrinsics.GenerateToStr(SelfType: XType; Args: array of XType): XTree_Function;
 var
   Body: XTree_ExprList;
@@ -816,6 +834,8 @@ begin
         Result.InternalFlags := [];
         Exit;
       end
+      else if SelfType.BaseType = xtUInt64 then
+        ReturnNode := Call('UIntToStr', [SelfId()])
       else
         ReturnNode := Call('IntToStr', [SelfId()]);
     end;
@@ -1183,6 +1203,45 @@ begin
   Result.InternalFlags := [];
 end;
 
+// arr.__appendrange__(a, b): append the ordinals a..b, for a range in a list
+function TTypeIntrinsics.GenerateAppendRange(SelfType: XType; Args: array of XType): XTree_Function;
+var
+  Body: XTree_ExprList;
+  ItemType: XType;
+  ItemName, ItemOf: string;
+begin
+  Result := nil;
+  if (SelfType = nil) or not (SelfType is XType_Array) or (SelfType is XType_String) or (Length(Args) <> 2) then Exit;
+  ItemType := XType_Array(SelfType).ItemType;
+  if not ((ItemType.BaseType in XprOrdinalTypes) and (Args[0].BaseType in XprOrdinalTypes) and
+          (Args[1].BaseType in XprOrdinalTypes)) then Exit;
+
+  ItemName := '__rangeitem_' + IntToStr(PtrUInt(ItemType));
+  if FContext.GetType(ItemName) = nil then
+    FContext.AddType(ItemName, ItemType);
+  ItemOf := ItemName + '(k)';
+  if ItemType is XType_Enum then
+    case ItemType.Size of
+      1: ItemOf := ItemName + '(Int8(k))';
+      2: ItemOf := ItemName + '(Int16(k))';
+      4: ItemOf := ItemName + '(Int32(k))';
+    end;
+
+  Body := ExprList();
+  Body.List += Parse('__internal__', FContext,
+    'var lo := Int64(a)'                                  + LineEnding +
+    'var hi := Int64(b)'                                  + LineEnding +
+    'if(hi < lo) then return'                             + LineEnding +
+    'var n := self.Len()'                                 + LineEnding +
+    'self.SetLen(n + Int(hi - lo + 1))'                   + LineEnding +
+    'for(var k := lo; k <= hi; k += 1) do'                + LineEnding +
+    '  self[n + Int(k - lo)] := ' + ItemOf                + LineEnding);
+
+  Result := FunctionDef('__appendrange__', ['a', 'b'], [pbCopy, pbCopy], [Args[0], Args[1]], nil, Body);
+  Result.SelfType := SelfType;
+  Result.InternalFlags := [];
+end;
+
 function TTypeIntrinsics.GeneratePop(SelfType: XType; Args: array of XType): XTree_Function;
 var
   Body: XTree_ExprList;
@@ -1438,7 +1497,8 @@ begin
   if not (Args[0].BaseType in XprIntTypes) then Exit(nil);
   Body := ExprList();
   Body.List += Parse('__internal__', FContext, SRC_DELETE);
-  Result := FunctionDef('Delete', ['Index'], [pbCopy], [FContext.GetType(xtInt)], nil, Body);
+  Result := FunctionDef('Delete', ['Index'], [pbCopy], [FContext.GetType(xtInt)],
+                        (SelfType as XType_Array).ItemType, Body);
   Result.SelfType := SelfType;
 end;
 
@@ -1597,6 +1657,179 @@ begin
   Result.InternalFlags := [];
 end;
 
+// ---------------------------------------------------------------------------
+// Sets. Element i (0..255) is bit (i and 63) of word s(i shr 6).
+
+// one line per word, with {w} standing for the word's name
+function SetWordsSource(const Template: string): string;
+var i: Int32;
+begin
+  Result := '';
+  for i := 0 to 3 do
+    Result += StringReplace(Template, '{w}', 's' + IntToStr(i), [rfReplaceAll]) + LineEnding;
+end;
+
+// run a statement on the word that holds bit `i`, with its mask in `m`
+function SetBitSource(const Template: string): string;
+var i: Int32;
+begin
+  Result :=
+    'var m: UInt64 := UInt64(1) shl UInt64(i and 63)' + LineEnding +
+    'var w := i shr 6'                                + LineEnding;
+  for i := 0 to 3 do
+    Result += 'if(w = ' + IntToStr(i) + ') then' + LineEnding +
+              '  ' + StringReplace(Template, '{w}', 's' + IntToStr(i), [rfReplaceAll]) + LineEnding;
+end;
+
+function TTypeIntrinsics.GenerateSetOp(const Name: string; SelfType: XType; Args: array of XType): XTree_Function;
+const
+  NOTO = ' xor UInt64(-1)';
+var
+  SetT: XType_Set;
+  Src, ElemName, ElemOf, LoHi, n: string;
+  ArgNames: TStringArray;
+  ArgTypes: XTypeArray;
+  ArgPass: TPassArgsBy;
+  RetType: XType;
+  Body: XTree_ExprList;
+begin
+  Result := nil;
+  if not (SelfType is XType_Set) then Exit;
+  SetT := XType_Set(SelfType);
+  n := LowerCase(Name);
+
+  // the element type, under a name the source below can use
+  ElemName := '__setelem_' + IntToStr(PtrUInt(SetT.ElemType));
+  if FContext.GetType(ElemName) = nil then
+    FContext.AddType(ElemName, SetT.ElemType);
+  // an enum is made from an integer of its own size
+  ElemOf := ElemName + '(i)';
+  if SetT.ElemType is XType_Enum then
+    case SetT.ElemType.Size of
+      1: ElemOf := ElemName + '(Int8(i))';
+      2: ElemOf := ElemName + '(Int16(i))';
+      4: ElemOf := ElemName + '(Int32(i))';
+    end;
+  LoHi := 'for(var i := ' + IntToStr(SetT.Lo) + '; i <= ' + IntToStr(SetT.Hi) + '; i += 1) do' + LineEnding;
+
+  ArgNames := []; ArgTypes := []; ArgPass := [];
+  RetType := nil;
+
+  if (n = 'include') or (n = 'exclude') or (n = 'contains') or (n = '__sethas__') or
+     (n = '__setwith__') or (n = '__setwithout__') then
+  begin
+    if (Length(Args) <> 1) or (Args[0] = nil) then Exit;
+    if n = '__sethas__' then
+    begin
+      if not (Args[0].BaseType in XprIntTypes) then Exit;
+    end
+    else if not SetT.ElemAccepts(Args[0]) then Exit;
+    ArgNames := ['e']; ArgTypes := [Args[0]]; ArgPass := [pbCopy];
+    Src := 'var i := Int64(e)' + LineEnding;
+    if n = 'include' then
+      Src += 'if((i < 0) or (i > 255)) then return' + LineEnding +
+             SetBitSource('self.{w} := self.{w} or m')
+    else if n = 'exclude' then
+      Src += 'if((i < 0) or (i > 255)) then return' + LineEnding +
+             SetBitSource('self.{w} := self.{w} and (m' + NOTO + ')')
+    else if (n = '__setwith__') or (n = '__setwithout__') then
+    begin
+      RetType := SelfType;
+      Src += 'Result := self' + LineEnding +
+             'if((i < 0) or (i > 255)) then return Result' + LineEnding;
+      if n = '__setwith__' then Src += SetBitSource('Result.{w} := Result.{w} or m')
+      else                      Src += SetBitSource('Result.{w} := Result.{w} and (m' + NOTO + ')');
+      Src += 'return Result' + LineEnding;
+    end
+    else
+    begin
+      RetType := FContext.GetType(xtBool);
+      Src += 'if((i < 0) or (i > 255)) then return False' + LineEnding +
+             SetBitSource('return (self.{w} and m) != 0') +
+             'return False' + LineEnding;
+    end;
+  end
+  else if n = 'includerange' then
+  begin
+    if (Length(Args) <> 2) or not (SetT.ElemAccepts(Args[0]) and SetT.ElemAccepts(Args[1])) then Exit;
+    ArgNames := ['a', 'b']; ArgTypes := [Args[0], Args[1]]; ArgPass := [pbCopy, pbCopy];
+    Src := 'var hi := Int64(b)' + LineEnding +
+           'for(var k := Int64(a); k <= hi; k += 1) do' + LineEnding +
+           '  self.__setput__(k)' + LineEnding;
+  end
+  else if n = '__setput__' then
+  begin
+    if (Length(Args) <> 1) or not (Args[0].BaseType in XprIntTypes) then Exit;
+    ArgNames := ['i']; ArgTypes := [Args[0]]; ArgPass := [pbCopy];
+    Src := 'if((i < 0) or (i > 255)) then return' + LineEnding +
+           SetBitSource('self.{w} := self.{w} or m');
+  end
+  else if (n = '__setunion__') or (n = '__setdiff__') or (n = '__setinter__') or (n = '__setsubset__') then
+  begin
+    if (Length(Args) <> 1) or not SelfType.CanAssign(Args[0]) then Exit;
+    ArgNames := ['o']; ArgTypes := [Args[0]]; ArgPass := [pbCopy];
+    if n = '__setsubset__' then
+    begin
+      // self <= o: nothing in self is outside o
+      RetType := FContext.GetType(xtBool);
+      Src := 'return ((self.s0 and (o.s0' + NOTO + ')) = 0) and ((self.s1 and (o.s1' + NOTO + ')) = 0) and ' +
+                    '((self.s2 and (o.s2' + NOTO + ')) = 0) and ((self.s3 and (o.s3' + NOTO + ')) = 0)' + LineEnding;
+    end else
+    begin
+      RetType := SelfType;
+      if n = '__setunion__' then      Src := SetWordsSource('Result.{w} := self.{w} or o.{w}')
+      else if n = '__setinter__' then Src := SetWordsSource('Result.{w} := self.{w} and o.{w}')
+      else                            Src := SetWordsSource('Result.{w} := self.{w} and (o.{w}' + NOTO + ')');
+      Src += 'return Result' + LineEnding;
+    end;
+  end
+  else if n = 'len' then
+  begin
+    if Length(Args) <> 0 then Exit;
+    RetType := FContext.GetType(xtInt);
+    Src := 'var c := 0' + LineEnding + 'var x: UInt64' + LineEnding +
+           SetWordsSource('x := self.{w}' + LineEnding +
+                          'while(x != 0) do' + LineEnding +
+                          '  x := x and (x - 1)' + LineEnding +
+                          '  c += 1') +
+           'return c' + LineEnding;
+  end
+  else if n = 'toarray' then
+  begin
+    if Length(Args) <> 0 then Exit;
+    RetType := XType_Array.Create(SetT.ElemType);
+    FContext.AddManagedType(RetType);
+    Src := LoHi +
+           '  if(self.__sethas__(i)) then' + LineEnding +
+           '    Result += ' + ElemOf + LineEnding +
+           'return Result' + LineEnding;
+  end
+  else if n = 'tostr' then
+  begin
+    if Length(Args) <> 0 then Exit;
+    RetType := FContext.GetType(xtAnsiString);
+    Src := 'Result := ''[''' + LineEnding +
+           'var first := True' + LineEnding +
+           LoHi +
+           '  if(self.__sethas__(i)) then' + LineEnding +
+           '    if(not first) then Result += '', ''' + LineEnding +
+           '    first := False' + LineEnding;
+    if SetT.ElemType.BaseType in XprCharTypes then
+      Src += '    Result += ' + ElemOf + LineEnding
+    else
+      Src += '    Result += ' + ElemOf + '.ToStr()' + LineEnding;
+    Src += 'Result += '']''' + LineEnding + 'return Result' + LineEnding;
+  end
+  else
+    Exit;
+
+  Body := ExprList();
+  Body.List += Parse('__internal__', FContext, Src);
+  Result := FunctionDef(Name, ArgNames, ArgPass, ArgTypes, RetType, Body);
+  Result.SelfType := SelfType;
+  Result.InternalFlags := [];
+end;
+
 function TTypeIntrinsics.GenerateSorted(SelfType: XType; Args: array of XType): XTree_Function;
 var Body: XTree_ExprList;
 begin
@@ -1635,6 +1868,13 @@ begin
 end;
 
 // array and string
+// a number goes into an array of another number type the way an assignment would
+function ConcatWidens(ItemType, Arg: XType): Boolean;
+begin
+  Result := (ItemType.BaseType in XprNumericTypes) and (Arg.BaseType in XprNumericTypes) and
+            not (Arg is XType_Array) and ItemType.CanAssign(Arg);
+end;
+
 function TTypeIntrinsics.GenerateConcatItem(SelfType: XType; Args: array of XType): XTree_Function;
 var
   Body: XTree_ExprList;
@@ -1646,7 +1886,7 @@ begin
   if Length(Args) <> 1 then Exit;
 
   ItemType := (SelfType as XType_Array).ItemType;
-  if not ItemType.Equals(Args[0]) then Exit;
+  if not (ItemType.Equals(Args[0]) or ConcatWidens(ItemType, Args[0])) then Exit;
 
   Body := ExprList();
   if (not (SelfType is XType_String)) and ItemType.IsManagedType(FContext) then
@@ -1673,7 +1913,7 @@ begin
   ItemType := (SelfType as XType_Array).ItemType;
 
   // Single-item overload: arr.Concat(scalar) - no intermediate array allocation
-  if ItemType.Equals(Args[0]) then
+  if ItemType.Equals(Args[0]) or ConcatWidens(ItemType, Args[0]) then
   begin
     Result := GenerateConcatItem(SelfType, Args);
     Exit;
