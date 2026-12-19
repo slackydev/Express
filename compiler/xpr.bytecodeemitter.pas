@@ -982,7 +982,7 @@ begin
           bcRELJMP:
             instr^.Args[0].Data.Arg := newRelativeOffset;
 
-          bcJZ, bcJNZ:
+          bcJZ, bcJNZ, bcJNIL:
             instr^.Args[1].Data.Arg := newRelativeOffset;
         end;
       end;
@@ -1629,12 +1629,37 @@ begin
       pi := PushCount - 1 - k;
       FillChar(Repl, SizeOf(Repl), 0);
 
-      if CBody.Data[PopIdx[k]].Code = icPOPH then
+      // PUSH pushes the variable's address, PUSHREF the address it holds.
+      if (CBody.Data[PopIdx[k]].Code = icPOPH) and
+         (PushRecs[pi].Instr.Code = icPUSHREF) then
+      begin
+        // the parameter takes the pointer held by the caller's ref variable
+        Repl.Code    := icMOV;
+        Repl.nArgs   := 3;
+        Repl.Args[0] := CBody.Data[PopIdx[k]].Args[0];
+        Repl.Args[1] := PushRecs[pi].Instr.Args[0];
+        Repl.Args[0].BaseType := xtPointer;
+        Repl.Args[1].BaseType := xtPointer;
+        Repl.Args[2] := Repl.Args[1];
+        Repl.Args[2].Pos  := mpImm;
+        Repl.Args[2].Arg  := SizeOf(Pointer);
+        Repl.Args[2].BaseType := xtUnknown;
+      end
+      else if CBody.Data[PopIdx[k]].Code = icPOPH then
       begin
         Repl.Code    := icADDR;
         Repl.nArgs   := 2;
         Repl.Args[0] := CBody.Data[PopIdx[k]].Args[0];
         Repl.Args[1] := PushRecs[pi].Instr.Args[0];
+      end
+      else if PushRecs[pi].Instr.Code = icPUSHREF then
+      begin
+        // the parameter takes a copy of the value the caller's ref points to
+        Repl.Code    := icDREF;
+        Repl.nArgs   := 3;
+        Repl.Args[0] := CBody.Data[PopIdx[k]].Args[1];
+        Repl.Args[1] := PushRecs[pi].Instr.Args[0];
+        Repl.Args[2] := CBody.Data[PopIdx[k]].Args[0]; //POP size
       end
       else {if icPOP then}
       begin
