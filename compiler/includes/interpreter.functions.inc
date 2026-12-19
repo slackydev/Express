@@ -81,10 +81,10 @@ function Power(X,Y: UInt32): Int64;  inline; begin Result := ipow(X, Y); end;
 function Power(X,Y: Int64):  Int64;  inline; begin Result := ipow(X, Y); end;
 function Power(X,Y: UInt64): Int64;  inline; begin Result := ipow(X, Y); end;
 
-function Sar(X,Y: Int8):  Int64;  inline; begin Result := SarSmallInt(X, Y); end;
+function Sar(X,Y: Int8):  Int64;  inline; begin Result := SarShortInt(X, Y); end;
 function Sar(X,Y: UInt8): Int64;  inline; begin Result := SarSmallInt(X, Y); end;
-function Sar(X,Y: Int16):  Int64; inline; begin Result := SarShortInt(X, Y); end;
-function Sar(X,Y: UInt16): Int64; inline; begin Result := SarShortInt(X, Y); end;
+function Sar(X,Y: Int16):  Int64; inline; begin Result := SarSmallInt(X, Y); end;
+function Sar(X,Y: UInt16): Int64; inline; begin Result := SarSmallInt(X, Y); end;
 function Sar(X,Y: Int32):  Int64; inline; begin Result := SarLongInt(X, Y); end;
 function Sar(X,Y: UInt32): Int64; inline; begin Result := SarLongInt(X, Y); end;
 function Sar(X,Y: Int64):  Int64; inline; begin Result := SarInt64(X, Y); end;
