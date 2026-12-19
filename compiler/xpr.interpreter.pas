@@ -2054,6 +2054,28 @@ begin
 
       bcNEWFRAME:
         begin
+          // Deep recursion used to run straight past the end of Data and
+          // corrupt the heap. Raise before the frame exists, and first undo
+          // the call (its arguments and the CallStack frame INVOKE pushed):
+          // this function's try frame is not set up yet, so the handler that
+          // runs is the caller's, which would otherwise pop the wrong frame.
+          if PtrUInt(StackPtr - @Data[0]) + PtrUInt(pc^.Args[0].Data.Addr) + SizeOf(Pointer) > PtrUInt(Length(Data)) then
+          begin
+            left := pc + 1;
+            while PBytecodeInstruction(left)^.Code in [bcPOP, bcPOPH] do
+            begin
+              if ArgStack.Count > 0 then ArgStack.Pop();
+              Inc(PBytecodeInstruction(left));
+            end;
+            if CallStack.Top > -1 then
+            begin
+              frame := CallStack.Pop;
+              Dec(RecursionDepth);
+            end;
+            raise RuntimeError.CreateFmt('Stack overflow (recursion depth %d, stack size %d KB)',
+              [Self.RecursionDepth + 1, Length(Data) div 1024]);
+          end;
+
           FillByte(StackPtr^, pc^.Args[0].Data.Addr+SizeOf(Pointer), 0);
           BasePtr  := StackPtr;
           StackPtr += pc^.Args[0].Data.Addr;
