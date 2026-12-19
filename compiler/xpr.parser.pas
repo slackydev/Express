@@ -471,6 +471,15 @@ begin
 
     initialPos := FPos;
     stmt       := ParseStatement();
+
+    // Two statements on one line need a `;` between them: `print q q` was
+    // read as `print q` and the second q dropped.
+    if (stmt <> nil) and (FPos > initialPos) and
+       not (Current.Token in SEPARATORS + EndSym + [tkUNKNOWN]) and
+       not (FTokenizer.Tokens[FPos-1].Token in SEPARATORS) and
+       (Current.DocPos.Line = FTokenizer.Tokens[FPos-1].DocPos.Line) then
+      RaiseExceptionFmt(eExpectedButFound, ['semicolon or newline', Current.ToString]);
+
     SkipTokens(SEPARATORS);
 
     if stmt <> nil then

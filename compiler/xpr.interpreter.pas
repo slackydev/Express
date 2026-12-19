@@ -375,6 +375,12 @@ begin
   TD := PThreadData(Data);
   TD^.Interp^.RunSafe(TD^.BC^, False);
   XprClearCurrentContext(); // the interpreter is freed below
+  // the exception the thread raised last (handled or reported) is its own
+  if TD^.Interp^.CurrentException <> nil then
+  begin
+    TD^.Interp^.ReleaseException(TD^.Interp^.CurrentException);
+    TD^.Interp^.CurrentException := nil;
+  end;
   for i := 0 to High(TD^.Held) do
     XprReleaseManaged(TD^.Held[i].P, TD^.Held[i].BaseType, xtUnknown);
   SetLength(TD^.Held, 0);
@@ -384,8 +390,9 @@ begin
   SetLength(TD^.Interp^.ArgStack.Data,    0);  // arg stack
   FreeMem(TD^.Interp);
   FreeMem(TD);
+  // Return, don't call EndThread: on Unix it detaches the thread, and the
+  // script's ThreadJoin would then join a detached (maybe freed) thread.
   Result := 0;
-  EndThread;
 end;
 
 // ============================================================================
@@ -504,7 +511,9 @@ begin
   JumpTable      := MainInterp.JumpTable;   // read-only, safe to share
   hot_condition  := MainInterp.hot_condition;
   HasCreatedJIT  := MainInterp.HasCreatedJIT;
-  CurrentException := MainInterp.CurrentException;
+  // A thread starts with no exception of its own. Sharing the spawner's
+  // took no reference, so either side could free it under the other.
+  CurrentException := nil;
   NativeException  := MainInterp.NativeException;
 
   IsThread       := True;

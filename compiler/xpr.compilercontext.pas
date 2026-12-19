@@ -1667,7 +1667,11 @@ function TCompilerContext.AddVar(Value: Variant; Name: string; VarType:XType): T
 var
   aConst: TXprVar;
 begin
-  aConst := RegConst(Constant(Value, VarType.BaseType));
+  // strings live in the string table, like a literal
+  if VarType.BaseType in XprStringTypes then
+    aConst := RegConst(string(Value))
+  else
+    aConst := RegConst(Constant(Value, VarType.BaseType));
   Result := RegVar(Name, VarType, CurrentDocPos());
   Self.Emit(GetInstr(icMOV,[Result, aConst]), CurrentDocPos(), Self.FSettings);
 end;
