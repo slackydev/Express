@@ -207,8 +207,12 @@ begin
             XMMAlloc.SpillAllDirty;
           end;
 
-          // only now can we write it
-          gA := GPRAlloc.GetReg(bc.Args[0]);
+          // only now can we write it. Args[0] holds an address but carries
+          // the pointee's type (ref vars, inlined ref params): load it as a
+          // full pointer, and use its type only for the width of the store.
+          ptr_arg := bc.Args[0];
+          ptr_arg.BaseType := xtInt64;
+          gA := GPRAlloc.GetReg(ptr_arg);
           gB := GPRAlloc.GetReg(bc.Args[1], GPRAlloc.MaskOf(gA));
           Emitter.Store_Int_Result_To_Addr(bc.Args[0], gB, gA);
 
@@ -425,6 +429,14 @@ begin
         bcSHR, bcSHR_i32, bcSHR_u32, bcSHR_i64, bcSHR_u64,
         bcSAR, bcSAR_i32, bcSAR_u32, bcSAR_i64, bcSAR_u64: begin
           gA := GPRAlloc.GetReg(bc.Args[0], GPRAlloc.MaskOf(rcx));
+          // The mask only steers a fresh load: a value already cached in rcx
+          // comes back as rcx, and loading the count would overwrite it
+          // (p^ shl 1 computed 1 shl 1). Move it out of rcx first.
+          if gA = rcx then
+          begin
+            GPRAlloc.ForceEvict(rcx);
+            gA := GPRAlloc.GetReg(bc.Args[0], GPRAlloc.MaskOf(rcx));
+          end;
 
           // Load the count into CL before choosing the result register: when
           // the destination is the count (x := a shl x) the result register
@@ -594,7 +606,10 @@ begin
         end;
 
         bcDREF, bcDREF32, bcDREF64: begin
-          gA    := GPRAlloc.GetReg(bc.Args[1]);
+          // Args[1] is an address typed as its pointee: load all 64 bits
+          ptr_arg := bc.Args[1];
+          ptr_arg.BaseType := xtInt64;
+          gA    := GPRAlloc.GetReg(ptr_arg);
           gDest := GPRAlloc.GetResultReg(bc.Args[0], GPRAlloc.MaskOf(gA));
           case BaseJITType(bc.Args[0].BaseType) of
             xtInt8:   Emitter.MOVSX_Reg_Mem_i8(gDest, gA, 0);
@@ -616,7 +631,10 @@ begin
           Emitter.ADD_Reg_Reg(gDest, rbx);
           // spill: left := addr
           Emitter.MOV_Mem_Reg_i64(rbx, bc.Args[0].Data.Addr, gDest);
-          GPRAlloc.SetResult(gDest, bc.Args[0]);
+          // the destination is typed as the pointee; the register holds a pointer
+          ptr_arg := bc.Args[0];
+          ptr_arg.BaseType := xtInt64;
+          GPRAlloc.SetResult(gDest, ptr_arg);
         end;
 
       else
@@ -820,7 +838,9 @@ begin
 
         bcDREF32, bcDREF64:
         begin
-          gA := GPRAlloc.GetReg(bc.Args[1]);
+          ptr_arg := bc.Args[1];
+          ptr_arg.BaseType := xtInt64;
+          gA := GPRAlloc.GetReg(ptr_arg);
           reg1 := XMMAlloc.Allocate;
           if code = bcDREF32 then Emitter.MOVSS_XMM_Mem(reg1, gA, 0)
           else                    Emitter.MOVSD_XMM_Mem(reg1, gA, 0);
@@ -832,7 +852,10 @@ begin
           Emitter.MOV_Reg_Imm64(gDest, bc.Args[1].Data.Addr);
           Emitter.ADD_Reg_Reg(gDest, rbx);
           Emitter.MOV_Mem_Reg_i64(rbx, bc.Args[0].Data.Addr, gDest);
-          GPRAlloc.SetResult(gDest, bc.Args[0]);
+          // the destination is typed as the pointee; the register holds a pointer
+          ptr_arg := bc.Args[0];
+          ptr_arg.BaseType := xtInt64;
+          GPRAlloc.SetResult(gDest, ptr_arg);
         end;
 
       else

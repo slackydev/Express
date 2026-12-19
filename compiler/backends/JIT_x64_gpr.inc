@@ -181,6 +181,16 @@ var
     Result := not IsWriteAccess(Code, ArgId);
   end;
 
+  // Operands that hold an address but carry the pointee's type (ref vars,
+  // inlined ref params). They must be tracked, preloaded and spilled as
+  // 64-bit pointers, not as e.g. UInt32.
+  function IsAddressArg(Code:EBytecode; argId: Int32): Boolean;
+  begin
+    Result := ((Code in [bcDREF, bcDREF32, bcDREF64]) and (argId = 1))
+           or ((Code in [bcSTORE..bcSTOREF64_f64]) and (argId = 0))
+           or ((Code = bcADDR) and (argId = 0));
+  end;
+
 begin
   FC := 0;
   FillChar(FM, SizeOf(FM), 0);
@@ -212,6 +222,7 @@ begin
       if (arg.Pos <> mpLocal) then Continue;
       if (arg.Data.Addr < 0)  then Continue;
       bt := BaseJITType(arg.BaseType);
+      if IsAddressArg(instr.Code, j) then bt := xtInt64;
 
       if not (bt in [xtInt8, xtInt16, xtInt32, xtInt64,
                      xtUInt8, xtUInt16, xtUInt32, xtUInt64]) then Continue;
@@ -221,6 +232,7 @@ begin
         if (FM[k].Offset = arg.Data.Addr) and (FM[k].Pos = arg.Pos) then begin
           if IsProbabeReadAccess(instr.Code, j) then
             Inc(FM[k].Cnt, CurrentWeight);
+          if IsAddressArg(instr.Code, j) then FM[k].BType := xtInt64;
           found := True;
           Break;
         end;
