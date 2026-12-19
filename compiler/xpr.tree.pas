@@ -777,6 +777,7 @@ type
 
     function RedefineConstant(A,B: XTree_Node): Boolean;
     procedure NodeTypeHint(A,B: XTree_Node);
+    procedure HintMixedSignedness(LeftType, RightType: XType);
     function ResType(): XType; override;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
     function CompileLValue(Dest: TXprVar): TXprVar; override;
@@ -8040,8 +8041,35 @@ begin
 
     if FResType = nil then
       ctx.RaiseExceptionFmt(eNotCompatible3, [OperatorToStr(OP), leftType.ToString(), rightType.ToString()], Right.FDocPos);
+
+    HintMixedSignedness(leftType, rightType);
   end;
   Result := FResType; // Should return FResType not inherited
+end;
+
+// Signed and unsigned operands of the same or smaller signed width are
+// compared and computed as unsigned, so -1 < UInt32(1) is False. This stays
+// legal, but it is rarely what was meant, so say so. A literal is left out:
+// it takes the type of the other side.
+procedure XTree_BinaryOp.HintMixedSignedness(LeftType, RightType: XType);
+var
+  sgn, uns: XType;
+begin
+  if not (OP in [op_ADD, op_SUB, op_MUL, op_DIV, op_MOD,
+                 op_EQ, op_NEQ, op_LT, op_LTE, op_GT, op_GTE]) then Exit;
+  if (Left is XTree_Const) or (Right is XTree_Const) then Exit;
+
+  if (LeftType.BaseType in XprSignedInts) and (RightType.BaseType in XprUnsignedInts) then
+  begin sgn := LeftType; uns := RightType; end
+  else if (RightType.BaseType in XprSignedInts) and (LeftType.BaseType in XprUnsignedInts) then
+  begin sgn := RightType; uns := LeftType; end
+  else Exit;
+
+  // a wider signed side holds every value of the unsigned one: no surprise
+  if XprTypeSize[sgn.BaseType] > XprTypeSize[uns.BaseType] then Exit;
+
+  WriteLn(Format('[Hint] Mixing signed `%s` and unsigned `%s` in `%s`: the signed side is treated as unsigned, so negative values become large. Cast one side to make it explicit at %s',
+    [sgn.ToString(), uns.ToString(), OperatorToStr(OP), Self.FDocPos.ToString]));
 end;
 
 

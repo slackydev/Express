@@ -274,6 +274,7 @@ type
     procedure SpillAll;
     procedure InvalidateAll;
     procedure InvalidateAllIncludingVIP;
+    procedure RestoreVIPs;
     procedure ClearSlot(Reg: EReg);
     procedure ForceEvict(Reg: EReg);
     function  MaskOf(Reg: EReg): Byte; inline;
@@ -1028,6 +1029,11 @@ begin
       arg := bc.Args[j];
       if not (arg.Pos in [mpLocal{, mpConst}]) then Continue;
       if not(BaseJITType(arg.BaseType) in [xtSingle,xtDouble]) or (arg.Data.Addr < 0) then Continue;
+      // An address that carries its pointee's type (ref vars, inlined ref
+      // params, b[i].x) lives in a GPR, never in an XMM register.
+      if ((bc.Code in [bcDREF, bcDREF32, bcDREF64]) and (j = 1)) or
+         ((bc.Code in [bcSTORE..bcSTOREF64_f64]) and (j = 0)) or
+         ((bc.Code = bcADDR) and (j = 0)) then Continue;
          
       found := False;
       for k := 0 to FC-1 do 

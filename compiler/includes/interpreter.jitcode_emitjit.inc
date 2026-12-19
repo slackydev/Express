@@ -158,6 +158,7 @@ begin
     if CanJMP and ((code = bcRELJMP) or (code = bcJZ) or (code = bcJNZ)) then begin
       case code of
         bcJZ: begin
+          GPRAlloc.RestoreVIPs;
           gA := GPRAlloc.GetReg(bc.Args[0]);
           GPRAlloc.SpillAll;
           XMMAlloc.SpillAllDirty;
@@ -168,6 +169,7 @@ begin
           AddPatch(Patches, loc, i + bc.Args[1].Data.i32 + 1);
         end;
         bcJNZ: begin
+          GPRAlloc.RestoreVIPs;
           gA := GPRAlloc.GetReg(bc.Args[0]);
           GPRAlloc.SpillAll;
           XMMAlloc.SpillAllDirty;
@@ -177,6 +179,7 @@ begin
           AddPatch(Patches, loc, i + bc.Args[1].Data.i32 + 1);
         end;
         bcRELJMP: begin
+          GPRAlloc.RestoreVIPs;
           GPRAlloc.SpillAll;
           XMMAlloc.SpillAllDirty;
           loc := Emitter.JMP_Rel32;
@@ -509,6 +512,10 @@ begin
 
           if bc.Args[1].Data.i32 in [1,2,4,8] then begin
             Emitter.LEA_Reg_Mem(gDest, gA, gB, bc.Args[1].Data.i32);
+          end else if (gDest <> gA) and (gDest <> gB) then begin
+            // compute straight into the destination: no fourth register
+            Emitter.IMUL_Reg_Reg_Imm32(gDest, gB, bc.Args[1].Data.i32);
+            Emitter.ADD_Reg_Reg(gDest, gA);
           end else begin
             gC := GPRAlloc.GetScratch(excl or GPRAlloc.MaskOf(gDest));
 
