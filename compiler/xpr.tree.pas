@@ -3676,7 +3676,7 @@ begin
 
     // Attempt to find the forward declaration that was registered during the Class compile phase
     ctx.ResolveToFinalType(SelfType);
-    methodVar := ctx.ResolveMethod(Name, ArgTypes, SelfType, RetType, [], FDocPos);
+    methodVar := ctx.ResolveMethod(Name, ArgTypes, SelfType, RetType, [], FDocPos, nil, False, True);
     if methodVar <> NullResVar then
     begin
       Self.MethodVar := methodVar;
@@ -3763,6 +3763,10 @@ begin
       defName := '__default_' + Name + '_' + ArgNames[i];
       defVal  := TXprVar.Create(Self.ArgTypes[i], 0);
       ctx.RegGlobalVar(defName, defVal, FDocPos);
+      // The default lives in the global frame, but the code that sets it and the
+      // calls that read it can run inside a routine (a generic made at a call site):
+      // address it as a global from everywhere.
+      defVal.MemPos := mpGlobal;
 
       with XTree_Assign.Create(op_Asgn, XTree_VarStub.Create(defVal, ctx, FDocPos), Self.ArgDefaults[userIdx], ctx, FDocPos) do
       try
@@ -8051,7 +8055,13 @@ begin
 
   if op = op_DEREF then
   begin
-    LeftVar := Left.CompileLValue(NullResVar).IfRefDeref(ctx);
+    // only the pointer's value is needed; a computed pointer (a cast, a call,
+    // arithmetic) is not addressable itself
+    if (Left is XTree_TypeCast) or (Left is XTree_Invoke) or
+       (Left is XTree_UnaryOp) or (Left is XTree_BinaryOp) then
+      LeftVar := Left.Compile(NullResVar, []).IfRefDeref(ctx)
+    else
+      LeftVar := Left.CompileLValue(NullResVar).IfRefDeref(ctx);
 
     if not (LeftVar.VarType is XType_Pointer) then
       ctx.RaiseExceptionFmt('Cannot dereference non-pointer variable `%s`', [LeftVar.VarType.ToString], Left.FDocPos);

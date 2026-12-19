@@ -13,7 +13,7 @@ PASS Algorithms_Mersenne-Twister
 SKIP Algorithms_N-Body
 PASS Algorithms_Pi 
 PASS Algorithms_Primes 
-EXC Algorithms_Record_Inheritance EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_Record_Inheritance.pas:13:26 Expected `tkCOLON` but found `tkRPARENTHESES(")")` 
+EXC Algorithms_Record_Inheritance EXC: Exception: Cannot resolve type in record for field: Ohai: private 
 EXC Algorithms_SHA256 EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_SHA256.pas:60:6 Function not matched `FillMem` for arguments: array of UInt8, Int64, Int64 
 SKIP Algorithms_ShortestPath
 EXC Algorithms_Sort_Bit EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_Sort_Bit.pas:45:10 Right-hand side of assignment failed to compile. 
@@ -55,7 +55,7 @@ EXC Bugs_DelayedMethodOfObjectAddr EXC: ExpressError: Error: /tmp/lc/corpus/Bugs
 PASS Bugs_DelayedOverloadMethodOfObject 
 EXC Bugs_DoubleArrayIndex EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_DoubleArrayIndex.pas:16:2 Function not matched `Second` for arguments: array of array of Int64 
 EXC Bugs_DoubleHalt EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_DoubleHalt.pas:6:2 Function not matched `Halt` 
-EXC Bugs_DupNameOverloadedMethod EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_DupNameOverloadedMethod.pas:41:2 Identifier `string` is not defined 
+EXC Bugs_DupNameOverloadedMethod EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_DupNameOverloadedMethod.pas:42:2 Identifier `system` is not defined 
 PASS Bugs_DynArrNil 
 EXC Bugs_DynArrStackVar EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_DynArrStackVar.pas:17:18 Incorrect number of initializers for record ``: expected 3, got 1. 
 SKIP Bugs_EnumDuplicateName
@@ -76,7 +76,7 @@ PASS Bugs_MethodNodeFolding
 PASS Bugs_MultiWith 
 EXC Bugs_ObjectConstDot EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ObjectConstDot.pas:22:11 Identifier `new` is not defined 
 EXC Bugs_OpAssignLocks EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_OpAssignLocks.pas:32:8 Cannot infer type of an empty initializer list "[]". 
-EXC Bugs_OverloadMethodOfObject EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_OverloadMethodOfObject.pas:5:14 Expected `tkCOLON` but found `tkRPARENTHESES(")")` 
+EXC Bugs_OverloadMethodOfObject EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_OverloadMethodOfObject.pas:32:2 Function not matched `test` for arguments: Int32 
 PASS Bugs_OverloadedArrayIndex 
 EXC Bugs_OverrideImportedScriptMeth EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_OverrideImportedScriptMeth.pas:3:23 Expected `tkCOLON` but found `tkSEMI(";")` 
 WRONGOUT Bugs_OverrideOverloadedMethod 
@@ -93,7 +93,7 @@ EXC Bugs_SetOfChar EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_SetOfChar.pas:4
 PASS Bugs_ShortEnum 
 PASS Bugs_StackSpill 
 EXC Bugs_StaticArrayAssign EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_StaticArrayAssign.pas:8:4 Cannot assign `array of Int32` to `array of Int64` 
-EXC Bugs_StaticMethodSelf EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_StaticMethodSelf.pas:5:12 Expected `tkCOLON` but found `tkEQ("=")` 
+PASS Bugs_StaticMethodSelf 
 PASS Bugs_StringCase 
 EXC Bugs_ToStringForDerivatives EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ToStringForDerivatives.pas:8:18 No earlier `ToString` with this signature for `inherited` to call 
 EXC Bugs_ToString_RecordPointer EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ToString_RecordPointer.pas:12:2 Function not matched `New` for arguments: ^record(toast: ^MyType) 
@@ -118,15 +118,15 @@ RUNERR Enum === Fatal RuntimeError ==================== Assertion failure
 EXC Exception_Catch EXC: ExpressError: Error: /tmp/lc/corpus/Exception_Catch.pas:31:14 Unexpected token in expression: `tkRPARENTHESES(")")` 
 EXC Exception_Raise EXC: ExpressError: Error: /tmp/lc/corpus/Exception_Raise.pas:4:30 Unexpected token in expression: `tkSEMI(";")` 
 SKIP ExplicitSelf
-EXC MethodOfType_Constant EXC: ExpressError: Error: /tmp/lc/corpus/MethodOfType_Constant.pas:9:0 Unmatched generic function: incorrect number of arguments. 
-EXC MethodOfType_Static EXC: ExpressError: Error: /tmp/lc/corpus/MethodOfType_Static.pas:16:2 Identifier `Int32` is not defined 
+RUNERR MethodOfType_Constant === Fatal RuntimeError ==================== Assertion failure 
+EXC MethodOfType_Static EXC: ExpressError: Error: /tmp/lc/corpus/MethodOfType_Static.pas:17:2 Identifier `Int32` is not defined 
 PASS Method_DefaultParam 
 PASS Method_Forward 
 RUNERR Method_Inheritance === Fatal RuntimeError ==================== Assertion failure: 'a' 
 EXC Method_LooseMethodDeclaration EXC: ExpressError: Error: /tmp/lc/corpus/Method_LooseMethodDeclaration.pas:7:18 Expected `tkCOLON` but found `tkSEMI(";")` 
 EXC Method_Nest EXC: ExpressError: Error: /tmp/lc/corpus/Method_Nest.pas:82:3 Function not matched `nest` for arguments: array of Int32 
 SKIP Method_Objectify
-EXC Method_OfType EXC: ExpressError: Error: /tmp/lc/corpus/Method_OfType.pas:33:31 `new` needs a class type, but `NativeInt` is of kind Int64 
+PASS Method_OfType 
 EXC Method_Overload EXC: ExpressError: Error: /tmp/lc/corpus/Method_Overload.pas:35:14 Self expression has no type 
 WRONGOUT Method_Override 
 EXC Method_Parameters EXC: ExpressError: Error: /tmp/lc/corpus/Method_Parameters.pas:105:2 Function not matched `TestBig` for arguments: array of Int64 
@@ -160,9 +160,9 @@ EXC Parser_Notation EXC: Exception: Invalid symbol "%" at line 8
 PASS Parser_Presedence 
 PASS Parser_Scope 
 PASS Properties 
-EXC Record_Empty EXC: ExpressError: Error: /tmp/lc/corpus/Record_Empty.pas:5:12 Expected `tkCOLON` but found `tkEQ("=")` 
-EXC Record_TypeConst EXC: ExpressError: Error: /tmp/lc/corpus/Record_TypeConst.pas:5:14 Expected `tkCOLON` but found `tkEQ("=")` 
-EXC Record_TypeInheritance EXC: ExpressError: Error: /tmp/lc/corpus/Record_TypeInheritance.pas:8:16 Expected `tkCOLON` but found `tkRPARENTHESES(")")` 
+EXC Record_Empty EXC: ExpressError: Error: /tmp/lc/corpus/Record_Empty.pas:9:38 A record can only extend a record 
+PASS Record_TypeConst 
+PASS Record_TypeInheritance 
 EXC ScopedEnumSet EXC: ExpressError: Error: /tmp/lc/corpus/ScopedEnumSet.pas:4:13 Unexpected token in top-level: `tkKW_OF("of")` 
 EXC StringHelpers EXC: ExpressError: Error: /tmp/lc/corpus/StringHelpers.pas:6:10 Unmatched generic function: incorrect number of arguments. 
 EXC Syntax_DirectiveHints EXC: ExpressError: Error: /tmp/lc/corpus/Syntax_DirectiveHints.pas:6:16 Expected `tkEQ` but found `tkSEMI(";")` 
@@ -196,7 +196,9 @@ PASS X_directives_anywhere
 PASS X_in_ranges_and_bounds 
 PASS X_list_context_and_call_index 
 PASS X_multi_index 
+PASS X_override_free_routines 
 PASS X_pas1_on_handler 
+PASS X_record_consts_static_methods 
 PASS X_record_init_reads_target 
 PASS X_static_arrays 
 PASS X_with_pointers_format 
