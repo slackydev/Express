@@ -573,8 +573,8 @@ begin
         bcUNIQUE_LIT:
         begin
           // The copy itself is left to the interpreter: when the string is
-          // a tagged literal, bail out at this instruction. The copy drops
-          // the tag, so the next pass through the trace goes straight on.
+          // a constant, bail out at this instruction. The copy is an ordinary
+          // string, so the next pass through the trace goes straight on.
           GPRAlloc.SpillAll;
           GPRAlloc.InvalidateAll;
           XMMAlloc.SpillAllDirty;
@@ -586,9 +586,10 @@ begin
 
           Emitter.TEST_Reg_Reg(rcx, rcx);
           loc := Emitter.Jcc_Rel32(je);
-          Emitter.MOV_Reg_Mem_i32(rdx, rcx, -XPR_LITERAL_TAGOFF);
-          Emitter.CMP_Reg_Imm32(rdx, XPR_LITERAL_TAG);
-          loc3 := Emitter.Jcc_Rel32(jne);
+          // constant strings (Ref < 0) are the ones to copy
+          Emitter.MOVSXD_Reg_Mem_i32(rdx, rcx, -XPR_STRREF_SIGN_OFF);
+          Emitter.CMP_Reg_Imm32(rdx, 0);
+          loc3 := Emitter.Jcc_Rel32(jge);
 
           Emitter.MOV_Reg_Imm32(rax, i + 1);
           loc2 := Emitter.JMP_Rel32;

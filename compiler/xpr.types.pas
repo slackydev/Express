@@ -170,11 +170,17 @@ const
 const
   ARRAYLIST_MIN = 32;
 
-  // String-table literals carry this tag in the unused padding DWord of the
-  // FPC AnsiString header (64-bit only). Writing an element of a tagged
-  // string copies it first, so a literal can never be changed in place.
-  XPR_LITERAL_TAG    = $4C495421;
-  XPR_LITERAL_TAGOFF = 20; // bytes before the first char: CodePage(2), ElementSize(2), Dummy(4), Ref(8), Len(8)
+  // Offset of the AnsiString reference count before the first char, as the
+  // RTL lays it out: [CodePage, ElementSize, (Dummy), Ref, Len]. FPC 3.3+
+  // made Ref a Longint on 64-bit and dropped the padding.
+  {$IF defined(CPU64) and (FPC_FULLVERSION >= 30300)}
+  XPR_STRREF_SIZE = SizeOf(Longint);
+  {$ELSE}
+  XPR_STRREF_SIZE = SizeOf(SizeInt);
+  {$ENDIF}
+  XPR_STRREF_OFF = SizeOf(SizeInt) + XPR_STRREF_SIZE;
+  // the 32 bits holding the sign of Ref (little endian: its top half)
+  XPR_STRREF_SIGN_OFF = XPR_STRREF_OFF - (XPR_STRREF_SIZE - SizeOf(Longint));
 
 
 type
@@ -266,6 +272,12 @@ function Desc(var i: uInt64): uInt64; inline; //i--
 
 operator + (left: TStringArray; Right: String): TStringArray;
 operator + (left: TPassArgsBy; Right: EPassBy): TPassArgsBy;
+
+var
+  XprStrLayoutOK: Boolean = False;
+
+function XprStrIsConst(S: Pointer): Boolean; inline;
+procedure XprStrSetRef(S: Pointer; Ref: SizeInt);
 
 implementation
 
@@ -701,8 +713,43 @@ begin
 end;
 
 
+// String-table literals are FPC constants (Ref < 0): never freed, never
+// counted. Writing an element of one copies it first (see bcUNIQUE_LIT).
+function XprStrIsConst(S: Pointer): Boolean; inline;
+begin
+  if XprStrLayoutOK then
+    Result := PLongint(S - XPR_STRREF_SIGN_OFF)^ < 0
+  else
+    Result := False;
+end;
+
+procedure XprStrSetRef(S: Pointer; Ref: SizeInt);
+begin
+  {$IF defined(CPU64) and (FPC_FULLVERSION >= 30300)}
+  PLongint(S - XPR_STRREF_OFF)^ := Ref;
+  {$ELSE}
+  PSizeInt(S - XPR_STRREF_OFF)^ := Ref;
+  {$ENDIF}
+end;
+
+// Confirms at startup that the header matches the layout above; if it
+// does not, literals stay ordinary strings (no copy-on-write).
+procedure CheckStrLayout();
+var
+  S: AnsiString;
+  P: Pointer;
+begin
+  S := 'layout';
+  UniqueString(S);
+  P := Pointer(S);
+  XprStrLayoutOK :=
+    (PSizeInt(P - SizeOf(SizeInt))^ = 6) and (StringRefCount(S) = 1) and
+    {$IF defined(CPU64) and (FPC_FULLVERSION >= 30300)}(PLongint(P - XPR_STRREF_OFF)^ = 1){$ELSE}(PSizeInt(P - XPR_STRREF_OFF)^ = 1){$ENDIF};
+end;
+
 initialization
   DoInit();
+  CheckStrLayout();
 
 
 end.

@@ -456,6 +456,63 @@ uses
   xpr.PascalTokenizer
   {ENDIF?};
 
+// ----------------------------------------------------------------------------
+// Literal pool: every string-table literal is one shared FPC constant string
+// (Ref = -1), so it is never counted or freed while scripts use it, and an
+// element write copies it first. Each distinct literal is kept once for the
+// life of the process; recompiling the same script adds nothing.
+var
+  LiteralPoolLock: TRTLCriticalSection;
+  LiteralPoolMap: TStringToIntDict = nil;
+  LiteralPool: array of Pointer;
+
+function InternLiteral(const Value: string): string;
+var
+  Index: SizeInt;
+  S: string;
+begin
+  Result := Value;
+  if (Value = '') or not XprStrLayoutOK then Exit;
+
+  EnterCriticalSection(LiteralPoolLock);
+  try
+    if LiteralPoolMap = nil then
+      LiteralPoolMap := TStringToIntDict.Create(@HashStr);
+    if not LiteralPoolMap.Get(Value, Index) then
+    begin
+      S := Value;
+      UniqueString(S);
+      Index := Length(LiteralPool);
+      SetLength(LiteralPool, Index + 1);
+      LiteralPool[Index] := Pointer(S);
+      Pointer(S) := nil;                 // the pool owns that reference now
+      XprStrSetRef(LiteralPool[Index], -1);
+      LiteralPoolMap[Value] := Index;
+    end;
+    Result := '';
+    Pointer(Result) := LiteralPool[Index]; // a constant: no count to take
+  finally
+    LeaveCriticalSection(LiteralPoolLock);
+  end;
+end;
+
+procedure FreeLiteralPool();
+var
+  i: SizeInt;
+  S: string;
+begin
+  for i := 0 to High(LiteralPool) do
+  begin
+    XprStrSetRef(LiteralPool[i], 1);
+    Pointer(S) := LiteralPool[i];
+    S := '';
+  end;
+  LiteralPool := nil;
+  LiteralPoolMap.Free;
+  LiteralPoolMap := nil;
+end;
+
+
 type
   TEncodedVar = record
     Depth: Int32;
@@ -1510,15 +1567,7 @@ begin
   begin
     Index := Length(Intermediate.StringTable);
     SetLength(Intermediate.StringTable, Index + 1);
-    Intermediate.StringTable[Index] := Value;
-    // the table owns a heap copy of its own, tagged as a literal
-    if Value <> '' then
-    begin
-      UniqueString(Intermediate.StringTable[Index]);
-      {$IFDEF CPU64}
-      PDWord(Pointer(Intermediate.StringTable[Index]) - XPR_LITERAL_TAGOFF)^ := XPR_LITERAL_TAG;
-      {$ENDIF}
-    end;
+    Intermediate.StringTable[Index] := InternLiteral(Value);
     StringConstMap[Value] := Index;
   end;
 
@@ -3946,5 +3995,12 @@ begin
     Self.RaiseExceptionFmt(
       'specialize: compilation of `%s` produced no type', [ConcreteTypeName], DocPos);
 end;
+
+initialization
+  InitCriticalSection(LiteralPoolLock);
+
+finalization
+  FreeLiteralPool();
+  DoneCriticalSection(LiteralPoolLock);
 
 end.
