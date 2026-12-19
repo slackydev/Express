@@ -1,0 +1,8 @@
+# Lape tests left out on purpose. One test name per line, then the reason.
+# Strings stay 0-indexed, there is no Variant/WideString, and Lape-only
+# compiler switches such as {$autoobjectify} or {$explicitself} are not copied.
+Bugs_VariantEq       Variant type
+Bugs_VariantIf       Variant type
+Method_Objectify     {$autoobjectify}
+ExplicitSelf         {$explicitself}
+Directive_MemoryInit {$memoryinit}
