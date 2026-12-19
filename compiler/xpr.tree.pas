@@ -6087,6 +6087,10 @@ begin
   ArrVar   := Expr.CompileLValue(NullResVar);
   IndexVar := Indices[0].Compile(NullResVar, []);
 
+  // a write into a string literal copies it first
+  if Expr.ResType().BaseType = xtAnsiString then
+    Self.Emit(GetInstr(icUNIQUE_LIT, [ArrVar, Immediate(Ord(ArrVar.Reference))]), FDocPos);
+
   LocalVar := ArrVar.IfRefDeref(ctx);
   IndexVar := IndexVar.IfRefDeref(ctx);
 
@@ -6132,6 +6136,8 @@ begin
   end;
   AddressVar.Reference := True;   // it IS a reference; we need the load
   AddressVar.VarType   := CurrentType;
+  if CurrentType.BaseType = xtAnsiString then
+    Self.Emit(GetInstr(icUNIQUE_LIT, [AddressVar, Immediate(1)]), FDocPos);
   LocalVar := AddressVar.IfRefDeref(ctx);  // emits the LOAD of the inner ptr
 
   for i := 1 to High(Self.Indices) do
@@ -6171,6 +6177,8 @@ begin
     if i < High(Self.Indices) then
     begin
       AddressVar.Reference := True;
+      if CurrentType.BaseType = xtAnsiString then
+        Self.Emit(GetInstr(icUNIQUE_LIT, [AddressVar, Immediate(1)]), FDocPos);
       LocalVar := AddressVar.IfRefDeref(ctx);
     end;
   end;

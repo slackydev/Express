@@ -1,0 +1,157 @@
+// ============================================================
+// FOCUSED REGRESSION TESTS for fixed bugs
+// Each section covers one fix. Every check prints passed/FAIL.
+// ============================================================
+
+func fx_check(cond: Bool; lbl: string)
+  if (cond) then
+    print 'passed: ' + lbl
+  else
+    print 'FAIL: ' + lbl
+    raise Exception('test_fixes failed: ' + lbl)
+
+// ── 1. String literals are never changed by element writes ──
+func fx_lit_local(): String
+  var t := 'abc'
+  t[0] := #88
+  return t
+
+func fx_lit_poke(ref x: String)
+  x[0] := #80
+
+func fx_lit_byval(x: String): String
+  x[1] := #86
+  return x
+
+type TFxRec = record
+  name: String
+  n: Int
+
+func test_literal_cow()
+  fx_check(fx_lit_local() = 'Xbc', '1.1 write into local from literal')
+  fx_check(fx_lit_local() = 'Xbc', '1.2 second call starts from the literal again')
+  fx_check('abc'[0] = #97, '1.3 literal itself unchanged')
+
+  var s := 'hello'
+  var u := s
+  s[0] := #74
+  fx_check(s = 'Jello', '1.4 written copy')
+  fx_check(u = 'hello', '1.5 alias of literal unchanged')
+
+  var p := 'ppp'
+  fx_lit_poke(p)
+  fx_check((p = 'Ppp') and ('ppp' = 'p' + 'pp'), '1.6 write through ref param')
+  fx_check(fx_lit_byval('vvv') = 'vVv', '1.7 write into by-value param')
+  fx_check('vvv'[1] = #118, '1.8 by-value literal unchanged')
+
+  var r: TFxRec
+  r.name := 'rec'
+  r.name[0] := #82
+  fx_check((r.name = 'Rec') and ('rec'[0] = #114), '1.9 record field')
+
+  var a: array of String
+  a.SetLen(1)
+  a[0] := 'arr'
+  a[0][0] := #65
+  fx_check((a[0] = 'Arr') and ('arr'[0] = #97), '1.10 array element')
+
+  var i := 0
+  while i < 3 do
+    var w := 'zz'
+    fx_check(w = 'zz', '1.11 loop literal fresh #' + i.ToStr())
+    w[1] := #81
+    i += 1
+
+  // strings built at runtime keep sharing on write (no general CoW)
+  var c := 'k' + 'm'
+  var d := c
+  c[0] := #75
+  fx_check(d = 'Km', '1.12 runtime string shared as before')
+
+@jit('max')
+func fx_lit_jit(): String
+  var b := 'aaaaaaaaaa'
+  for (var i := 0; i < 10; i += 1) do
+    b[i] := #98
+  return b
+
+func test_literal_cow_jit()
+  fx_check(fx_lit_jit() = 'bbbbbbbbbb', '1.13 JIT write loop')
+  fx_check(fx_lit_jit() = 'bbbbbbbbbb', '1.14 JIT write loop again')
+  fx_check('aaaaaaaaaa'[3] = #97, '1.15 JIT literal unchanged')
+
+// ── 2. Record equality ───────────────────────────────────────
+type TFxInner = record
+  s: String
+  k: Int32
+
+type TFxOuter = record
+  a: Int
+  inner: TFxInner
+
+func test_record_eq()
+  var x, y: TFxOuter
+  x.a := 1; x.inner.s := 'q' + 'r'; x.inner.k := 7
+  y.a := 1; y.inner.s := 'qr';      y.inner.k := 7
+  fx_check(x = y, '2.1 equal nested records with strings')
+  fx_check(not (x != y), '2.2 != on equal records')
+  y.inner.s := 'qs'
+  fx_check(x != y, '2.3 differing string field')
+  y.inner.s := 'qr'; y.inner.k := 8
+  fx_check(not (x = y), '2.4 differing int field')
+
+// ── 3. x in array ────────────────────────────────────────────
+func test_in()
+  var xs := [3, 5, 8]
+  fx_check(5 in xs, '3.1 int in array')
+  fx_check(not (4 in xs), '3.2 int not in array')
+  var ss := ['a', 'bc']
+  fx_check('bc' in ss, '3.3 string in array of string')
+  fx_check(not ('b' in ss), '3.4 string not in array of string')
+  fx_check(#98 in 'abc', '3.5 char in string')
+
+// ── 4. and/or on small integer types are bitwise ────────────
+func test_small_int_bitops()
+  var a: Int8 = 12
+  var b: Int8 = 10
+  fx_check((a and b) = 8, '4.1 Int8 and')
+  fx_check((a or b) = 14, '4.2 Int8 or')
+  var c: UInt16 = $F0F0
+  var d: UInt16 = $0FF0
+  fx_check((c and d) = $00F0, '4.3 UInt16 and')
+  fx_check((c or d) = $FFF0, '4.4 UInt16 or')
+  fx_check((a xor b) = 6, '4.5 Int8 xor')
+
+// ── 5. Integer division by zero under JIT max raises ────────
+@jit('max')
+func fx_div(n: Int): Int
+  var s := 0
+  for (var i := 0; i < 10; i += 1) do
+    s += 100 / (n - i)
+  Result := s
+
+func test_jit_div_zero()
+  var caught := False
+  try
+    fx_div(5)
+  except
+    caught := True
+  fx_check(caught, '5.1 JIT int div by zero raises')
+  fx_check(fx_div(20) = 100/20 + 100/19 + 100/18 + 100/17 + 100/16 + 100/15 + 100/14 + 100/13 + 100/12 + 100/11, '5.2 JIT int div result')
+
+// ── 6. Generic functions with default arguments ──────────────
+func FxScale<T>(x: T; k: Int = 3): T
+  Result := x * T(k)
+
+func test_generic_defaults()
+  fx_check(FxScale<Int>(2) = 6, '6.1 explicit type, default used')
+  fx_check(FxScale(2, 10) = 20, '6.2 inferred, all args')
+  fx_check(FxScale(2.5) = 7.5, '6.3 inferred, default used')
+
+test_literal_cow()
+test_literal_cow_jit()
+test_record_eq()
+test_in()
+test_small_int_bitops()
+test_jit_div_zero()
+test_generic_defaults()

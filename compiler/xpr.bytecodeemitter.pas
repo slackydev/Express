@@ -176,6 +176,7 @@ begin
 
       icINCLOCK:         BCInstr.Code := bcINCLOCK;
       icDECLOCK:         BCInstr.Code := bcDECLOCK;
+      icUNIQUE_LIT:      BCInstr.Code := bcUNIQUE_LIT;
       icREFCNT:          BCInstr.Code := bcREFCNT; // mpImm was removed, bcREFCNT handles all
       icBCHK:            BCInstr.Code := bcBCHK;
       icFMA:             BCInstr.Code := SpecializeFMA(IR);

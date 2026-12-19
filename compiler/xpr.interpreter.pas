@@ -287,6 +287,25 @@ procedure fpc_unicodestr_incr_ref(s: Pointer);
 procedure fpc_unicodestr_decr_ref(var s: Pointer);
   [external name 'FPC_UNICODESTR_DECR_REF'];
 
+// Copy-on-write for literals only. Slot is the address of an AnsiString
+// variable. A string that is still the string table's literal gets its own
+// copy; any other string, shared or not, is written in place as before.
+procedure UniqueLiteralStr(Slot: Pointer); inline;
+var
+  S: Pointer;
+begin
+  {$IFDEF CPU64}
+  S := PPointer(Slot)^;
+  if (S <> nil) and (PDWord(S - XPR_LITERAL_TAGOFF)^ = XPR_LITERAL_TAG) then
+  begin
+    UniqueString(PAnsiString(Slot)^);
+    // a fresh copy may sit in a reused block that still holds the tag
+    if PPointer(Slot)^ <> S then
+      PDWord(PPointer(Slot)^ - XPR_LITERAL_TAGOFF)^ := 0;
+  end;
+  {$ENDIF}
+end;
+
 procedure XprReleaseManaged(var P: Pointer; BaseType, ElemType: EExpressBaseType);
 var
   k, n: SizeInt;
@@ -2266,6 +2285,15 @@ begin
 
       bcINCLOCK: Self.IncRef(PPointer(MEMBASE_0)^, pc^.Args[0].BaseType);
       bcDECLOCK: Self.DecRef(PPointer(MEMBASE_0)^, pc^.Args[0].BaseType);
+
+      bcUNIQUE_LIT:
+        begin
+          // Args[0] is the string's slot, or (Args[1]=1) a pointer to it
+          if pc^.Args[1].Data.Arg = 0 then
+            UniqueLiteralStr(MEMBASE_0)
+          else
+            UniqueLiteralStr(PPointer(MEMBASE_0)^);
+        end;
 
       bcREFCNT:
         Self.ArrayRefcount(

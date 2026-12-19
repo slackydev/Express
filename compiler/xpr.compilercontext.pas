@@ -1511,6 +1511,14 @@ begin
     Index := Length(Intermediate.StringTable);
     SetLength(Intermediate.StringTable, Index + 1);
     Intermediate.StringTable[Index] := Value;
+    // the table owns a heap copy of its own, tagged as a literal
+    if Value <> '' then
+    begin
+      UniqueString(Intermediate.StringTable[Index]);
+      {$IFDEF CPU64}
+      PDWord(Pointer(Intermediate.StringTable[Index]) - XPR_LITERAL_TAGOFF)^ := XPR_LITERAL_TAG;
+      {$ENDIF}
+    end;
     StringConstMap[Value] := Index;
   end;
 

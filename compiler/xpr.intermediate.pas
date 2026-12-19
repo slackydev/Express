@@ -72,6 +72,7 @@ type
     icDREF,
     // Array management
     icREFCNT, icINCLOCK, icDECLOCK,
+    icUNIQUE_LIT,
     icBCHK,
     // Fused multiply-add (generic)
     icFMA,

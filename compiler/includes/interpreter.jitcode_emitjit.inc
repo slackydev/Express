@@ -42,7 +42,7 @@ var
   bc      : TBytecodeInstruction;
   code    : EBytecode;
   arg_type: EExpressBaseType;
-  loc,loc2: PInt32;
+  loc,loc2,loc3: PInt32;
   patch   : TPatch;
   tgt,jend: PByte;
   rel     : PtrInt;
@@ -105,7 +105,7 @@ begin
   // A bail-out resumes the interpreter at the failing instruction. The first
   // instruction of a trace is overwritten by bcJIT, so resuming there would
   // re-enter this block forever: leave such a trace to the interpreter.
-  if (Count > 0) and (CodeList^.Code in [bcBCHK,
+  if (Count > 0) and (CodeList^.Code in [bcBCHK, bcUNIQUE_LIT,
        bcDIV, bcDIV_i32, bcDIV_u32, bcDIV_i64, bcDIV_u64,
        bcMOD, bcMOD_i32, bcMOD_u32, bcMOD_i64, bcMOD_u64]) then
     Exit(nil);
@@ -568,6 +568,35 @@ begin
           end;
 
           GPRAlloc.SetResult(gDest, bc.Args[3]);
+        end;
+
+        bcUNIQUE_LIT:
+        begin
+          // The copy itself is left to the interpreter: when the string is
+          // a tagged literal, bail out at this instruction. The copy drops
+          // the tag, so the next pass through the trace goes straight on.
+          GPRAlloc.SpillAll;
+          GPRAlloc.InvalidateAll;
+          XMMAlloc.SpillAllDirty;
+          XMMAlloc.InvalidateAll;
+
+          Emitter.MOV_Reg_Mem_i64(rcx, rbx, bc.Args[0].Data.Addr);
+          if bc.Args[1].Data.Arg <> 0 then
+            Emitter.MOV_Reg_Mem_i64(rcx, rcx, 0);
+
+          Emitter.TEST_Reg_Reg(rcx, rcx);
+          loc := Emitter.Jcc_Rel32(je);
+          Emitter.MOV_Reg_Mem_i32(rdx, rcx, -XPR_LITERAL_TAGOFF);
+          Emitter.CMP_Reg_Imm32(rdx, XPR_LITERAL_TAG);
+          loc3 := Emitter.Jcc_Rel32(jne);
+
+          Emitter.MOV_Reg_Imm32(rax, i + 1);
+          loc2 := Emitter.JMP_Rel32;
+          AddPatch(BailoutPatches, loc2, Count);
+
+          tgt := Emitter.CurrentPosition;
+          loc^  := PtrInt(tgt) - PtrInt(loc) - 4;
+          loc3^ := PtrInt(tgt) - PtrInt(loc3) - 4;
         end;
 
         bcBCHK:

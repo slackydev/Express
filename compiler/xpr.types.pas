@@ -170,6 +170,12 @@ const
 const
   ARRAYLIST_MIN = 32;
 
+  // String-table literals carry this tag in the unused padding DWord of the
+  // FPC AnsiString header (64-bit only). Writing an element of a tagged
+  // string copies it first, so a literal can never be changed in place.
+  XPR_LITERAL_TAG    = $4C495421;
+  XPR_LITERAL_TAGOFF = 20; // bytes before the first char: CodePage(2), ElementSize(2), Dummy(4), Ref(8), Len(8)
+
 
 type
   TIntArray    = array of Int32;

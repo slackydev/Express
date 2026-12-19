@@ -76,6 +76,11 @@ var
   code: Int32;
   isBinary, isSlowBinary: Boolean;
 begin
+  {$IFDEF CPU64}
+  if Arg.Code = bcUNIQUE_LIT then
+    Exit((Arg.Args[0].Pos = mpLocal) and (Arg.Args[1].Pos = mpImm));
+  {$ENDIF}
+
   if Arg.Code = bcBCHK then
   begin
     Result := (Arg.Args[0].Pos = mpLocal) and (Arg.Args[1].Pos = mpLocal) and
