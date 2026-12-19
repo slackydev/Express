@@ -52,7 +52,9 @@ begin
 
   Result := isBinary and (not isSlowBinary);
   Result := Result or InRange(code, Ord(bcMOV8  ), Ord(bcMOVF64_f64  ));
-  Result := Result or (Arg.Code = bcSTORE) or InRange(code, Ord(bcSTORE8), Ord(bcSTOREF64_f64));
+  // generic bcSTORE has no super snippet (lbSTORE is an empty label), so only
+  // the typed stores qualify
+  Result := Result or InRange(code, Ord(bcSTORE8), Ord(bcSTOREF64_f64));
   Result := Result or (InRange(code, Ord(bcADDR), Ord(bcFMA_u64)));
 
   // uspecified deref uses Move-function, so that's a no-go

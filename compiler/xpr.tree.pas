@@ -6553,6 +6553,8 @@ var
   MessageType: XType;
   MessageOffset: PtrInt;
   IsBorrowed: Boolean;
+  hwm, i: Int32;
+  V: TXprVar;
 begin
   ExType := ExceptionObject.ResType();
 
@@ -6578,6 +6580,8 @@ begin
     ctx.RaiseExceptionFmt('Class `%s` cannot be raised: `Message` field must be at offset 0 (got %d). Declare it as the first field of the root exception class.',
       [ExType.ToString(), MessageOffset], FDocPos);
 
+  hwm := ctx.TempHighWater();
+
   // in case we created a class or rather if we did NOT, incref!
   ExceptionVar := ExceptionObject.Compile(NullResVar, Flags);
   // A ref operand (ref param, field, element) is borrowed: take a reference.
@@ -6585,6 +6589,19 @@ begin
   ExceptionVar := ExceptionVar.IfRefDeref(ctx);
   if IsBorrowed then
     Self.Emit(GetInstr(icINCLOCK, [ExceptionVar]), FDocPos);
+
+  // Code after RAISE never runs, so the statement's temporaries (such as a
+  // concatenated message) must be released now. The exception object itself
+  // is handed to RAISE and is skipped.
+  for i := hwm to ctx.Variables.High do
+  begin
+    V := ctx.Variables.Data[i];
+    if (V.MemPos = ExceptionVar.MemPos) and (V.Addr = ExceptionVar.Addr) then Continue;
+    if (not V.IsTemporary) or V.Reference or V.IsBorrowedRef then Continue;
+    if (V.VarType = nil) or not V.VarType.IsManagedType(ctx) then Continue;
+    ctx.EmitCollect(V);
+    ctx.Variables.Data[i].IsBorrowedRef := True;
+  end;
 
   Self.Emit(GetInstr(icRAISE, [ExceptionVar]), FDocPos);
   Result := NullResVar;
