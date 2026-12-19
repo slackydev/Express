@@ -135,7 +135,7 @@ begin
 
   for i := 0 to Intermediate.Code.Size - 1 do
   begin
-    for j:=0 to Intermediate.Code.Data[i].nArgs do
+    for j:=0 to Intermediate.Code.Data[i].nArgs - 1 do
     begin
       if (Intermediate.Code.Data[i].Args[j].Pos = mpConst) and not
          (Intermediate.Code.Data[i].Args[j].BaseType in XprStringTypes) then
@@ -1340,8 +1340,8 @@ var
     if funcIdx < 0 then Exit;
 
     fl := Self.Intermediate.FunctionTable[funcIdx].CodeLocation + 1;
-    if not Self.Intermediate.Settings.Data[fl].CanInline then Exit;
     if fl >= Self.Intermediate.Code.Size then Exit;
+    if not Self.Intermediate.Settings.Data[fl].CanInline then Exit;
     if Self.Intermediate.Code.Data[fl].Code <> icNEWFRAME then Exit;
     if HasUserTry(fl) then Exit;
     Result := Self.Intermediate.Code.Data[fl].Args[0].Arg <= INLINE_MAX_FRAME_SZ;

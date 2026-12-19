@@ -169,6 +169,7 @@ type
     procedure UCOMISD_XMM_XMM(Reg1, Reg2: EXMMReg);
     procedure UCOMISS_XMM_XMM(Reg1, Reg2: EXMMReg);
     procedure CVTSI2SD_XMM_Reg(DestReg: EXMMReg; SourceReg: EReg);
+    procedure CVTU64_XMM_Reg(DestReg: EXMMReg; SourceReg, Tmp1, Tmp2: EReg; IsSingle: Boolean);
     procedure CVTSI2SS_XMM_Reg32(DestReg: EXMMReg; SourceReg: EReg);
     procedure CVTSI2SS_XMM_Reg64(DestReg: EXMMReg; SourceReg: EReg);
 
@@ -701,6 +702,36 @@ begin WriteBytes([$0F,$2E,$C0+(Ord(Reg1) shl 3)+Ord(Reg2)]); end;
 
 procedure TJitEmitter.CVTSI2SD_XMM_Reg(DestReg: EXMMReg; SourceReg: EReg);
 begin WriteBytes([$F2,$48,$0F,$2A,$C0+(Ord(DestReg) shl 3)+Ord(SourceReg)]); end;
+
+// Unsigned 64-bit integer to float. Values below 2^63 convert directly; for
+// larger ones, halve (keeping the low bit so rounding stays right), convert
+// and double. SourceReg is left unchanged.
+procedure TJitEmitter.CVTU64_XMM_Reg(DestReg: EXMMReg; SourceReg, Tmp1, Tmp2: EReg; IsSingle: Boolean);
+var
+  jBig, jDone: PInt32;
+begin
+  TEST_Reg_Reg(SourceReg, SourceReg);
+  jBig := Jcc_Rel32(js);
+  if IsSingle then CVTSI2SS_XMM_Reg64(DestReg, SourceReg)
+  else             CVTSI2SD_XMM_Reg(DestReg, SourceReg);
+  jDone := JMP_Rel32;
+  jBig^ := Int32(PtrInt(p) - PtrInt(jBig) - 4);
+  MOV_Reg_Reg(Tmp1, SourceReg);
+  WriteBytes([$48,$D1,$E8+Ord(Tmp1)]);            // shr Tmp1, 1
+  MOV_Reg_Reg(Tmp2, SourceReg);
+  WriteBytes([$48,$83,$E0+Ord(Tmp2),$01]);        // and Tmp2, 1
+  OR_Reg_Reg(Tmp1, Tmp2);
+  if IsSingle then
+  begin
+    CVTSI2SS_XMM_Reg64(DestReg, Tmp1);
+    ADDSS_XMM_XMM(DestReg, DestReg);
+  end else
+  begin
+    CVTSI2SD_XMM_Reg(DestReg, Tmp1);
+    ADDSD_XMM_XMM(DestReg, DestReg);
+  end;
+  jDone^ := Int32(PtrInt(p) - PtrInt(jDone) - 4);
+end;
 
 procedure TJitEmitter.CVTSI2SS_XMM_Reg32(DestReg: EXMMReg; SourceReg: EReg);
 begin WriteBytes([$F3,$0F,$2A,$C0+(Ord(DestReg) shl 3)+Ord(SourceReg)]); end;

@@ -685,8 +685,14 @@ begin
 
           ptr_arg.BaseType := dest_type;
           reg1 := XMMAlloc.Allocate;
-          if dest_type = xtSingle then Emitter.CVTSI2SS_XMM_Reg64(reg1, gB)
-          else                         Emitter.CVTSI2SD_XMM_Reg(reg1, gB);
+          if BaseJITType(val_arg.BaseType) = xtUInt64 then
+          begin
+            gC    := GPRAlloc.GetScratch(GPRAlloc.MaskOf(gA) or GPRAlloc.MaskOf(gB));
+            gDest := GPRAlloc.GetScratch(GPRAlloc.MaskOf(gA) or GPRAlloc.MaskOf(gB) or GPRAlloc.MaskOf(gC));
+            Emitter.CVTU64_XMM_Reg(reg1, gB, gC, gDest, dest_type = xtSingle);
+          end
+          else if dest_type = xtSingle then Emitter.CVTSI2SS_XMM_Reg64(reg1, gB)
+          else                              Emitter.CVTSI2SD_XMM_Reg(reg1, gB);
           Emitter.Store_Float_Result_To_Addr(ptr_arg, reg1, gA);
 
           // followed by full register invalidation
@@ -713,8 +719,14 @@ begin
         bcMOVF64_i32, bcMOVF64_u32, bcMOVF64_i64, bcMOVF64_u64: begin
           gA := GPRAlloc.GetReg(bc.Args[1]);
           reg1 := XMMAlloc.Allocate;
-          if arg_type = xtSingle then Emitter.CVTSI2SS_XMM_Reg64(reg1, gA)
-          else                        Emitter.CVTSI2SD_XMM_Reg(reg1, gA);
+          if BaseJITType(bc.Args[1].BaseType) = xtUInt64 then
+          begin
+            gB := GPRAlloc.GetScratch(GPRAlloc.MaskOf(gA));
+            gC := GPRAlloc.GetScratch(GPRAlloc.MaskOf(gA) or GPRAlloc.MaskOf(gB));
+            Emitter.CVTU64_XMM_Reg(reg1, gA, gB, gC, arg_type = xtSingle);
+          end
+          else if arg_type = xtSingle then Emitter.CVTSI2SS_XMM_Reg64(reg1, gA)
+          else                             Emitter.CVTSI2SD_XMM_Reg(reg1, gA);
           XMMAlloc.SetResult(reg1, bc.Args[0]);
         end;
 
