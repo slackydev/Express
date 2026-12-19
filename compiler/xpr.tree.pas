@@ -4881,6 +4881,7 @@ function XTree_Invoke.ResolveMethod(out Func: TXprVar; out FuncType: XType): Boo
 var
   i: Int32;
   arguments: XTypeArray;
+  ArgNames: TStringArray;
   rettype, fieldType, selfResType, innerMethod: XType;
   methType: XType;
   inner: XType;
@@ -4897,15 +4898,22 @@ begin
   if retType = nil then
     retType := Self.FResTypeHint;
 
+  ArgNames := nil;
+  SetLength(ArgNames, Length(Self.Args));
   for i:=0 to High(Args) do
   begin
+    ArgNames[i] := '';
     if Args[i] = nil then
       Arguments[i] := nil   // positional pass/default - treated as wildcard
     else if Args[i] is XTree_NamedArg then
     begin
-      // Named args contribute nil type here; reordering happens at Compile time.
-      // We leave slot as nil so overload scoring treats it as compatible-with-default.
-      Arguments[i] := nil;
+      // Overload resolution places named args by name (ArgNames); the actual
+      // reordering into parameter slots happens at Compile time.
+      ArgNames[i] := XTree_NamedArg(Args[i]).ArgName;
+      if XTree_NamedArg(Args[i]).Value <> nil then
+        Arguments[i] := XTree_NamedArg(Args[i]).Value.ResType()
+      else
+        Arguments[i] := nil;
     end
     else
       Arguments[i] := Self.Args[i].ResType();
@@ -4920,7 +4928,7 @@ begin
       Func := ctx.ResolveMethod(
         XTree_Identifier(Method).Name, Arguments,
         ctx.WithStack.Data[i].ObjVar.VarType, rettype,
-        ExplicitTypeParams, Self.FDocPos
+        ExplicitTypeParams, Self.FDocPos, ArgNames
       );
 
       if Func <> NullVar then
@@ -4965,10 +4973,10 @@ begin
     if SelfExpr.ResType = nil then
       ctx.RaiseException('Self expression has no type', SelfExpr.FDocPos);
 
-    Func := ctx.ResolveMethod(XTree_Identifier(Method).Name, Arguments, SelfExpr.ResType(), rettype, ExplicitTypeParams, SelfExpr.FDocPos);
+    Func := ctx.ResolveMethod(XTree_Identifier(Method).Name, Arguments, SelfExpr.ResType(), rettype, ExplicitTypeParams, SelfExpr.FDocPos, ArgNames);
   end
   else
-    Func := ctx.ResolveMethod(XTree_Identifier(Method).Name, Arguments, nil, rettype, ExplicitTypeParams, Self.FDocPos);
+    Func := ctx.ResolveMethod(XTree_Identifier(Method).Name, Arguments, nil, rettype, ExplicitTypeParams, Self.FDocPos, ArgNames);
 
   // fallback for field stored function pointers
   if (Func = NullResVar) and (SelfExpr <> nil) and
@@ -5079,7 +5087,14 @@ begin
       // Failed
       ErrorArgs := '';
       for ArgCount:=0 to High(Args) do
-        ErrorArgs += Args[ArgCount].ResType().ToString + ',';
+      begin
+        if Args[ArgCount] = nil then
+          ErrorArgs += '<default>,'
+        else if Args[ArgCount] is XTree_NamedArg then
+          ErrorArgs += XTree_NamedArg(Args[ArgCount]).ArgName + ': ' + Args[ArgCount].ResType().ToString + ','
+        else
+          ErrorArgs += Args[ArgCount].ResType().ToString + ',';
+      end;
 
       if Method is XTree_Identifier then
         ctx.RaiseException('Cant resolve function: '+XTree_Identifier(Method).Name +' -> '+ErrorArgs, FDocPos)

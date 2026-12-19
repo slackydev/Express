@@ -376,7 +376,8 @@ type
     function GetConversionCost(FromType, ToType: XType): Int32;
     function GenerateIntrinsics(Name: string; Arguments: array of XType; SelfType: XType; CompileAs: string = ''): XTree_Node;
     function ResolveMethod(Name: string; Arguments: XTypeArray; SelfType, RetType: XType;
-                           ExplicitTypeParams: XTypeArray; DocPos:TDocPos): TXprVar;
+                           ExplicitTypeParams: XTypeArray; DocPos:TDocPos;
+                           ArgNames: TStringArray = nil): TXprVar;
     function SpecializeType(SourceName, ConcreteTypeName: string;
                             ExplicitParams: XTypeArray; DocPos: TDocPos): XType;
     // Recursively substitute type params in a type structure, creating new objects.
@@ -2543,7 +2544,8 @@ begin
 end;
 
 function TCompilerContext.ResolveMethod(Name: string; Arguments: XTypeArray; SelfType, RetType: XType;
-                                        ExplicitTypeParams: XTypeArray; DocPos: TDocPos): TXprVar;
+                                        ExplicitTypeParams: XTypeArray; DocPos: TDocPos;
+                                        ArgNames: TStringArray = nil): TXprVar;
 var
   intrinsic, generics: XTree_Node;
 const
@@ -2563,12 +2565,53 @@ const
     end;
   end;
 
+  // Named arguments (ArgNames[i] <> ''): place each argument in the slot of
+  // the parameter it names, positional ones in order. Unfilled slots stay nil
+  // and must have a default. False if a name is unknown or a slot is given twice.
+  function MapNamedArgs(FType: XType_Method; const Effective: XTypeArray; const Names: TStringArray; out Mapped: XTypeArray): Boolean;
+  var
+    j, k, pos, idx: Int32;
+    Filled: array of Boolean;
+  begin
+    Result := False;
+    Mapped := nil;
+    SetLength(Mapped, FType.RealParamcount);
+    SetLength(Filled, FType.RealParamcount);
+    for k := 0 to High(Mapped) do begin Mapped[k] := nil; Filled[k] := False; end;
+
+    pos := 0;
+    for j := 0 to High(Effective) do
+    begin
+      if (j > High(Names)) or (Names[j] = '') then
+      begin
+        if (pos > High(Mapped)) or Filled[pos] then Exit;
+        idx := pos;
+        Inc(pos);
+      end else
+      begin
+        idx := -1;
+        for k := 0 to High(Mapped) do
+          if (k < Length(FType.ParamNames)) and (XprCase(FType.ParamNames[k]) = XprCase(Names[j])) then
+          begin
+            idx := k;
+            Break;
+          end;
+        if (idx < 0) or Filled[idx] then Exit;
+      end;
+      Mapped[idx] := Effective[j];
+      Filled[idx] := True;
+    end;
+    Result := True;
+  end;
+
   function Resolve(CandidateList: TXprVarList): TXprVar;
   var
     i, j: Int32;
     BestScore, CurrentScore, TotalScore: Int32;
     FType: XType_Method;
-    EffectiveArgs: XTypeArray;
+    EffectiveArgs, CandArgs: XTypeArray;
+    EffectiveNames: TStringArray;
+    HasNames: Boolean;
     BestCandidate, CandidateVar: TXprVar;
     Ambiguous: Boolean;
     AllHaveDefaults: Boolean;
@@ -2588,6 +2631,17 @@ const
       EffectiveArgs := Arguments;
     end;
 
+    HasNames := False;
+    for j := 0 to High(ArgNames) do
+      if ArgNames[j] <> '' then HasNames := True;
+    EffectiveNames := nil;
+    if HasNames then
+    begin
+      if SelfType <> nil then EffectiveNames := [''];
+      for j := 0 to High(ArgNames) do
+        EffectiveNames += ArgNames[j];
+    end;
+
     Ambiguous := False;
     for i := 0 to CandidateList.High do
     begin
@@ -2603,7 +2657,14 @@ const
       if (SelfType <> nil) and not FType.TypeMethod then Continue;
       // Primary check: exact match, or fewer args if trailing params have defaults
       if Length(EffectiveArgs) > FType.RealParamcount then Continue;
-      if Length(EffectiveArgs) < FType.RealParamcount then
+      if HasNames then
+      begin
+        // slots reordered by name; unfilled ones are checked for defaults below
+        if not MapNamedArgs(FType, EffectiveArgs, EffectiveNames, CandArgs) then Continue;
+      end else
+        CandArgs := EffectiveArgs;
+
+      if (not HasNames) and (Length(EffectiveArgs) < FType.RealParamcount) then
       begin
         // Only valid if all unmatched (trailing) params have defaults
         AllHaveDefaults := True;
@@ -2618,10 +2679,10 @@ const
       TotalScore := (CandidateVar.NestingLevel * SCOPE_PENALTY);
 
       // Score the argument list
-      for j := 0 to High(EffectiveArgs) do
+      for j := 0 to High(CandArgs) do
       begin
-        // nil = pass/named-wildcard - treat as free (cost 0) if param has default
-        if EffectiveArgs[j] = nil then
+        // nil = pass/unfilled named slot - treat as free (cost 0) if param has default
+        if CandArgs[j] = nil then
         begin
           if (j < Length(FType.ParamDefaults)) and (FType.ParamDefaults[j] <> NullVar) then
             CurrentScore := 0
@@ -2636,7 +2697,7 @@ const
 
         if (FType.Passing[j] = pbRef) then
         begin
-          CurrentScore := IsCompatible(EffectiveArgs[j], FType.Params[j]);
+          CurrentScore := IsCompatible(CandArgs[j], FType.Params[j]);
           if (CurrentScore = -1) then
           begin
             TotalScore := -1;
@@ -2644,7 +2705,7 @@ const
           end;
         end else // pbCopy
         begin
-          CurrentScore := GetConversionCost(EffectiveArgs[j], FType.Params[j]);
+          CurrentScore := GetConversionCost(CandArgs[j], FType.Params[j]);
         end;
 
         if CurrentScore = COST_IMPOSSIBLE then
