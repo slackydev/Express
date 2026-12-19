@@ -122,6 +122,7 @@ type
     procedure SHL_Reg_CL(DestReg: EReg);
     procedure SHR_Reg_CL(DestReg: EReg);
     procedure SAR_Reg_CL(DestReg: EReg);
+    procedure NEG_Reg(Reg: EReg);
     procedure LEA_Reg_Mem(DestReg, BaseReg, IndexReg: EReg; Scale: Byte);
 
     // Float moves
@@ -601,6 +602,7 @@ begin WriteBytes([$48,$31, $C0+(Ord(SourceReg) shl 3)+Ord(DestReg)]); end;
 procedure TJitEmitter.SHL_Reg_CL(DestReg: EReg); begin WriteBytes([$48,$D3,$E0+Ord(DestReg)]); end;
 procedure TJitEmitter.SHR_Reg_CL(DestReg: EReg); begin WriteBytes([$48,$D3,$E8+Ord(DestReg)]); end;
 procedure TJitEmitter.SAR_Reg_CL(DestReg: EReg); begin WriteBytes([$48,$D3,$F8+Ord(DestReg)]); end;
+procedure TJitEmitter.NEG_Reg(Reg: EReg); begin WriteBytes([$48,$F7,$D8+Ord(Reg)]); end;
 
 procedure TJitEmitter.LEA_Reg_Mem(DestReg, BaseReg, IndexReg: EReg; Scale: Byte);
 var sb: Byte;

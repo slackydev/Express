@@ -278,6 +278,14 @@ begin
             gB := GPRAlloc.GetReg(bc.Args[1], GPRAlloc.MaskOf(gA));
             Emitter.SUB_Reg_Reg(gA, gB);
             GPRAlloc.SetResult(gA, bc.Args[2]);
+          end else if DestIsB(bc) then begin
+            // x := a - x: the result register is B's, so MOV dest,A would
+            // clobber B first. Compute B - A in place, then negate.
+            gB := GPRAlloc.GetReg(bc.Args[1]);
+            gA := GPRAlloc.GetReg(bc.Args[0], GPRAlloc.MaskOf(gB));
+            Emitter.SUB_Reg_Reg(gB, gA);
+            Emitter.NEG_Reg(gB);
+            GPRAlloc.SetResult(gB, bc.Args[2]);
           end else begin
             gA    := GPRAlloc.GetReg(bc.Args[0]);
             gB    := GPRAlloc.GetReg(bc.Args[1], GPRAlloc.MaskOf(gA));
@@ -417,9 +425,10 @@ begin
         bcSHR, bcSHR_i32, bcSHR_u32, bcSHR_i64, bcSHR_u64,
         bcSAR, bcSAR_i32, bcSAR_u32, bcSAR_i64, bcSAR_u64: begin
           gA := GPRAlloc.GetReg(bc.Args[0], GPRAlloc.MaskOf(rcx));
-          gDest := GPRAlloc.GetResultReg(bc.Args[2], GPRAlloc.MaskOf(rcx));
-          if gA <> gDest then Emitter.MOV_Reg_Reg(gDest, gA);
 
+          // Load the count into CL before choosing the result register: when
+          // the destination is the count (x := a shl x) the result register
+          // is the count's, and MOV dest,A would clobber it first.
           // XXX look into - Load_Int_Op should be sufficient for all cases
           if bc.Args[1].Pos = mpConst then
           begin
@@ -428,13 +437,16 @@ begin
           end
           else
           begin
-            gB := GPRAlloc.GetReg(bc.Args[1], GPRAlloc.MaskOf(gA) or GPRAlloc.MaskOf(gDest));
+            gB := GPRAlloc.GetReg(bc.Args[1], GPRAlloc.MaskOf(gA));
             if gB <> rcx then
             begin
               GPRAlloc.ForceEvict(rcx);
               Emitter.MOV_Reg_Reg(rcx,gB);
             end;
           end;
+
+          gDest := GPRAlloc.GetResultReg(bc.Args[2], GPRAlloc.MaskOf(rcx) or GPRAlloc.MaskOf(gA));
+          if gA <> gDest then Emitter.MOV_Reg_Reg(gDest, gA);
 
           case code of
             bcSHL, bcSHL_i32, bcSHL_u32, bcSHL_i64, bcSHL_u64: Emitter.SHL_Reg_CL(gDest);

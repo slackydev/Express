@@ -3586,7 +3586,10 @@ begin
 
   {nested method parameters - implied}
   numRealParameters := Length(Self.ArgTypes);
-  if ctx.IsInsideFunction() then
+  // At top level only block-scoped variables are captured (plain globals stay
+  // globals); ScanFunctionCaptures filters for that.
+  if ctx.IsInsideFunction() or
+     ((ctx.NameScopeDepth > 0) and (ctx.DetachedCompile = 0)) then
   begin
     AddImpliedNestedArgs();
   end;
@@ -10010,6 +10013,14 @@ var
           else if (not found.IsGlobal) and
                   (not (found.MemPos in [mpUnknown, mpHeap, mpConst, mpGlobal])) and
                   (found.VarType <> nil) then
+          begin
+            Captured.Include(cased);
+          end
+          // top-level block variable: invisible once its block has ended,
+          // but the function body is compiled after that
+          else if found.IsGlobal and (found.VarType <> nil) and
+                  not (found.VarType is XType_Method) and
+                  ctx.IsBlockScopedGlobal(cased) then
           begin
             Captured.Include(cased);
           end;

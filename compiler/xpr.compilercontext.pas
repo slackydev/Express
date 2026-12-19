@@ -210,6 +210,9 @@ type
     Scope: SizeInt;
     NameScopeDepth: Int32;
     NameScopeStack: array of TNameScopeTrackList;
+    // >0 while an intrinsic or generic instance is compiled at global scope
+    // from some call site: the call site's blocks are not its enclosing scope
+    DetachedCompile: Int32;
 
     // these relate to current scope
     VarDecl:  TScopedVars;
@@ -319,6 +322,7 @@ type
 
     function GetVar(Name: string; Pos:TDocPos): TXprVar;
     function TryGetVar(Name: string): TXprVar;
+    function IsBlockScopedGlobal(Name: string): Boolean;
 
     function GetVarList(Name: string): TXprVarList;
     function GetTempVar(Typ: XType): TXprVar;
@@ -586,6 +590,7 @@ begin
   FSettings.ModeSwtich := msExpress;
 
   NameScopeDepth := 0;
+  DetachedCompile := 0;
   Scope := -1;
   IncScope();
   Self.RegisterInternals;
@@ -1187,6 +1192,27 @@ begin
   Result := Self.GetVar(Name, NoDocPos);
   if Result.IsGlobal then // is this correct?
     Result.MemPos := mpGlobal;
+end;
+
+// True when the visible variable `Name` lives at top level (outside any
+// function) but was declared inside a block (if/while/...), so it goes out of
+// sight when the block ends. Lambdas made in that block must capture it.
+function TCompilerContext.IsBlockScopedGlobal(Name: string): Boolean;
+var
+  idx: XIntList;
+  k: Int32;
+  Decoded: TEncodedVar;
+begin
+  Result := False;
+  if Self.IsInsideFunction() or (DetachedCompile > 0) then Exit;
+  idx := Self.VarDecl[GLOBAL_SCOPE].GetDef(XprCase(Name), NULL_INT_LIST);
+  if idx.Data = nil then Exit;
+  for k := 0 to idx.High do
+  begin
+    Decoded := DecodeVarIndex(idx.Data[k]);
+    if Decoded.Depth <= NameScopeDepth then
+      Exit(Decoded.Depth > 0);
+  end;
 end;
 
 // Generates a priority list from every scope.
@@ -2530,7 +2556,12 @@ begin
       Result.FContext.SyncStackPosMax(GLOBAL_SCOPE, CURRENT_SCOPE);
 
     Result.FContext.Scope := GLOBAL_SCOPE;
-    Result.Compile(NullResVar,[]);
+    Inc(Result.FContext.DetachedCompile);
+    try
+      Result.Compile(NullResVar,[]);
+    finally
+      Dec(Result.FContext.DetachedCompile);
+    end;
     XTree_Function(Result).PreCompiled := True;
 
     Result.FContext.Scope := CURRENT_SCOPE;
@@ -2782,7 +2813,12 @@ begin
         Func.FContext.SyncStackPosMax(GLOBAL_SCOPE, CURRENT_SCOPE);
 
       Func.FContext.Scope := GLOBAL_SCOPE;
-      Result := Func.Compile(NullResVar,[]);
+      Inc(Func.FContext.DetachedCompile);
+      try
+        Result := Func.Compile(NullResVar,[]);
+      finally
+        Dec(Func.FContext.DetachedCompile);
+      end;
       Self.DelayedNodes += Func;
 
       Func.FContext.Scope := CURRENT_SCOPE;
