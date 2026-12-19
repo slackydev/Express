@@ -58,6 +58,9 @@ uses
 // -- Context -------------------------------------------------------------------
 
 procedure XprSetCurrentContext(var Interp: TInterpreter; var BC: TBytecode);
+procedure XprGetCurrentContext(out Interp: Pointer; out BC: Pointer);
+procedure XprRestoreCurrentContext(Interp, BC: Pointer);
+procedure XprClearCurrentContext();
 
 // -- Type mapping --------------------------------------------------------------
 
@@ -211,14 +214,35 @@ uses
 
 // -- Context -------------------------------------------------------------------
 
-var
-  GCurrentInterpreter: ^TInterpreter = nil;
-  GCurrentBC:          ^TBytecode    = nil;
+// Per thread: each thread's RunSafe sets its own interpreter, so a thread
+// never sees (or races on) another thread's interpreter, and a finished
+// thread's freed interpreter is never used. Threadvars start out nil.
+threadvar
+  GCurrentInterpreter: ^TInterpreter;
+  GCurrentBC:          ^TBytecode;
 
 procedure XprSetCurrentContext(var Interp: TInterpreter; var BC: TBytecode);
 begin
   GCurrentInterpreter := @Interp;
   GCurrentBC          := @BC;
+end;
+
+procedure XprGetCurrentContext(out Interp: Pointer; out BC: Pointer);
+begin
+  Interp := GCurrentInterpreter;
+  BC     := GCurrentBC;
+end;
+
+procedure XprRestoreCurrentContext(Interp, BC: Pointer);
+begin
+  GCurrentInterpreter := Interp;
+  GCurrentBC          := BC;
+end;
+
+procedure XprClearCurrentContext();
+begin
+  GCurrentInterpreter := nil;
+  GCurrentBC          := nil;
 end;
 
 // -- Closure registry ----------------------------------------------------------
@@ -670,8 +694,8 @@ var
 begin
   Result := nil;
   if not FFILoaded() then Exit;
-  Assert(GCurrentInterpreter <> nil,
-    'XprSetCurrentContext must be called before creating callbacks');
+  if GCurrentInterpreter = nil then
+    raise Exception.Create('XprSetCurrentContext must be called before creating callbacks');
 
   // Extract closure details directly from the Lambda record
   FuncEntry    := PtrInt(Lambda^);
@@ -886,8 +910,8 @@ function XprCreateClosureFromRaw(
   FuncType:  XType_Method;
   ABI:       TFFIABI): PXprClosureData;
 begin
-  Assert(GCurrentInterpreter <> nil,
-    'XprSetCurrentContext must be called before creating callbacks');
+  if GCurrentInterpreter = nil then
+    raise Exception.Create('XprSetCurrentContext must be called before creating callbacks');
   Result := XprCreateClosure(
     GCurrentInterpreter^, GCurrentBC^, FuncEntry, FuncType, ABI);
 end;

@@ -58,6 +58,14 @@ type
     function Pop(): Pointer; inline;
   end;
 
+  { Managed thread arguments that the spawning thread holds an extra
+    reference to until the new thread ends (see TransferArgsFromInterp). }
+  TThreadHeldArg = record
+    P: Pointer;
+    BaseType: EExpressBaseType;
+  end;
+  TThreadHeldArgs = array of TThreadHeldArg;
+
   // Callframe is maintains frame data, this is used for calls but also for
   // exception handling frames (try-except).
   TCallFrame = packed record
@@ -182,7 +190,7 @@ type
     procedure PushClosure(ClosureRec: Pointer);
     procedure RunThreadOpcode(pc: PBytecodeInstruction; var bc: TBytecode);
     procedure NewClassOpcode(pc: PBytecodeInstruction; var bc: TBytecode);
-    procedure TransferArgsFromInterp(var Src: TInterpreter; ArgCount: Int32);
+    procedure TransferArgsFromInterp(var Src: TInterpreter; var BC: TBytecode; ArgCount: Int32; var Held: TThreadHeldArgs);
     function CreateFFICallback(pc: PBytecodeInstruction; Lambda, CallbackType: Pointer): Pointer;
     property ProgramCounter: Int32 read GetProgramCounter write SetProgramCounter;
   end;
@@ -353,15 +361,21 @@ type
   TThreadData = record
     Interp: ^TInterpreter;
     BC:     ^TBytecode;
+    Held:   TThreadHeldArgs;
   end;
   PThreadData = ^TThreadData;
 
 function XprThreadEntry(Data: Pointer): PtrInt;
 var
   TD: PThreadData;
+  i: Int32;
 begin
   TD := PThreadData(Data);
   TD^.Interp^.RunSafe(TD^.BC^, False);
+  XprClearCurrentContext(); // the interpreter is freed below
+  for i := 0 to High(TD^.Held) do
+    XprReleaseManaged(TD^.Held[i].P, TD^.Held[i].BaseType, xtUnknown);
+  SetLength(TD^.Held, 0);
   SetLength(TD^.Interp^.Data,             0);  // thread stack
   SetLength(TD^.Interp^.CallStack.Frames, 0);  // call stack
   SetLength(TD^.Interp^.TryStack.Frames,  0);  // try stack
@@ -603,7 +617,6 @@ begin
         {$ENDIF}
         if rc <= 0 then
         begin
-          XprFinalizeObject(Left);
           FreeMem(Pointer(PtrUInt(Left) - 3*SizeOf(SizeInt)));
           Left := nil;
         end;
@@ -634,6 +647,7 @@ begin
         {$ENDIF}
         if rc <= 0 then
         begin
+          XprFinalizeObject(Left);
           FreeMem(Pointer(PtrUInt(Left) - 3*SizeOf(SizeInt)));
           Left := nil;
         end;
@@ -763,17 +777,87 @@ begin
     Self.ArgStack.Push(TClosureRec(ClosureRec^).Refs[i]);
 end;
 
-procedure TInterpreter.TransferArgsFromInterp(var Src: TInterpreter; ArgCount: Int32);
+procedure TInterpreter.TransferArgsFromInterp(var Src: TInterpreter; var BC: TBytecode; ArgCount: Int32; var Held: TThreadHeldArgs);
+{ Moves the spawn's arguments from Src's ArgStack into this (thread)
+  interpreter. The callee's prologue (the bcPOP/bcPOPH run after its
+  bcNEWFRAME) says how each argument is taken:
+    bcPOP  copies Args[0] bytes, so the value is copied at its real size into
+           the thread's own stack; a managed value gets an extra reference,
+           released when the thread ends, so the spawner may drop its own
+           before the thread has taken one.
+    bcPOPH takes the address itself (captures, ref parameters), so the
+           pointer is passed through unchanged and writes are shared.
+  Prologue pops run last argument first. }
 var
-  i: Int32;
+  i, k, n, base: Int32;
   SrcPtr: Pointer;
+  pc: PBytecodeInstruction;
+  Pops: array of PBytecodeInstruction;
+  sz: SizeInt;
+  bt: EExpressBaseType;
 begin
+  // find the callee's prologue
+  SetLength(Pops, 0);
+  k := Self.ProgramStart;
+  while (k < BC.Code.Size) and (k <= Self.ProgramStart + 1) and (BC.Code.Data[k].Code <> bcNEWFRAME) do
+    Inc(k);
+  if (k < BC.Code.Size) and (BC.Code.Data[k].Code = bcNEWFRAME) then
+  begin
+    Inc(k);
+    n := 0;
+    while (k < BC.Code.Size) and (Length(Pops) < ArgCount) and (n < 8*ArgCount + 16) do
+    begin
+      pc := @BC.Code.Data[k];
+      if pc^.Code in [bcPOP, bcPOPH] then
+      begin
+        SetLength(Pops, Length(Pops) + 1);
+        Pops[High(Pops)] := pc;
+      end
+      else if pc^.Code in [bcIncTry, bcRET, bcRET_RAISE, bcNEWFRAME] then
+        Break;
+      Inc(k); Inc(n);
+    end;
+  end;
+
+  if ArgCount > ArgStack.Capacity then
+    ArgStack.Init(ArgCount);
+
+  base := Src.ArgStack.Count - ArgCount;
   for i := 0 to ArgCount - 1 do
   begin
-    SrcPtr := Src.ArgStack.Data[Src.ArgStack.Count - ArgCount + i];
-    Move(SrcPtr^, StackPtr^, 8);
+    SrcPtr := Src.ArgStack.Data[base + i];
+
+    if Length(Pops) = ArgCount then
+      pc := Pops[ArgCount - 1 - i]
+    else
+      pc := nil; // prologue not recognized: fall back to an 8-byte copy
+
+    if (pc <> nil) and (pc^.Code = bcPOPH) then
+    begin
+      ArgStack.Data[i] := SrcPtr;
+      Continue;
+    end;
+
+    if pc <> nil then sz := pc^.Args[0].Data.Addr else sz := 8;
+    if PtrUInt(StackPtr - @Data[0]) + PtrUInt(sz) + 8 > PtrUInt(Length(Data)) then
+      raise RuntimeError.CreateFmt('Thread arguments do not fit in the thread stack (%d KB)', [Length(Data) div 1024]);
+
+    Move(SrcPtr^, StackPtr^, sz);
     ArgStack.Data[i] := StackPtr;
-    StackPtr += 8;
+
+    if pc <> nil then
+    begin
+      bt := pc^.Args[1].BaseType;
+      if (bt in [xtAnsiString, xtUnicodeString, xtArray, xtClass]) and (PPointer(StackPtr)^ <> nil) then
+      begin
+        Self.IncRef(PPointer(StackPtr)^, bt);
+        SetLength(Held, Length(Held) + 1);
+        Held[High(Held)].P := PPointer(StackPtr)^;
+        Held[High(Held)].BaseType := bt;
+      end;
+    end;
+
+    StackPtr += (sz + 7) and not SizeInt(7);
   end;
   ArgStack.Count := ArgCount;
   Src.ArgStack.Count -= ArgCount;
@@ -1154,7 +1238,7 @@ procedure TInterpreter.RunThreadOpcode(pc: PBytecodeInstruction; var bc: TByteco
         ArgStack.Push(PPointerArray(argsArray)^[ci]);
 
     // Transfer explicit args + captures, total must match lambda's full param count
-    TD^.Interp^.TransferArgsFromInterp(Self, pc^.Args[2].Data.u16 + captureCount);
+    TD^.Interp^.TransferArgsFromInterp(Self, BC, pc^.Args[2].Data.u16 + captureCount, TD^.Held);
 
     Handle := BeginThread(@XprThreadEntry, TD);
     PtrInt(Pointer(MEMBASE_1)^) := PtrInt(Handle);
@@ -1174,7 +1258,7 @@ procedure TInterpreter.RunThreadOpcode(pc: PBytecodeInstruction; var bc: TByteco
     TD^.BC     := @BC;
 
     // Transfer explicit args + captures, total must match method's full param count
-    TD^.Interp^.TransferArgsFromInterp(Self, pc^.Args[2].Data.u16);
+    TD^.Interp^.TransferArgsFromInterp(Self, BC, pc^.Args[2].Data.u16, TD^.Held);
 
     Handle := BeginThread(@XprThreadEntry, TD);
     PtrInt(Pointer(MEMBASE_1)^) := PtrInt(Handle);
@@ -1303,7 +1387,13 @@ var
 const
   E_AT: string   = '  at ';
   E_FROM: string = 'from ';
+var
+  PrevCtxInterp, PrevCtxBC: Pointer;
 begin
+  // A nested RunSafe (e.g. a callback run from native code) puts the outer
+  // context back when it returns, so the outer script never creates
+  // callbacks against the inner, short-lived interpreter.
+  XprGetCurrentContext(PrevCtxInterp, PrevCtxBC);
   XprSetCurrentContext(Self, BC);
   ExceptionStack.Init([]);
   IsFatal := False;
@@ -1390,6 +1480,8 @@ begin
   end;
 
   SetExceptionMask(oldMask);
+  if PrevCtxInterp <> nil then
+    XprRestoreCurrentContext(PrevCtxInterp, PrevCtxBC);
 end;
 
 
