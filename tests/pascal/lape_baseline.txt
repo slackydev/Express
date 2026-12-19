@@ -27,7 +27,7 @@ PASS Algorithms_Sort_Shell
 SKIP Algorithms_Spectral-Norm
 EXC Algorithms_fft EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_fft.pas:194:16 Cannot access fields on type `array of Single` 
 EXC Arithmetics_Boolean EXC: ExpressError: Error: /tmp/lc/corpus/Arithmetics_Boolean.pas:14:2 Assert expects first argument to be of type Bool 
-EXC Arithmetics_Float EXC: ExpressError: Error: /tmp/lc/corpus/Arithmetics_Float.pas:81:0 Unknown directive: ifdecl 
+EXC Arithmetics_Float EXC: ExpressError: Error: /tmp/lc/corpus/Arithmetics_Float.pas:124:20 Type `Currency` is not defined 
 EXC Arithmetics_Integer EXC: ExpressError: Error: /tmp/lc/corpus/Arithmetics_Integer.pas:316:20 Integer literal `9223372036854775808` is out of range (Int64: -9223372036854775808..9223
 EXC Arithmetics_String EXC: ExpressError: Error: /tmp/lc/corpus/Arithmetics_String.pas:98:22 Cannot assign `String` to `UnicodeString` 
 EXC ArrayHelpers EXC: ExpressError: Error: /tmp/lc/corpus/ArrayHelpers.pas:8:10 Unmatched generic function: incorrect number of arguments. 
@@ -80,7 +80,7 @@ EXC Bugs_OverloadMethodOfObject EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_Ov
 PASS Bugs_OverloadedArrayIndex 
 EXC Bugs_OverrideImportedScriptMeth EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_OverrideImportedScriptMeth.pas:3:23 Expected `tkCOLON` but found `tkSEMI(";")` 
 WRONGOUT Bugs_OverrideOverloadedMethod 
-EXC Bugs_PaddedRecordEquality EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_PaddedRecordEquality.pas:7:7 Unknown directive: ifdecl 
+PASS Bugs_PaddedRecordEquality 
 EXC Bugs_Property_AssignProperty EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_Property_AssignProperty.pas:8:15 Expected `tkIDENT` but found `tkKW_PRINT("Write")` 
 EXC Bugs_Property_AssignPropertyProperty EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_Property_AssignPropertyProperty.pas:4:24 Expected `tkCOLON` but found `tkKW_OF("of")` 
 EXC Bugs_Property_IndexingArray EXC: SyntaxError: Error: /tmp/lc/corpus/Bugs_Property_IndexingArray.pas:18:11 Unrecognized fieldname ` 
@@ -151,8 +151,8 @@ EXC Operators_StrictPointer EXC: ExpressError: Error: /tmp/lc/corpus/Operators_S
 EXC Operators_StrictPointer2 EXC: ExpressError: Error: /tmp/lc/corpus/Operators_StrictPointer2.pas:4:26 Expected `tkEQ` but found `tkSEMI(";")` 
 EXC Overload_OpenArray EXC: ExpressError: Error: /tmp/lc/corpus/Overload_OpenArray.pas:53:2 Function not matched `Test` for arguments: array of Int64 
 PASS Parser_Comments 
-EXC Parser_Expr EXC: ExpressError: Error: /tmp/lc/corpus/Parser_Expr.pas:7:2 Unknown directive: if 
-EXC Parser_IfDecl EXC: ExpressError: Error: /tmp/lc/corpus/Parser_IfDecl.pas:6:2 Unknown directive: ifdecl 
+PASS Parser_Expr 
+PASS Parser_IfDecl 
 PASS Parser_IfDef 
 EXC Parser_Include EXC: ExpressError: Error: /tmp/lc/corpus/Parser_Include.pas:5:40 Unexpected token in expression: `tkRPARENTHESES(")")` 
 EXC Parser_IncludeOnce EXC: ExpressError: Error: /tmp/lc/corpus/Parser_IncludeOnce.pas:1:0 Cannot find unit file: `../include.inc` 
@@ -193,6 +193,7 @@ PASS X_char_to_string_decl
 PASS X_dialect_isolation 
 PASS X_directives_anywhere 
 PASS X_in_ranges_and_bounds 
+PASS X_list_context_and_call_index 
 PASS X_multi_index 
 PASS X_pas1_on_handler 
 PASS X_record_init_reads_target 

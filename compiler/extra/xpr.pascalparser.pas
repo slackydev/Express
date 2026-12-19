@@ -59,6 +59,7 @@ type
     FContext:   TCompilerContext;
     FMethodStubs: array of TMethodStubInfo;
     FTempCounter: Int32; // unique names for parser-made temporaries
+    FDefines: array of string; // {$DEFINE} names, lower case
 
     // -- static-array lowering: what the parser knows about types and variables
     FStaticTypes: array of XType;        // array type objects made from array[..]
@@ -91,6 +92,12 @@ type
     procedure SkipTrivia(Process: Boolean);
     function IsIncludeDirective(const Tok: TToken): Boolean;
     procedure HandleDirective(const Tok: TToken);
+
+    // -- conditional compilation ({$IFDEF}, {$IF}, {$IFDECL} ...) ------------
+    procedure Preprocess();
+    function PPDefined(const Name: string): Boolean;
+    function PPDeclared(const Name: string; Before: Int32): Boolean;
+    function PPEval(const Expr: string; Before: Int32): Boolean;
 
     // -- operator precedence (Pratt) ----------------------------------------
     function GetPascalPrecedence(Token: ETokenKind): Int8;
@@ -154,7 +161,7 @@ function ParsePascal(Tokenizer: TTokenizer; ctx: TCompilerContext = nil): XTree_
 
 implementation
 
-uses xpr.Errors, xpr.Utils;
+uses xpr.Errors, xpr.Utils, xpr.PascalTokenizer;
 
 // -----------------------------------------------------------------------------
 //  Public entry point
@@ -229,6 +236,8 @@ begin
   FTokenizer := T;
   FContext   := ctx;
   FPos       := 0;
+  FDefines   := ['lape', 'express'];
+  Preprocess();
   SkipNewlines();
 end;
 
@@ -263,6 +272,345 @@ var Cmd, Arg, Text: string;
 begin
   SplitDirective(Tok.Value, Cmd, Arg, Text);
   Result := (Cmd = 'i') or (Cmd = 'include') or (Cmd = 'include_once');
+end;
+
+// -----------------------------------------------------------------------------
+//  Conditional compilation. Runs once over the token stream before parsing:
+//  tokens in a false branch, and the conditional directives themselves,
+//  become newlines.
+// -----------------------------------------------------------------------------
+
+function TPascalParser.PPDefined(const Name: string): Boolean;
+var i: Int32;
+begin
+  for i := 0 to High(FDefines) do
+    if FDefines[i] = XprCase(Name) then Exit(True);
+  Result := False;
+end;
+
+{ A name is declared when it is a known type, or when the source before this
+  point declares it (a var/const/type entry or a routine name). }
+function TPascalParser.PPDeclared(const Name: string; Before: Int32): Boolean;
+var
+  i, j, k: Int32;
+  N: string;
+
+  function Sig(Idx, Dir: Int32): Int32;
+  begin
+    Result := Idx + Dir;
+    while (Result >= 0) and (Result < Before) and
+          (FTokenizer.Tokens[Result].Token in [tkNEWLINE, tkDIRECTIVE]) do
+      Result += Dir;
+  end;
+
+begin
+  N := XprCase(Name);
+  if FContext.GetType(N) <> nil then Exit(True);
+  for i := 0 to Before - 1 do
+    if (FTokenizer.Tokens[i].Token = tkIDENT) and (XprCase(FTokenizer.Tokens[i].Value) = N) then
+    begin
+      j := Sig(i, -1);
+      k := Sig(i, 1);
+      if (j >= 0) and (FTokenizer.Tokens[j].Token = tkIDENT) and
+         ((XprCase(FTokenizer.Tokens[j].Value) = 'procedure') or (XprCase(FTokenizer.Tokens[j].Value) = 'function')) then
+        Exit(True);
+      if (j >= 0) and (FTokenizer.Tokens[j].Token in [tkKW_VAR, tkKW_CONST, tkKW_TYPE, tkSEMI, tkCOMMA, tkKW_FUNC]) and
+         (k < Before) and (FTokenizer.Tokens[k].Token in [tkCOLON, tkEQ, tkCOMMA]) then
+        Exit(True);
+    end;
+  Result := False;
+end;
+
+type
+  TPPValue = record
+    IsStr: Boolean;
+    I: Int64;
+    S: string;
+  end;
+
+function TPascalParser.PPEval(const Expr: string; Before: Int32): Boolean;
+var
+  T: TTokenizer;
+  P: Int32;
+
+  procedure Fail(const Msg: string);
+  begin
+    FContext.RaiseException(Msg + ' in a conditional directive', FTokenizer.Tokens[Before].DocPos);
+  end;
+
+  function Cur: TToken;
+  begin
+    while T.Tokens[P].Token = tkNEWLINE do Inc(P);
+    Result := T.Tokens[P];
+  end;
+
+  procedure Adv;
+  begin
+    Cur;
+    Inc(P);
+  end;
+
+  function IntV(V: Int64): TPPValue;
+  begin
+    Result.IsStr := False; Result.I := V; Result.S := '';
+  end;
+
+  function StrV(const V: string): TPPValue;
+  begin
+    Result.IsStr := True; Result.I := 0; Result.S := V;
+  end;
+
+  function ConstValue(const Name: string): TPPValue;
+  var i, k: Int32;
+  begin
+    // NAME = literal, declared earlier in the source
+    for i := Before - 1 downto 0 do
+      if (FTokenizer.Tokens[i].Token = tkIDENT) and (XprCase(FTokenizer.Tokens[i].Value) = XprCase(Name)) then
+      begin
+        k := i + 1;
+        if FTokenizer.Tokens[k].Token <> tkEQ then Continue;
+        Inc(k);
+        case FTokenizer.Tokens[k].Token of
+          tkINTEGER: Exit(IntV(StrToInt64Def(FTokenizer.Tokens[k].Value, 0)));
+          tkSTRING, tkCHAR: Exit(StrV(FTokenizer.Tokens[k].Value));
+          tkBOOL: Exit(IntV(Ord(XprCase(FTokenizer.Tokens[k].Value) = 'true')));
+        end;
+      end;
+    Fail('Cannot evaluate `' + Name + '`');
+  end;
+
+  function TypeBound(const Name: string; High_: Boolean): Int64;
+  var Typ: XType;
+  begin
+    Result := 0;
+    Typ := FContext.GetType(Name);
+    if (Typ = nil) or not (Typ.BaseType in XprIntTypes) then
+      Fail('High/Low of `' + Name + '`');
+    case Typ.BaseType of
+      xtInt8:   if High_ then Result := High(Int8)   else Result := Low(Int8);
+      xtInt16:  if High_ then Result := High(Int16)  else Result := Low(Int16);
+      xtInt32:  if High_ then Result := High(Int32)  else Result := Low(Int32);
+      xtInt64:  if High_ then Result := High(Int64)  else Result := Low(Int64);
+      xtUInt8:  if High_ then Result := High(UInt8);
+      xtUInt16: if High_ then Result := High(UInt16);
+      xtUInt32: if High_ then Result := High(UInt32);
+    else
+      if High_ then Result := -1;
+    end;
+  end;
+
+  function ParseOr: TPPValue; forward;
+
+  function ParseAtom: TPPValue;
+  var Tok: TToken; Name, Fn: string; V: TPPValue;
+  begin
+    Tok := Cur;
+    case Tok.Token of
+      tkINTEGER: begin Adv; Exit(IntV(StrToInt64Def(Tok.Value, 0))); end;
+      tkSTRING, tkCHAR: begin Adv; Exit(StrV(Tok.Value)); end;
+      tkBOOL: begin Adv; Exit(IntV(Ord(XprCase(Tok.Value) = 'true'))); end;
+      tkLPARENTHESES:
+        begin
+          Adv;
+          Result := ParseOr;
+          if Cur.Token = tkRPARENTHESES then Adv;
+          Exit;
+        end;
+      tkNOT:   begin Adv; V := ParseAtom; Exit(IntV(Ord(V.I = 0))); end;
+      tkMINUS: begin Adv; V := ParseAtom; Exit(IntV(-V.I)); end;
+      tkIDENT:
+        begin
+          Fn := XprCase(Tok.Value);
+          Adv;
+          if Cur.Token = tkLPARENTHESES then
+          begin
+            Adv;
+            Name := Cur.Value;
+            Adv;
+            if Cur.Token = tkRPARENTHESES then Adv;
+            if Fn = 'defined'  then Exit(IntV(Ord(PPDefined(Name))));
+            if Fn = 'declared' then Exit(IntV(Ord(PPDeclared(Name, Before))));
+            if Fn = 'sizeof' then
+            begin
+              if FContext.GetType(Name) = nil then Fail('SizeOf(`' + Name + '`)');
+              Exit(IntV(FContext.GetType(Name).Size()));
+            end;
+            if Fn = 'high' then Exit(IntV(TypeBound(Name, True)));
+            if Fn = 'low'  then Exit(IntV(TypeBound(Name, False)));
+            Fail('Unknown function `' + Fn + '`');
+          end;
+          Exit(ConstValue(Tok.Value));
+        end;
+    end;
+    Fail('Cannot evaluate `' + Tok.Value + '`');
+  end;
+
+  function ParseMul: TPPValue;
+  var R: TPPValue; Op: ETokenKind;
+  begin
+    Result := ParseAtom;
+    while Cur.Token in [tkMUL, tkDIV, tkMOD] do
+    begin
+      Op := Cur.Token; Adv; R := ParseAtom;
+      case Op of
+        tkMUL: Result := IntV(Result.I * R.I);
+        tkDIV: if R.I <> 0 then Result := IntV(Result.I div R.I);
+        tkMOD: if R.I <> 0 then Result := IntV(Result.I mod R.I);
+      end;
+    end;
+  end;
+
+  function ParseAdd: TPPValue;
+  var R: TPPValue; Op: ETokenKind;
+  begin
+    Result := ParseMul;
+    while Cur.Token in [tkPLUS, tkMINUS] do
+    begin
+      Op := Cur.Token; Adv; R := ParseMul;
+      if Result.IsStr and (Op = tkPLUS) then Result := StrV(Result.S + R.S)
+      else if Op = tkPLUS then Result := IntV(Result.I + R.I)
+      else Result := IntV(Result.I - R.I);
+    end;
+  end;
+
+  function ParseCmp: TPPValue;
+  var R: TPPValue; Op: ETokenKind; C: Int64;
+  begin
+    Result := ParseAdd;
+    if Cur.Token in [tkEQ, tkNE, tkLT, tkGT, tkLTE, tkGTE] then
+    begin
+      Op := Cur.Token; Adv; R := ParseAdd;
+      if Result.IsStr then C := CompareStr(Result.S, R.S)
+      else if Result.I < R.I then C := -1
+      else if Result.I > R.I then C := 1
+      else C := 0;
+      case Op of
+        tkEQ:  Result := IntV(Ord(C = 0));
+        tkNE:  Result := IntV(Ord(C <> 0));
+        tkLT:  Result := IntV(Ord(C < 0));
+        tkGT:  Result := IntV(Ord(C > 0));
+        tkLTE: Result := IntV(Ord(C <= 0));
+        tkGTE: Result := IntV(Ord(C >= 0));
+      end;
+    end;
+  end;
+
+  function ParseAnd: TPPValue;
+  var R: TPPValue;
+  begin
+    Result := ParseCmp;
+    while Cur.Token = tkAND do
+    begin
+      Adv; R := ParseCmp;
+      Result := IntV(Ord((Result.I <> 0) and (R.I <> 0)));
+    end;
+  end;
+
+  function ParseOr: TPPValue;
+  var R: TPPValue;
+  begin
+    Result := ParseAnd;
+    while Cur.Token = tkOR do
+    begin
+      Adv; R := ParseAnd;
+      Result := IntV(Ord((Result.I <> 0) or (R.I <> 0)));
+    end;
+  end;
+
+begin
+  // Lape allows "double quoted" strings in directives
+  T := TokenizePascal('__directive__', StringReplace(Expr, '"', '''', [rfReplaceAll]));
+  P := 0;
+  Result := ParseOr.I <> 0;
+end;
+
+procedure TPascalParser.Preprocess();
+var
+  i, k, Depth: Int32;
+  Cmd, Arg, Text, Name: string;
+  Active, Taken: array of Boolean;   // per open conditional: branch on, some branch taken
+  IsOn, Cond: Boolean;
+
+  function Outer: Boolean;
+  var m: Int32;
+  begin
+    for m := 0 to Depth - 2 do
+      if not Active[m] then Exit(False);
+    Result := True;
+  end;
+
+begin
+  Depth := 0;
+  i := 0;
+  while FTokenizer.Tokens[i].Token <> tkUNKNOWN do
+  begin
+    IsOn := (Depth = 0) or Active[Depth - 1];
+    if FTokenizer.Tokens[i].Token <> tkDIRECTIVE then
+    begin
+      if not IsOn then FTokenizer.Tokens[i].Token := tkNEWLINE;
+      Inc(i);
+      Continue;
+    end;
+
+    SplitDirective(FTokenizer.Tokens[i].Value, Cmd, Arg, Text);
+    Name := Arg;
+    if Pos(' ', Name) > 0 then Name := Copy(Name, 1, Pos(' ', Name) - 1);
+    if Pos(':', Name) > 0 then Name := Copy(Name, 1, Pos(':', Name) - 1);
+
+    case Cmd of
+      'ifdef', 'ifndef', 'ifdecl', 'ifndecl', 'if', 'ifopt':
+        begin
+          Cond := False;
+          if IsOn then
+            case Cmd of
+              'ifdef':   Cond := PPDefined(Name);
+              'ifndef':  Cond := not PPDefined(Name);
+              'ifdecl':  Cond := PPDeclared(Name, i);
+              'ifndecl': Cond := not PPDeclared(Name, i);
+              'if':      Cond := PPEval(Arg, i);
+            end;
+          Inc(Depth);
+          SetLength(Active, Depth);
+          SetLength(Taken, Depth);
+          Active[Depth - 1] := Outer() and Cond;
+          Taken[Depth - 1]  := Cond;
+        end;
+      'elseif':
+        if Depth > 0 then
+        begin
+          Cond := (not Taken[Depth - 1]) and Outer() and PPEval(Arg, i);
+          Active[Depth - 1] := Cond;
+          if Cond then Taken[Depth - 1] := True;
+        end;
+      'else':
+        if Depth > 0 then
+        begin
+          Active[Depth - 1] := Outer() and not Taken[Depth - 1];
+          Taken[Depth - 1] := True;
+        end;
+      'endif', 'ifend':
+        if Depth > 0 then Dec(Depth);
+      'define':
+        if IsOn and not PPDefined(Name) then
+        begin
+          SetLength(FDefines, Length(FDefines) + 1);
+          FDefines[High(FDefines)] := XprCase(Name);
+        end;
+      'undef':
+        if IsOn then
+          for k := 0 to High(FDefines) do
+            if FDefines[k] = XprCase(Name) then FDefines[k] := '';
+    else
+      begin
+        // any other directive: kept when active
+        if not IsOn then FTokenizer.Tokens[i].Token := tkNEWLINE;
+        Inc(i);
+        Continue;
+      end;
+    end;
+    FTokenizer.Tokens[i].Token := tkNEWLINE;
+    Inc(i);
+  end;
 end;
 
 { Directives other than includes may appear anywhere in Pascal source,

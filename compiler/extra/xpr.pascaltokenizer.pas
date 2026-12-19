@@ -125,6 +125,9 @@ var
   Defines: TStringArray;
   Macros: array of TMacroDef;
   IfdefDepth, SkipDepth: Int32;
+  // levels opened by {$IF}/{$IFDECL}: the parser decides them, so their
+  // {$ELSE}/{$ENDIF} are passed on as directive tokens
+  Deferred: array of Boolean;
   MacName, MacVal: string;
 
   function IsDefined(const Name: string): Boolean;
@@ -171,7 +174,7 @@ begin
   if PascalKeywordMap = nil then InitPascalKeywords();
 
   // -- Pre-processor Default Directives ---------------------------------------
-  Defines := ['EXPRESS'];                                                    // We are express
+  Defines := ['EXPRESS', 'LAPE'];                                            // We are express, and speak Lape
   {$IFDEF AARCH32}  Defines := Defines + ['ARM32', 'AARCH32']; {$ENDIF}      // ARM-32
   {$IFDEF AARCH64}  Defines := Defines + ['ARM64', 'AARCH64']; {$ENDIF}      // ARM-64
   {$IFDEF CPU386}   Defines := Defines + ['CPU386']; {$ENDIF}                // x86
@@ -227,15 +230,38 @@ begin
           arg := '';
         end;
 
-        if dir = 'ifdef' then
+        if (dir = 'if') or (dir = 'ifdecl') or (dir = 'ifndecl') or (dir = 'ifopt') then
         begin
           Inc(IfdefDepth);
+          SetLength(Deferred, IfdefDepth + 1);
+          Deferred[IfdefDepth] := True;
+          if SkipDepth = 0 then Result.Append(tkDIRECTIVE, identStr);
+          Continue;
+        end
+        else if ((dir = 'else') or (dir = 'elseif') or (dir = 'endif') or (dir = 'ifend')) and
+                (IfdefDepth > 0) and (IfdefDepth < Length(Deferred)) and Deferred[IfdefDepth] then
+        begin
+          if SkipDepth = 0 then Result.Append(tkDIRECTIVE, identStr);
+          if (dir = 'endif') or (dir = 'ifend') then
+          begin
+            Deferred[IfdefDepth] := False;
+            Dec(IfdefDepth);
+          end;
+          Continue;
+        end
+        else if dir = 'ifdef' then
+        begin
+          Inc(IfdefDepth);
+          SetLength(Deferred, IfdefDepth + 1);
+          Deferred[IfdefDepth] := False;
           if (SkipDepth = 0) and not IsDefined(arg) then SkipDepth := IfdefDepth;
           Continue;
         end
         else if dir = 'ifndef' then
         begin
           Inc(IfdefDepth);
+          SetLength(Deferred, IfdefDepth + 1);
+          Deferred[IfdefDepth] := False;
           if (SkipDepth = 0) and IsDefined(arg) then SkipDepth := IfdefDepth;
           Continue;
         end
@@ -269,6 +295,7 @@ begin
             begin
               if not IsDefined(arg) then Defines := Defines + [arg];
             end;
+            Result.Append(tkDIRECTIVE, identStr);
           end;
           Continue;
         end
@@ -290,6 +317,7 @@ begin
                 SetLength(Macros, Length(Macros) - 1);
                 Break;
               end;
+            Result.Append(tkDIRECTIVE, identStr);
           end;
           Continue;
         end
