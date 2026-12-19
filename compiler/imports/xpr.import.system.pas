@@ -457,6 +457,7 @@ procedure ImportPascalCompatModules(ctx: TCompilerContext);
 var
   DocPos: TDocPos;
   oldFileContents: string;
+  oldNoHints: Boolean;
 begin
   DocPos := SystemDocPos;
 
@@ -465,11 +466,16 @@ begin
   // priority 1, everything refcounted needs this
   // This is imported before exception handling exists, it will cause
   // internal kaboom on failure.
+  // the compat unit is the compiler's own code: no hints from it, also when a
+  // script overrides a routine it calls
+  oldNoHints := ctx.FSettings.NoHints;
+  ctx.FSettings.NoHints := True;
   with XTree_ImportUnit.Create('system/pascal.xpr', '', ctx, DocPos) do
   try
     Compile(NullResVar, []);
   finally
     Free();
+    ctx.FSettings.NoHints := oldNoHints;
   end;
 
   ctx.MainFileContents:=oldFileContents;

@@ -397,6 +397,7 @@ type
     function GenerateRefcount(SelfType: XType; Args: array of XType): XTree_Function;
     function GenerateHigh(SelfType: XType; Args: array of XType): XTree_Function;
     function GenerateLen(SelfType: XType; Args: array of XType): XTree_Function;
+    function GenerateLow(SelfType: XType; Args: array of XType): XTree_Function;
     function GenerateToStr(SelfType: XType; Args: array of XType): XTree_Function;
     function GeneratePtrAssign(SelfType: XType; Args: array of XType; FuncName: string = ''): XTree_Function;
     function GeneratePtrDispose(SelfType: XType; Args: array of XType; FuncName: string = ''): XTree_Function;
@@ -759,6 +760,15 @@ begin
 
   Result := FunctionDef('Len', [], nil, [], FContext.GetType(xtInt), Body);
   Result.Annotations := ExprList([Annotate('jit', 0)]);
+  Result.SelfType := SelfType;
+end;
+
+// arr.Low: the first index, 0
+function TTypeIntrinsics.GenerateLow(SelfType: XType; Args: array of XType): XTree_Function;
+begin
+  Result := nil;
+  if (SelfType = nil) or (Length(Args) > 0) or not (SelfType is XType_Array) then Exit;
+  Result := FunctionDef('Low', [], nil, [], FContext.GetType(xtInt), ExprList([ReturnStmt(IntLiteral(0))]));
   Result.SelfType := SelfType;
 end;
 

@@ -2610,6 +2610,8 @@ begin
     '_refcnt': Result := (TypeIntrinsics as TTypeIntrinsics).GenerateRefcount(SelfType, Arguments);
     'high'   : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateHigh(SelfType, Arguments);
     'len'    : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateLen(SelfType, Arguments);
+    'length' : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateLen(SelfType, Arguments);
+    'low'    : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateLow(SelfType, Arguments);
     'setlen' : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateSetLen(SelfType, Arguments);
     'collect': Result := (TypeIntrinsics as TTypeIntrinsics).GenerateCollect(SelfType, Arguments);
     'tostr'  : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateToStr(SelfType, Arguments);
@@ -2905,7 +2907,8 @@ const
     begin
       // Identical signature: last registration wins (user override existing methods).
       // This is intentional - not a true ambiguity, but we should hint!
-      if not FSettings.NoHints then
+      // not for the compiler's own generated code, which the user cannot change
+      if (not FSettings.NoHints) and (DocPos.Document <> '__internal__') then
         WriteLn(Format('Hint: ('+ DocPos.ToString + ') Ambiguous call to `%s`.', [Name]));
     end;
 
@@ -2928,6 +2931,7 @@ begin
     else if Self.GenericMap.Get(XprCase(Name), generics) and
             not (SkipFreeGenerics and (XTree_GenericFunction(generics).GenericFunction.SelfType = nil)) then
     begin
+      generics := XTree_GenericFunction(generics).OverloadFor(Length(Arguments));
       Func := XTree_GenericFunction(generics).CopyMethod(Arguments, SelfType, RetType, ExplicitTypeParams, DocPos);
 
       CURRENT_SCOPE :=  Func.FContext.Scope;

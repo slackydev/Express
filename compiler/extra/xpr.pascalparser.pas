@@ -219,6 +219,12 @@ begin
   ctx.AddType('shortstring', ctx.GetType(xtAnsiString));
   ctx.AddType('dword',     ctx.GetType(xtUInt32));
   ctx.AddType('qword',     ctx.GetType(xtUInt64));
+  ctx.AddType('extended',  ctx.GetType(xtDouble));
+  ctx.AddType('real',      ctx.GetType(xtDouble));
+  ctx.AddType('currency',  ctx.GetType(xtDouble));   // Lape: fixed point; close enough
+  ctx.AddType('longbool',  ctx.GetType(xtBool));
+  ctx.AddType('wordbool',  ctx.GetType(xtBool));
+  ctx.AddType('bytebool',  ctx.GetType(xtBool));
 
   // Pascal reads globals from routines freely and Lape gives no such hints,
   // so Pascal source starts with hints off; {$hints on} turns them back on.
@@ -3763,7 +3769,11 @@ begin
               Continue;
             end;
           end;
-          Left := XTree_Field.Create(Left, Right, FContext, Doc);
+          // Lape auto-invoke: x.M without parentheses may be a method call
+          if (Right is XTree_Identifier) and not (Current.Token in [tkLPARENTHESES, tkASGN]) and not FNoAutoCall then
+            Left := XTree_FieldOrCall.Create(Left, Right, FContext, Doc)
+          else
+            Left := XTree_Field.Create(Left, Right, FContext, Doc);
         end;
       op_Asgn:
         begin

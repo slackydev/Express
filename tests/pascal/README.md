@@ -18,7 +18,8 @@ changing the Express language. This folder measures that against Lape's own test
   56/190 with runtime errors counted, after `in` ranges, subranges and int bounds;
   64/190 after static arrays and auto-invoke; 68/190 after array helpers and list typing;
   71/190 after conditional compilation; 75/190 after record inheritance, record
-  constants and static type methods; 79/190 after sets; 84/190 after list literals typed by their parameter.
+  constants and static type methods; 79/190 after sets; 84/190 after list literals typed by their parameter; 88/190 after generic overloads and array helpers.
+  Lape prints a record as {X = 1}; lape_rewrite.py turns such expectations into Express's (1).
   Output is compared after trimming trailing whitespace, as Lape's own runner (lptest.pas) does.
 
 Out of scope by design: 1-indexed strings, Variant, WideString/UnicodeString, string

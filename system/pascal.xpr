@@ -14,24 +14,25 @@ func Length<T>(arr: T): Int;
 func SetLength<T>(ref arr: T; arg1: Int); 
   arr.SetLen(arg1)
 
-(*
-@inline
 func SetLength<T>(ref arr: T; arg1, arg2: Int); 
   arr.SetLen(arg1, arg2)
 
-@inline
 func SetLength<T>(ref arr: T; arg1, arg2, arg3: Int);
   arr.SetLen(arg1, arg2, arg3)
-
-@inline
-func SetLength<T>(ref arr: T; arg1, arg2, arg3, arg4: Int);
-  arr.SetLen(arg1, arg2, arg3, arg4);
-*)
 
 // Lape
 @inline
 func Sort<T>(ref arr: T); 
   arr.Sort()
+
+// Sort(arr, compare) and Sort(arr, weights)
+func Sort<T, C>(ref arr: T; c: C);
+  arr.Sort(c)
+
+// Sort(arr, weights, ascending)
+func Sort<T, W>(ref arr: T; w: W; ascending: Bool);
+  arr.Sort(w)
+  if not ascending then arr.Reverse()
 
 @inline
 func ToString<T>(x: T): string
@@ -171,3 +172,39 @@ func Include<S, E>(ref s: S; e: E)
 
 func Exclude<S, E>(ref s: S; e: E)
   s.Exclude(e)
+
+// Lape Slice(arr, start, stop, step): stop is exclusive, negative indices count
+// from the end, and a stop of -1 with a negative step runs through index 0
+func Slice<T>(arr: array of T; start, stop, step: Int): array of T
+  var n := arr.Len()
+  if (step = 0) or (n = 0) then return Result
+  var toFirst := (stop = -1) and (step < 0)
+  if (start < 0) then start += n
+  if (stop < 0) then stop += n
+  if toFirst then stop := -1
+  if (step > 0) then
+    if (start < 0) then start := 0
+    if (stop > n) then stop := n
+    while (start < stop) do
+      Result.Append(arr[start])
+      start += step
+  else
+    if (start > n - 1) then start := n - 1
+    if (stop < -1) then stop := -1
+    while (start > stop) do
+      Result.Append(arr[start])
+      start += step
+
+@inline
+func Sorted<T>(arr: array of T): array of T
+  Result := arr.Sorted()
+
+func Sorted<T, C>(arr: array of T; c: C): array of T
+  Result := arr.Sorted(c)
+
+func Sorted<T, W>(arr: array of T; w: W; ascending: Bool): array of T
+  Result := arr.Sorted(w)
+  if not ascending then Result.Reverse()
+
+func Hypot(x, y: Double): Double
+  Result := Sqrt(x * x + y * y)

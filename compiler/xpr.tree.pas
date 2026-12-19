@@ -447,6 +447,10 @@ type
 
   XTree_GenericFunction = class(XTree_Node)
     GenericFunction: XTree_Function;
+    PrevOverload: XTree_GenericFunction; // an earlier generic of the same name
+
+    function AcceptsArgCount(n: Int32): Boolean;
+    function OverloadFor(n: Int32): XTree_GenericFunction;
 
     constructor Create(AMethod: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
@@ -522,6 +526,19 @@ type
     function CompileLValue(Dest: TXprVar): TXprVar; override;
     function Copy(): XTree_Node; override;
   end;
+
+  // x.M where M may be a field or, when x's type has no field M, a parameterless
+  // method of x called without parentheses (Lape: a.Low, s.Length)
+  XTree_FieldOrCall = class(XTree_Field)
+    FDecided: Boolean;
+    FCall: XTree_Invoke;
+    function AsCall(): XTree_Invoke;
+    function ResType(): XType; override;
+    function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function CompileLValue(Dest: TXprVar): TXprVar; override;
+    function Copy(): XTree_Node; override;
+  end;
+
 
   XTree_InheritedCall = class(XTree_Node)
     Args: XNodeArray;
@@ -4041,10 +4058,41 @@ begin
 end;
 
 function XTree_GenericFunction.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+var Existing: XTree_Node;
 begin
   // Register the generic template. TypeParams are already stored on GenericFunction.
+  // A generic of the same name declared before stays reachable as an overload.
+  if ctx.GenericMap.Get(XprCase(Self.GenericFunction.Name), Existing) and
+     (Existing <> Self) and (Self.PrevOverload = nil) then
+    Self.PrevOverload := XTree_GenericFunction(Existing);
   ctx.GenericMap[XprCase(Self.GenericFunction.Name)] := Self;
   Result := NullResVar;
+end;
+
+// n arguments fit: no more than the parameters, the rest with defaults
+function XTree_GenericFunction.AcceptsArgCount(n: Int32): Boolean;
+var i: Int32;
+begin
+  Result := False;
+  if n > Length(GenericFunction.ArgTypes) then Exit;
+  for i := n to High(GenericFunction.ArgTypes) do
+    if (i > High(GenericFunction.ArgDefaults)) or (GenericFunction.ArgDefaults[i] = nil) then Exit;
+  Result := True;
+end;
+
+// the newest overload that takes n arguments, else this one (which then reports)
+function XTree_GenericFunction.OverloadFor(n: Int32): XTree_GenericFunction;
+var G: XTree_GenericFunction; Guard: Int32;
+begin
+  G := Self;
+  Guard := 0;
+  while (G <> nil) and (Guard < 64) do
+  begin
+    if G.AcceptsArgCount(n) then Exit(G);
+    G := G.PrevOverload;
+    Inc(Guard);
+  end;
+  Result := Self;
 end;
 
 function XTree_GenericFunction.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
@@ -10674,6 +10722,58 @@ begin
   end;
   if Left <> nil then Result := XTree_InRanges.Create(Left.Copy, L, H, FContext, FDocPos)
   else Result := XTree_InRanges.Create(nil, L, H, FContext, FDocPos);
+  Result.FSettings := Self.FSettings;
+end;
+
+{ XTree_FieldOrCall }
+// x.M with no field M on x's type: a call of x's parameterless method M
+function XTree_FieldOrCall.AsCall(): XTree_Invoke;
+var T, FT: XType; N: string; F: TXprVar;
+begin
+  Result := nil;
+  if FDecided then Exit(FCall);
+  FDecided := True;
+  if not (Right is XTree_Identifier) then Exit;
+  N := XTree_Identifier(Right).Name;
+  T := Left.ResType();
+  if T = nil then Exit;
+  if (T is XType_Record) and (XType_Record(T).FieldType(N) <> nil) then Exit;
+  if (T is XType_Class) and (XType_Class(T).FieldType(N) <> nil) then Exit;
+  FCall := XTree_Invoke.Create(XTree_Identifier.Create(N, ctx, FDocPos), [], ctx, FDocPos);
+  FCall.SelfExpr := Left;
+  FCall.FSettings := Self.FSettings;
+  // only when such a method exists, and is not a property (XTree_Field reads those)
+  try
+    if not FCall.ResolveMethod(F, FT) then FCall := nil
+    else if (FT is XType_Method) and (XType_Method(FT).AccessStyle <> mtMethod) then FCall := nil
+    else if FCall.ResType() = nil then FCall := nil;
+  except
+    FCall := nil;
+  end;
+  Result := FCall;
+end;
+
+function XTree_FieldOrCall.ResType(): XType;
+begin
+  if AsCall() <> nil then Exit(FCall.ResType());
+  Result := inherited ResType();
+end;
+
+function XTree_FieldOrCall.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+begin
+  if AsCall() <> nil then Exit(FCall.Compile(Dest, Flags));
+  Result := inherited Compile(Dest, Flags);
+end;
+
+function XTree_FieldOrCall.CompileLValue(Dest: TXprVar): TXprVar;
+begin
+  if AsCall() <> nil then Exit(FCall.Compile(Dest, []));
+  Result := inherited CompileLValue(Dest);
+end;
+
+function XTree_FieldOrCall.Copy(): XTree_Node;
+begin
+  Result := XTree_FieldOrCall.Create(Left.Copy(), Right.Copy(), FContext, FDocPos);
   Result.FSettings := Self.FSettings;
 end;
 

@@ -1,5 +1,5 @@
 EXC Algorithm_ArrayDifference EXC: ExpressError: Error: /tmp/lc/corpus/Algorithm_ArrayDifference.pas:45:15 Cant resolve function: Difference -> TIntegerArray, 
-EXC Algorithm_ArrayMinMax EXC: ExpressError: Error: system/pascal.xpr:154:12 Unmatched generic function: incorrect number of arguments. 
+EXC Algorithm_ArrayMinMax EXC: ExpressError: Error: system/pascal.xpr:155:12 Unmatched generic function: incorrect number of arguments. 
 EXC Algorithm_ArrayStatistics EXC: ExpressError: Error: /tmp/lc/corpus/Algorithm_ArrayStatistics.pas:23:12 Invalid cast: Cannot convert type `record(x: Int32; y: Int32)` to `Int64`. 
 PASS Algorithms_Ackermann_DWS 
 PASS Algorithms_Ackermann_RUTIS 
@@ -16,7 +16,7 @@ PASS Algorithms_Primes
 EXC Algorithms_Record_Inheritance EXC: Exception: Cannot resolve type in record for field: Ohai: private 
 EXC Algorithms_SHA256 EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_SHA256.pas:60:6 Function not matched `FillMem` for arguments: array of UInt8, Int64, Int64 
 SKIP Algorithms_ShortestPath
-EXC Algorithms_Sort_Bit EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_Sort_Bit.pas:45:10 Right-hand side of assignment failed to compile. 
+SKIP Algorithms_Sort_Bit
 PASS Algorithms_Sort_Bubble 
 PASS Algorithms_Sort_Heap 
 PASS Algorithms_Sort_Insertion 
@@ -25,12 +25,12 @@ PASS Algorithms_Sort_Quick
 PASS Algorithms_Sort_Selection 
 PASS Algorithms_Sort_Shell 
 SKIP Algorithms_Spectral-Norm
-EXC Algorithms_fft EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_fft.pas:194:16 Cannot access fields on type `array of Single` 
+EXC Algorithms_fft EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_fft.pas:56:13 Expected `tkRPARENTHESES` but found `tkSEMI(";")` 
 EXC Arithmetics_Boolean EXC: ExpressError: Error: /tmp/lc/corpus/Arithmetics_Boolean.pas:14:2 Assert expects first argument to be of type Bool 
-EXC Arithmetics_Float EXC: ExpressError: Error: /tmp/lc/corpus/Arithmetics_Float.pas:124:20 Type `Currency` is not defined 
+PASS Arithmetics_Float 
 EXC Arithmetics_Integer EXC: ExpressError: Error: /tmp/lc/corpus/Arithmetics_Integer.pas:316:20 Integer literal `9223372036854775808` is out of range (Int64: -9223372036854775808..9223
 EXC Arithmetics_String EXC: ExpressError: Error: /tmp/lc/corpus/Arithmetics_String.pas:98:22 Cannot assign `String` to `UnicodeString` 
-EXC ArrayHelpers EXC: ExpressError: Error: /tmp/lc/corpus/ArrayHelpers.pas:8:10 Unmatched generic function: incorrect number of arguments. 
+EXC ArrayHelpers EXC: ExpressError: Error: /tmp/lc/corpus/ArrayHelpers.pas:11:9 Cannot access fields on type `TIntegerArray` 
 EXC Bitmap EXC: ExpressError: Error: /tmp/lc/corpus/Bitmap.pas:70:9 Identifier `new` is not defined 
 PASS Bugs_ArrayAppendOpenArray 
 PASS Bugs_ArrayHelperAnonType 
@@ -42,10 +42,10 @@ SKIP Bugs_AutoInvoke_ShortCircuit
 WRONGOUT Bugs_BadDestVar 
 PASS Bugs_BigEnumToSet 
 EXC Bugs_BigParameter EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_BigParameter.pas:8:25 Identifier `TBigArray` is not defined 
-EXC Bugs_BoolComparison EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_BoolComparison.pas:107:20 Type `LongBool` is not defined 
+EXC Bugs_BoolComparison EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_BoolComparison.pas:1:75 No earlier `ToString` with this signature for `inherited` to call 
 PASS Bugs_CastStatToDynArray 
-EXC Bugs_ChainAssignment EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ChainAssignment.pas:36:9 Right-hand side of assignment failed to compile. 
-EXC Bugs_ChangeConstantDynArray EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ChangeConstantDynArray.pas:10:9 Right-hand side of assignment failed to compile. 
+SKIP Bugs_ChainAssignment
+SKIP Bugs_ChangeConstantDynArray
 PASS Bugs_CharToStackString 
 EXC Bugs_ConstantLargeSet EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ConstantLargeSet.pas:9:18 Unsupported right side in field access expression 
 PASS Bugs_ConstantParamReference 
@@ -119,7 +119,7 @@ EXC Exception_Catch EXC: ExpressError: Error: /tmp/lc/corpus/Exception_Catch.pas
 EXC Exception_Raise EXC: ExpressError: Error: /tmp/lc/corpus/Exception_Raise.pas:4:30 Unexpected token in expression: `tkSEMI(";")` 
 SKIP ExplicitSelf
 RUNERR MethodOfType_Constant === Fatal RuntimeError ==================== Assertion failure 
-EXC MethodOfType_Static EXC: ExpressError: Error: /tmp/lc/corpus/MethodOfType_Static.pas:17:2 Identifier `Int32` is not defined 
+SKIP MethodOfType_Static
 PASS Method_DefaultParam 
 PASS Method_Forward 
 RUNERR Method_Inheritance === Fatal RuntimeError ==================== Assertion failure: 'a' 
@@ -164,7 +164,7 @@ EXC Record_Empty EXC: ExpressError: Error: /tmp/lc/corpus/Record_Empty.pas:9:38 
 PASS Record_TypeConst 
 PASS Record_TypeInheritance 
 EXC ScopedEnumSet EXC: ExpressError: Error: /tmp/lc/corpus/ScopedEnumSet.pas:4:20 A set holds ordinals (integers, chars, booleans, enums) 
-EXC StringHelpers EXC: ExpressError: Error: /tmp/lc/corpus/StringHelpers.pas:6:10 Unmatched generic function: incorrect number of arguments. 
+SKIP StringHelpers
 EXC Syntax_DirectiveHints EXC: ExpressError: Error: /tmp/lc/corpus/Syntax_DirectiveHints.pas:6:16 Expected `tkEQ` but found `tkSEMI(";")` 
 EXC System_ArrayEquals EXC: ExpressError: Error: /tmp/lc/corpus/System_ArrayEquals.pas:91:24 Cannot pass `array of array of Int64` as `array of record(x: Int32; y: Int32)` (argument 2
 PASS System_Assert 
@@ -181,13 +181,13 @@ RUNERR System_IndexOf === Fatal RuntimeError ==================== Assertion fail
 EXC System_Insert EXC: ExpressError: Error: /tmp/lc/corpus/System_Insert.pas:3:27 Type `widestring` is not defined 
 EXC System_RangeChecks EXC: ExpressError: Error: /tmp/lc/corpus/System_RangeChecks.pas:59:79 Expected `tkCOLON` but found `tkSEMI(";")` 
 PASS System_Remove 
-RUNERR System_Reverse === Fatal RuntimeError ==================== Assertion failure 
-EXC System_Slice EXC: ExpressError: Error: /tmp/lc/corpus/System_Slice.pas:6:18 Cant resolve function: Slice -> array of Int32,Int64,Int32,Int64, 
-EXC System_Sort EXC: ExpressError: Error: /tmp/lc/corpus/System_Sort.pas:91:18 Cant resolve function: Sorted -> array of Int32, 
-EXC System_SortWeighted EXC: ExpressError: Error: /tmp/lc/corpus/System_SortWeighted.pas:8:18 Cant resolve function: Sorted -> array of String,array of Int32,Bool, 
+PASS System_Reverse 
+PASS System_Slice 
+SKIP System_Sort
+RUNERR System_SortWeighted === Fatal RuntimeError ==================== Assertion failure 
 EXC System_Swap EXC: ExpressError: Error: /tmp/lc/corpus/System_Swap.pas:5:19 Invalid type definition at `(` 
-RUNERR System_Unique === Fatal RuntimeError ==================== Assertion failure 
-EXC System_Write EXC: ExpressError: Error: /tmp/lc/corpus/System_Write.pas:9:10 Cannot infer type of an empty initializer list "[]". 
+PASS System_Unique 
+SKIP System_Write
 PASS X_bare_exit 
 PASS X_char_to_string_decl 
 PASS X_conditionals 
@@ -195,6 +195,7 @@ PASS X_dialect_isolation
 PASS X_directives_anywhere 
 PASS X_in_ranges_and_bounds 
 PASS X_list_context_and_call_index 
+PASS X_list_literal_params 
 PASS X_multi_index 
 PASS X_override_free_routines 
 PASS X_pas1_on_handler 
