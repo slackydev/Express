@@ -69,6 +69,11 @@ type
     FSelfType:    string;                // type of the method being parsed
     FNoArgFuncs:  array of string;       // routines without parameters: a bare name calls them
     FNoAutoCall:  Boolean;               // parsing the operand of @
+    // Lape lets a routine that is not a class method be overridden;
+    // `inherited` in the new one calls the one it shadows
+    FInheritTarget: string;              // name of the overriding routine being parsed
+    FInheritArgs:  TStringArray;
+    FInheritSelf:  Boolean;
 
     function ResolveParseType(T: XType): XType;
     function StaticDimsOf(T: XType): TStaticDims;
@@ -1826,9 +1831,39 @@ var
     AN.Value := AValue;
     Annotations.List += AN;
   end;
+  function HasAnnot(const AName: string): Boolean;
+  var k: Int32;
+  begin
+    Result := False;
+    if Annotations = nil then Exit;
+    for k := 0 to High(Annotations.List) do
+      if XprCase(XTree_Identifier(XTree_Annotation(Annotations.List[k]).Identifier).Name) = AName then Exit(True);
+  end;
+
+  procedure DropAnnot(const AName: string);
+  var k: Int32; Kept: XNodeArray;
+  begin
+    Kept := nil;
+    for k := 0 to High(Annotations.List) do
+      if XprCase(XTree_Identifier(XTree_Annotation(Annotations.List[k]).Identifier).Name) <> AName then
+        Kept += Annotations.List[k];
+    Annotations.List := Kept;
+  end;
+
+  function IsClassMethod(const TypeName, MethName: string): Boolean;
+  var k: Int32; Full: string;
+  begin
+    Full := XprCase(TypeName + '.' + MethName);
+    for k := 0 to High(FMethodStubs) do
+      if FMethodStubs[k].Name = Full then Exit(True);
+    Result := False;
+  end;
+
 var
-  FullMName, SavedMods, SavedSelf: string;
+  FullMName, SavedMods, SavedSelf, SavedInherit: string;
   j, SavedVars: Int32;
+  SavedInheritArgs: TStringArray;
+  SavedInheritSelf, LooseOverride: Boolean;
   SplitMods: TStringArray;
   S: string;
 begin
@@ -1986,6 +2021,23 @@ begin
   if IsConstructor then
     AddAnnot('virtual', nil);
 
+  // `override` on a routine that is not a class method (Lape): the earlier
+  // routine with this name and arity is renamed, and `inherited` calls it.
+  SavedInherit := FInheritTarget;
+  SavedInheritArgs := FInheritArgs;
+  SavedInheritSelf := FInheritSelf;
+  FInheritTarget := '';
+  LooseOverride := False;
+  if (not IsForward) and (Annotations <> nil) and HasAnnot('override') and
+     ((TypePrefix = '') or not IsClassMethod(TypePrefix, FuncName)) then
+  begin
+    DropAnnot('override');
+    LooseOverride := True;
+    FInheritTarget := FuncName;
+    FInheritArgs := ArgsNames;
+    FInheritSelf := TypePrefix <> '';
+  end;
+
   if (Length(ArgsNames) = 0) and (TypePrefix = '') and not (isOperator or isProperty) and not IsNoArgFunc(XprCase(FuncName)) then
   begin
     SetLength(FNoArgFuncs, Length(FNoArgFuncs) + 1);
@@ -2075,6 +2127,9 @@ begin
   finally
     SetLength(FVars, SavedVars);
     FSelfType := SavedSelf;
+    FInheritTarget := SavedInherit;
+    FInheritArgs := SavedInheritArgs;
+    FInheritSelf := SavedInheritSelf;
   end;
 
   // -- Assemble -------------------------------------------------------------
@@ -2100,7 +2155,8 @@ begin
   end;
 
   // If it's a method body bound to a class (and not ForceForward), it's the implementation!
-  if (TypePrefix <> '') and (not ForceForward) then
+  // (an override of a type method is a new definition that shadows the old one)
+  if (TypePrefix <> '') and (not ForceForward) and not LooseOverride then
     (Result as XTree_Function).IsImplementation := True;
 
   // Wrap in XTree_GenericFunction when type params are declared
@@ -3006,6 +3062,7 @@ var
   HasRange: Boolean;
   PType:   XType;
   Dims:    TStaticDims;
+  i:       Int32;
   StepOp:  EOperator;
 begin
   Doc := DocPos;
@@ -3133,6 +3190,16 @@ begin
     begin
       if Current.Token <> tkRPARENTHESES then Args := ParseExpressionList();
       Consume(tkRPARENTHESES);
+    end;
+    if FInheritTarget <> '' then
+    begin
+      // inherited / inherited() passes this routine's own parameters
+      if Length(Args) = 0 then
+        for i := 0 to High(FInheritArgs) do
+          Args += XTree_Identifier.Create(FInheritArgs[i], FContext, Doc);
+      if FInheritSelf then
+        Exit(XTree_ShadowedCall.Create(FInheritTarget, Args, XTree_Identifier.Create('Self', FContext, Doc), FContext, Doc));
+      Exit(XTree_ShadowedCall.Create(FInheritTarget, Args, nil, FContext, Doc));
     end;
     Exit(XTree_InheritedCall.Create(Args, FContext, Doc));
   end;

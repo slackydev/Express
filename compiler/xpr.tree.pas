@@ -787,6 +787,21 @@ type
     function Copy(): XTree_Node; override;
   end;
 
+  // Calls the definition that the routine being compiled shadows: the most
+  // recent earlier routine of the same name and signature (a native one too).
+  // Lape's `inherited` in an overriding free routine or type method.
+  XTree_ShadowedCall = class(XTree_Node)
+    Name: string;
+    Args: XNodeArray;
+    SelfExpr: XTree_Node;
+    constructor Create(const AName: string; AArgs: XNodeArray; ASelf: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
+    function Shadowed(): TXprVar;
+    function ResType(): XType; override;
+    function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function Copy(): XTree_Node; override;
+  end;
+
   // Membership in a list of values and inclusive ranges: x in [a, b..c].
   // Each Hi[i] is nil for a single value; Left is evaluated once.
   XTree_InRanges = class(XTree_Node)
@@ -10268,6 +10283,85 @@ end;
 function XTree_Truthy.Copy(): XTree_Node;
 begin
   Result := XTree_Truthy.Create(Self.Expr.Copy, FContext, FDocPos);
+  Result.FSettings := Self.FSettings;
+end;
+
+{ XTree_ShadowedCall }
+constructor XTree_ShadowedCall.Create(const AName: string; AArgs: XNodeArray; ASelf: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos);
+begin
+  inherited Create(ACTX, DocPos);
+  Self.Name := AName;
+  Self.Args := AArgs;
+  Self.SelfExpr := ASelf;
+end;
+
+function XTree_ShadowedCall.Shadowed(): TXprVar;
+var
+  Current: XType;
+  List: TXprVarList;
+  i: Int32;
+  SeenCurrent: Boolean;
+begin
+  Result := NullResVar;
+  Current := ctx.GetCurrentMethod();
+  if not (Current is XType_Method) then
+    ctx.RaiseException('`inherited` outside a routine', FDocPos);
+
+  // newest first: skip down to the routine being compiled, then take the
+  // next one with the same signature
+  List := ctx.GetVarList(Name);
+  SeenCurrent := False;
+  for i := 0 to List.High do
+  begin
+    if List.Data[i].VarType = Current then
+    begin
+      SeenCurrent := True;
+      Continue;
+    end;
+    if SeenCurrent and (List.Data[i].VarType is XType_Method) and
+       XType_Method(List.Data[i].VarType).Equals(Current) then
+      Exit(List.Data[i]);
+  end;
+  ctx.RaiseExceptionFmt('No earlier `%s` with this signature for `inherited` to call', [Name], FDocPos);
+end;
+
+function XTree_ShadowedCall.ResType(): XType;
+var V: TXprVar;
+begin
+  if FResType <> nil then Exit(FResType);
+  V := Shadowed();
+  FResType := XType_Method(V.VarType).ReturnType;
+  Result := FResType;
+end;
+
+function XTree_ShadowedCall.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+var
+  Call: XTree_Invoke;
+begin
+  Call := XTree_Invoke.Create(XTree_VarStub.Create(Shadowed(), ctx, FDocPos), Args, ctx, FDocPos);
+  Call.SelfExpr := SelfExpr;
+  Call.FSettings := Self.FSettings;
+  try
+    Result := Call.Compile(Dest, Flags);
+  finally
+    Call.Free;
+  end;
+end;
+
+function XTree_ShadowedCall.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+var i: Int32;
+begin
+  for i := 0 to High(Args) do
+    Args[i].DelayedCompile(Dest, Flags);
+  Result := NullResVar;
+end;
+
+function XTree_ShadowedCall.Copy(): XTree_Node;
+var S: XTree_Node;
+begin
+  S := nil;
+  if SelfExpr <> nil then S := SelfExpr.Copy();
+  Result := XTree_ShadowedCall.Create(Name, CopyNodeArray(Args), S, FContext, FDocPos);
   Result.FSettings := Self.FSettings;
 end;
 

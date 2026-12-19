@@ -42,7 +42,7 @@ SKIP Bugs_AutoInvoke_ShortCircuit
 WRONGOUT Bugs_BadDestVar 
 PASS Bugs_BigEnumToSet 
 EXC Bugs_BigParameter EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_BigParameter.pas:8:20 A set with ranges is only supported on the right of `in` 
-EXC Bugs_BoolComparison EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_BoolComparison.pas:1:0 `virtual` and `override` only apply to methods of a class 
+EXC Bugs_BoolComparison EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_BoolComparison.pas:107:20 Type `LongBool` is not defined 
 PASS Bugs_CastStatToDynArray 
 EXC Bugs_ChainAssignment EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ChainAssignment.pas:36:9 Right-hand side of assignment failed to compile. 
 EXC Bugs_ChangeConstantDynArray EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ChangeConstantDynArray.pas:10:9 Right-hand side of assignment failed to compile. 
@@ -66,7 +66,7 @@ PASS Bugs_FinallyFollowUp
 EXC Bugs_FinallyHalt EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_FinallyHalt.pas:8:4 Function not matched `Halt` 
 PASS Bugs_InRangeBoolMismatch 
 PASS Bugs_IncRecord 
-EXC Bugs_InheritedAddrFold EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_InheritedAddrFold.pas:7:0 `virtual` and `override` only apply to methods of a class 
+EXC Bugs_InheritedAddrFold EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_InheritedAddrFold.pas:9:18 Left operand of unary operator has no resolved type 
 PASS Bugs_IntegerPromotion 
 PASS Bugs_LazyConstant 
 EXC Bugs_LoopSpill EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_LoopSpill.pas:19:2 Could not infer type for variable `!for6` 
@@ -95,7 +95,7 @@ PASS Bugs_StackSpill
 EXC Bugs_StaticArrayAssign EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_StaticArrayAssign.pas:8:4 Cannot assign `array of Int32` to `array of Int64` 
 EXC Bugs_StaticMethodSelf EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_StaticMethodSelf.pas:5:12 Expected `tkCOLON` but found `tkEQ("=")` 
 PASS Bugs_StringCase 
-EXC Bugs_ToStringForDerivatives EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ToStringForDerivatives.pas:6:0 `virtual` and `override` only apply to methods of a class 
+EXC Bugs_ToStringForDerivatives EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ToStringForDerivatives.pas:8:18 No earlier `ToString` with this signature for `inherited` to call 
 EXC Bugs_ToString_RecordPointer EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ToString_RecordPointer.pas:12:2 Function not matched `New` for arguments: ^record(toast: ^MyType) 
 PASS Bugs_TryFallThrough 
 SKIP Bugs_VariantEq
@@ -122,13 +122,13 @@ EXC MethodOfType_Constant EXC: ExpressError: Error: /tmp/lc/corpus/MethodOfType_
 EXC MethodOfType_Static EXC: ExpressError: Error: /tmp/lc/corpus/MethodOfType_Static.pas:16:2 Identifier `Int32` is not defined 
 PASS Method_DefaultParam 
 PASS Method_Forward 
-EXC Method_Inheritance EXC: ExpressError: Error: /tmp/lc/corpus/Method_Inheritance.pas:18:12 `inherited` can only be used inside a class method. 
+RUNERR Method_Inheritance === Fatal RuntimeError ==================== Assertion failure: 'a' 
 EXC Method_LooseMethodDeclaration EXC: ExpressError: Error: /tmp/lc/corpus/Method_LooseMethodDeclaration.pas:7:18 Expected `tkCOLON` but found `tkSEMI(";")` 
-EXC Method_Nest EXC: ExpressError: Error: /tmp/lc/corpus/Method_Nest.pas:6:0 `virtual` and `override` only apply to methods of a class 
+EXC Method_Nest EXC: ExpressError: Error: /tmp/lc/corpus/Method_Nest.pas:82:3 Function not matched `nest` for arguments: array of Int32 
 SKIP Method_Objectify
 EXC Method_OfType EXC: ExpressError: Error: /tmp/lc/corpus/Method_OfType.pas:33:31 `new` needs a class type, but `NativeInt` is of kind Int64 
 EXC Method_Overload EXC: ExpressError: Error: /tmp/lc/corpus/Method_Overload.pas:35:14 Self expression has no type 
-EXC Method_Override EXC: ExpressError: Error: /tmp/lc/corpus/Method_Override.pas:6:0 `virtual` and `override` only apply to methods of a class 
+WRONGOUT Method_Override 
 EXC Method_Parameters EXC: ExpressError: Error: /tmp/lc/corpus/Method_Parameters.pas:105:2 Function not matched `TestBig` for arguments: array of Int64 
 PASS Method_Recursion 
 RUNERR Method_Return === Fatal RuntimeError ==================== Assertion failure: 'b <> nom' 
@@ -183,7 +183,7 @@ EXC System_RangeChecks EXC: ExpressError: Error: /tmp/lc/corpus/System_RangeChec
 PASS System_Remove 
 RUNERR System_Reverse === Fatal RuntimeError ==================== Assertion failure 
 EXC System_Slice EXC: ExpressError: Error: /tmp/lc/corpus/System_Slice.pas:6:18 Cant resolve function: Slice -> array of Int32,Int64,Int32,Int64, 
-EXC System_Sort EXC: ExpressError: Error: /tmp/lc/corpus/System_Sort.pas:72:0 `virtual` and `override` only apply to methods of a class 
+EXC System_Sort EXC: ExpressError: Error: /tmp/lc/corpus/System_Sort.pas:91:18 Cant resolve function: Sorted -> array of Int32, 
 EXC System_SortWeighted EXC: ExpressError: Error: /tmp/lc/corpus/System_SortWeighted.pas:8:18 Cant resolve function: Sorted -> array of String,array of Int32,Bool, 
 EXC System_Swap EXC: ExpressError: Error: /tmp/lc/corpus/System_Swap.pas:5:19 Invalid type definition at `(` 
 RUNERR System_Unique === Fatal RuntimeError ==================== Assertion failure 
@@ -199,3 +199,4 @@ PASS X_multi_index
 PASS X_pas1_on_handler 
 PASS X_record_init_reads_target 
 PASS X_static_arrays 
+PASS X_with_pointers_format 
