@@ -7,20 +7,20 @@ const
 // Should be called on each opcode of bcSUPER and bcHOTLOOP.
 procedure TInterpreter.FreeCodeBlock(CodePtr: Pointer; TotalSize: SizeInt);
 begin
-  if CodePtr = nil then Exit;
-  {$IFDEF WINDOWS}
-  VirtualFree(CodePtr, 0, MEM_RELEASE);
-  {$ELSE}
-  fpmunmap(CodePtr, TotalSize);
-  {$ENDIF}
+  FreeExecutableMemory(CodePtr, TotalSize);
 end;
 
+// Each block is owned by the bcSUPER or bcJIT opcode that holds it; the copy
+// in a whole-body bcNEWFRAME is only a shortcut and is not freed separately.
 procedure TInterpreter.FreeJIT(var BC: TBytecode);
 var i: Int32;
 begin
   for i := 0 to BC.Code.High do
-    if (BC.Code.Data[i].Code = bcSUPER) then
+    if BC.Code.Data[i].Code in [bcSUPER, bcJIT] then
+    begin
       Self.FreeCodeBlock(Pointer(BC.Code.Data[i].Args[4].Data.Addr), 0);
+      BC.Code.Data[i].Args[4].Data.Addr := 0;
+    end;
 end;
 
 //----------------------------------------------------------------------------

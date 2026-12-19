@@ -700,15 +700,17 @@ end;
 
 procedure _fpSelect(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
-  (*
-  Int32(Result^) := fpSelect(
+  {$IFDEF UNIX}
+  Int32(Result^) := BaseUnix.fpSelect(
     Int32(Params^[0]^),
-    PFDSet(Params^[1]^),
-    PFDSet(Params^[2]^),
-    PFDSet(Params^[3]^),
-    PTimeVal(Params^[4]^)
+    PFDSet(Pointer(Params^[1]^)),
+    PFDSet(Pointer(Params^[2]^)),
+    PFDSet(Pointer(Params^[3]^)),
+    PTimeVal(Pointer(Params^[4]^))
   );
-  *)
+  {$ELSE}
+  Int32(Result^) := -1; // not available on this platform yet
+  {$ENDIF}
 end;
 
 procedure _fpShutdown(const Params: PParamArray; const Result: Pointer); cdecl;

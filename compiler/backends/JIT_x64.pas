@@ -322,37 +322,54 @@ begin
   end;
 end;
 
+// The mapping starts with a small header holding its size, so it can be
+// released later without the caller tracking the size.
+const
+  EXEC_PAGE_SIZE   = 4096;
+  EXEC_HEADER_SIZE = 16;
+
 function AllocateExecutableMemory(Size: SizeInt): Pointer;
-const PAGE_SIZE = 4096;
+var Base: Pointer;
 begin
   Result := nil;
   if Size = 0 then Exit;
+  Size := ((Size + EXEC_HEADER_SIZE + EXEC_PAGE_SIZE - 1) div EXEC_PAGE_SIZE) * EXEC_PAGE_SIZE;
   {$IFDEF WINDOWS}
-  Result := VirtualAlloc(nil, Size, MEM_COMMIT or MEM_RESERVE, PAGE_READWRITE);
+  Base := VirtualAlloc(nil, Size, MEM_COMMIT or MEM_RESERVE, PAGE_READWRITE);
+  if Base = nil then Exit;
   {$ELSE}
-  Size   := ((Size + PAGE_SIZE - 1) div PAGE_SIZE) * PAGE_SIZE;
-  Result := fpmmap(nil, Size, PROT_READ or PROT_WRITE, MAP_PRIVATE+MAP_ANON, -1, 0);
-  if Result = MAP_FAILED then begin WriteLn('JIT mmap failed: ', fpgeterrno); Result := nil; end;
+  Base := fpmmap(nil, Size, PROT_READ or PROT_WRITE, MAP_PRIVATE+MAP_ANON, -1, 0);
+  if Base = MAP_FAILED then begin WriteLn('JIT mmap failed: ', fpgeterrno); Exit; end;
   {$ENDIF}
+  PSizeInt(Base)^ := Size;
+  Result := Base + EXEC_HEADER_SIZE;
 end;
 
 function SetMemoryExecutable(Address: Pointer; Size: SizeInt): Boolean;
 {$IFDEF WINDOWS} var OldProtect: DWORD; {$ENDIF}
+var Base: Pointer;
 begin
   Result := False;
   if (Address = nil) or (Size = 0) then Exit;
+  // protection works on whole pages: start at the page holding Address
+  Base := Pointer(PtrUInt(Address) and not PtrUInt(EXEC_PAGE_SIZE - 1));
+  Size := Size + (Address - Base);
   {$IFDEF WINDOWS}
-  Result := VirtualProtect(Address, Size, PAGE_EXECUTE_READ, @OldProtect);
+  Result := VirtualProtect(Base, Size, PAGE_EXECUTE_READ, @OldProtect);
   {$ELSE}
-  Result := (fpmprotect(Address, Size, PROT_READ or PROT_EXEC) = 0);
+  Result := (fpmprotect(Base, Size, PROT_READ or PROT_EXEC) = 0);
   {$ENDIF}
 end;
 
+// Size is ignored: the real size is read from the header that
+// AllocateExecutableMemory wrote.
 procedure FreeExecutableMemory(Address: Pointer; Size: SizeInt);
+var Base: Pointer;
 begin
   if Address = nil then Exit;
-  {$IFDEF WINDOWS} VirtualFree(Address, 0, MEM_RELEASE);
-  {$ELSE}          fpmunmap(Address, Size);
+  Base := Address - EXEC_HEADER_SIZE;
+  {$IFDEF WINDOWS} VirtualFree(Base, 0, MEM_RELEASE);
+  {$ELSE}          fpmunmap(Base, PSizeInt(Base)^);
   {$ENDIF}
 end;
 
