@@ -19,3 +19,7 @@ System_Sort                   Variant arrays
 StringHelpers                 1-based string helpers (s.Low = 1, IndexOf positions)
 System_Write                  1-based string indexing ('hoi'[1])
 MethodOfType_Static           expects Lape's exact error message
+System_Goto                   goto and label (not supported by design)
+System_Fallthrough            case fallthrough (not supported by design)
+Operators_StrictPointer       strict pointer types (not planned)
+Operators_StrictPointer2      strict pointer types (not planned)

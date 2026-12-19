@@ -208,3 +208,8 @@ func Sorted<T, W>(arr: array of T; w: W; ascending: Bool): array of T
 
 func Hypot(x, y: Double): Double
   Result := Sqrt(x * x + y * y)
+
+// FreeMem on a typed pointer (PNode): the native takes an untyped one
+func FreeMem<T>(ref p: T)
+  var q := Pointer(p)
+  FreeMem(q)

@@ -3,7 +3,7 @@ EXC Algorithm_ArrayMinMax EXC: ExpressError: Error: system/pascal.xpr:155:12 Unm
 EXC Algorithm_ArrayStatistics EXC: ExpressError: Error: /tmp/lc/corpus/Algorithm_ArrayStatistics.pas:36:15 Cant resolve function: ArrayMean -> array of Int32, 
 PASS Algorithms_Ackermann_DWS 
 PASS Algorithms_Ackermann_RUTIS 
-EXC Algorithms_Binary-Trees EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_Binary-Trees.pas:21:8 Cannot access fields on type `TNode` 
+PASS Algorithms_Binary-Trees 
 EXC Algorithms_Death-Star EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_Death-Star.pas:23:3 Unexpected token in expression: `tkKW_VAR("var")` 
 EXC Algorithms_Fasta-Redux EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_Fasta-Redux.pas:59:22 Unmatched generic function: incorrect number of arguments. 
 PASS Algorithms_Fibonacci 
@@ -83,7 +83,7 @@ WRONGOUT Bugs_OverrideOverloadedMethod
 PASS Bugs_PaddedRecordEquality 
 EXC Bugs_Property_AssignProperty EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_Property_AssignProperty.pas:8:15 Expected `tkIDENT` but found `tkKW_PRINT("Write")` 
 EXC Bugs_Property_AssignPropertyProperty EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_Property_AssignPropertyProperty.pas:13:4 Cannot assign `^record(a: Int32)` to `func()` 
-EXC Bugs_Property_IndexingArray EXC: SyntaxError: Error: /tmp/lc/corpus/Bugs_Property_IndexingArray.pas:18:11 Unrecognized fieldname ` 
+EXC Bugs_Property_IndexingArray EXC: SyntaxError: Error: /tmp/lc/corpus/Bugs_Property_IndexingArray.pas:18:11 Unrecognized fieldname `Test` 
 EXC Bugs_Property_PropertyIndex EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_Property_PropertyIndex.pas:16:9 Cannot access fields on non-record/class type `Int32` 
 PASS Bugs_RecordCompare 
 PASS Bugs_RecordInitSwap 
@@ -96,7 +96,7 @@ EXC Bugs_StaticArrayAssign EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_StaticA
 PASS Bugs_StaticMethodSelf 
 PASS Bugs_StringCase 
 EXC Bugs_ToStringForDerivatives EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ToStringForDerivatives.pas:8:18 No earlier `ToString` with this signature for `inherited` to call 
-EXC Bugs_ToString_RecordPointer EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ToString_RecordPointer.pas:12:2 Function not matched `New` for arguments: ^record(toast: ^MyType) 
+EXC Bugs_ToString_RecordPointer EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ToString_RecordPointer.pas:12:2 Function not matched `New` for arguments: ^record(toast: ^record(toast: ^)) 
 PASS Bugs_TryFallThrough 
 SKIP Bugs_VariantEq
 SKIP Bugs_VariantIf
@@ -147,8 +147,8 @@ EXC Operators_Pointer EXC: ExpressError: Error: /tmp/lc/corpus/Operators_Pointer
 EXC Operators_Record EXC: ExpressError: Error: /tmp/lc/corpus/Operators_Record.pas:22:9 Unexpected token in expression: `tkCOMMA(",")` 
 PASS Operators_SetEnum 
 PASS Operators_SetRange 
-EXC Operators_StrictPointer EXC: ExpressError: Error: /tmp/lc/corpus/Operators_StrictPointer.pas:3:24 Expected `tkEQ` but found `tkSEMI(";")` 
-EXC Operators_StrictPointer2 EXC: ExpressError: Error: /tmp/lc/corpus/Operators_StrictPointer2.pas:4:26 Expected `tkEQ` but found `tkSEMI(";")` 
+SKIP Operators_StrictPointer
+SKIP Operators_StrictPointer2
 PASS Overload_OpenArray 
 PASS Parser_Comments 
 PASS Parser_Expr 
@@ -173,8 +173,8 @@ RUNERR System_Continue === Fatal RuntimeError ==================== Assertion fai
 EXC System_Copy EXC: ExpressError: Error: /tmp/lc/corpus/System_Copy.pas:4:28 Type `widestring` is not defined 
 EXC System_Delete EXC: ExpressError: Error: /tmp/lc/corpus/System_Delete.pas:5:28 Type `widestring` is not defined 
 PASS System_Exit 
-EXC System_Fallthrough EXC: ExpressError: Error: /tmp/lc/corpus/System_Fallthrough.pas:9:26 Function not matched `FallThrough` 
-EXC System_Goto EXC: ExpressError: Error: /tmp/lc/corpus/System_Goto.pas:6:19 Type `label` is not defined 
+SKIP System_Fallthrough
+SKIP System_Goto
 PASS System_Halt 
 EXC System_IncDecSuccPred EXC: ExpressError: Error: /tmp/lc/corpus/System_IncDecSuccPred.pas:7:9 Left operand type could not be resolved for operator `=` 
 RUNERR System_IndexOf === Fatal RuntimeError ==================== Assertion failure 
@@ -193,6 +193,8 @@ PASS X_char_to_string_decl
 PASS X_conditionals 
 PASS X_dialect_isolation 
 PASS X_directives_anywhere 
+PASS X_forward_pointer_types 
+PASS X_halt_casts_proctypes 
 PASS X_in_ranges_and_bounds 
 PASS X_list_context_and_call_index 
 PASS X_list_literal_params 

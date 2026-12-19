@@ -608,6 +608,9 @@ end;
 
 
 //--------------
+var
+  PointerDepth: Int32 = 0; // nesting of pointer Hash/Equals, for recursive types
+
 constructor XType_Pointer.Create(APointsTo: XType);
 begin
   Self.BaseType := xtPointer;
@@ -673,26 +676,52 @@ begin
 
   // Two pointer types are equal if they point to the same type.
   // nil PointsTo means it's a generic, untyped pointer.
-  if (Self.ItemType = nil) or ((Other as XType_Pointer).ItemType = nil) then
+  if (Self.ItemType = nil) or ((Other as XType_Pointer).ItemType = nil) or
+     (Self.ItemType = (Other as XType_Pointer).ItemType) then
     Result := (Self.ItemType = (Other as XType_Pointer).ItemType)
+  else if PointerDepth > 8 then
+    // a recursive type (PNode = ^TNode, TNode has a PNode field): stop at identity
+    Result := False
   else
-    Result := Self.ItemType.Equals((Other as XType_Pointer).ItemType);
+  begin
+    Inc(PointerDepth);
+    try
+      Result := Self.ItemType.Equals((Other as XType_Pointer).ItemType);
+    finally
+      Dec(PointerDepth);
+    end;
+  end;
 end;
 
 function XType_Pointer.Hash(): string;
 begin
-  if ItemType <> nil then
-    Result := 'ptr{' + ItemType.Hash() + '}' // e.g., "P[I32]"
-  else
-    Result := 'ptr'; // Untyped pointer
+  if ItemType = nil then
+    Exit('ptr'); // Untyped pointer
+  if PointerDepth > 8 then
+    Exit('ptr{' + ItemType.Name + '}'); // a recursive type: stop by name
+  Inc(PointerDepth);
+  try
+    Result := 'ptr{' + ItemType.Hash() + '}'; // e.g., "P[I32]"
+  finally
+    Dec(PointerDepth);
+  end;
 end;
 
 function XType_Pointer.ToString(): string;
 begin
   if Self.Name <> '' then
     Result := Self.Name
+  else if (ItemType <> nil) and (PointerDepth > 1) then
+    Result := '^' + ItemType.Name // deep or recursive: stop by name
   else if ItemType <> nil then
-    Result := '^' + ItemType.ToString()
+  begin
+    Inc(PointerDepth);
+    try
+      Result := '^' + ItemType.ToString();
+    finally
+      Dec(PointerDepth);
+    end;
+  end
   else
     Result := 'Pointer';
 end;

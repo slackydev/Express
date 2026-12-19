@@ -5095,7 +5095,7 @@ begin
       Offset := XType_Record(Self.Left.ResType()).FieldOffset(Field.Name);
 
       if Offset = -1 then
-        ctx.RaiseExceptionFmt(eSyntaxError, 'Unrecognized fieldname `%`', [Field.Name], Field.FDocPos);
+        ctx.RaiseExceptionFmt(eSyntaxError, 'Unrecognized fieldname `%s`', [Field.Name], Field.FDocPos);
 
       LeftVar := Self.Left.CompileLValue(Dest);
       if (LeftVar.Reference) then

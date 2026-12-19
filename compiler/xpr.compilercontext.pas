@@ -192,6 +192,7 @@ type
     MainFileContents: string;
 
     FSettings: TCompilerSettings;
+    FResolvingTypes: array of XType; // types ResolveToFinalType is inside, for recursive types
     FCompilingStack: XStringList;
     FNamespaceStack: XStringList;
     FCurrentMethodStack: XTypeList;
@@ -2968,7 +2969,12 @@ var
   oldM: XType_Method;
 begin
   if PseudoType = nil then Exit;
-
+  // PNode = ^TNode where TNode holds a PNode: stop where the walk came back round
+  for i := 0 to High(FResolvingTypes) do
+    if FResolvingTypes[i] = PseudoType then Exit;
+  SetLength(FResolvingTypes, Length(FResolvingTypes) + 1);
+  FResolvingTypes[High(FResolvingTypes)] := PseudoType;
+  try
   case PseudoType.BaseType of
     xtUnknown:
       begin
@@ -3097,6 +3103,9 @@ begin
           XType_Class(PseudoType).FieldTypes.Data[i] := inner;
         end;
       end;
+  end;
+  finally
+    SetLength(FResolvingTypes, Length(FResolvingTypes) - 1);
   end;
 end;
 

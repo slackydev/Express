@@ -1147,7 +1147,7 @@ var
   PtrType: XType_Pointer;
   GenericType: XTree_TypeDecl;
   SetT: XType;
-  i: Int32;
+  i, j: Int32;
 begin
   Result := nil;
   Next(); // consume 'type'
@@ -1295,6 +1295,20 @@ begin
 
     NextIf(tkSEMI);
   end;
+
+  // PNode = ^TNode before TNode: point each such pointer at the type it names
+  for i := 0 to High(FNamedTypes) do
+    if (FNamedTypes[i].T is XType_Pointer) and not (FNamedTypes[i].T is XType_Array) and
+       (XType_Pointer(FNamedTypes[i].T).ItemType <> nil) and
+       (XType_Pointer(FNamedTypes[i].T).ItemType.BaseType = xtUnknown) then
+      XType_Pointer(FNamedTypes[i].T).ItemType := ResolveParseType(XType_Pointer(FNamedTypes[i].T).ItemType);
+  // and each record field typed by such a name before it was declared
+  for i := 0 to High(FNamedTypes) do
+    if (FNamedTypes[i].T is XType_Record) and not (FNamedTypes[i].T is XType_Set) then
+      with XType_Record(FNamedTypes[i].T) do
+        for j := 0 to FieldTypes.High do
+          if (FieldTypes.Data[j] <> nil) and (FieldTypes.Data[j].BaseType = xtUnknown) then
+            FieldTypes.Data[j] := ResolveParseType(FieldTypes.Data[j]);
 end;
 
 // `set of T`, after `set of`: T is a type, an integer or char subrange, or (in a
