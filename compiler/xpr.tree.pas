@@ -2133,7 +2133,16 @@ begin
         // itemwise assignment, this can be optimized a bit
         for j := 0 to ItemCount - 1 do
         begin
-          ItemResult := Items[j].Compile(NullResVar, Flags);
+          // A nested list takes the element type: [[1, 2], [3, 4]] into an array of records
+          if (Items[j] is XTree_InitializerList) and (ArrayType.ItemType <> nil) and
+             (ArrayType.ItemType.BaseType in [xtRecord, xtArray]) then
+          begin
+            ItemResult := ctx.GetTempVar(ArrayType.ItemType);
+            if ArrayType.ItemType.IsManagedType(ctx) then
+              Self.Emit(GetInstr(icFILL, [ItemResult, Immediate(ArrayType.ItemType.Size()), Immediate(0)]), FDocPos);
+            ItemResult := Items[j].Compile(ItemResult, Flags);
+          end else
+            ItemResult := Items[j].Compile(NullResVar, Flags);
           ItemResult := ctx.EmitUpcastIfNeeded(ItemResult.IfRefDeref(ctx), ArrayType.ItemType, False);
 
           if not ItemResult.VarType.IsManagedType(ctx) then

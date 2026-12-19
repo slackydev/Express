@@ -15,7 +15,8 @@ changing the Express language. This folder measures that against Lape's own test
   34/190 after phase 1 (no crashes left), 56/190 after properties and multi-index
   (Lape tests only; the `X_` regressions are counted separately). A script that ends in a
   runtime error (a failed Assert) counts as RUNERR; before that, 7 such tests counted as passes.
-  56/190 with runtime errors counted, after `in` ranges, subranges and int bounds.
+  56/190 with runtime errors counted, after `in` ranges, subranges and int bounds;
+  64/190 after static arrays and auto-invoke.
 
 Out of scope by design: 1-indexed strings, Variant, WideString/UnicodeString, string
 copy-on-write beyond literals, and Lape-only switches such as `{$autoobjectify}`.

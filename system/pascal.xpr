@@ -102,3 +102,11 @@ operator + <T>(a: array of T; b: T): array of T
   Result := a.Copy()
   Result.Append(b)
 
+
+@inline
+func Pred<T>(x: T): T
+  Result := x - 1
+
+@inline
+func Succ<T>(x: T): T
+  Result := x + 1

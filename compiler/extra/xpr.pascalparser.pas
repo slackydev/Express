@@ -38,6 +38,20 @@ type
     Modifiers: string;
   end;
 
+  { One bound of a Pascal static array, array[Lo..Hi]. Static arrays are
+    lowered to dynamic arrays: sized where declared, indices shifted by Lo. }
+  TStaticDim = record
+    Lo, Hi: XTree_Node;   // Int64-valued expressions
+    LoIsZero: Boolean;    // index needs no shift
+    OrdIndex: Boolean;    // index is an enum (or other ordinal) and is cast to Int64
+  end;
+  TStaticDims = array of TStaticDim;
+
+  TNamedParseType = record
+    Name: string;
+    T: XType;
+  end;
+
   TPascalParser = class(TObject)
   private
     FPos:       Int32;
@@ -45,6 +59,25 @@ type
     FContext:   TCompilerContext;
     FMethodStubs: array of TMethodStubInfo;
     FTempCounter: Int32; // unique names for parser-made temporaries
+
+    // -- static-array lowering: what the parser knows about types and variables
+    FStaticTypes: array of XType;        // array type objects made from array[..]
+    FStaticDims:  array of TStaticDims;  // their bounds, outermost first
+    FNamedTypes:  array of TNamedParseType; // type blocks, by name
+    FVars:        array of TNamedParseType; // variables in scope, innermost last
+    FSelfType:    string;                // type of the method being parsed
+    FNoArgFuncs:  array of string;       // routines without parameters: a bare name calls them
+    FNoAutoCall:  Boolean;               // parsing the operand of @
+
+    function ResolveParseType(T: XType): XType;
+    function StaticDimsOf(T: XType): TStaticDims;
+    function StaticTypeOf(Node: XTree_Node): XType;
+    procedure DeclareVar(const Name: string; T: XType);
+    function IsNoArgFunc(const LowerName: string): Boolean;
+    function ParseStaticArray(): XType;
+    function StaticLen(const D: TStaticDim; Doc: TDocPos): XTree_Node;
+    function StaticInit(Target: XTree_Node; T: XType; Doc: TDocPos): XNodeArray;
+    function StaticIndex(Left: XTree_Node; const Indices: XNodeArray; Doc: TDocPos): XNodeArray;
 
     // -- token navigation --------------------------------------------------
     function DocPos: TDocPos; inline;
@@ -151,6 +184,9 @@ begin
   ctx.AddType('word',      ctx.GetType(xtUInt16));
   ctx.AddType('byte',      ctx.GetType(xtUInt8));
   ctx.AddType('boolean',   ctx.GetType(xtBool));
+  ctx.AddType('shortstring', ctx.GetType(xtAnsiString));
+  ctx.AddType('dword',     ctx.GetType(xtUInt32));
+  ctx.AddType('qword',     ctx.GetType(xtUInt64));
 
   // Pascal reads globals from routines freely and Lape gives no such hints,
   // so Pascal source starts with hints off; {$hints on} turns them back on.
@@ -830,7 +866,13 @@ begin
       SetLength(GenericType.TypeConstraints, Length(GenericType.TypeParams));
       Result += GenericType;
     end else
-      Result += XTree_TypeDecl.Create(TypeName, ParseTypeDefinition(), FContext, Doc);
+    begin
+      BaseType := ParseTypeDefinition();
+      SetLength(FNamedTypes, Length(FNamedTypes) + 1);
+      FNamedTypes[High(FNamedTypes)].Name := XprCase(TypeName);
+      FNamedTypes[High(FNamedTypes)].T    := BaseType;
+      Result += XTree_TypeDecl.Create(TypeName, BaseType, FContext, Doc);
+    end;
 
     NextIf(tkSEMI);
   end;
@@ -885,9 +927,9 @@ begin
   else if Current.Token = tkKW_ARRAY then
   begin
     Next();
-    // Raise on optional static bounds: array[1..10] of ...
+    // Static bounds: array[1..10] of ..., array[TEnum] of ..., array[a..b, c..d] of ...
     if Current.Token = tkLSQUARE then
-      FContext.RaiseException('Static arrays are not implemented', DocPos);
+      Exit(ParseStaticArray());
 
     Consume(tkKW_OF);
     Result := XType_Array.Create(ParseTypeDefinition());
@@ -1358,6 +1400,7 @@ var
   Idents: XIdentNodeList;
   VarType: XType;
   InitExpr: XTree_Node;
+  i: Int32;
 begin
   Result := nil;
   Next(); // consume 'var' / 'const'
@@ -1377,6 +1420,13 @@ begin
     if NextIf(tkEQ) or NextIf(tkASGN) then InitExpr := ParseExpression();
 
     Result += XTree_VarDecl.Create(Idents, InitExpr, VarType, IsConst, FContext, DocPos);
+    for i := 0 to Idents.High do
+    begin
+      if VarType <> nil then DeclareVar(Idents.Data[i].Name, VarType);
+      // static arrays (also inside records) get their length here
+      if (VarType <> nil) and (InitExpr = nil) then
+        Result += StaticInit(XTree_Identifier.Create(Idents.Data[i].Name, FContext, DocPos), VarType, DocPos);
+    end;
     Consume(tkSEMI);
   end;
 end;
@@ -1426,8 +1476,8 @@ var
     Annotations.List += AN;
   end;
 var
-  FullMName, SavedMods: string;
-  j: Int32;
+  FullMName, SavedMods, SavedSelf: string;
+  j, SavedVars: Int32;
   SplitMods: TStringArray;
   S: string;
 begin
@@ -1585,6 +1635,12 @@ begin
   if IsConstructor then
     AddAnnot('virtual', nil);
 
+  if (Length(ArgsNames) = 0) and (TypePrefix = '') and not (isOperator or isProperty) and not IsNoArgFunc(XprCase(FuncName)) then
+  begin
+    SetLength(FNoArgFuncs, Length(FNoArgFuncs) + 1);
+    FNoArgFuncs[High(FNoArgFuncs)] := XprCase(FuncName);
+  end;
+
   if IsForward then
   begin
     Result := XTree_Function.Create(FuncName, ArgsNames, ArgsPass, ArgsTypes, RetType, nil, FContext, Doc);
@@ -1609,6 +1665,18 @@ begin
 
   // -- Body -----------------------------------------------------------------
   Body := XTree_ExprList.Create(FContext, DocPos);
+
+  // What the body may index: parameters, Result and (in a method) Self's fields
+  SavedVars := Length(FVars);
+  SavedSelf := FSelfType;
+  FSelfType := TypePrefix;
+  for i := 0 to High(ArgsNames) do DeclareVar(ArgsNames[i], ArgsTypes[i]);
+  if RetType <> nil then
+  begin
+    DeclareVar('Result', RetType);
+    Body.List += StaticInit(XTree_Identifier.Create('Result', FContext, Doc), RetType, Doc);
+  end;
+  try
 
   // Local declarations (var / const / type / label / nested routines)
   while True do
@@ -1653,6 +1721,10 @@ begin
   else
     Body.List += ParseBlock();
   Consume(tkSEMI);
+  finally
+    SetLength(FVars, SavedVars);
+    FSelfType := SavedSelf;
+  end;
 
   // -- Assemble -------------------------------------------------------------
   Result := XTree_Function.Create(FuncName, ArgsNames, ArgsPass, ArgsTypes,
@@ -2284,6 +2356,259 @@ end;
 //  Expression parser  (Pratt style)
 // -----------------------------------------------------------------------------
 
+// -----------------------------------------------------------------------------
+//  Static arrays, lowered to dynamic arrays
+// -----------------------------------------------------------------------------
+
+function TPascalParser.ResolveParseType(T: XType): XType;
+var i, Guard: Int32; Name: string; Found: Boolean;
+begin
+  Result := T;
+  for Guard := 0 to 15 do
+  begin
+    // a placeholder for a type named in a type block resolves to what was parsed there
+    if (Result = nil) or (Result.BaseType <> xtUnknown) then Exit;
+    Name := XprCase(Result.Name);
+    Found := False;
+    for i := High(FNamedTypes) downto 0 do
+      if (FNamedTypes[i].Name = Name) and (FNamedTypes[i].T <> Result) then
+      begin
+        Result := FNamedTypes[i].T;
+        Found := True;
+        Break;
+      end;
+    if not Found then Exit;
+  end;
+end;
+
+function TPascalParser.StaticDimsOf(T: XType): TStaticDims;
+var i: Int32;
+begin
+  Result := nil;
+  T := ResolveParseType(T);
+  if T = nil then Exit;
+  for i := 0 to High(FStaticTypes) do
+    if FStaticTypes[i] = T then Exit(FStaticDims[i]);
+end;
+
+function TPascalParser.IsNoArgFunc(const LowerName: string): Boolean;
+var i: Int32;
+begin
+  for i := 0 to High(FNoArgFuncs) do
+    if FNoArgFuncs[i] = LowerName then Exit(True);
+  Result := False;
+end;
+
+procedure TPascalParser.DeclareVar(const Name: string; T: XType);
+begin
+  SetLength(FVars, Length(FVars) + 1);
+  FVars[High(FVars)].Name := XprCase(Name);
+  FVars[High(FVars)].T    := T;
+end;
+
+// The type the parser knows for a variable, field or element expression, or nil.
+function TPascalParser.StaticTypeOf(Node: XTree_Node): XType;
+var
+  i: Int32; Name: string; T: XType;
+begin
+  Result := nil;
+  if Node is XTree_Identifier then
+  begin
+    Name := XprCase(XTree_Identifier(Node).Name);
+    for i := High(FVars) downto 0 do
+      if FVars[i].Name = Name then Exit(FVars[i].T);
+    // a field of Self inside a method
+    if FSelfType <> '' then
+    begin
+      T := ResolveParseType(FContext.GetType(FSelfType));
+      if T = nil then
+        for i := High(FNamedTypes) downto 0 do
+          if FNamedTypes[i].Name = XprCase(FSelfType) then begin T := FNamedTypes[i].T; Break; end;
+      if T is XType_Record then
+        Exit(XType_Record(T).FieldType(Name));
+    end;
+  end
+  else if Node is XTree_Index then
+  begin
+    T := StaticTypeOf(XTree_Index(Node).Expr);
+    for i := 0 to High(XTree_Index(Node).Indices) do
+    begin
+      T := ResolveParseType(T);
+      if not (T is XType_Array) then Exit(nil);
+      T := XType_Array(T).ItemType;
+    end;
+    Result := T;
+  end
+  else if (Node is XTree_Field) and (XTree_Field(Node).Right is XTree_Identifier) then
+  begin
+    T := ResolveParseType(StaticTypeOf(XTree_Field(Node).Left));
+    if T is XType_Record then
+      Result := XType_Record(T).FieldType(XTree_Identifier(XTree_Field(Node).Right).Name);
+  end;
+end;
+
+function AsInt64(N: XTree_Node; ctx: TCompilerContext; Doc: TDocPos): XTree_Node;
+begin
+  if N is XTree_Int then Exit(N);
+  Result := XTree_Invoke.Create(XTree_Identifier.Create('Int64', ctx, Doc), [N], ctx, Doc);
+end;
+
+{ array[lo..hi, ...] of T  |  array[TEnum] of T  |  array[Byte] of T
+  Becomes nested dynamic arrays; every level is remembered with its bounds. }
+function TPascalParser.ParseStaticArray(): XType;
+var
+  Dims, ElemDims, LevelDims: TStaticDims;
+  D: TStaticDim;
+  Elem, T, Named: XType;
+  Lo, Hi: XTree_Node;
+  k, j: Int32;
+  Doc: TDocPos;
+  MinV, MaxV: Int64;
+begin
+  Doc := DocPos;
+  Consume(tkLSQUARE);
+  Dims := nil;
+  repeat
+    D.LoIsZero := False;
+    D.OrdIndex := False;
+    if (Current.Token = tkIDENT) and (Peek(1).Token in [tkRSQUARE, tkCOMMA]) then
+    begin
+      // index type: an enum or a small ordinal type
+      Named := FContext.GetType(Current.Value);
+      if Named is XType_Enum then
+      begin
+        MinV := High(Int64); MaxV := Low(Int64);
+        for j := 0 to High(XType_Enum(Named).MemberValues) do
+        begin
+          if XType_Enum(Named).MemberValues[j] < MinV then MinV := XType_Enum(Named).MemberValues[j];
+          if XType_Enum(Named).MemberValues[j] > MaxV then MaxV := XType_Enum(Named).MemberValues[j];
+        end;
+      end
+      else if (Named <> nil) and (Named.BaseType in [xtBool, xtInt8, xtUInt8, xtAnsiChar]) then
+      begin
+        case Named.BaseType of
+          xtInt8: begin MinV := -128; MaxV := 127; end;
+          xtBool: begin MinV := 0; MaxV := 1; end;
+        else begin MinV := 0; MaxV := 255; end;
+        end;
+      end else
+        FContext.RaiseException('Static array index type `' + Current.Value + '` is not supported', DocPos);
+      Next();
+      D.Lo := XTree_Int.Create(IntToStr(MinV), FContext, Doc);
+      D.Hi := XTree_Int.Create(IntToStr(MaxV), FContext, Doc);
+      D.LoIsZero := MinV = 0;
+      D.OrdIndex := True;
+    end else
+    begin
+      Lo := ParseExpression();
+      Consume(tkDOTDOT);
+      Hi := ParseExpression();
+      D.LoIsZero := (Lo is XTree_Int) and (XTree_Int(Lo).Value = 0);
+      // a non-literal bound may be an enum member: index and bounds go through Int64
+      D.OrdIndex := not (Lo is XTree_Int);
+      D.Lo := AsInt64(Lo, FContext, Doc);
+      D.Hi := AsInt64(Hi, FContext, Doc);
+    end;
+    SetLength(Dims, Length(Dims) + 1);
+    Dims[High(Dims)] := D;
+  until not NextIf(tkCOMMA);
+  Consume(tkRSQUARE);
+  Consume(tkKW_OF);
+
+  Elem := ParseTypeDefinition();
+  ElemDims := StaticDimsOf(Elem);
+
+  T := Elem;
+  for k := High(Dims) downto 0 do
+  begin
+    T := XType_Array.Create(T);
+    FContext.AddManagedType(T);
+    LevelDims := nil;
+    for j := k to High(Dims) do begin SetLength(LevelDims, Length(LevelDims) + 1); LevelDims[High(LevelDims)] := Dims[j]; end;
+    for j := 0 to High(ElemDims) do begin SetLength(LevelDims, Length(LevelDims) + 1); LevelDims[High(LevelDims)] := ElemDims[j]; end;
+    SetLength(FStaticTypes, Length(FStaticTypes) + 1);
+    SetLength(FStaticDims, Length(FStaticDims) + 1);
+    FStaticTypes[High(FStaticTypes)] := T;
+    FStaticDims[High(FStaticDims)] := LevelDims;
+  end;
+  Result := T;
+end;
+
+function TPascalParser.StaticLen(const D: TStaticDim; Doc: TDocPos): XTree_Node;
+begin
+  if D.LoIsZero then
+    Result := XTree_BinaryOp.Create(op_ADD, D.Hi.Copy(), XTree_Int.Create('1', FContext, Doc), FContext, Doc)
+  else
+    Result := XTree_BinaryOp.Create(op_ADD,
+      XTree_BinaryOp.Create(op_SUB, D.Hi.Copy(), D.Lo.Copy(), FContext, Doc),
+      XTree_Int.Create('1', FContext, Doc), FContext, Doc);
+end;
+
+{ Statements that give Target (of type T) its static lengths: SetLength for a
+  static array, a loop over its elements when they need sizing too, and the
+  same for every field of a record. }
+function TPascalParser.StaticInit(Target: XTree_Node; T: XType; Doc: TDocPos): XNodeArray;
+var
+  Dims: TStaticDims;
+  Inner: XNodeArray;
+  Rec: XType_Record;
+  i: Int32;
+  IterName: string;
+  Body: XTree_ExprList;
+begin
+  Result := nil;
+  T := ResolveParseType(T);
+  if T = nil then Exit;
+
+  Dims := StaticDimsOf(T);
+  if Length(Dims) > 0 then
+  begin
+    Result += XTree_Invoke.Create(XTree_Identifier.Create('SetLength', FContext, Doc),
+                [Target.Copy(), StaticLen(Dims[0], Doc)], FContext, Doc);
+    Inc(FTempCounter);
+    IterName := '!si' + IntToStr(FTempCounter);
+    Inner := StaticInit(XTree_Index.Create(Target.Copy(), XTree_Identifier.Create(IterName, FContext, Doc), FContext, Doc),
+                        XType_Array(T).ItemType, Doc);
+    if Length(Inner) > 0 then
+    begin
+      Body := XTree_ExprList.Create(FContext, Doc);
+      Body.List := Inner;
+      Result += XTree_ForTo.Create(XTree_Identifier.Create(IterName, FContext, Doc),
+        XTree_Int.Create('0', FContext, Doc),
+        XTree_BinaryOp.Create(op_SUB, StaticLen(Dims[0], Doc), XTree_Int.Create('1', FContext, Doc), FContext, Doc),
+        nil, False, True, Body, FContext, Doc);
+    end;
+  end
+  else if T is XType_Record then
+  begin
+    Rec := XType_Record(T);
+    for i := 0 to Rec.FieldNames.Size - 1 do
+      Result += StaticInit(XTree_Field.Create(Target.Copy(),
+                  XTree_Identifier.Create(Rec.FieldNames.Data[i], FContext, Doc), FContext, Doc),
+                  Rec.FieldTypes.Data[i], Doc);
+  end;
+end;
+
+// Shift indices of a static array by its low bounds: a[i] -> a[i - lo].
+function TPascalParser.StaticIndex(Left: XTree_Node; const Indices: XNodeArray; Doc: TDocPos): XNodeArray;
+var
+  Dims: TStaticDims;
+  k: Int32;
+  Idx: XTree_Node;
+begin
+  Result := Indices;
+  Dims := StaticDimsOf(StaticTypeOf(Left));
+  for k := 0 to High(Result) do
+  begin
+    if k > High(Dims) then Break;
+    Idx := Result[k];
+    if Dims[k].OrdIndex then Idx := AsInt64(Idx, FContext, Doc);
+    if not Dims[k].LoIsZero then
+      Idx := XTree_BinaryOp.Create(op_SUB, Idx, Dims[k].Lo.Copy(), FContext, Doc);
+    Result[k] := Idx;
+  end;
+end;
+
 function TPascalParser.ParseExpressionList(): XNodeArray;
 begin
   SetLength(Result, 0);
@@ -2329,6 +2654,7 @@ var
   RangeHi: XNodeArray;
   HasRange: Boolean;
   PType:   XType;
+  Dims:    TStaticDims;
   StepOp:  EOperator;
 begin
   Doc := DocPos;
@@ -2367,6 +2693,22 @@ begin
       Exit(XTree_Assign.Create(op_Asgn, LValue,
         XTree_BinaryOp.Create(StepOp, LValue, Step, FContext, Doc),
         FContext, Doc));
+    end;
+
+    // Low(a) / High(a) of a static array: its declared bounds
+    if ((S = 'high') or (S = 'low')) and (Peek(1).Token = tkLPARENTHESES) and
+       (Peek(2).Token = tkIDENT) and (Length(StaticDimsOf(StaticTypeOf(
+         XTree_Identifier.Create(Peek(2).Value, FContext, Doc)))) > 0) then
+    begin
+      Next(); Consume(tkLPARENTHESES);
+      LValue := ParseExpression();
+      Consume(tkRPARENTHESES);
+      Dims := StaticDimsOf(StaticTypeOf(LValue));
+      if Length(Dims) > 0 then
+      begin
+        if S = 'high' then Exit(Dims[0].Hi.Copy()) else Exit(Dims[0].Lo.Copy());
+      end;
+      Exit(XTree_Invoke.Create(XTree_Identifier.Create(S, FContext, Doc), [LValue], FContext, Doc));
     end;
 
     // High(Int32), Low(UInt8): bounds of a built-in integer type, as a typed constant
@@ -2428,7 +2770,16 @@ begin
     tkCHAR:    begin Result := XTree_Char.Create(Current.Value, FContext, Doc);    Next(); end;
     tkBOOL:    begin Result := XTree_Bool.Create(Current.Value, FContext, Doc);    Next(); end;
     tkKW_NIL:  begin Result := XTree_Pointer.Create('nil', FContext, Doc);         Next(); end;
-    tkIDENT:   begin Result := XTree_Identifier.Create(Current.Value, FContext, Doc); Next(); end;
+    tkIDENT:
+      begin
+        S := XprCase(Current.Value);
+        Result := XTree_Identifier.Create(Current.Value, FContext, Doc);
+        Next();
+        // Lape auto-invoke: a bare parameterless routine name is a call (WriteLn(Random32))
+        if (not FNoAutoCall) and not (Current.Token in [tkLPARENTHESES, tkASGN]) and
+           IsNoArgFunc(S) and (StaticTypeOf(Result) = nil) then
+          Result := XTree_Invoke.Create(Result, nil, FContext, Doc);
+      end;
 
     // Array literal  [a, b, c]
     tkLSQUARE:
@@ -2475,7 +2826,15 @@ begin
       else StepOp := AsOperator(op.Token);
 
       // Pascal's `not` is logical on booleans and bitwise on integers
-      if StepOp = op_NOT then
+      if StepOp = op_Addr then
+      begin
+        IsInc := FNoAutoCall;
+        FNoAutoCall := True;
+        LValue := ParsePrimary();
+        FNoAutoCall := IsInc;
+        Result := XTree_UnaryOp.Create(op_Addr, RHSExpr(LValue, 8), FContext, Doc);
+      end
+      else if StepOp = op_NOT then
         Result := XTree_DualNot.Create(RHSExpr(ParsePrimary(), 8), FContext, Doc)
       else
         Result := XTree_UnaryOp.Create(
@@ -2537,6 +2896,7 @@ begin
       repeat
         cArgs += ParseExpression();
       until not NextIf(tkCOMMA);
+      cArgs := StaticIndex(Left, cArgs, Doc);
       Left := XTree_Index.Create(Left, cArgs, FContext, Doc);
       Consume(tkRSQUARE);
       Continue;
@@ -2589,7 +2949,15 @@ begin
           end;
           Left := XTree_Field.Create(Left, Right, FContext, Doc);
         end;
-      op_Asgn: Left := XTree_Assign.Create(op_Asgn, Left, Right, FContext, Doc);
+      op_Asgn:
+        begin
+          // a static array is a value: a := b copies b
+          if (Length(StaticDimsOf(StaticTypeOf(Left))) > 0) and
+             not (Right is XTree_InitializerList) and
+             ((Right is XTree_Identifier) or (Right is XTree_Field) or (Right is XTree_Index)) then
+            Right := XTree_Invoke.Create(XTree_Identifier.Create('Copy', FContext, Doc), [Right], FContext, Doc);
+          Left := XTree_Assign.Create(op_Asgn, Left, Right, FContext, Doc);
+        end;
       op_AsgnAdd..op_AsgnSHR:
         begin
           binOp := CompoundToBinaryOp(CurrentOP);

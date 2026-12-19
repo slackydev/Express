@@ -1,21 +1,21 @@
 EXC Algorithm_ArrayDifference EXC: ExpressError: Error: /tmp/lc/corpus/Algorithm_ArrayDifference.pas:12:11 Cant resolve function: Contains -> Int32,TIntegerArray, 
-EXC Algorithm_ArrayMinMax EXC: ExpressError: Error: /tmp/lc/corpus/Algorithm_ArrayMinMax.pas:19:13 Static arrays are not implemented 
+EXC Algorithm_ArrayMinMax EXC: ExpressError: Error: /tmp/lc/corpus/Algorithm_ArrayMinMax.pas:22:9 Cant resolve function: ArrayMin -> array of Int32, 
 EXC Algorithm_ArrayStatistics EXC: ExpressError: Error: /tmp/lc/corpus/Algorithm_ArrayStatistics.pas:23:12 Invalid cast: Cannot convert type `record(x: Int32; y: Int32)` to `Int64`. 
 PASS Algorithms_Ackermann_DWS 
 PASS Algorithms_Ackermann_RUTIS 
 EXC Algorithms_Binary-Trees EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_Binary-Trees.pas:21:8 Cannot access fields on type `TNode` 
-EXC Algorithms_Death-Star EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_Death-Star.pas:8:21 Static arrays are not implemented 
-EXC Algorithms_Fasta-Redux EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_Fasta-Redux.pas:28:13 Static arrays are not implemented 
+EXC Algorithms_Death-Star EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_Death-Star.pas:23:3 Unexpected token in expression: `tkKW_VAR("var")` 
+EXC Algorithms_Fasta-Redux EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_Fasta-Redux.pas:59:22 Unmatched generic function: incorrect number of arguments. 
 PASS Algorithms_Fibonacci 
 PASS Algorithms_Hanoi 
-EXC Algorithms_Lens EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_Lens.pas:63:16 Static arrays are not implemented 
-EXC Algorithms_Mersenne-Twister EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_Mersenne-Twister.pas:16:15 Static arrays are not implemented 
-EXC Algorithms_N-Body EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_N-Body.pas:26:15 Static arrays are not implemented 
-EXC Algorithms_Pi EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_Pi.pas:7:12 Static arrays are not implemented 
+EXC Algorithms_Lens EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_Lens.pas:285:9 Cant resolve function: Format -> String,array of Double, 
+PASS Algorithms_Mersenne-Twister 
+EXC Algorithms_N-Body EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_N-Body.pas:141:10 Cant resolve function: Format -> String,array of Double, 
+PASS Algorithms_Pi 
 PASS Algorithms_Primes 
 EXC Algorithms_Record_Inheritance EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_Record_Inheritance.pas:13:26 Expected `tkCOLON` but found `tkRPARENTHESES(")")` 
-EXC Algorithms_SHA256 EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_SHA256.pas:17:10 Static arrays are not implemented 
-EXC Algorithms_ShortestPath EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_ShortestPath.pas:29:15 Static arrays are not implemented 
+EXC Algorithms_SHA256 EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_SHA256.pas:60:6 Function not matched `FillMem` for arguments: array of UInt8, Int64, Int64 
+CRASH Algorithms_ShortestPath === Fatal RuntimeError ==================== Access violation 
 EXC Algorithms_Sort_Bit EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_Sort_Bit.pas:45:10 Right-hand side of assignment failed to compile. 
 PASS Algorithms_Sort_Bubble 
 PASS Algorithms_Sort_Heap 
@@ -29,21 +29,21 @@ EXC Algorithms_fft EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_fft.pas:1
 EXC Arithmetics_Boolean EXC: ExpressError: Error: /tmp/lc/corpus/Arithmetics_Boolean.pas:14:2 Assert expects first argument to be of type Bool 
 EXC Arithmetics_Float EXC: ExpressError: Error: /tmp/lc/corpus/Arithmetics_Float.pas:81:0 Unknown directive: ifdecl 
 EXC Arithmetics_Integer EXC: ExpressError: Error: /tmp/lc/corpus/Arithmetics_Integer.pas:316:20 Integer literal `9223372036854775808` is out of range (Int64: -9223372036854775808..9223
-EXC Arithmetics_String EXC: ExpressError: Error: /tmp/lc/corpus/Arithmetics_String.pas:40:25 Type `shortstring` is not defined 
+EXC Arithmetics_String EXC: ExpressError: Error: /tmp/lc/corpus/Arithmetics_String.pas:98:22 Cannot assign `String` to `UnicodeString` 
 EXC ArrayHelpers EXC: ExpressError: Error: /tmp/lc/corpus/ArrayHelpers.pas:8:10 Unmatched generic function: incorrect number of arguments. 
 EXC Bitmap EXC: ExpressError: Error: /tmp/lc/corpus/Bitmap.pas:70:9 Identifier `new` is not defined 
 EXC Bugs_ArrayAppendOpenArray EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ArrayAppendOpenArray.pas:10:13 Cannot pass `array of Int64` as `record(X: Int32; Y: Int32)` (argument 2) 
 PASS Bugs_ArrayHelperAnonType 
 EXC Bugs_ArrayHelperExceptionLoc EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ArrayHelperExceptionLoc.pas:6:6 Function not matched `First` 
-EXC Bugs_ArrayIndexAndProp EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ArrayIndexAndProp.pas:21:19 Cannot assign `array of Int64` to `record(i: Int32)` 
+PASS Bugs_ArrayIndexAndProp 
 EXC Bugs_AssignSystemDot EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_AssignSystemDot.pas:6:16 Identifier `system` is not defined 
 EXC Bugs_AutoInvokeTypeMethods EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_AutoInvokeTypeMethods.pas:8:31 Unexpected token in top-level: `tkKW_OF("of")` 
 SKIP Bugs_AutoInvoke_ShortCircuit
 WRONGOUT Bugs_BadDestVar 
-EXC Bugs_BigEnumToSet EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_BigEnumToSet.pas:10:13 Static arrays are not implemented 
-EXC Bugs_BigParameter EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_BigParameter.pas:4:19 Static arrays are not implemented 
+PASS Bugs_BigEnumToSet 
+EXC Bugs_BigParameter EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_BigParameter.pas:8:20 A set with ranges is only supported on the right of `in` 
 EXC Bugs_BoolComparison EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_BoolComparison.pas:1:0 `virtual` and `override` only apply to methods of a class 
-EXC Bugs_CastStatToDynArray EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_CastStatToDynArray.pas:6:20 Static arrays are not implemented 
+PASS Bugs_CastStatToDynArray 
 EXC Bugs_ChainAssignment EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ChainAssignment.pas:36:9 Right-hand side of assignment failed to compile. 
 EXC Bugs_ChangeConstantDynArray EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ChangeConstantDynArray.pas:10:9 Right-hand side of assignment failed to compile. 
 PASS Bugs_CharToStackString 
@@ -56,7 +56,7 @@ PASS Bugs_DelayedOverloadMethodOfObject
 EXC Bugs_DoubleArrayIndex EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_DoubleArrayIndex.pas:16:2 Function not matched `Second` for arguments: array of array of Int64 
 EXC Bugs_DoubleHalt EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_DoubleHalt.pas:6:2 Function not matched `Halt` 
 EXC Bugs_DupNameOverloadedMethod EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_DupNameOverloadedMethod.pas:41:2 Identifier `string` is not defined 
-EXC Bugs_DynArrNil EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_DynArrNil.pas:20:7 Cannot assign `array of Int64` to `array of Int32` 
+PASS Bugs_DynArrNil 
 EXC Bugs_DynArrStackVar EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_DynArrStackVar.pas:17:18 Incorrect number of initializers for record ``: expected 3, got 1. 
 SKIP Bugs_EnumDuplicateName
 PASS Bugs_EnumWithGap 
@@ -69,7 +69,7 @@ PASS Bugs_IncRecord
 EXC Bugs_InheritedAddrFold EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_InheritedAddrFold.pas:7:0 `virtual` and `override` only apply to methods of a class 
 PASS Bugs_IntegerPromotion 
 PASS Bugs_LazyConstant 
-EXC Bugs_LoopSpill EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_LoopSpill.pas:6:11 Static arrays are not implemented 
+EXC Bugs_LoopSpill EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_LoopSpill.pas:19:2 Could not infer type for variable `!for6` 
 EXC Bugs_LoopSubRange EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_LoopSubRange.pas:2:16 Unexpected token in top-level: `tkKW_OF("of")` 
 EXC Bugs_LowHighEqualSize EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_LowHighEqualSize.pas:4:24 A set with ranges is only supported on the right of `in` 
 PASS Bugs_MethodNodeFolding 
@@ -88,11 +88,11 @@ EXC Bugs_Property_PropertyIndex EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_Pr
 PASS Bugs_RecordCompare 
 PASS Bugs_RecordInitSwap 
 EXC Bugs_ResultOpenArrayCast EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ResultOpenArrayCast.pas:20:27 Operation `=` is not compatible with (`record(X: Int32; Y: Int32)`, `array of Int64`
-EXC Bugs_ResultOverrideConstRef EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ResultOverrideConstRef.pas:5:15 Static arrays are not implemented 
+EXC Bugs_ResultOverrideConstRef EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ResultOverrideConstRef.pas:50:19 Cant resolve function: TestRec -> array of Int32, 
 EXC Bugs_SetOfChar EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_SetOfChar.pas:4:18 Unexpected token in top-level: `tkKW_OF("of")` 
 PASS Bugs_ShortEnum 
 PASS Bugs_StackSpill 
-EXC Bugs_StaticArrayAssign EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_StaticArrayAssign.pas:4:10 Static arrays are not implemented 
+EXC Bugs_StaticArrayAssign EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_StaticArrayAssign.pas:8:4 Cannot assign `array of Int32` to `array of Int64` 
 EXC Bugs_StaticMethodSelf EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_StaticMethodSelf.pas:5:12 Expected `tkCOLON` but found `tkEQ("=")` 
 PASS Bugs_StringCase 
 EXC Bugs_ToStringForDerivatives EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ToStringForDerivatives.pas:6:0 `virtual` and `override` only apply to methods of a class 
@@ -106,12 +106,12 @@ PASS Bugs_WhileOr
 EXC Cast EXC: ExpressError: Error: /tmp/lc/corpus/Cast.pas:26:9 Invalid cast: Cannot convert type `record(lo: UInt16; hi: UInt16)` to `UInt32`. 
 PASS Construct_Case 
 PASS Construct_For 
-EXC Construct_ForIn EXC: ExpressError: Error: /tmp/lc/corpus/Construct_ForIn.pas:9:23 Static arrays are not implemented 
+PASS Construct_ForIn 
 PASS Construct_If 
 PASS Construct_Repeat 
 PASS Construct_Try 
 PASS Construct_While 
-EXC Directive_AutoInvoke EXC: ExpressError: Error: /tmp/lc/corpus/Directive_AutoInvoke.pas:39:23 Operation `or` is not compatible with (`Bool`, `func(): Bool`) 
+EXC Directive_AutoInvoke EXC: ExpressError: Error: /tmp/lc/corpus/Directive_AutoInvoke.pas:25:4 Cannot assign `Bool` to `func(): Bool` 
 EXC Directive_Macro EXC: Exception: Invalid symbol """ at line 15 
 SKIP Directive_MemoryInit
 RUNERR Enum === Fatal RuntimeError ==================== Assertion failure 
@@ -132,10 +132,10 @@ EXC Method_Override EXC: ExpressError: Error: /tmp/lc/corpus/Method_Override.pas
 EXC Method_Parameters EXC: ExpressError: Error: /tmp/lc/corpus/Method_Parameters.pas:105:2 Function not matched `TestBig` for arguments: array of Int64 
 PASS Method_Recursion 
 RUNERR Method_Return === Fatal RuntimeError ==================== Assertion failure: 'b <> nom' 
-EXC Object EXC: ExpressError: Error: /tmp/lc/corpus/Object.pas:24:12 Static arrays are not implemented 
+EXC Object EXC: ExpressError: Error: /tmp/lc/corpus/Object.pas:28:34 Unrecognized field or property `__index__` on type `TMyComplexObject` 
 PASS Operator_In 
 RUNERR Operator_InOvl === Fatal RuntimeError ==================== Assertion failure 
-EXC Operators_Array EXC: ExpressError: Error: /tmp/lc/corpus/Operators_Array.pas:14:10 Static arrays are not implemented 
+PASS Operators_Array 
 PASS Operators_Binary 
 PASS Operators_Comparison 
 PASS Operators_Compound 
@@ -170,23 +170,23 @@ EXC System_ArrayEquals EXC: ExpressError: Error: /tmp/lc/corpus/System_ArrayEqua
 PASS System_Assert 
 RUNERR System_Break === Fatal RuntimeError ==================== Assertion failure: 'Breaking double' 
 RUNERR System_Continue === Fatal RuntimeError ==================== Assertion failure: 'i < 20' 
-EXC System_Copy EXC: ExpressError: Error: /tmp/lc/corpus/System_Copy.pas:7:10 Static arrays are not implemented 
+EXC System_Copy EXC: ExpressError: Error: /tmp/lc/corpus/System_Copy.pas:4:28 Type `widestring` is not defined 
 EXC System_Delete EXC: ExpressError: Error: /tmp/lc/corpus/System_Delete.pas:5:28 Type `widestring` is not defined 
 PASS System_Exit 
 EXC System_Fallthrough EXC: ExpressError: Error: /tmp/lc/corpus/System_Fallthrough.pas:9:26 Function not matched `FallThrough` 
 EXC System_Goto EXC: ExpressError: Error: /tmp/lc/corpus/System_Goto.pas:6:19 Type `label` is not defined 
 EXC System_Halt EXC: ExpressError: Error: /tmp/lc/corpus/System_Halt.pas:5:6 Function not matched `Halt` 
 EXC System_IncDecSuccPred EXC: ExpressError: Error: /tmp/lc/corpus/System_IncDecSuccPred.pas:7:9 Left operand type could not be resolved for operator `=` 
-EXC System_IndexOf EXC: ExpressError: Error: /tmp/lc/corpus/System_IndexOf.pas:7:13 Static arrays are not implemented 
+EXC System_IndexOf EXC: ExpressError: Error: /tmp/lc/corpus/System_IndexOf.pas:14:18 Cant resolve function: IndicesOf -> record(X: Int32; Y: Int32),array of record(X: Int32; Y: In
 EXC System_Insert EXC: ExpressError: Error: /tmp/lc/corpus/System_Insert.pas:3:27 Type `widestring` is not defined 
-EXC System_RangeChecks EXC: ExpressError: Error: /tmp/lc/corpus/System_RangeChecks.pas:40:51 Static arrays are not implemented 
-EXC System_Remove EXC: ExpressError: Error: /tmp/lc/corpus/System_Remove.pas:9:9 Cannot assign `array of Int64` to `record(X: Int32; Y: Int32)` 
-EXC System_Reverse EXC: ExpressError: Error: /tmp/lc/corpus/System_Reverse.pas:44:16 Static arrays are not implemented 
+EXC System_RangeChecks EXC: ExpressError: Error: /tmp/lc/corpus/System_RangeChecks.pas:59:79 Expected `tkCOLON` but found `tkSEMI(";")` 
+EXC System_Remove EXC: ExpressError: Error: /tmp/lc/corpus/System_Remove.pas:11:9 Cant resolve function: Remove -> record(X: Int32; Y: Int32),array of record(X: Int32; Y: Int32),
+EXC System_Reverse EXC: ExpressError: Error: /tmp/lc/corpus/System_Reverse.pas:7:18 Cant resolve function: Reversed -> array of Int32, 
 EXC System_Slice EXC: ExpressError: Error: /tmp/lc/corpus/System_Slice.pas:6:18 Cant resolve function: Slice -> array of Int32,Int64,Int32,Int64, 
-EXC System_Sort EXC: ExpressError: Error: /tmp/lc/corpus/System_Sort.pas:56:12 Static arrays are not implemented 
+EXC System_Sort EXC: ExpressError: Error: /tmp/lc/corpus/System_Sort.pas:72:0 `virtual` and `override` only apply to methods of a class 
 EXC System_SortWeighted EXC: ExpressError: Error: /tmp/lc/corpus/System_SortWeighted.pas:8:18 Cant resolve function: Sorted -> array of String,array of Int32,Bool, 
 EXC System_Swap EXC: ExpressError: Error: /tmp/lc/corpus/System_Swap.pas:5:19 Invalid type definition at `(` 
-EXC System_Unique EXC: ExpressError: Error: /tmp/lc/corpus/System_Unique.pas:7:13 Static arrays are not implemented 
+EXC System_Unique EXC: ExpressError: Error: /tmp/lc/corpus/System_Unique.pas:12:18 Cant resolve function: Unique -> array of record(X: Int32; Y: Int32), 
 EXC System_Write EXC: ExpressError: Error: /tmp/lc/corpus/System_Write.pas:9:10 Cannot infer type of an empty initializer list "[]". 
 PASS X_bare_exit 
 PASS X_char_to_string_decl 

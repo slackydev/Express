@@ -9,3 +9,4 @@ Directive_MemoryInit {$memoryinit}
 Algorithms_Spectral-Norm      expected output uses a comma decimal separator (author's locale)
 Bugs_EnumDuplicateName        expects Lape's exact error message
 Bugs_AutoInvoke_ShortCircuit  expects Lape's exact error message
+Algorithms_ShortestPath       walks a string with 1-based indices (sMap[1..Length])
