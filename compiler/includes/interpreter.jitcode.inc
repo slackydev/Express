@@ -7,20 +7,20 @@ const
 // Should be called on each opcode of bcSUPER and bcHOTLOOP.
 procedure TInterpreter.FreeCodeBlock(CodePtr: Pointer; TotalSize: SizeInt);
 begin
-  if CodePtr = nil then Exit;
-  {$IFDEF WINDOWS}
-  VirtualFree(CodePtr, 0, MEM_RELEASE);
-  {$ELSE}
-  fpmunmap(CodePtr, TotalSize);
-  {$ENDIF}
+  FreeExecutableMemory(CodePtr, TotalSize);
 end;
 
+// Each block is owned by the bcSUPER or bcJIT opcode that holds it; the copy
+// in a whole-body bcNEWFRAME is only a shortcut and is not freed separately.
 procedure TInterpreter.FreeJIT(var BC: TBytecode);
 var i: Int32;
 begin
   for i := 0 to BC.Code.High do
-    if (BC.Code.Data[i].Code = bcSUPER) then
+    if BC.Code.Data[i].Code in [bcSUPER, bcJIT] then
+    begin
       Self.FreeCodeBlock(Pointer(BC.Code.Data[i].Args[4].Data.Addr), 0);
+      BC.Code.Data[i].Args[4].Data.Addr := 0;
+    end;
 end;
 
 //----------------------------------------------------------------------------
@@ -52,7 +52,9 @@ begin
 
   Result := isBinary and (not isSlowBinary);
   Result := Result or InRange(code, Ord(bcMOV8  ), Ord(bcMOVF64_f64  ));
-  Result := Result or (Arg.Code = bcSTORE) or InRange(code, Ord(bcSTORE8), Ord(bcSTOREF64_f64));
+  // generic bcSTORE has no super snippet (lbSTORE is an empty label), so only
+  // the typed stores qualify
+  Result := Result or InRange(code, Ord(bcSTORE8), Ord(bcSTOREF64_f64));
   Result := Result or (InRange(code, Ord(bcADDR), Ord(bcFMA_u64)));
 
   // uspecified deref uses Move-function, so that's a no-go
@@ -74,6 +76,9 @@ var
   code: Int32;
   isBinary, isSlowBinary: Boolean;
 begin
+  if Arg.Code = bcUNIQUE_LIT then
+    Exit(XprStrLayoutOK and (Arg.Args[0].Pos = mpLocal) and (Arg.Args[1].Pos = mpImm));
+
   if Arg.Code = bcBCHK then
   begin
     Result := (Arg.Args[0].Pos = mpLocal) and (Arg.Args[1].Pos = mpLocal) and

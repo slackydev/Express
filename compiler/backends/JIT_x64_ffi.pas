@@ -54,10 +54,6 @@ procedure XprFreeJITClosure(Closure: PXprClosureData);
 implementation
 
 const
-  r8  = EReg(8);
-  r9  = EReg(9);
-  r10 = EReg(10);
-  r11 = EReg(11);
 
   TRAMPOLINE_ALLOC_SIZE = 512;
 

@@ -15,6 +15,13 @@ begin
     {$ENDIF}
 end;
 
+// Releases an object's managed fields by its runtime class (Collect calls
+// this just before freeing the object).
+procedure _ObjectFinalize(const Params: PParamArray); cdecl;
+begin
+  XprFinalizeObject(Pointer(Params^[0]^));
+end;
+
 procedure _AtomicDecRef(const Params: PParamArray); cdecl;
 var p: PSizeInt;
 begin
@@ -100,9 +107,9 @@ var
   y, m, d: Word;
 begin
   SysUtils.DecodeDate(Double(Params^[0]^), y, m, d);
-  PInt64(Pointer(Params^[1]^))^ := y;
-  PInt64(Pointer(Params^[2]^))^ := m;
-  PInt64(Pointer(Params^[3]^))^ := d;
+  PInt64(Params^[1])^ := y;
+  PInt64(Params^[2])^ := m;
+  PInt64(Params^[3])^ := d;
 end;
 
 procedure _DecodeTime(const Params: PParamArray); cdecl;
@@ -110,10 +117,10 @@ var
   h, m, s, ms: Word;
 begin
   SysUtils.DecodeTime(Double(Params^[0]^), h, m, s, ms);
-  PInt64(Pointer(Params^[1]^))^ := h;
-  PInt64(Pointer(Params^[2]^))^ := m;
-  PInt64(Pointer(Params^[3]^))^ := s;
-  PInt64(Pointer(Params^[4]^))^ := ms;
+  PInt64(Params^[1])^ := h;
+  PInt64(Params^[2])^ := m;
+  PInt64(Params^[3])^ := s;
+  PInt64(Params^[4])^ := ms;
 end;
 
 procedure _DateTimeToUnix(const Params: PParamArray; const Result: Pointer); cdecl;
@@ -375,18 +382,17 @@ end;
 
 procedure _GetFileSize(const Params: PParamArray; const Result: Pointer); cdecl;
 var
-  F: file of byte;
+  H: THandle;
 begin
-  AssignFile(F, PAnsiString(Params^[0])^);
-  {$I-}
-  Reset(F);
-  if IOResult = 0 then
+  // read-only open, so read-only files work too
+  H := FileOpen(PAnsiString(Params^[0])^, fmOpenRead or fmShareDenyNone);
+  if H = THandle(-1) then
+    Int64(Result^) := -1
+  else
   begin
-    Int64(Result^) := FileSize(F);
-    CloseFile(F);
-  end else
-    Int64(Result^) := -1;
-  {$I+}
+    Int64(Result^) := FileSeek(H, Int64(0), fsFromEnd);
+    FileClose(H);
+  end;
 end;
 
 procedure _ReadFile(const Params: PParamArray; const Result: Pointer); cdecl;
@@ -517,7 +523,7 @@ end;
 
 procedure _ThreadID(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
-  UInt32(Result^) := GetThreadID;
+  UInt64(Result^) := UInt64(PtrUInt(GetThreadID)); // pthread_t is 64-bit on Unix
 end;
 
 procedure _CSInit(const Params: PParamArray; const Result: Pointer); cdecl;
@@ -617,7 +623,7 @@ begin
   Int32(Result^) := fpAccept(
     Int32(Params^[0]^),
     PSockAddr(Params^[1]^),
-    PSockLen(Params^[2]^)
+    PSockLen(Params^[2])
   );
 end;
 
@@ -639,7 +645,7 @@ begin
     Int32(Params^[2]^),
     Int32(Params^[3]^),
     PSockAddr(Params^[4]^),
-    PSockLen(Params^[5]^)
+    PSockLen(Params^[5])
   );
 end;
 
@@ -688,21 +694,23 @@ begin
     Int32(Params^[1]^),
     Int32(Params^[2]^),
     Pointer(Params^[3]^),
-    PSockLen(Params^[4]^)
+    PSockLen(Params^[4])
   );
 end;
 
 procedure _fpSelect(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
-  (*
-  Int32(Result^) := fpSelect(
+  {$IFDEF UNIX}
+  Int32(Result^) := BaseUnix.fpSelect(
     Int32(Params^[0]^),
-    PFDSet(Params^[1]^),
-    PFDSet(Params^[2]^),
-    PFDSet(Params^[3]^),
-    PTimeVal(Params^[4]^)
+    PFDSet(Pointer(Params^[1]^)),
+    PFDSet(Pointer(Params^[2]^)),
+    PFDSet(Pointer(Params^[3]^)),
+    PTimeVal(Pointer(Params^[4]^))
   );
-  *)
+  {$ELSE}
+  Int32(Result^) := -1; // not available on this platform yet
+  {$ENDIF}
 end;
 
 procedure _fpShutdown(const Params: PParamArray; const Result: Pointer); cdecl;

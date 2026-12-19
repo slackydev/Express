@@ -31,7 +31,7 @@ procedure ImportPascalCompatModules(ctx: TCompilerContext);
 implementation
 
 uses 
-  xpr.Tree, xpr.Utils, xpr.Tokenizer, Math,
+  xpr.Tree, xpr.Utils, xpr.Tokenizer, Math, xpr.Interpreter,
   xpr.Vartypes,
   xpr.Parser,
   xpr.ffi,
@@ -87,12 +87,14 @@ begin
   ctx.ParseNativeDecls(
     'func __atomic_inc_ref(p: pointer)'                          + LineEnding +
     'func __atomic_dec_ref(p: pointer)'                          + LineEnding +
+    'func __object_finalize(p: pointer)'                         + LineEnding +
     'func __astring_setlength(ref s:ansistring; sz:sizeint)'     + LineEnding +
     'func __ustring_setlength(ref s:unicodestring; sz:sizeint)'  + LineEnding +
     'func __astring_refcount(ref p: ansistring): sizeint'        + LineEnding +
     'func __ustring_refcount(ref p: unicodestring): sizeint'     + LineEnding,
     [Bind('__atomic_inc_ref',     @_AtomicIncRef),
      Bind('__atomic_dec_ref',     @_AtomicDecRef),
+     Bind('__object_finalize',    @_ObjectFinalize),
      Bind('__astring_setlength',  @_AnsiSetLength),
      Bind('__ustring_setlength',  @_UnicodeSetLength),
      Bind('__astring_refcount',   @_Ansirefcount),
@@ -283,7 +285,7 @@ begin
   ctx.AddExternalFunc(@_ThreadSuspend, 'ThreadSuspend', [tInt], [pbCopy], tUInt32);
   ctx.AddExternalFunc(@_ThreadResume,  'ThreadResume',  [tInt], [pbCopy], tUInt32);
   ctx.AddExternalFunc(@_ThreadClose,   'ThreadClose',   [tInt], [pbCopy], tUInt32);
-  ctx.AddExternalFunc(@_ThreadID,      'GetThreadID',   [], [], tUInt32);
+  ctx.AddExternalFunc(@_ThreadID,      'GetThreadID',   [], [], tUInt64);
 
   TCS := XType_Pointer.Create(nil);  // opaque pointer
   TCS.Name := 'TCriticalSection';

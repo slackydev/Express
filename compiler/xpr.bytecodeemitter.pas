@@ -135,7 +135,7 @@ begin
 
   for i := 0 to Intermediate.Code.Size - 1 do
   begin
-    for j:=0 to Intermediate.Code.Data[i].nArgs do
+    for j:=0 to Intermediate.Code.Data[i].nArgs - 1 do
     begin
       if (Intermediate.Code.Data[i].Args[j].Pos = mpConst) and not
          (Intermediate.Code.Data[i].Args[j].BaseType in XprStringTypes) then
@@ -176,6 +176,7 @@ begin
 
       icINCLOCK:         BCInstr.Code := bcINCLOCK;
       icDECLOCK:         BCInstr.Code := bcDECLOCK;
+      icUNIQUE_LIT:      BCInstr.Code := bcUNIQUE_LIT;
       icREFCNT:          BCInstr.Code := bcREFCNT; // mpImm was removed, bcREFCNT handles all
       icBCHK:            BCInstr.Code := bcBCHK;
       icFMA:             BCInstr.Code := SpecializeFMA(IR);
@@ -840,6 +841,26 @@ end;
 procedure TBytecodeEmitter.Fuse();
 var
   i, removals: Int32;
+
+  // FMA+DREF may only fuse when the address is consumed by the DREF alone.
+  // ManagedAssign reuses it a few instructions later for the STORE
+  // (DREF old value, Collect old, STORE new), so look ahead for any use.
+  function AddrUsedLater(at: Int32): Boolean;
+  const
+    LOOKAHEAD = 8;
+  var
+    k, a: Int32;
+    Addr: TOperand;
+  begin
+    Addr := Bytecode.Code.Data[at].Args[3];
+    for k := at + 2 to Min(at + 1 + LOOKAHEAD, Bytecode.Code.High) do
+      for a := 0 to Bytecode.Code.Data[k].nArgs - 1 do
+        if (Bytecode.Code.Data[k].Args[a].Pos = Addr.Pos) and
+           (Bytecode.Code.Data[k].Args[a].Data.Addr = Addr.Data.Addr) then
+          Exit(True);
+    Result := False;
+  end;
+
 begin
   removals := 0;
   if Bytecode.Code.Size < 3 then Exit;
@@ -862,6 +883,9 @@ begin
       continue;
 
     if Bytecode.Code.Data[i+2].Code = bcINCLOCK then
+      continue;
+
+    if AddrUsedLater(i) then
       continue;
 
     if not Intermediate.Code.Data[i].Args[3].IsTemporary then
@@ -959,7 +983,7 @@ begin
           bcRELJMP:
             instr^.Args[0].Data.Arg := newRelativeOffset;
 
-          bcJZ, bcJNZ:
+          bcJZ, bcJNZ, bcJNIL:
             instr^.Args[1].Data.Arg := newRelativeOffset;
         end;
       end;
@@ -1279,6 +1303,32 @@ var
     //    Exit(k);
   end;
 
+  // Every function body is wrapped in one try (its cleanup handler). A second
+  // IncTry means a user try/except/finally, which Clone cannot carry over:
+  // it turns the handlers into icERROR and cuts the body short.
+  function HasUserTry(From: Int32): Boolean;
+  var
+    k, nTry: Int32;
+    Instr: TInstruction;
+  begin
+    Result := False;
+    nTry := 0;
+    for k := From to Self.Intermediate.Code.Size - 1 do
+    begin
+      Instr := Self.Intermediate.Code.Data[k];
+      if (Instr.Code = icPASS) and (Instr.nArgs > 0) and
+         (Instr.Args[0].Pos in [mpImm, mpConst]) and
+         (Instr.Args[0].BaseType in XprStringTypes) then
+        Exit;
+      if Instr.Code in [icIncTry, icGET_EXCEPTION, icUNSET_EXCEPTION] then
+      begin
+        if Instr.Code <> icIncTry then Exit(True);
+        Inc(nTry);
+        if nTry > 1 then Exit(True);
+      end;
+    end;
+  end;
+
   function IsCandidate(const Instr: TInstruction): Boolean;
   var
     funcIdx, fl: Int32;
@@ -1291,9 +1341,10 @@ var
     if funcIdx < 0 then Exit;
 
     fl := Self.Intermediate.FunctionTable[funcIdx].CodeLocation + 1;
-    if not Self.Intermediate.Settings.Data[fl].CanInline then Exit;
     if fl >= Self.Intermediate.Code.Size then Exit;
+    if not Self.Intermediate.Settings.Data[fl].CanInline then Exit;
     if Self.Intermediate.Code.Data[fl].Code <> icNEWFRAME then Exit;
+    if HasUserTry(fl) then Exit;
     Result := Self.Intermediate.Code.Data[fl].Args[0].Arg <= INLINE_MAX_FRAME_SZ;
   end;
 
@@ -1579,12 +1630,37 @@ begin
       pi := PushCount - 1 - k;
       FillChar(Repl, SizeOf(Repl), 0);
 
-      if CBody.Data[PopIdx[k]].Code = icPOPH then
+      // PUSH pushes the variable's address, PUSHREF the address it holds.
+      if (CBody.Data[PopIdx[k]].Code = icPOPH) and
+         (PushRecs[pi].Instr.Code = icPUSHREF) then
+      begin
+        // the parameter takes the pointer held by the caller's ref variable
+        Repl.Code    := icMOV;
+        Repl.nArgs   := 3;
+        Repl.Args[0] := CBody.Data[PopIdx[k]].Args[0];
+        Repl.Args[1] := PushRecs[pi].Instr.Args[0];
+        Repl.Args[0].BaseType := xtPointer;
+        Repl.Args[1].BaseType := xtPointer;
+        Repl.Args[2] := Repl.Args[1];
+        Repl.Args[2].Pos  := mpImm;
+        Repl.Args[2].Arg  := SizeOf(Pointer);
+        Repl.Args[2].BaseType := xtUnknown;
+      end
+      else if CBody.Data[PopIdx[k]].Code = icPOPH then
       begin
         Repl.Code    := icADDR;
         Repl.nArgs   := 2;
         Repl.Args[0] := CBody.Data[PopIdx[k]].Args[0];
         Repl.Args[1] := PushRecs[pi].Instr.Args[0];
+      end
+      else if PushRecs[pi].Instr.Code = icPUSHREF then
+      begin
+        // the parameter takes a copy of the value the caller's ref points to
+        Repl.Code    := icDREF;
+        Repl.nArgs   := 3;
+        Repl.Args[0] := CBody.Data[PopIdx[k]].Args[1];
+        Repl.Args[1] := PushRecs[pi].Instr.Args[0];
+        Repl.Args[2] := CBody.Data[PopIdx[k]].Args[0]; //POP size
       end
       else {if icPOP then}
       begin

@@ -42,7 +42,7 @@ var
   bc      : TBytecodeInstruction;
   code    : EBytecode;
   arg_type: EExpressBaseType;
-  loc,loc2: PInt32;
+  loc,loc2,loc3: PInt32;
   patch   : TPatch;
   tgt,jend: PByte;
   rel     : PtrInt;
@@ -72,7 +72,44 @@ var
               (bc.Args[0].Data.Addr = prev.Args[3].Data.Addr);
   end;
 
+  // A zero divisor (or -1 for signed, Low div -1) traps in idiv/div. On Win64
+  // there are no unwind tables for JIT code, so the trap kills the process.
+  // Bail out to the interpreter instead: it runs this instruction again and
+  // raises the error as usual. Expects the divisor in rcx, all state spilled.
+  procedure EmitDivGuard(Unsigned: Boolean);
+  var
+    okLoc, bailLoc: PInt32;
+    tgt: Pointer;
+  begin
+    Emitter.TEST_Reg_Reg(rcx, rcx);
+    okLoc := Emitter.Jcc_Rel32(jne);
+    Emitter.MOV_Reg_Imm32(rax, i + 1);
+    bailLoc := Emitter.JMP_Rel32;
+    AddPatch(BailoutPatches, bailLoc, Count);
+    tgt := Emitter.CurrentPosition;
+    okLoc^ := PtrInt(tgt) - PtrInt(okLoc) - 4;
+
+    if not Unsigned then
+    begin
+      Emitter.CMP_Reg_Imm32(rcx, -1);
+      okLoc := Emitter.Jcc_Rel32(jne);
+      Emitter.MOV_Reg_Imm32(rax, i + 1);
+      bailLoc := Emitter.JMP_Rel32;
+      AddPatch(BailoutPatches, bailLoc, Count);
+      tgt := Emitter.CurrentPosition;
+      okLoc^ := PtrInt(tgt) - PtrInt(okLoc) - 4;
+    end;
+  end;
+
 begin
+  // A bail-out resumes the interpreter at the failing instruction. The first
+  // instruction of a trace is overwritten by bcJIT, so resuming there would
+  // re-enter this block forever: leave such a trace to the interpreter.
+  if (Count > 0) and (CodeList^.Code in [bcBCHK, bcUNIQUE_LIT,
+       bcDIV, bcDIV_i32, bcDIV_u32, bcDIV_i64, bcDIV_u64,
+       bcMOD, bcMOD_i32, bcMOD_u32, bcMOD_i64, bcMOD_u64]) then
+    Exit(nil);
+
   ExecMem := AllocateExecutableMemory(Count * 100 + 256);
   if ExecMem = nil then Exit(nil);
 
@@ -158,6 +195,7 @@ begin
     if CanJMP and ((code = bcRELJMP) or (code = bcJZ) or (code = bcJNZ)) then begin
       case code of
         bcJZ: begin
+          GPRAlloc.RestoreVIPs;
           gA := GPRAlloc.GetReg(bc.Args[0]);
           GPRAlloc.SpillAll;
           XMMAlloc.SpillAllDirty;
@@ -168,6 +206,7 @@ begin
           AddPatch(Patches, loc, i + bc.Args[1].Data.i32 + 1);
         end;
         bcJNZ: begin
+          GPRAlloc.RestoreVIPs;
           gA := GPRAlloc.GetReg(bc.Args[0]);
           GPRAlloc.SpillAll;
           XMMAlloc.SpillAllDirty;
@@ -177,6 +216,7 @@ begin
           AddPatch(Patches, loc, i + bc.Args[1].Data.i32 + 1);
         end;
         bcRELJMP: begin
+          GPRAlloc.RestoreVIPs;
           GPRAlloc.SpillAll;
           XMMAlloc.SpillAllDirty;
           loc := Emitter.JMP_Rel32;
@@ -207,8 +247,12 @@ begin
             XMMAlloc.SpillAllDirty;
           end;
 
-          // only now can we write it
-          gA := GPRAlloc.GetReg(bc.Args[0]);
+          // only now can we write it. Args[0] holds an address but carries
+          // the pointee's type (ref vars, inlined ref params): load it as a
+          // full pointer, and use its type only for the width of the store.
+          ptr_arg := bc.Args[0];
+          ptr_arg.BaseType := xtInt64;
+          gA := GPRAlloc.GetReg(ptr_arg);
           gB := GPRAlloc.GetReg(bc.Args[1], GPRAlloc.MaskOf(gA));
           Emitter.Store_Int_Result_To_Addr(bc.Args[0], gB, gA);
 
@@ -278,6 +322,14 @@ begin
             gB := GPRAlloc.GetReg(bc.Args[1], GPRAlloc.MaskOf(gA));
             Emitter.SUB_Reg_Reg(gA, gB);
             GPRAlloc.SetResult(gA, bc.Args[2]);
+          end else if DestIsB(bc) then begin
+            // x := a - x: the result register is B's, so MOV dest,A would
+            // clobber B first. Compute B - A in place, then negate.
+            gB := GPRAlloc.GetReg(bc.Args[1]);
+            gA := GPRAlloc.GetReg(bc.Args[0], GPRAlloc.MaskOf(gB));
+            Emitter.SUB_Reg_Reg(gB, gA);
+            Emitter.NEG_Reg(gB);
+            GPRAlloc.SetResult(gB, bc.Args[2]);
           end else begin
             gA    := GPRAlloc.GetReg(bc.Args[0]);
             gB    := GPRAlloc.GetReg(bc.Args[1], GPRAlloc.MaskOf(gA));
@@ -313,12 +365,14 @@ begin
 
         bcDIV, bcDIV_i32, bcDIV_u32, bcDIV_i64, bcDIV_u64: begin
           GPRAlloc.SpillAll;
+          XMMAlloc.SpillAllDirty;
           GPRAlloc.ForceEvict(rax);
           GPRAlloc.ForceEvict(rcx);
           GPRAlloc.ForceEvict(rdx);
 
           Emitter.Load_Int_Operand(bc.Args[0], rax);
           Emitter.Load_Int_Operand(bc.Args[1], rcx);
+          EmitDivGuard(IsUnsigned(arg_type));
           if IsUnsigned(arg_type) then begin
             Emitter.XOR_Reg_Reg(rdx, rdx);
             Emitter.DIV_Reg(rcx);
@@ -331,12 +385,14 @@ begin
 
         bcMOD, bcMOD_i32, bcMOD_u32, bcMOD_i64, bcMOD_u64: begin
           GPRAlloc.SpillAll;
+          XMMAlloc.SpillAllDirty;
           GPRAlloc.ForceEvict(rax);
           GPRAlloc.ForceEvict(rcx);
           GPRAlloc.ForceEvict(rdx);
 
           Emitter.Load_Int_Operand(bc.Args[0], rax);
           Emitter.Load_Int_Operand(bc.Args[1], rcx);
+          EmitDivGuard(IsUnsigned(arg_type));
           if IsUnsigned(arg_type) then begin
             Emitter.XOR_Reg_Reg(rdx, rdx);
             Emitter.DIV_Reg(rcx);
@@ -417,9 +473,18 @@ begin
         bcSHR, bcSHR_i32, bcSHR_u32, bcSHR_i64, bcSHR_u64,
         bcSAR, bcSAR_i32, bcSAR_u32, bcSAR_i64, bcSAR_u64: begin
           gA := GPRAlloc.GetReg(bc.Args[0], GPRAlloc.MaskOf(rcx));
-          gDest := GPRAlloc.GetResultReg(bc.Args[2], GPRAlloc.MaskOf(rcx));
-          if gA <> gDest then Emitter.MOV_Reg_Reg(gDest, gA);
+          // The mask only steers a fresh load: a value already cached in rcx
+          // comes back as rcx, and loading the count would overwrite it
+          // (p^ shl 1 computed 1 shl 1). Move it out of rcx first.
+          if gA = rcx then
+          begin
+            GPRAlloc.ForceEvict(rcx);
+            gA := GPRAlloc.GetReg(bc.Args[0], GPRAlloc.MaskOf(rcx));
+          end;
 
+          // Load the count into CL before choosing the result register: when
+          // the destination is the count (x := a shl x) the result register
+          // is the count's, and MOV dest,A would clobber it first.
           // XXX look into - Load_Int_Op should be sufficient for all cases
           if bc.Args[1].Pos = mpConst then
           begin
@@ -428,7 +493,7 @@ begin
           end
           else
           begin
-            gB := GPRAlloc.GetReg(bc.Args[1], GPRAlloc.MaskOf(gA) or GPRAlloc.MaskOf(gDest));
+            gB := GPRAlloc.GetReg(bc.Args[1], GPRAlloc.MaskOf(gA));
             if gB <> rcx then
             begin
               GPRAlloc.ForceEvict(rcx);
@@ -436,10 +501,29 @@ begin
             end;
           end;
 
-          case code of
-            bcSHL, bcSHL_i32, bcSHL_u32, bcSHL_i64, bcSHL_u64: Emitter.SHL_Reg_CL(gDest);
-            bcSHR, bcSHR_i32, bcSHR_u32, bcSHR_i64, bcSHR_u64: Emitter.SHR_Reg_CL(gDest);
-            bcSAR, bcSAR_i32, bcSAR_u32, bcSAR_i64, bcSAR_u64: Emitter.SAR_Reg_CL(gDest);
+          gDest := GPRAlloc.GetResultReg(bc.Args[2], GPRAlloc.MaskOf(rcx) or GPRAlloc.MaskOf(gA));
+          if gA <> gDest then Emitter.MOV_Reg_Reg(gDest, gA);
+
+          if arg_type in [xtInt64, xtUInt64] then
+            case code of
+              bcSHL, bcSHL_i32, bcSHL_u32, bcSHL_i64, bcSHL_u64: Emitter.SHL_Reg_CL(gDest);
+              bcSHR, bcSHR_i32, bcSHR_u32, bcSHR_i64, bcSHR_u64: Emitter.SHR_Reg_CL(gDest);
+              bcSAR, bcSAR_i32, bcSAR_u32, bcSAR_i64, bcSAR_u64: Emitter.SAR_Reg_CL(gDest);
+            end
+          else
+          begin
+            // narrower operands shift at 32 bits, like the interpreter.
+            // Its Sar on UInt16 treats bit 15 as the sign (FPC picks the
+            // SmallInt overload), so sign-extend from it first.
+            if code in [bcSAR, bcSAR_i32, bcSAR_u32, bcSAR_i64, bcSAR_u64] then
+              case arg_type of
+                xtUInt16: Emitter.Normalize_Int_Reg(gDest, xtInt16);
+              end;
+            case code of
+              bcSHL, bcSHL_i32, bcSHL_u32, bcSHL_i64, bcSHL_u64: Emitter.SHL_Reg32_CL(gDest);
+              bcSHR, bcSHR_i32, bcSHR_u32, bcSHR_i64, bcSHR_u64: Emitter.SHR_Reg32_CL(gDest);
+              bcSAR, bcSAR_i32, bcSAR_u32, bcSAR_i64, bcSAR_u64: Emitter.SAR_Reg32_CL(gDest);
+            end;
           end;
           GPRAlloc.SetResult(gDest, bc.Args[2]);
         end;
@@ -469,6 +553,10 @@ begin
 
           if bc.Args[1].Data.i32 in [1,2,4,8] then begin
             Emitter.LEA_Reg_Mem(gDest, gA, gB, bc.Args[1].Data.i32);
+          end else if (gDest <> gA) and (gDest <> gB) then begin
+            // compute straight into the destination: no fourth register
+            Emitter.IMUL_Reg_Reg_Imm32(gDest, gB, bc.Args[1].Data.i32);
+            Emitter.ADD_Reg_Reg(gDest, gA);
           end else begin
             gC := GPRAlloc.GetScratch(excl or GPRAlloc.MaskOf(gDest));
 
@@ -480,6 +568,36 @@ begin
           end;
 
           GPRAlloc.SetResult(gDest, bc.Args[3]);
+        end;
+
+        bcUNIQUE_LIT:
+        begin
+          // The copy itself is left to the interpreter: when the string is
+          // a constant, bail out at this instruction. The copy is an ordinary
+          // string, so the next pass through the trace goes straight on.
+          GPRAlloc.SpillAll;
+          GPRAlloc.InvalidateAll;
+          XMMAlloc.SpillAllDirty;
+          XMMAlloc.InvalidateAll;
+
+          Emitter.MOV_Reg_Mem_i64(rcx, rbx, bc.Args[0].Data.Addr);
+          if bc.Args[1].Data.Arg <> 0 then
+            Emitter.MOV_Reg_Mem_i64(rcx, rcx, 0);
+
+          Emitter.TEST_Reg_Reg(rcx, rcx);
+          loc := Emitter.Jcc_Rel32(je);
+          // constant strings (Ref < 0) are the ones to copy
+          Emitter.MOVSXD_Reg_Mem_i32(rdx, rcx, -XPR_STRREF_SIGN_OFF);
+          Emitter.CMP_Reg_Imm32(rdx, 0);
+          loc3 := Emitter.Jcc_Rel32(jge);
+
+          Emitter.MOV_Reg_Imm32(rax, i + 1);
+          loc2 := Emitter.JMP_Rel32;
+          AddPatch(BailoutPatches, loc2, Count);
+
+          tgt := Emitter.CurrentPosition;
+          loc^  := PtrInt(tgt) - PtrInt(loc) - 4;
+          loc3^ := PtrInt(tgt) - PtrInt(loc3) - 4;
         end;
 
         bcBCHK:
@@ -504,6 +622,9 @@ begin
           loc^ := rel;
 
           Emitter.MOV_Reg_Mem_i64(rdx, rcx, -SizeOf(SizeInt));
+          // Strings store their Length where arrays store High.
+          if bc.Args[0].BaseType in XprStringTypes then
+            Emitter.ADD_Reg_Imm32(rdx, -1);
 
           case BaseIntType(bc.Args[1].BaseType) of
             xtInt32:  Emitter.MOVSXD_Reg_Mem_i32(rax, rbx, bc.Args[1].Data.Addr);
@@ -511,8 +632,9 @@ begin
             else      Emitter.MOV_Reg_Mem_i64(rax, rbx, bc.Args[1].Data.Addr);
           end;
 
+          // Unsigned compare also rejects negative indexes (empty arrays are nil, so High >= 0).
           Emitter.CMP_Reg_Reg(rax, rdx);
-          loc := Emitter.Jcc_Rel32(jle);
+          loc := Emitter.Jcc_Rel32(jbe);
 
           Emitter.MOV_Reg_Imm32(rax, i + 1);
           loc2 := Emitter.JMP_Rel32;
@@ -562,7 +684,10 @@ begin
         end;
 
         bcDREF, bcDREF32, bcDREF64: begin
-          gA    := GPRAlloc.GetReg(bc.Args[1]);
+          // Args[1] is an address typed as its pointee: load all 64 bits
+          ptr_arg := bc.Args[1];
+          ptr_arg.BaseType := xtInt64;
+          gA    := GPRAlloc.GetReg(ptr_arg);
           gDest := GPRAlloc.GetResultReg(bc.Args[0], GPRAlloc.MaskOf(gA));
           case BaseJITType(bc.Args[0].BaseType) of
             xtInt8:   Emitter.MOVSX_Reg_Mem_i8(gDest, gA, 0);
@@ -584,7 +709,10 @@ begin
           Emitter.ADD_Reg_Reg(gDest, rbx);
           // spill: left := addr
           Emitter.MOV_Mem_Reg_i64(rbx, bc.Args[0].Data.Addr, gDest);
-          GPRAlloc.SetResult(gDest, bc.Args[0]);
+          // the destination is typed as the pointee; the register holds a pointer
+          ptr_arg := bc.Args[0];
+          ptr_arg.BaseType := xtInt64;
+          GPRAlloc.SetResult(gDest, ptr_arg);
         end;
 
       else
@@ -669,8 +797,14 @@ begin
 
           ptr_arg.BaseType := dest_type;
           reg1 := XMMAlloc.Allocate;
-          if dest_type = xtSingle then Emitter.CVTSI2SS_XMM_Reg64(reg1, gB)
-          else                         Emitter.CVTSI2SD_XMM_Reg(reg1, gB);
+          if BaseJITType(val_arg.BaseType) = xtUInt64 then
+          begin
+            gC    := GPRAlloc.GetScratch(GPRAlloc.MaskOf(gA) or GPRAlloc.MaskOf(gB));
+            gDest := GPRAlloc.GetScratch(GPRAlloc.MaskOf(gA) or GPRAlloc.MaskOf(gB) or GPRAlloc.MaskOf(gC));
+            Emitter.CVTU64_XMM_Reg(reg1, gB, gC, gDest, dest_type = xtSingle);
+          end
+          else if dest_type = xtSingle then Emitter.CVTSI2SS_XMM_Reg64(reg1, gB)
+          else                              Emitter.CVTSI2SD_XMM_Reg(reg1, gB);
           Emitter.Store_Float_Result_To_Addr(ptr_arg, reg1, gA);
 
           // followed by full register invalidation
@@ -697,8 +831,14 @@ begin
         bcMOVF64_i32, bcMOVF64_u32, bcMOVF64_i64, bcMOVF64_u64: begin
           gA := GPRAlloc.GetReg(bc.Args[1]);
           reg1 := XMMAlloc.Allocate;
-          if arg_type = xtSingle then Emitter.CVTSI2SS_XMM_Reg64(reg1, gA)
-          else                        Emitter.CVTSI2SD_XMM_Reg(reg1, gA);
+          if BaseJITType(bc.Args[1].BaseType) = xtUInt64 then
+          begin
+            gB := GPRAlloc.GetScratch(GPRAlloc.MaskOf(gA));
+            gC := GPRAlloc.GetScratch(GPRAlloc.MaskOf(gA) or GPRAlloc.MaskOf(gB));
+            Emitter.CVTU64_XMM_Reg(reg1, gA, gB, gC, arg_type = xtSingle);
+          end
+          else if arg_type = xtSingle then Emitter.CVTSI2SS_XMM_Reg64(reg1, gA)
+          else                             Emitter.CVTSI2SD_XMM_Reg(reg1, gA);
           XMMAlloc.SetResult(reg1, bc.Args[0]);
         end;
 
@@ -707,17 +847,44 @@ begin
           reg1 := XMMAlloc.GetReg(bc.Args[0]);
           reg2 := XMMAlloc.GetReg(bc.Args[1], [reg1]);
 
-          if arg_type = xtSingle then Emitter.UCOMISS_XMM_XMM(reg1, reg2)
-          else                        Emitter.UCOMISD_XMM_XMM(reg1, reg2);
+          // An unordered compare (NaN) sets ZF, PF and CF. seta/setae are
+          // False then, so < and <= swap the operands and use those; = and
+          // <> also test PF.
+          if code in [bcLT, bcLT_f32, bcLT_f64, bcLTE, bcLTE_f32, bcLTE_f64] then
+          begin
+            if arg_type = xtSingle then Emitter.UCOMISS_XMM_XMM(reg2, reg1)
+            else                        Emitter.UCOMISD_XMM_XMM(reg2, reg1);
+          end else
+          begin
+            if arg_type = xtSingle then Emitter.UCOMISS_XMM_XMM(reg1, reg2)
+            else                        Emitter.UCOMISD_XMM_XMM(reg1, reg2);
+          end;
 
           gDest := GPRAlloc.GetResultReg(bc.Args[2], 0);
 
           case code of
-            bcEQ, bcEQ_f32, bcEQ_f64:   Emitter.SETcc(sete,  gDest);
-            bcNE, bcNE_f32, bcNE_f64:   Emitter.SETcc(setne, gDest);
-            bcLT, bcLT_f32, bcLT_f64:   Emitter.SETcc(setb,  gDest);
-            bcGT, bcGT_f32, bcGT_f64:   Emitter.SETcc(seta,  gDest);
-            bcLTE, bcLTE_f32, bcLTE_f64: Emitter.SETcc(setbe, gDest);
+            bcEQ, bcEQ_f32, bcEQ_f64, bcNE, bcNE_f32, bcNE_f64:
+            begin
+              gC := GPRAlloc.GetScratch(GPRAlloc.MaskOf(gDest));
+              if code in [bcEQ, bcEQ_f32, bcEQ_f64] then
+              begin
+                Emitter.SETcc(sete,  gDest);
+                Emitter.SETcc(setnp, gC);
+                Emitter.MOVZX_Reg_Reg_u8(gDest);
+                Emitter.MOVZX_Reg_Reg_u8(gC);
+                Emitter.AND_Reg_Reg(gDest, gC);
+              end else
+              begin
+                Emitter.SETcc(setne, gDest);
+                Emitter.SETcc(setp,  gC);
+                Emitter.MOVZX_Reg_Reg_u8(gDest);
+                Emitter.MOVZX_Reg_Reg_u8(gC);
+                Emitter.OR_Reg_Reg(gDest, gC);
+              end;
+            end;
+            bcLT, bcLT_f32, bcLT_f64:    Emitter.SETcc(seta,  gDest);
+            bcGT, bcGT_f32, bcGT_f64:    Emitter.SETcc(seta,  gDest);
+            bcLTE, bcLTE_f32, bcLTE_f64: Emitter.SETcc(setae, gDest);
             bcGTE, bcGTE_f32, bcGTE_f64: Emitter.SETcc(setae, gDest);
           end;
           Emitter.MOVZX_Reg_Reg_u8(gDest);
@@ -749,7 +916,9 @@ begin
 
         bcDREF32, bcDREF64:
         begin
-          gA := GPRAlloc.GetReg(bc.Args[1]);
+          ptr_arg := bc.Args[1];
+          ptr_arg.BaseType := xtInt64;
+          gA := GPRAlloc.GetReg(ptr_arg);
           reg1 := XMMAlloc.Allocate;
           if code = bcDREF32 then Emitter.MOVSS_XMM_Mem(reg1, gA, 0)
           else                    Emitter.MOVSD_XMM_Mem(reg1, gA, 0);
@@ -761,7 +930,10 @@ begin
           Emitter.MOV_Reg_Imm64(gDest, bc.Args[1].Data.Addr);
           Emitter.ADD_Reg_Reg(gDest, rbx);
           Emitter.MOV_Mem_Reg_i64(rbx, bc.Args[0].Data.Addr, gDest);
-          GPRAlloc.SetResult(gDest, bc.Args[0]);
+          // the destination is typed as the pointee; the register holds a pointer
+          ptr_arg := bc.Args[0];
+          ptr_arg.BaseType := xtInt64;
+          GPRAlloc.SetResult(gDest, ptr_arg);
         end;
 
       else

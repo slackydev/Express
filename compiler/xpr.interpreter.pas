@@ -58,6 +58,14 @@ type
     function Pop(): Pointer; inline;
   end;
 
+  { Managed thread arguments that the spawning thread holds an extra
+    reference to until the new thread ends (see TransferArgsFromInterp). }
+  TThreadHeldArg = record
+    P: Pointer;
+    BaseType: EExpressBaseType;
+  end;
+  TThreadHeldArgs = array of TThreadHeldArg;
+
   // Callframe is maintains frame data, this is used for calls but also for
   // exception handling frames (try-except).
   TCallFrame = packed record
@@ -93,6 +101,10 @@ type
     NativeException, CurrentException: Pointer;
 
     RunCode: Byte;
+    // A host soft stop seen by Run. Run resets RunCode on each re-entry so
+    // cleanup code can finish; this keeps the stop alive across those runs.
+    SoftStopPending: Boolean;
+    UnhandledError: Boolean; // set by RunSafe when a script error went unhandled
     RecursionDepth: Int32;
     ProgramStart: PtrUInt;
 
@@ -105,6 +117,7 @@ type
     Data: TByteArray;      // static stack is a tad faster, but limited to 2-4MB max
     BasePtr: PByte;        // Base pointer for stack
     StackPtr: PByte;       // Pointer to current stack position
+    GlobalTop: PByte;      // end of the globals: host calls never start their frame below it
     GlobalBase: PByte;
     ConstPtr: PByte;
 
@@ -136,13 +149,15 @@ type
     procedure x86_64_Compile(var BC: TBytecode; AllowJumps: Boolean);
     {$ENDIF}
 
-    function CallFunction(BC: TBytecode; Location: PtrUInt; Args: array of Pointer): Int32;
+    function CallFunction(var BC: TBytecode; Location: PtrUInt; Args: array of Pointer): Int32;
     procedure RunSafe(var BC: TBytecode; ResetExceptions:Boolean=True);
     procedure Run(var BC: TBytecode);
 
     // error handling
     function BuildStackTraceString(const BC: TBytecode): string;
     procedure TranslateNativeException(const FpcException: Exception; ToExceptionClass: Pointer);
+    procedure RaiseFromTemplate(Template: Pointer; const Message: string);
+    procedure ReleaseException(var Obj: Pointer);
     function GetCurrentExceptionString(): string;
     procedure WriteExceptionStr(ToExceptionClass: Pointer; Message: string);
 
@@ -177,11 +192,21 @@ type
     procedure PushClosure(ClosureRec: Pointer);
     procedure RunThreadOpcode(pc: PBytecodeInstruction; var bc: TBytecode);
     procedure NewClassOpcode(pc: PBytecodeInstruction; var bc: TBytecode);
-    procedure TransferArgsFromInterp(var Src: TInterpreter; ArgCount: Int32);
+    procedure TransferArgsFromInterp(var Src: TInterpreter; var BC: TBytecode; ArgCount: Int32; var Held: TThreadHeldArgs);
     function CreateFFICallback(pc: PBytecodeInstruction; Lambda, CallbackType: Pointer): Pointer;
     property ProgramCounter: Int32 read GetProgramCounter write SetProgramCounter;
   end;
 
+
+
+threadvar
+  // VMTs of the program running on this thread (set by TInterpreter.Run).
+  GActiveVMTs: ^TVMTList;
+
+// Releases the managed fields of a class instance by its runtime class, so a
+// field declared in a subclass is released even when the object is freed
+// through a variable of a parent type.
+procedure XprFinalizeObject(Obj: Pointer);
 
 implementation
 
@@ -262,6 +287,83 @@ procedure fpc_unicodestr_incr_ref(s: Pointer);
 procedure fpc_unicodestr_decr_ref(var s: Pointer);
   [external name 'FPC_UNICODESTR_DECR_REF'];
 
+// Copy-on-write for literals only. Slot is the address of an AnsiString
+// variable. A constant string (a literal from the string table, or a Pascal
+// constant) gets its own copy; any other string, shared or not, is written
+// in place as before.
+procedure UniqueLiteralStr(Slot: Pointer); inline;
+var
+  S: Pointer;
+begin
+  S := PPointer(Slot)^;
+  if (S <> nil) and XprStrIsConst(S) then
+    UniqueString(PAnsiString(Slot)^);
+end;
+
+procedure XprReleaseManaged(var P: Pointer; BaseType, ElemType: EExpressBaseType);
+var
+  k, n: SizeInt;
+  Elems: PPointer;
+begin
+  if P = nil then Exit;
+  case BaseType of
+    xtAnsiString:    fpc_ansistr_decr_ref(P);
+    xtUnicodeString: fpc_unicodestr_decr_ref(P);
+    xtArray:
+      begin
+        // header is [refcount][high] before the elements, as __array_setlength
+        // builds it; a negative refcount marks a constant
+        if PSizeInt(P - 2*SizeOf(SizeInt))^ > 0 then
+        {$IFDEF CPU64}
+          if InterlockedDecrement64(PInt64(P - 2*SizeOf(SizeInt))^) = 0 then
+        {$ELSE}
+          if InterlockedDecrement(PLongInt(P - 2*SizeOf(SizeInt))^) = 0 then
+        {$ENDIF}
+          begin
+            if ElemType in [xtAnsiString, xtUnicodeString, xtArray, xtClass] then
+            begin
+              n := PSizeInt(P - SizeOf(SizeInt))^ + 1;
+              Elems := PPointer(P);
+              for k := 0 to n - 1 do
+                XprReleaseManaged(Elems[k], ElemType, xtUnknown);
+            end;
+            FreeMem(P - 2*SizeOf(SizeInt));
+          end;
+      end;
+    xtClass:
+      begin
+        {$IFDEF CPU64}
+        if InterlockedDecrement64(PInt64(P - 2*SizeOf(SizeInt))^) <= 0 then
+        {$ELSE}
+        if InterlockedDecrement(PLongInt(P - 2*SizeOf(SizeInt))^) <= 0 then
+        {$ENDIF}
+        begin
+          XprFinalizeObject(P);
+          FreeMem(Pointer(PtrUInt(P) - 3*SizeOf(SizeInt)));
+        end;
+      end;
+  end;
+  P := nil;
+end;
+
+procedure XprFinalizeObject(Obj: Pointer);
+var
+  VMTIndex, k: SizeInt;
+  VMT: TVirtualMethodTable;
+  FieldPtr: PPointer;
+begin
+  if (Obj = nil) or (GActiveVMTs = nil) then Exit;
+  VMTIndex := PSizeInt(Obj - 3*SizeOf(SizeInt))^;
+  if (VMTIndex < 0) or (VMTIndex > GActiveVMTs^.High()) then Exit;
+  VMT := GActiveVMTs^.Data[VMTIndex];
+  if VMT = nil then Exit;
+  for k := 0 to High(VMT.ManagedFields) do
+  begin
+    FieldPtr := PPointer(Obj + VMT.ManagedFields[k].Offset);
+    XprReleaseManaged(FieldPtr^, VMT.ManagedFields[k].BaseType, VMT.ManagedFields[k].ElemType);
+  end;
+end;
+
 {$I interpreter.functions.inc}
 
 
@@ -274,23 +376,36 @@ type
   TThreadData = record
     Interp: ^TInterpreter;
     BC:     ^TBytecode;
+    Held:   TThreadHeldArgs;
   end;
   PThreadData = ^TThreadData;
 
 function XprThreadEntry(Data: Pointer): PtrInt;
 var
   TD: PThreadData;
+  i: Int32;
 begin
   TD := PThreadData(Data);
   TD^.Interp^.RunSafe(TD^.BC^, False);
+  XprClearCurrentContext(); // the interpreter is freed below
+  // the exception the thread raised last (handled or reported) is its own
+  if TD^.Interp^.CurrentException <> nil then
+  begin
+    TD^.Interp^.ReleaseException(TD^.Interp^.CurrentException);
+    TD^.Interp^.CurrentException := nil;
+  end;
+  for i := 0 to High(TD^.Held) do
+    XprReleaseManaged(TD^.Held[i].P, TD^.Held[i].BaseType, xtUnknown);
+  SetLength(TD^.Held, 0);
   SetLength(TD^.Interp^.Data,             0);  // thread stack
   SetLength(TD^.Interp^.CallStack.Frames, 0);  // call stack
   SetLength(TD^.Interp^.TryStack.Frames,  0);  // try stack
   SetLength(TD^.Interp^.ArgStack.Data,    0);  // arg stack
   FreeMem(TD^.Interp);
   FreeMem(TD);
+  // Return, don't call EndThread: on Unix it detaches the thread, and the
+  // script's ThreadJoin would then join a detached (maybe freed) thread.
   Result := 0;
-  EndThread;
 end;
 
 // ============================================================================
@@ -392,6 +507,7 @@ begin
   // StackPtr starts at zero offset — no globals owned here
   BasePtr  := MainInterp.BasePtr;      // locals live here in main thread
   StackPtr := @Data[0];                // thread-local stack starts fresh
+  GlobalTop := StackPtr;
   GlobalBase := MainInterp.GlobalBase; // Global variables
 
   CallStack.Init(32);
@@ -408,7 +524,9 @@ begin
   JumpTable      := MainInterp.JumpTable;   // read-only, safe to share
   hot_condition  := MainInterp.hot_condition;
   HasCreatedJIT  := MainInterp.HasCreatedJIT;
-  CurrentException := MainInterp.CurrentException;
+  // A thread starts with no exception of its own. Sharing the spawner's
+  // took no reference, so either side could free it under the other.
+  CurrentException := nil;
   NativeException  := MainInterp.NativeException;
 
   IsThread       := True;
@@ -421,7 +539,7 @@ procedure TInterpreter.Free(var BC: TBytecode);
 begin
   if Self.CurrentException <> nil then
   begin
-    Self.DecRef(Self.CurrentException, xtClass);
+    Self.ReleaseException(Self.CurrentException);
     Self.CurrentException := nil;
   end;
 
@@ -441,6 +559,7 @@ begin
 
   BasePtr  := @Data[0];
   StackPtr := @Data[0] + StackPos;
+  GlobalTop := StackPtr;
 end;
 
 
@@ -554,6 +673,7 @@ begin
         {$ENDIF}
         if rc <= 0 then
         begin
+          XprFinalizeObject(Left);
           FreeMem(Pointer(PtrUInt(Left) - 3*SizeOf(SizeInt)));
           Left := nil;
         end;
@@ -683,17 +803,87 @@ begin
     Self.ArgStack.Push(TClosureRec(ClosureRec^).Refs[i]);
 end;
 
-procedure TInterpreter.TransferArgsFromInterp(var Src: TInterpreter; ArgCount: Int32);
+procedure TInterpreter.TransferArgsFromInterp(var Src: TInterpreter; var BC: TBytecode; ArgCount: Int32; var Held: TThreadHeldArgs);
+{ Moves the spawn's arguments from Src's ArgStack into this (thread)
+  interpreter. The callee's prologue (the bcPOP/bcPOPH run after its
+  bcNEWFRAME) says how each argument is taken:
+    bcPOP  copies Args[0] bytes, so the value is copied at its real size into
+           the thread's own stack; a managed value gets an extra reference,
+           released when the thread ends, so the spawner may drop its own
+           before the thread has taken one.
+    bcPOPH takes the address itself (captures, ref parameters), so the
+           pointer is passed through unchanged and writes are shared.
+  Prologue pops run last argument first. }
 var
-  i: Int32;
+  i, k, n, base: Int32;
   SrcPtr: Pointer;
+  pc: PBytecodeInstruction;
+  Pops: array of PBytecodeInstruction;
+  sz: SizeInt;
+  bt: EExpressBaseType;
 begin
+  // find the callee's prologue
+  SetLength(Pops, 0);
+  k := Self.ProgramStart;
+  while (k < BC.Code.Size) and (k <= Self.ProgramStart + 1) and (BC.Code.Data[k].Code <> bcNEWFRAME) do
+    Inc(k);
+  if (k < BC.Code.Size) and (BC.Code.Data[k].Code = bcNEWFRAME) then
+  begin
+    Inc(k);
+    n := 0;
+    while (k < BC.Code.Size) and (Length(Pops) < ArgCount) and (n < 8*ArgCount + 16) do
+    begin
+      pc := @BC.Code.Data[k];
+      if pc^.Code in [bcPOP, bcPOPH] then
+      begin
+        SetLength(Pops, Length(Pops) + 1);
+        Pops[High(Pops)] := pc;
+      end
+      else if pc^.Code in [bcIncTry, bcRET, bcRET_RAISE, bcNEWFRAME] then
+        Break;
+      Inc(k); Inc(n);
+    end;
+  end;
+
+  if ArgCount > ArgStack.Capacity then
+    ArgStack.Init(ArgCount);
+
+  base := Src.ArgStack.Count - ArgCount;
   for i := 0 to ArgCount - 1 do
   begin
-    SrcPtr := Src.ArgStack.Data[Src.ArgStack.Count - ArgCount + i];
-    Move(SrcPtr^, StackPtr^, 8);
+    SrcPtr := Src.ArgStack.Data[base + i];
+
+    if Length(Pops) = ArgCount then
+      pc := Pops[ArgCount - 1 - i]
+    else
+      pc := nil; // prologue not recognized: fall back to an 8-byte copy
+
+    if (pc <> nil) and (pc^.Code = bcPOPH) then
+    begin
+      ArgStack.Data[i] := SrcPtr;
+      Continue;
+    end;
+
+    if pc <> nil then sz := pc^.Args[0].Data.Addr else sz := 8;
+    if PtrUInt(StackPtr - @Data[0]) + PtrUInt(sz) + 8 > PtrUInt(Length(Data)) then
+      raise RuntimeError.CreateFmt('Thread arguments do not fit in the thread stack (%d KB)', [Length(Data) div 1024]);
+
+    Move(SrcPtr^, StackPtr^, sz);
     ArgStack.Data[i] := StackPtr;
-    StackPtr += 8;
+
+    if pc <> nil then
+    begin
+      bt := pc^.Args[1].BaseType;
+      if (bt in [xtAnsiString, xtUnicodeString, xtArray, xtClass]) and (PPointer(StackPtr)^ <> nil) then
+      begin
+        Self.IncRef(PPointer(StackPtr)^, bt);
+        SetLength(Held, Length(Held) + 1);
+        Held[High(Held)].P := PPointer(StackPtr)^;
+        Held[High(Held)].BaseType := bt;
+      end;
+    end;
+
+    StackPtr += (sz + 7) and not SizeInt(7);
   end;
   ArgStack.Count := ArgCount;
   Src.ArgStack.Count -= ArgCount;
@@ -777,17 +967,50 @@ end;
 
 procedure TInterpreter.TranslateNativeException(const FpcException: Exception; ToExceptionClass: Pointer);
 begin
-  if ToExceptionClass = nil then Exit;
+  RaiseFromTemplate(ToExceptionClass, FpcException.Message);
+end;
 
-  PAnsiString(ToExceptionClass)^ := FpcException.Message;
-  if Self.CurrentException <> ToExceptionClass then
-  begin
-    if Self.CurrentException <> nil then
-      Self.DecRef(Self.CurrentException, xtClass);
+(*
+  Drops the interpreter's reference to an exception object. The native DecRef
+  frees class memory without finalizing fields, so when this is the last
+  reference, release Message first: it is the first field of every
+  Exception subclass. Without this each range error leaked its message.
+*)
+procedure TInterpreter.ReleaseException(var Obj: Pointer);
+begin
+  if Obj = nil then Exit;
+  if PSizeInt(Obj - 2*SizeOf(SizeInt))^ <= 1 then
+    PAnsiString(Obj)^ := '';
+  Self.DecRef(Obj, xtClass);
+end;
 
-    Self.CurrentException := ToExceptionClass;
-    Self.IncRef(Self.CurrentException, xtClass);
-  end;
+(*
+  Makes a fresh exception object of the template's class (ENativeError,
+  ERangeError) and makes it the current exception. The template itself is
+  never handed out: sharing it let a second native error inside a handler
+  overwrite the outer E.Message, and its refcount was never balanced.
+  Only the header is copied; fields other than Message start zeroed, which
+  is all the built-in templates have.
+*)
+procedure TInterpreter.RaiseFromTemplate(Template: Pointer; const Message: string);
+const
+  HDR = 3 * SizeOf(SizeInt); // [VMT index][refcount][size] precede the fields
+var
+  Obj: Pointer;
+  Size: SizeInt;
+begin
+  if Template = nil then Exit;
+
+  Size := PSizeInt(Template - SizeOf(SizeInt))^;
+  Obj  := AllocMem(Size);
+  Move((Template - HDR)^, Obj^, HDR);
+  Inc(Obj, HDR);
+  PSizeInt(Obj - 2*SizeOf(SizeInt))^ := 1; // owned by CurrentException
+  PAnsiString(Obj)^ := Message;
+
+  if Self.CurrentException <> nil then
+    Self.ReleaseException(Self.CurrentException);
+  Self.CurrentException := Obj;
 end;
 
 function TInterpreter.GetCurrentExceptionString(): string;
@@ -816,15 +1039,14 @@ end;
 function TInterpreter.BoundsCheck(pc: PBytecodeInstruction): Int32;
 var
   Arr: Pointer;
-  Index: PtrInt;
+  Index, High: PtrInt;
 begin
   Result := 0;
   arr := PPointer(MEMBASE_0)^;
 
   if arr = nil then
   begin
-    Self.CurrentException := PPointer(MEMBASE_2)^;
-    Self.WriteExceptionStr(Self.CurrentException, 'Out of range, array is empty!');
+    Self.RaiseFromTemplate(PPointer(MEMBASE_2)^, 'Out of range, array is empty!');
     Exit(1);
   end;
 
@@ -841,10 +1063,15 @@ begin
       raise Exception.Create('Impossible illegal index-operand');
   end;
 
-  if Index > TArrayRec((arr-SizeOf(SizeInt)*2)^).High then
+  // Strings store their Length where arrays store High.
+  High := TArrayRec((arr-SizeOf(SizeInt)*2)^).High;
+  if pc^.Args[0].BaseType in XprStringTypes then
+    Dec(High);
+
+  // Negative also catches UInt64 indexes >= 2^63.
+  if (Index < 0) or (Index > High) then
   begin
-    Self.CurrentException := PPointer(MEMBASE_2)^;
-    Self.WriteExceptionStr(Self.CurrentException, Format('Out of range: Index=%d for Array[0..%d]', [Index, TArrayRec((Arr-SizeOf(SizeInt)*2)^).High]));
+    Self.RaiseFromTemplate(PPointer(MEMBASE_2)^, Format('Out of range: Index=%d for Array[0..%d]', [Index, High]));
     Exit(1);
   end;
 end;
@@ -861,6 +1088,10 @@ begin
          xtUInt8:  PFloat64(MEMBASE_0)^ := PUInt8(MEMBASE_1)^;
          xtInt16:  PFloat64(MEMBASE_0)^ := PInt16(MEMBASE_1)^;
          xtUInt16: PFloat64(MEMBASE_0)^ := PUInt16(MEMBASE_1)^;
+         // Bool/Char sources were no-ops here (the JIT converted them)
+         xtBool:        PFloat64(MEMBASE_0)^ := PUInt8(MEMBASE_1)^;
+         xtAnsiChar:    PFloat64(MEMBASE_0)^ := PUInt8(MEMBASE_1)^;
+         xtUnicodeChar: PFloat64(MEMBASE_0)^ := PUInt16(MEMBASE_1)^;
        end;
     xtSingle:
        case pc^.Args[1].BaseType of
@@ -868,6 +1099,10 @@ begin
          xtUInt8:  PFloat32(MEMBASE_0)^ := PUInt8(MEMBASE_1)^;
          xtInt16:  PFloat32(MEMBASE_0)^ := PInt16(MEMBASE_1)^;
          xtUInt16: PFloat32(MEMBASE_0)^ := PUInt16(MEMBASE_1)^;
+         // Bool/Char sources were no-ops here (the JIT converted them)
+         xtBool:        PFloat32(MEMBASE_0)^ := PUInt8(MEMBASE_1)^;
+         xtAnsiChar:    PFloat32(MEMBASE_0)^ := PUInt8(MEMBASE_1)^;
+         xtUnicodeChar: PFloat32(MEMBASE_0)^ := PUInt16(MEMBASE_1)^;
        end;
     else
       Move(MEMBASE_1^, MEMBASE_0^, pc^.Args[2].Data.i32);
@@ -886,6 +1121,10 @@ begin
          xtUInt8:  PFloat64(Pointer(MEMBASE_0)^)^ := PUInt8(MEMBASE_1)^;
          xtInt16:  PFloat64(Pointer(MEMBASE_0)^)^ := PInt16(MEMBASE_1)^;
          xtUInt16: PFloat64(Pointer(MEMBASE_0)^)^ := PUInt16(MEMBASE_1)^;
+         // Bool/Char sources were no-ops here (the JIT converted them)
+         xtBool:        PFloat64(Pointer(MEMBASE_0)^)^ := PUInt8(MEMBASE_1)^;
+         xtAnsiChar:    PFloat64(Pointer(MEMBASE_0)^)^ := PUInt8(MEMBASE_1)^;
+         xtUnicodeChar: PFloat64(Pointer(MEMBASE_0)^)^ := PUInt16(MEMBASE_1)^;
        end;
     xtSingle:
        case pc^.Args[1].BaseType of
@@ -893,6 +1132,10 @@ begin
          xtUInt8:  PFloat32(Pointer(MEMBASE_0)^)^ := PUInt8(MEMBASE_1)^;
          xtInt16:  PFloat32(Pointer(MEMBASE_0)^)^ := PInt16(MEMBASE_1)^;
          xtUInt16: PFloat32(Pointer(MEMBASE_0)^)^ := PUInt16(MEMBASE_1)^;
+         // Bool/Char sources were no-ops here (the JIT converted them)
+         xtBool:        PFloat32(Pointer(MEMBASE_0)^)^ := PUInt8(MEMBASE_1)^;
+         xtAnsiChar:    PFloat32(Pointer(MEMBASE_0)^)^ := PUInt8(MEMBASE_1)^;
+         xtUnicodeChar: PFloat32(Pointer(MEMBASE_0)^)^ := PUInt16(MEMBASE_1)^;
        end;
     else
       Move(MEMBASE_1^, Pointer(MEMBASE_0^)^, pc^.Args[2].Data.i32);
@@ -1021,7 +1264,7 @@ procedure TInterpreter.RunThreadOpcode(pc: PBytecodeInstruction; var bc: TByteco
         ArgStack.Push(PPointerArray(argsArray)^[ci]);
 
     // Transfer explicit args + captures, total must match lambda's full param count
-    TD^.Interp^.TransferArgsFromInterp(Self, pc^.Args[2].Data.u16 + captureCount);
+    TD^.Interp^.TransferArgsFromInterp(Self, BC, pc^.Args[2].Data.u16 + captureCount, TD^.Held);
 
     Handle := BeginThread(@XprThreadEntry, TD);
     PtrInt(Pointer(MEMBASE_1)^) := PtrInt(Handle);
@@ -1041,7 +1284,7 @@ procedure TInterpreter.RunThreadOpcode(pc: PBytecodeInstruction; var bc: TByteco
     TD^.BC     := @BC;
 
     // Transfer explicit args + captures, total must match method's full param count
-    TD^.Interp^.TransferArgsFromInterp(Self, pc^.Args[2].Data.u16);
+    TD^.Interp^.TransferArgsFromInterp(Self, BC, pc^.Args[2].Data.u16, TD^.Held);
 
     Handle := BeginThread(@XprThreadEntry, TD);
     PtrInt(Pointer(MEMBASE_1)^) := PtrInt(Handle);
@@ -1082,32 +1325,72 @@ end;
 // The engine room. We try to keep things super lean here.
 // =============================================================================
 
-function TInterpreter.CallFunction(BC: TBytecode; Location: PtrUInt; Args: array of Pointer): Int32;
+function TInterpreter.CallFunction(var BC: TBytecode; Location: PtrUInt; Args: array of Pointer): Int32;
+{ Runs one script function from the host, usually after the main program
+  has run. It goes through RunSafe, so script exceptions are handled (or
+  reported) and native errors don't escape into the host. A sentinel frame
+  makes the function's RET halt, and the interpreter's stacks and registers
+  are put back afterwards, so calls can be repeated. Returns the RunCode:
+  VM_HALTED on success. }
 var
   i: Int32;
-  OldMask: TFPUExceptionMask;
+  SavedStackPtr, SavedBasePtr: PByte;
+  SavedCallTop, SavedTryTop, SavedDepth: Int32;
+  SavedArgCount: SizeInt;
+  SavedStart, SavedPC: PtrUInt;
+  SavedIsThread: Boolean;
 begin
-  OldMask := GetExceptionMask;
-  SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
+  SavedStackPtr := Self.StackPtr;
+  SavedBasePtr  := Self.BasePtr;
+  SavedCallTop  := Self.CallStack.Top;
+  SavedTryTop   := Self.TryStack.Top;
+  SavedArgCount := Self.ArgStack.Count;
+  SavedDepth    := Self.RecursionDepth;
+  SavedStart    := Self.ProgramStart;
+  SavedPC       := Self.ProgramCounter;
+  SavedIsThread := Self.IsThread;
+
+  // An exception that ended the main run can leave StackPtr anywhere;
+  // the function's frame must not overlap the globals.
+  if (Self.GlobalTop <> nil) and (PtrUInt(Self.StackPtr) < PtrUInt(Self.GlobalTop)) then
+    Self.StackPtr := Self.GlobalTop;
 
   Self.ProgramStart  := Location + 1;
-  Self.ProgramCounter:= Self.ProgramStart;
-//Self.IsThread      := True; // <-- If we use RunSafe
-  Self.HasCreatedJIT := True; // XXX No JIT for now. Setup cost and mutates BC
+  Self.IsThread      := True;  // makes RunSafe start at ProgramStart
+  Self.HasCreatedJIT := True;  // XXX No JIT for now. Setup cost and mutates BC
 
-  // set args
   for i:=0 to High(Args) do Self.ArgStack.Push(Args[i]);
+  Self.CallStack.Push(nil, Self.StackPtr, Self.BasePtr, Self.ProgramStart);
 
-  // run unsafe
-  Self.Run(BC);
-  Result := Self.RunCode;
-  SetExceptionMask(OldMask);
+  // the call has no handler of its own: a try frame left from the main
+  // run must not catch its exceptions
+  Self.TryStack.Top := -1;
+
+  Self.SoftStopPending := False;
+  Self.RunCode := VM_RUNNING;
+  try
+    Self.RunSafe(BC, True);
+    Result := Self.RunCode;
+    if Self.UnhandledError then
+      Result := VM_EXCEPTION;
+  finally
+    Self.StackPtr       := SavedStackPtr;
+    Self.BasePtr        := SavedBasePtr;
+    Self.MemBases[mpLocal] := SavedBasePtr;
+    Self.CallStack.Top  := SavedCallTop;
+    Self.TryStack.Top   := SavedTryTop;
+    Self.ArgStack.Count := SavedArgCount;
+    Self.RecursionDepth := SavedDepth;
+    Self.ProgramStart   := SavedStart;
+    Self.ProgramCounter := SavedPC;
+    Self.IsThread       := SavedIsThread;
+  end;
 end;
 
 procedure TInterpreter.RunSafe(var BC: TBytecode; ResetExceptions:Boolean=True);
 var
   TryFrame: TCallFrame;
-  IsNativeException, IsFatal, WasSoftStop: Boolean;
+  IsFatal, WasSoftStop: Boolean;
   FinalExceptionPC: Int32;
   ExceptionStack: specialize TArrayList<Int32>;
 
@@ -1122,13 +1405,14 @@ var
         Exit(True);
       end;
 
+      Self.UnhandledError := True;
       WriteLn('Fatal: ', Self.GetCurrentExceptionString());
       Writeln('RuntimeError: ', BC.Docpos.Data[ProgramCounter].ToString() + ' - Code:', BC.Code.Data[ProgramCounter].Code, ', pc: ', ProgramCounter);
       Writeln();
       WriteLn(Self.BuildStackTraceString(BC));
 
       // release object
-      DecRef(Self.CurrentException, xtClass);
+      Self.ReleaseException(Self.CurrentException);
       Self.CurrentException := nil;
 
       Self.RunCode := VM_HALTED; // Hard stop the VM cleanly
@@ -1169,11 +1453,19 @@ var
 const
   E_AT: string   = '  at ';
   E_FROM: string = 'from ';
+var
+  PrevCtxInterp, PrevCtxBC: Pointer;
 begin
+  // A nested RunSafe (e.g. a callback run from native code) puts the outer
+  // context back when it returns, so the outer script never creates
+  // callbacks against the inner, short-lived interpreter.
+  XprGetCurrentContext(PrevCtxInterp, PrevCtxBC);
   XprSetCurrentContext(Self, BC);
+  Self.UnhandledError := False;
   ExceptionStack.Init([]);
   IsFatal := False;
   WasSoftStop := False;
+  Self.SoftStopPending := False;
 
   //as per IEEE 754
   OldMask := GetExceptionMask;
@@ -1205,14 +1497,17 @@ begin
       begin
         if Self.RunCode = VM_RUNNING then Self.RunCode := VM_EXCEPTION; // Native crash
 
-        IsNativeException := (Self.CurrentException = nil);
-        if IsNativeException then
-          TranslateNativeException(E, Self.NativeException);
+        // A script `raise` never reaches here (bcRAISE sets RunCode and
+        // returns), so this is always a native error. CurrentException may
+        // still hold the exception of an enclosing except-block; replace it,
+        // otherwise e.g. `1 div 0` inside a handler re-raises the old one.
+        TranslateNativeException(E, Self.NativeException);
 
         if UnhandledException() then
         begin
           if Self.RunCode = VM_EXCEPTION then
           begin
+            Self.UnhandledError := True;
             WriteLn('=== RunSafe Fatal Crashlog =================');
             Writeln('>> ', E.ToString);
             DumpExceptionBacktrace(Output);
@@ -1227,6 +1522,7 @@ begin
   // All try-stacks are exhausted, shows unhandled failure
   if (not WasSoftStop) and (IsFatal and (ExceptionStack.Size <> 0)) then
   begin
+    Self.UnhandledError := True;
     Writeln('=== Fatal RuntimeError ====================');
     WriteLn(Self.GetCurrentExceptionString());
     ei := 0;
@@ -1244,16 +1540,17 @@ begin
     // -------------------------------------------------
     // Any leftover exception? release
     // This feels a little bit risky
-    if (Self.NativeException <> nil) then
-      Self.DecRef(Self.NativeException, xtClass);
+    // NativeException is a borrowed pointer to the global template (no ref held).
     Self.NativeException := nil;
 
     if (Self.CurrentException <> nil) then
-      Self.DecRef(Self.CurrentException, xtClass);
+      Self.ReleaseException(Self.CurrentException);
     Self.CurrentException := nil;
   end;
 
   SetExceptionMask(oldMask);
+  if PrevCtxInterp <> nil then
+    XprRestoreCurrentContext(PrevCtxInterp, PrevCtxBC);
 end;
 
 
@@ -1290,6 +1587,7 @@ begin
 
   // Constants cannot be empty - Will always have some data ARRAYLIST_MIN = 32
   ConstPtr := PByte(@BC.Constants.Data[0]);
+  GActiveVMTs := @BC.ClassVMTs;
   MemBases[mpConst]  := ConstPtr;
   MemBases[mpGlobal] := GlobalBase;
   MemBases[mpLocal]  := BasePtr;
@@ -1314,7 +1612,11 @@ begin
   // Set up the PC and start blasting
   pc := @BC.Code.Data[ProgramCounter];
 
-  // reset as VM_RUNNING from whatever state was.
+  // reset as VM_RUNNING from whatever state was, but remember a soft stop:
+  // RunSafe re-enters here to run cleanup frames, and the stop must resume
+  // once they are done (see bcRET_RAISE).
+  if Self.RunCode = VM_SOFT_STOP then
+    Self.SoftStopPending := True;
   Self.RunCode := VM_RUNNING;
 
   WHILE_CASE_ENTER:
@@ -1859,8 +2161,9 @@ begin
         begin
           TSuperMethod(pc^.Args[4].Data.Addr)();
 
-          // merge
-          while True do
+          // merge; leave the jump to the main loop when a stop is requested,
+          // so its backward-jump check can end a loop made only of these
+          while Self.RunCode = VM_RUNNING do
             case pc^.Code of
               bcJZ: if not PBoolean(MEMBASE_0)^ then Inc(pc, pc^.Args[1].Data.i32+1) else Inc(pc);
               bcJNZ:if     PBoolean(MEMBASE_0)^ then Inc(pc, pc^.Args[1].Data.i32+1) else Inc(pc);
@@ -1917,7 +2220,7 @@ begin
 
             // However we might need to DecRef CurrentException since we are overwriting it.
             if (Self.CurrentException <> nil) then
-              Self.DecRef(Self.CurrentException, xtClass);
+              Self.ReleaseException(Self.CurrentException);
 
             Self.CurrentException := PPointer(MEMBASE_0)^;
           end;
@@ -1933,7 +2236,7 @@ begin
         begin
           // Decrement other object
           if PPointer(MEMBASE_0)^ <> nil then
-            Self.DecRef(PPointer(MEMBASE_0)^, xtClass);
+            Self.ReleaseException(PPointer(MEMBASE_0)^);
 
           PPointer(MEMBASE_0)^ := Self.CurrentException;
           if Self.CurrentException <> nil then
@@ -1942,7 +2245,7 @@ begin
 
       bcUNSET_EXCEPTION:
         begin
-          DecRef(Self.CurrentException, xtClass); // release our reference
+          Self.ReleaseException(Self.CurrentException); // release our reference
           Self.CurrentException := nil;
         end;
 
@@ -1976,6 +2279,15 @@ begin
 
       bcINCLOCK: Self.IncRef(PPointer(MEMBASE_0)^, pc^.Args[0].BaseType);
       bcDECLOCK: Self.DecRef(PPointer(MEMBASE_0)^, pc^.Args[0].BaseType);
+
+      bcUNIQUE_LIT:
+        begin
+          // Args[0] is the string's slot, or (Args[1]=1) a pointer to it
+          if pc^.Args[1].Data.Arg = 0 then
+            UniqueLiteralStr(MEMBASE_0)
+          else
+            UniqueLiteralStr(PPointer(MEMBASE_0)^);
+        end;
 
       bcREFCNT:
         Self.ArrayRefcount(
@@ -2014,6 +2326,28 @@ begin
 
       bcNEWFRAME:
         begin
+          // Deep recursion used to run straight past the end of Data and
+          // corrupt the heap. Raise before the frame exists, and first undo
+          // the call (its arguments and the CallStack frame INVOKE pushed):
+          // this function's try frame is not set up yet, so the handler that
+          // runs is the caller's, which would otherwise pop the wrong frame.
+          if PtrUInt(StackPtr - @Data[0]) + PtrUInt(pc^.Args[0].Data.Addr) + SizeOf(Pointer) > PtrUInt(Length(Data)) then
+          begin
+            left := pc + 1;
+            while PBytecodeInstruction(left)^.Code in [bcPOP, bcPOPH] do
+            begin
+              if ArgStack.Count > 0 then ArgStack.Pop();
+              Inc(PBytecodeInstruction(left));
+            end;
+            if CallStack.Top > -1 then
+            begin
+              frame := CallStack.Pop;
+              Dec(RecursionDepth);
+            end;
+            raise RuntimeError.CreateFmt('Stack overflow (recursion depth %d, stack size %d KB)',
+              [Self.RecursionDepth + 1, Length(Data) div 1024]);
+          end;
+
           FillByte(StackPtr^, pc^.Args[0].Data.Addr+SizeOf(Pointer), 0);
           BasePtr  := StackPtr;
           StackPtr += pc^.Args[0].Data.Addr;
@@ -2082,7 +2416,9 @@ begin
               Exit;
             end;
 
-            if Self.RunCode <> VM_SOFT_STOP then
+            if Self.SoftStopPending then
+              Self.RunCode := VM_SOFT_STOP
+            else if Self.RunCode <> VM_SOFT_STOP then
               Self.RunCode := VM_EXCEPTION;
 
             pc := nil;

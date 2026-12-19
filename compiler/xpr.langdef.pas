@@ -176,7 +176,18 @@ begin
 end;
 
 function GetEvalRes(OP: EOperator; Left, Right: EExpressBaseType): EExpressBaseType;
+const
+  // CommonArithmeticCast treats these as plain integers (their address).
+  // Mixing them with another type in a built-in operator is never valid;
+  // only raw Pointer arithmetic and comparisons against nil are.
+  OPAQUE = [xtAnsiString, xtUnicodeString, xtRecord, xtArray, xtMethod, xtExternalMethod, xtClass];
 begin
+  if (Left <> Right) and (Right <> xtUnknown) and ((Left in OPAQUE) or (Right in OPAQUE)) then
+  begin
+    if not ((OP in ComparisonOps) and ((Left = xtPointer) or (Right = xtPointer))) then
+      Exit(xtUnknown);
+  end;
+
   if (OP in ArithOps) then
     Result := CommonArithmeticCast(Left, Right)
   else if (OP in [op_AND, op_OR]) then

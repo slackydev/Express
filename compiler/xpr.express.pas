@@ -42,10 +42,26 @@ type
 
   TExpress = class;
 
+  // One host binding, kept so it can be applied again to a fresh context.
+  EBindingKind = (bkVarValue, bkVarPointer, bkFunction);
+  TExpressBinding = record
+    Kind: EBindingKind;
+    Name: string;
+    Value: Variant;
+    Ptr: Pointer;
+    Typ: XType;
+    Params: XTypeArray;
+    PassBy: TPassArgsBy;
+  end;
+
   TExpressBinder = class(TObject)
   private
     FExpress: TExpress;
+    FBindings: array of TExpressBinding;
     constructor Create(AExpress: TExpress);
+    procedure Apply(const B: TExpressBinding);
+    procedure Replay(OldContext: TCompilerContext);
+    procedure ApplyValueVars;
   public
     function AddVar(const AName: string; const AValue: Variant): TExpressBinder;
     function AddVar(const AName: string; APointer: Pointer; AType: XType): TExpressBinder; overload; // External var
@@ -63,6 +79,7 @@ type
     FIsCompiled: Boolean;
     FBinder: TExpressBinder;
     FSystemImported: Boolean;
+    FContextUsed: Boolean;   // a compile has already gone into FContext
     FIntermediate: TIntermediateCode;
     FBytecode: TBytecode;
     FTree: XTree_Node;
@@ -77,7 +94,10 @@ type
     procedure EnsureSystemImported;
     function GetVarInfo(const AName: string; out Ptr: Pointer; out Typ: EExpressBaseType): Boolean;
     function XprTypeFromVariant(const AValue: Variant): XType;
+    procedure ReleaseRunState;
     procedure ClearCompilation;
+    procedure CacheTypes;
+    procedure RenewContext;
 
   public
     constructor Create;
@@ -142,20 +162,92 @@ begin
   FExpress := AExpress;
 end;
 
-function TExpressBinder.AddVar(const AName: string; const AValue: Variant): TExpressBinder;
+procedure TExpressBinder.Apply(const B: TExpressBinding);
 var
   xprType: XType;
 begin
-  xprType := FExpress.XprTypeFromVariant(AValue);
-  if xprType = nil then
+  case B.Kind of
+    bkVarValue:
+      begin
+        xprType := FExpress.XprTypeFromVariant(B.Value);
+        if xprType = nil then
+          raise EExpressError.CreateFmt('Unsupported variant type for variable "%s"', [B.Name]);
+        FExpress.Context.AddVar(B.Value, B.Name, xprType);
+      end;
+    bkVarPointer:
+      FExpress.Context.AddExternalVar(B.Ptr, B.Name, B.Typ);
+    bkFunction:
+      if B.Typ = nil then
+        FExpress.Context.AddExternalFunc(TExternalProc(B.Ptr), B.Name, B.Params, B.PassBy, nil)
+      else
+        FExpress.Context.AddExternalFunc(TExternalFunc(B.Ptr), B.Name, B.Params, B.PassBy, B.Typ);
+  end;
+end;
+
+// Apply every binding again to the (new) current context. A base type
+// (Int, String, ...) belonged to the old context, which is about to be
+// freed: use the new context's own instance of it.
+procedure TExpressBinder.Replay(OldContext: TCompilerContext);
+
+  function Remap(T: XType): XType;
+  begin
+    Result := T;
+    if (T <> nil) and (OldContext <> nil) and
+       (T = OldContext.GetType(T.BaseType)) then
+      Result := FExpress.Context.GetType(T.BaseType);
+  end;
+
+var
+  i, j: Int32;
+begin
+  for i := 0 to High(FBindings) do
+  begin
+    FBindings[i].Typ := Remap(FBindings[i].Typ);
+    for j := 0 to High(FBindings[i].Params) do
+      FBindings[i].Params[j] := Remap(FBindings[i].Params[j]);
+    if FBindings[i].Kind <> bkVarValue then
+      Apply(FBindings[i]);
+  end;
+end;
+
+// Variables bound with a value: declared and set at the start of each compile.
+procedure TExpressBinder.ApplyValueVars;
+var i: Int32;
+begin
+  for i := 0 to High(FBindings) do
+    if FBindings[i].Kind = bkVarValue then
+      Apply(FBindings[i]);
+end;
+
+function TExpressBinder.AddVar(const AName: string; const AValue: Variant): TExpressBinder;
+var
+  B: TExpressBinding;
+begin
+  B := Default(TExpressBinding);
+  B.Kind  := bkVarValue;
+  B.Name  := AName;
+  B.Value := AValue;
+  // checked now, applied at Compile: it sets its value with code, and
+  // Compile starts from empty code
+  if FExpress.XprTypeFromVariant(AValue) = nil then
     raise EExpressError.CreateFmt('Unsupported variant type for variable "%s"', [AName]);
-  FExpress.Context.AddVar(AValue, AName, xprType);
+  SetLength(FBindings, Length(FBindings)+1);
+  FBindings[High(FBindings)] := B;
   Result := Self;
 end;
 
 function TExpressBinder.AddVar(const AName: string; APointer: Pointer; AType: XType): TExpressBinder;
+var
+  B: TExpressBinding;
 begin
-  FExpress.Context.AddExternalVar(APointer, AName, AType);
+  B := Default(TExpressBinding);
+  B.Kind := bkVarPointer;
+  B.Name := AName;
+  B.Ptr  := APointer;
+  B.Typ  := AType;
+  Apply(B);
+  SetLength(FBindings, Length(FBindings)+1);
+  FBindings[High(FBindings)] := B;
   Result := Self;
 end;
 
@@ -164,20 +256,25 @@ function TExpressBinder.AddFunction(const AName: string; AFunc: Pointer;
                                      const APassBy: TPassArgsBy): TExpressBinder;
 var
   i: Int32;
-  passByCopy: TPassArgsBy;
+  B: TExpressBinding;
 begin
+  B := Default(TExpressBinding);
+  B.Kind   := bkFunction;
+  B.Name   := AName;
+  B.Ptr    := AFunc;
+  B.Typ    := AReturnType;
+  B.Params := System.Copy(AParams);
   if Length(APassBy) = 0 then
   begin
-    SetLength(passByCopy, Length(AParams));
-    for i := 0 to High(passByCopy) do
-      passByCopy[i] := pbCopy;
+    SetLength(B.PassBy, Length(AParams));
+    for i := 0 to High(B.PassBy) do
+      B.PassBy[i] := pbCopy;
   end else
-    passByCopy := APassBy;
+    B.PassBy := System.Copy(APassBy);
 
-  if AReturnType = nil then
-    FExpress.Context.AddExternalFunc(TExternalProc(AFunc), AName, AParams, passByCopy, nil)
-  else
-    FExpress.Context.AddExternalFunc(TExternalFunc(AFunc), AName, AParams, passByCopy, AReturnType);
+  Apply(B);
+  SetLength(FBindings, Length(FBindings)+1);
+  FBindings[High(FBindings)] := B;
   Result := Self;
 end;
 
@@ -190,7 +287,11 @@ begin
   FBinder := TExpressBinder.Create(Self);
   FIsCompiled := False;
   FSystemImported := False;
+  CacheTypes;
+end;
 
+procedure TExpress.CacheTypes;
+begin
   // cache simple types
   xBool := FContext.GetType(xtBool);
 
@@ -228,14 +329,58 @@ begin
   inherited;
 end;
 
-procedure TExpress.ClearCompilation;
+// Drop what the previous run left behind before a new interpreter replaces
+// it. The JIT blocks stay: the bytecode's bcJIT ops still point at them, and
+// a re-run of the same script uses them.
+procedure TExpress.ReleaseRunState;
 begin
+  if FInterpreter.CurrentException <> nil then
+  begin
+    FInterpreter.ReleaseException(FInterpreter.CurrentException);
+    FInterpreter.CurrentException := nil;
+  end;
+end;
+
+procedure TExpress.ClearCompilation;
+var i: Int32;
+begin
+  // the old bytecode goes away here, so its JIT blocks go with it
+  if Length(FInterpreter.Data) <> 0 then
+    FInterpreter.Free(FEmitter.Bytecode);
+
+  // the VMTs belong to the old bytecode; Init below would drop the list
+  for i := 0 to FContext.Intermediate.ClassVMTs.High do
+    FContext.Intermediate.ClassVMTs.Data[i].Free;
+
   FContext.Intermediate.Init();
   FContext.DelayedNodes := [];
   FEmitter := Default(TBytecodeEmitter);
   FInterpreter := Default(TInterpreter);
 
   FIsCompiled := False;
+end;
+
+// A compile leaves its declarations, its imports and the system library's
+// code addresses in the context. The next compile needs a clean one, with
+// the host's bindings and search paths carried over.
+procedure TExpress.RenewContext;
+var
+  Old: TCompilerContext;
+  Paths: XStringList;
+  i: Int32;
+begin
+  Old   := FContext;
+  Paths.Init(Old.LibrarySearchPaths.RawOfManaged());
+  FContext := TCompilerContext.Create();
+  // EnsureSystemImported adds 'system' again
+  for i := 0 to Paths.High do
+    if Paths.Data[i] <> 'system' then
+      FContext.LibrarySearchPaths.Add(Paths.Data[i]);
+  FSystemImported := False;
+  FTree := nil;
+  FBinder.Replay(Old);
+  CacheTypes;
+  Old.Free;
 end;
 
 procedure TExpress.EnsureSystemImported;
@@ -257,7 +402,10 @@ var
   err: EExpressError;
 begin
   ClearCompilation;
+  if FContextUsed then RenewContext;
+  FContextUsed := True;
   FContext.MainFileContents := ACode;
+  FBinder.ApplyValueVars;
   EnsureSystemImported;
 
   StartHeapUsed := GetFPCHeapStatus().CurrHeapUsed;
@@ -322,6 +470,7 @@ begin
   if not FIsCompiled then
     raise EExpressError.Create('No script has been compiled for execution.');
 
+  ReleaseRunState;
   FInterpreter := TInterpreter.New(FEmitter, FromPosition, []);
   FInterpreter.HasCreatedJIT := False;
 
@@ -340,6 +489,7 @@ begin
   if not FIsCompiled then
     raise EExpressError.Create('No script has been compiled for execution.');
 
+  ReleaseRunState;
   FInterpreter := TInterpreter.New(FEmitter, 0, []);
   FInterpreter.HasCreatedJIT := False;
 end;
@@ -429,17 +579,19 @@ var
   Method: PtrInt;
 begin
   Result := False;
+  if Length(FInterpreter.Data) = 0 then
+    raise EExpressError.Create('Call needs a VM: use Run or SetupVM first.');
   Method := Self.GetMethod(FunctionName);
   if Method <> -1 then
-  begin
-    Self.FInterpreter.CallFunction(Self.FEmitter.Bytecode, Method, Args);
-    Result := True;
-  end;
+    // False when the function raised (or was stopped): the result
+    // arguments are then not meaningful
+    Result := Self.FInterpreter.CallFunction(Self.FEmitter.Bytecode, Method, Args) = VM_HALTED;
 end;
 
 function TExpress.XprTypeFromVariant(const AValue: Variant): XType;
 begin
   case VarType(AValue) of
+    varShortInt: Result := Context.GetType(xtInt8);
     varByte:     Result := Context.GetType(xtUInt8);
     varWord:     Result := Context.GetType(xtUInt16);
     varLongWord: Result := Context.GetType(xtUInt32);
@@ -450,7 +602,7 @@ begin
     varSingle:   Result := Context.GetType(xtSingle);
     varDouble:   Result := Context.GetType(xtDouble);
     varBoolean:  Result := Context.GetType(xtBool);
-    varOleStr, varString:
+    varOleStr, varString, varUString:
       begin
         if Length(AValue) = 1 then
           Result := Context.GetType(xtAnsiChar)

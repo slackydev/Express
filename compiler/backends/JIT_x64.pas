@@ -122,6 +122,11 @@ type
     procedure SHL_Reg_CL(DestReg: EReg);
     procedure SHR_Reg_CL(DestReg: EReg);
     procedure SAR_Reg_CL(DestReg: EReg);
+    procedure NEG_Reg(Reg: EReg);
+    procedure SHL_Reg32_CL(DestReg: EReg);
+    procedure SHR_Reg32_CL(DestReg: EReg);
+    procedure SAR_Reg32_CL(DestReg: EReg);
+    procedure Normalize_Int_Reg(Reg: EReg; BaseType: EExpressBaseType);
     procedure LEA_Reg_Mem(DestReg, BaseReg, IndexReg: EReg; Scale: Byte);
 
     // Float moves
@@ -168,6 +173,7 @@ type
     procedure UCOMISD_XMM_XMM(Reg1, Reg2: EXMMReg);
     procedure UCOMISS_XMM_XMM(Reg1, Reg2: EXMMReg);
     procedure CVTSI2SD_XMM_Reg(DestReg: EXMMReg; SourceReg: EReg);
+    procedure CVTU64_XMM_Reg(DestReg: EXMMReg; SourceReg, Tmp1, Tmp2: EReg; IsSingle: Boolean);
     procedure CVTSI2SS_XMM_Reg32(DestReg: EXMMReg; SourceReg: EReg);
     procedure CVTSI2SS_XMM_Reg64(DestReg: EXMMReg; SourceReg: EReg);
 
@@ -219,7 +225,7 @@ type
     function  isEqual(Reg: EXMMReg; Operand: TOperand): Boolean;
     procedure Spill(Reg: EXMMReg);
     function  FindVIP(Operand: TOperand; out Reg: EXMMReg): Boolean;
-    function  FindFree: EXMMReg;
+    function  FindFree(out Reg: EXMMReg): Boolean;
     function  Evict(Exclude: TXMMRegSet = []): EXMMReg;
   public
     procedure Init(AEmitter: PJitEmitter);
@@ -268,6 +274,7 @@ type
     procedure SpillAll;
     procedure InvalidateAll;
     procedure InvalidateAllIncludingVIP;
+    procedure RestoreVIPs;
     procedure ClearSlot(Reg: EReg);
     procedure ForceEvict(Reg: EReg);
     function  MaskOf(Reg: EReg): Byte; inline;
@@ -320,37 +327,54 @@ begin
   end;
 end;
 
+// The mapping starts with a small header holding its size, so it can be
+// released later without the caller tracking the size.
+const
+  EXEC_PAGE_SIZE   = 4096;
+  EXEC_HEADER_SIZE = 16;
+
 function AllocateExecutableMemory(Size: SizeInt): Pointer;
-const PAGE_SIZE = 4096;
+var Base: Pointer;
 begin
   Result := nil;
   if Size = 0 then Exit;
+  Size := ((Size + EXEC_HEADER_SIZE + EXEC_PAGE_SIZE - 1) div EXEC_PAGE_SIZE) * EXEC_PAGE_SIZE;
   {$IFDEF WINDOWS}
-  Result := VirtualAlloc(nil, Size, MEM_COMMIT or MEM_RESERVE, PAGE_READWRITE);
+  Base := VirtualAlloc(nil, Size, MEM_COMMIT or MEM_RESERVE, PAGE_READWRITE);
+  if Base = nil then Exit;
   {$ELSE}
-  Size   := ((Size + PAGE_SIZE - 1) div PAGE_SIZE) * PAGE_SIZE;
-  Result := fpmmap(nil, Size, PROT_READ or PROT_WRITE, MAP_PRIVATE+MAP_ANON, -1, 0);
-  if Result = MAP_FAILED then begin WriteLn('JIT mmap failed: ', fpgeterrno); Result := nil; end;
+  Base := fpmmap(nil, Size, PROT_READ or PROT_WRITE, MAP_PRIVATE+MAP_ANON, -1, 0);
+  if Base = MAP_FAILED then begin WriteLn('JIT mmap failed: ', fpgeterrno); Exit; end;
   {$ENDIF}
+  PSizeInt(Base)^ := Size;
+  Result := Base + EXEC_HEADER_SIZE;
 end;
 
 function SetMemoryExecutable(Address: Pointer; Size: SizeInt): Boolean;
 {$IFDEF WINDOWS} var OldProtect: DWORD; {$ENDIF}
+var Base: Pointer;
 begin
   Result := False;
   if (Address = nil) or (Size = 0) then Exit;
+  // protection works on whole pages: start at the page holding Address
+  Base := Pointer(PtrUInt(Address) and not PtrUInt(EXEC_PAGE_SIZE - 1));
+  Size := Size + (Address - Base);
   {$IFDEF WINDOWS}
-  Result := VirtualProtect(Address, Size, PAGE_EXECUTE_READ, @OldProtect);
+  Result := VirtualProtect(Base, Size, PAGE_EXECUTE_READ, @OldProtect);
   {$ELSE}
-  Result := (fpmprotect(Address, Size, PROT_READ or PROT_EXEC) = 0);
+  Result := (fpmprotect(Base, Size, PROT_READ or PROT_EXEC) = 0);
   {$ENDIF}
 end;
 
+// Size is ignored: the real size is read from the header that
+// AllocateExecutableMemory wrote.
 procedure FreeExecutableMemory(Address: Pointer; Size: SizeInt);
+var Base: Pointer;
 begin
   if Address = nil then Exit;
-  {$IFDEF WINDOWS} VirtualFree(Address, 0, MEM_RELEASE);
-  {$ELSE}          fpmunmap(Address, Size);
+  Base := Address - EXEC_HEADER_SIZE;
+  {$IFDEF WINDOWS} VirtualFree(Base, 0, MEM_RELEASE);
+  {$ELSE}          fpmunmap(Base, PSizeInt(Base)^);
   {$ENDIF}
 end;
 
@@ -601,6 +625,31 @@ begin WriteBytes([$48,$31, $C0+(Ord(SourceReg) shl 3)+Ord(DestReg)]); end;
 procedure TJitEmitter.SHL_Reg_CL(DestReg: EReg); begin WriteBytes([$48,$D3,$E0+Ord(DestReg)]); end;
 procedure TJitEmitter.SHR_Reg_CL(DestReg: EReg); begin WriteBytes([$48,$D3,$E8+Ord(DestReg)]); end;
 procedure TJitEmitter.SAR_Reg_CL(DestReg: EReg); begin WriteBytes([$48,$D3,$F8+Ord(DestReg)]); end;
+procedure TJitEmitter.NEG_Reg(Reg: EReg); begin WriteBytes([$48,$F7,$D8+Ord(Reg)]); end;
+
+// 32-bit shifts: the CPU masks the count to 5 bits, as the interpreter's
+// 8/16/32-bit shifts do, and the upper half of the register is cleared.
+procedure TJitEmitter.SHL_Reg32_CL(DestReg: EReg); begin WriteBytes([$D3,$E0+Ord(DestReg)]); end;
+procedure TJitEmitter.SHR_Reg32_CL(DestReg: EReg); begin WriteBytes([$D3,$E8+Ord(DestReg)]); end;
+procedure TJitEmitter.SAR_Reg32_CL(DestReg: EReg); begin WriteBytes([$D3,$F8+Ord(DestReg)]); end;
+
+// Bring a register back to the canonical form Load_Int_Operand gives a value
+// of this type: sign-extended for signed, zero-extended for unsigned. Results
+// are computed at 64 bits, so without this an Int32 that overflowed, or a
+// UInt8 that wrapped, keeps its extra high bits in the register.
+procedure TJitEmitter.Normalize_Int_Reg(Reg: EReg; BaseType: EExpressBaseType);
+var m: Byte;
+begin
+  m := $C0 + (Ord(Reg) shl 3) + Ord(Reg);
+  case BaseJITType(BaseType) of
+    xtInt8:   WriteBytes([$48,$0F,$BE, m]); // movsx  r64, r8
+    xtInt16:  WriteBytes([$48,$0F,$BF, m]); // movsx  r64, r16
+    xtInt32:  WriteBytes([$48,$63, m]);     // movsxd r64, r32
+    xtUInt8:  WriteBytes([$48,$0F,$B6, m]); // movzx  r64, r8
+    xtUInt16: WriteBytes([$48,$0F,$B7, m]); // movzx  r64, r16
+    xtUInt32: WriteBytes([$89, m]);         // mov    r32, r32
+  end;
+end;
 
 procedure TJitEmitter.LEA_Reg_Mem(DestReg, BaseReg, IndexReg: EReg; Scale: Byte);
 var sb: Byte;
@@ -699,6 +748,36 @@ begin WriteBytes([$0F,$2E,$C0+(Ord(Reg1) shl 3)+Ord(Reg2)]); end;
 
 procedure TJitEmitter.CVTSI2SD_XMM_Reg(DestReg: EXMMReg; SourceReg: EReg);
 begin WriteBytes([$F2,$48,$0F,$2A,$C0+(Ord(DestReg) shl 3)+Ord(SourceReg)]); end;
+
+// Unsigned 64-bit integer to float. Values below 2^63 convert directly; for
+// larger ones, halve (keeping the low bit so rounding stays right), convert
+// and double. SourceReg is left unchanged.
+procedure TJitEmitter.CVTU64_XMM_Reg(DestReg: EXMMReg; SourceReg, Tmp1, Tmp2: EReg; IsSingle: Boolean);
+var
+  jBig, jDone: PInt32;
+begin
+  TEST_Reg_Reg(SourceReg, SourceReg);
+  jBig := Jcc_Rel32(js);
+  if IsSingle then CVTSI2SS_XMM_Reg64(DestReg, SourceReg)
+  else             CVTSI2SD_XMM_Reg(DestReg, SourceReg);
+  jDone := JMP_Rel32;
+  jBig^ := Int32(PtrInt(p) - PtrInt(jBig) - 4);
+  MOV_Reg_Reg(Tmp1, SourceReg);
+  WriteBytes([$48,$D1,$E8+Ord(Tmp1)]);            // shr Tmp1, 1
+  MOV_Reg_Reg(Tmp2, SourceReg);
+  WriteBytes([$48,$83,$E0+Ord(Tmp2),$01]);        // and Tmp2, 1
+  OR_Reg_Reg(Tmp1, Tmp2);
+  if IsSingle then
+  begin
+    CVTSI2SS_XMM_Reg64(DestReg, Tmp1);
+    ADDSS_XMM_XMM(DestReg, DestReg);
+  end else
+  begin
+    CVTSI2SD_XMM_Reg(DestReg, Tmp1);
+    ADDSD_XMM_XMM(DestReg, DestReg);
+  end;
+  jDone^ := Int32(PtrInt(p) - PtrInt(jDone) - 4);
+end;
 
 procedure TJitEmitter.CVTSI2SS_XMM_Reg32(DestReg: EXMMReg; SourceReg: EReg);
 begin WriteBytes([$F3,$0F,$2A,$C0+(Ord(DestReg) shl 3)+Ord(SourceReg)]); end;
@@ -881,12 +960,13 @@ begin
   Result := False;
 end;
 
-function TXMMRegisterAllocator.FindFree: EXMMReg;
+function TXMMRegisterAllocator.FindFree(out Reg: EXMMReg): Boolean;
 var i: EXMMReg;
 begin
+  Reg := Low(EXMMReg);
   for i := EXMMReg(Ord(Low(EXMMReg))+Length(Self.VIPMap)) to High(EXMMReg) do
-    if not Isset(i) then Exit(i);
-  Result := EXMMReg(255);
+    if not Isset(i) then begin Reg := i; Exit(True); end;
+  Result := False;
 end;
 (*
 function TXMMRegisterAllocator.Evict(Exclude: TXMMRegSet): EXMMReg;
@@ -949,6 +1029,11 @@ begin
       arg := bc.Args[j];
       if not (arg.Pos in [mpLocal{, mpConst}]) then Continue;
       if not(BaseJITType(arg.BaseType) in [xtSingle,xtDouble]) or (arg.Data.Addr < 0) then Continue;
+      // An address that carries its pointee's type (ref vars, inlined ref
+      // params, b[i].x) lives in a GPR, never in an XMM register.
+      if ((bc.Code in [bcDREF, bcDREF32, bcDREF64]) and (j = 1)) or
+         ((bc.Code in [bcSTORE..bcSTOREF64_f64]) and (j = 0)) or
+         ((bc.Code = bcADDR) and (j = 0)) then Continue;
          
       found := False;
       for k := 0 to FC-1 do 
@@ -1039,8 +1124,7 @@ end;
 
 function TXMMRegisterAllocator.Allocate(): EXMMReg;
 begin
-  Result := Self.FindFree;
-  if Ord(Result) = 255 then Result := Self.Evict();
+  if not Self.FindFree(Result) then Result := Self.Evict();
 end;
 
 procedure TXMMRegisterAllocator.SetResult(Reg: EXMMReg; const dest_arg: TOperand);

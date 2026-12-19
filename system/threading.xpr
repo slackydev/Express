@@ -39,7 +39,7 @@ type
         Self.Handle := ThreadSpawn(Self.FCallback, Self)
         
     func Suspend()
-      if (Self.FSuspended and Self.Handle != 0) then
+      if ((not Self.FSuspended) and Self.Handle != 0) then
         ThreadSuspend(Self.Handle)
         Self.FSuspended := True
     

@@ -196,6 +196,7 @@ type
     FNamespaceStack: XStringList;
     FCurrentMethodStack: XTypeList;
     FUnitASTCache: TCompiledFile;
+    FUnitDelayedDone: TCompiledFile;  // keys whose delayed compile has run
     FSettingOverride: specialize TArrayList<TCompilerSettings>;
     FReturnPatchList: array of PtrInt;
 
@@ -210,6 +211,9 @@ type
     Scope: SizeInt;
     NameScopeDepth: Int32;
     NameScopeStack: array of TNameScopeTrackList;
+    // >0 while an intrinsic or generic instance is compiled at global scope
+    // from some call site: the call site's blocks are not its enclosing scope
+    DetachedCompile: Int32;
 
     // these relate to current scope
     VarDecl:  TScopedVars;
@@ -319,6 +323,7 @@ type
 
     function GetVar(Name: string; Pos:TDocPos): TXprVar;
     function TryGetVar(Name: string): TXprVar;
+    function IsBlockScopedGlobal(Name: string): Boolean;
 
     function GetVarList(Name: string): TXprVarList;
     function GetTempVar(Typ: XType): TXprVar;
@@ -376,7 +381,8 @@ type
     function GetConversionCost(FromType, ToType: XType): Int32;
     function GenerateIntrinsics(Name: string; Arguments: array of XType; SelfType: XType; CompileAs: string = ''): XTree_Node;
     function ResolveMethod(Name: string; Arguments: XTypeArray; SelfType, RetType: XType;
-                           ExplicitTypeParams: XTypeArray; DocPos:TDocPos): TXprVar;
+                           ExplicitTypeParams: XTypeArray; DocPos:TDocPos;
+                           ArgNames: TStringArray = nil): TXprVar;
     function SpecializeType(SourceName, ConcreteTypeName: string;
                             ExplicitParams: XTypeArray; DocPos: TDocPos): XType;
     // Recursively substitute type params in a type structure, creating new objects.
@@ -449,6 +455,63 @@ uses
   xpr.PascalParser,
   xpr.PascalTokenizer
   {ENDIF?};
+
+// ----------------------------------------------------------------------------
+// Literal pool: every string-table literal is one shared FPC constant string
+// (Ref = -1), so it is never counted or freed while scripts use it, and an
+// element write copies it first. Each distinct literal is kept once for the
+// life of the process; recompiling the same script adds nothing.
+var
+  LiteralPoolLock: TRTLCriticalSection;
+  LiteralPoolMap: TStringToIntDict = nil;
+  LiteralPool: array of Pointer;
+
+function InternLiteral(const Value: string): string;
+var
+  Index: SizeInt;
+  S: string;
+begin
+  Result := Value;
+  if (Value = '') or not XprStrLayoutOK then Exit;
+
+  EnterCriticalSection(LiteralPoolLock);
+  try
+    if LiteralPoolMap = nil then
+      LiteralPoolMap := TStringToIntDict.Create(@HashStr);
+    if not LiteralPoolMap.Get(Value, Index) then
+    begin
+      S := Value;
+      UniqueString(S);
+      Index := Length(LiteralPool);
+      SetLength(LiteralPool, Index + 1);
+      LiteralPool[Index] := Pointer(S);
+      Pointer(S) := nil;                 // the pool owns that reference now
+      XprStrSetRef(LiteralPool[Index], -1);
+      LiteralPoolMap[Value] := Index;
+    end;
+    Result := '';
+    Pointer(Result) := LiteralPool[Index]; // a constant: no count to take
+  finally
+    LeaveCriticalSection(LiteralPoolLock);
+  end;
+end;
+
+procedure FreeLiteralPool();
+var
+  i: SizeInt;
+  S: string;
+begin
+  for i := 0 to High(LiteralPool) do
+  begin
+    XprStrSetRef(LiteralPool[i], 1);
+    Pointer(S) := LiteralPool[i];
+    S := '';
+  end;
+  LiteralPool := nil;
+  LiteralPoolMap.Free;
+  LiteralPoolMap := nil;
+end;
+
 
 type
   TEncodedVar = record
@@ -582,9 +645,11 @@ begin
   FCurrentMethodStack.Init([]);
 
   FUnitASTCache   := TCompiledFile.Create(@HashStr);
+  FUnitDelayedDone := TCompiledFile.Create(@HashStr);
   FSettings.ModeSwtich := msExpress;
 
   NameScopeDepth := 0;
+  DetachedCompile := 0;
   Scope := -1;
   IncScope();
   Self.RegisterInternals;
@@ -601,6 +666,7 @@ begin
   TypeIntrinsics.Free;
   StringConstMap.Free;
   FUnitASTCache.Free;
+  FUnitDelayedDone.Free;
 
   for i := 0 to Intermediate.ClassVMTs.High do
     Intermediate.ClassVMTs.Data[i].Free;
@@ -757,8 +823,10 @@ begin
 
 
   // 1. Check the AST cache. If not found, parse the unit and cache the result.
-  // XXX: Broken (impossible even at the moment..)
-  if (not FUnitASTCache.Get(ResolvedPath+':'+CurrentNamespace+UnitAlias, UnitAST)) then
+  //    A unit already imported under the same name in the same namespace is
+  //    not compiled again (its body would run twice, its functions clash).
+  //    Add and DelayedImportUnit use the same key.
+  if (not FUnitASTCache.Get(UnitPath+':'+CurrentNamespace+UnitAlias, UnitAST)) then
   begin
     UnitCode := LoadFileContents(ResolvedPath);
     if UnitCode = '' then
@@ -812,6 +880,11 @@ begin
 
   if (not FUnitASTCache.Get(UnitPath+':'+CurrentNamespace+UnitAlias, UnitAST)) then
     RaiseExceptionFmt('Internal compiler error: AST for unit `%s` not found during delayed compile.',[UnitPath+':'+CurrentNamespace+UnitAlias], DocPos);
+
+  // a repeated import of the same unit: its delayed part already ran
+  if FUnitDelayedDone.Contains(UnitPath+':'+CurrentNamespace+UnitAlias) then
+    Exit;
+  FUnitDelayedDone.Add(UnitPath+':'+CurrentNamespace+UnitAlias, UnitAST);
 
   if UnitAlias <> '' then FNamespaceStack.Add({CurrentNamespace + }UnitAlias + '::');
   try
@@ -1188,6 +1261,27 @@ begin
     Result.MemPos := mpGlobal;
 end;
 
+// True when the visible variable `Name` lives at top level (outside any
+// function) but was declared inside a block (if/while/...), so it goes out of
+// sight when the block ends. Lambdas made in that block must capture it.
+function TCompilerContext.IsBlockScopedGlobal(Name: string): Boolean;
+var
+  idx: XIntList;
+  k: Int32;
+  Decoded: TEncodedVar;
+begin
+  Result := False;
+  if Self.IsInsideFunction() or (DetachedCompile > 0) then Exit;
+  idx := Self.VarDecl[GLOBAL_SCOPE].GetDef(XprCase(Name), NULL_INT_LIST);
+  if idx.Data = nil then Exit;
+  for k := 0 to idx.High do
+  begin
+    Decoded := DecodeVarIndex(idx.Data[k]);
+    if Decoded.Depth <= NameScopeDepth then
+      Exit(Decoded.Depth > 0);
+  end;
+end;
+
 // Generates a priority list from every scope.
 // XXX: Functions are not truely scoped, keep in mind for now
 function TCompilerContext.GetVarList(Name: string): TXprVarList;
@@ -1324,6 +1418,47 @@ var
   VMT, ParentVMT: TVirtualMethodTable;
   ParentID: Int32;
   ClassTyp: XType_Class;
+
+  procedure AddManaged(Table: TVirtualMethodTable; FieldTyp: XType; Offset: PtrInt);
+  var
+    k: Int32;
+    Rec: XType_Record;
+  begin
+    if FieldTyp = nil then Exit;
+    case FieldTyp.BaseType of
+      xtAnsiString, xtUnicodeString, xtArray, xtClass:
+        begin
+          SetLength(Table.ManagedFields, Length(Table.ManagedFields) + 1);
+          Table.ManagedFields[High(Table.ManagedFields)].Offset   := Offset;
+          Table.ManagedFields[High(Table.ManagedFields)].BaseType := FieldTyp.BaseType;
+          Table.ManagedFields[High(Table.ManagedFields)].ElemType := xtUnknown;
+          if (FieldTyp is XType_Array) and (XType_Array(FieldTyp).ItemType <> nil) then
+            Table.ManagedFields[High(Table.ManagedFields)].ElemType := XType_Array(FieldTyp).ItemType.BaseType;
+        end;
+      xtRecord:
+        if FieldTyp is XType_Record then
+        begin
+          Rec := XType_Record(FieldTyp);
+          for k := 0 to Rec.FieldTypes.High do
+            AddManaged(Table, Rec.FieldTypes.Data[k], Offset + Rec.FieldOffset(Rec.FieldNames.Data[k]));
+        end;
+    end;
+  end;
+
+  procedure CollectManagedFields(Table: TVirtualMethodTable; C: XType_Class);
+  var
+    k: Int32;
+    Cur: XType_Class;
+  begin
+    Cur := C;
+    while Cur <> nil do
+    begin
+      for k := 0 to Cur.FieldTypes.High do
+        AddManaged(Table, Cur.FieldTypes.Data[k], C.FieldOffset(Cur.FieldNames.Data[k]));
+      Cur := Cur.Parent;
+    end;
+  end;
+
 begin
   if not(Typ Is XType_Class) then
     RaiseException('AddClass got a none-class type entry');
@@ -1350,6 +1485,8 @@ begin
     ParentVMT := Self.Intermediate.ClassVMTs.Data[ParentID];
     System.Move(ParentVMT.Methods[0], Result.Methods[0], Length(Result.Methods) * SizeOf(Pointer));
   end;
+
+  CollectManagedFields(Result, ClassTyp);
 
   Self.Intermediate.ClassVMTs.Add(Result);
   Self.AddType(Name, ClassTyp, True);
@@ -1430,7 +1567,7 @@ begin
   begin
     Index := Length(Intermediate.StringTable);
     SetLength(Intermediate.StringTable, Index + 1);
-    Intermediate.StringTable[Index] := Value;
+    Intermediate.StringTable[Index] := InternLiteral(Value);
     StringConstMap[Value] := Index;
   end;
 
@@ -1587,7 +1724,11 @@ function TCompilerContext.AddVar(Value: Variant; Name: string; VarType:XType): T
 var
   aConst: TXprVar;
 begin
-  aConst := RegConst(Constant(Value, VarType.BaseType));
+  // strings live in the string table, like a literal
+  if VarType.BaseType in XprStringTypes then
+    aConst := RegConst(string(Value))
+  else
+    aConst := RegConst(Constant(Value, VarType.BaseType));
   Result := RegVar(Name, VarType, CurrentDocPos());
   Self.Emit(GetInstr(icMOV,[Result, aConst]), CurrentDocPos(), Self.FSettings);
 end;
@@ -2529,7 +2670,12 @@ begin
       Result.FContext.SyncStackPosMax(GLOBAL_SCOPE, CURRENT_SCOPE);
 
     Result.FContext.Scope := GLOBAL_SCOPE;
-    Result.Compile(NullResVar,[]);
+    Inc(Result.FContext.DetachedCompile);
+    try
+      Result.Compile(NullResVar,[]);
+    finally
+      Dec(Result.FContext.DetachedCompile);
+    end;
     XTree_Function(Result).PreCompiled := True;
 
     Result.FContext.Scope := CURRENT_SCOPE;
@@ -2543,7 +2689,8 @@ begin
 end;
 
 function TCompilerContext.ResolveMethod(Name: string; Arguments: XTypeArray; SelfType, RetType: XType;
-                                        ExplicitTypeParams: XTypeArray; DocPos: TDocPos): TXprVar;
+                                        ExplicitTypeParams: XTypeArray; DocPos: TDocPos;
+                                        ArgNames: TStringArray = nil): TXprVar;
 var
   intrinsic, generics: XTree_Node;
 const
@@ -2563,12 +2710,53 @@ const
     end;
   end;
 
+  // Named arguments (ArgNames[i] <> ''): place each argument in the slot of
+  // the parameter it names, positional ones in order. Unfilled slots stay nil
+  // and must have a default. False if a name is unknown or a slot is given twice.
+  function MapNamedArgs(FType: XType_Method; const Effective: XTypeArray; const Names: TStringArray; out Mapped: XTypeArray): Boolean;
+  var
+    j, k, pos, idx: Int32;
+    Filled: array of Boolean;
+  begin
+    Result := False;
+    Mapped := nil;
+    SetLength(Mapped, FType.RealParamcount);
+    SetLength(Filled, FType.RealParamcount);
+    for k := 0 to High(Mapped) do begin Mapped[k] := nil; Filled[k] := False; end;
+
+    pos := 0;
+    for j := 0 to High(Effective) do
+    begin
+      if (j > High(Names)) or (Names[j] = '') then
+      begin
+        if (pos > High(Mapped)) or Filled[pos] then Exit;
+        idx := pos;
+        Inc(pos);
+      end else
+      begin
+        idx := -1;
+        for k := 0 to High(Mapped) do
+          if (k < Length(FType.ParamNames)) and (XprCase(FType.ParamNames[k]) = XprCase(Names[j])) then
+          begin
+            idx := k;
+            Break;
+          end;
+        if (idx < 0) or Filled[idx] then Exit;
+      end;
+      Mapped[idx] := Effective[j];
+      Filled[idx] := True;
+    end;
+    Result := True;
+  end;
+
   function Resolve(CandidateList: TXprVarList): TXprVar;
   var
     i, j: Int32;
     BestScore, CurrentScore, TotalScore: Int32;
     FType: XType_Method;
-    EffectiveArgs: XTypeArray;
+    EffectiveArgs, CandArgs: XTypeArray;
+    EffectiveNames: TStringArray;
+    HasNames: Boolean;
     BestCandidate, CandidateVar: TXprVar;
     Ambiguous: Boolean;
     AllHaveDefaults: Boolean;
@@ -2588,6 +2776,17 @@ const
       EffectiveArgs := Arguments;
     end;
 
+    HasNames := False;
+    for j := 0 to High(ArgNames) do
+      if ArgNames[j] <> '' then HasNames := True;
+    EffectiveNames := nil;
+    if HasNames then
+    begin
+      if SelfType <> nil then EffectiveNames := [''];
+      for j := 0 to High(ArgNames) do
+        EffectiveNames += ArgNames[j];
+    end;
+
     Ambiguous := False;
     for i := 0 to CandidateList.High do
     begin
@@ -2603,7 +2802,14 @@ const
       if (SelfType <> nil) and not FType.TypeMethod then Continue;
       // Primary check: exact match, or fewer args if trailing params have defaults
       if Length(EffectiveArgs) > FType.RealParamcount then Continue;
-      if Length(EffectiveArgs) < FType.RealParamcount then
+      if HasNames then
+      begin
+        // slots reordered by name; unfilled ones are checked for defaults below
+        if not MapNamedArgs(FType, EffectiveArgs, EffectiveNames, CandArgs) then Continue;
+      end else
+        CandArgs := EffectiveArgs;
+
+      if (not HasNames) and (Length(EffectiveArgs) < FType.RealParamcount) then
       begin
         // Only valid if all unmatched (trailing) params have defaults
         AllHaveDefaults := True;
@@ -2618,10 +2824,10 @@ const
       TotalScore := (CandidateVar.NestingLevel * SCOPE_PENALTY);
 
       // Score the argument list
-      for j := 0 to High(EffectiveArgs) do
+      for j := 0 to High(CandArgs) do
       begin
-        // nil = pass/named-wildcard - treat as free (cost 0) if param has default
-        if EffectiveArgs[j] = nil then
+        // nil = pass/unfilled named slot - treat as free (cost 0) if param has default
+        if CandArgs[j] = nil then
         begin
           if (j < Length(FType.ParamDefaults)) and (FType.ParamDefaults[j] <> NullVar) then
             CurrentScore := 0
@@ -2636,7 +2842,7 @@ const
 
         if (FType.Passing[j] = pbRef) then
         begin
-          CurrentScore := IsCompatible(EffectiveArgs[j], FType.Params[j]);
+          CurrentScore := IsCompatible(CandArgs[j], FType.Params[j]);
           if (CurrentScore = -1) then
           begin
             TotalScore := -1;
@@ -2644,7 +2850,7 @@ const
           end;
         end else // pbCopy
         begin
-          CurrentScore := GetConversionCost(EffectiveArgs[j], FType.Params[j]);
+          CurrentScore := GetConversionCost(CandArgs[j], FType.Params[j]);
         end;
 
         if CurrentScore = COST_IMPOSSIBLE then
@@ -2721,7 +2927,12 @@ begin
         Func.FContext.SyncStackPosMax(GLOBAL_SCOPE, CURRENT_SCOPE);
 
       Func.FContext.Scope := GLOBAL_SCOPE;
-      Result := Func.Compile(NullResVar,[]);
+      Inc(Func.FContext.DetachedCompile);
+      try
+        Result := Func.Compile(NullResVar,[]);
+      finally
+        Dec(Func.FContext.DetachedCompile);
+      end;
       Self.DelayedNodes += Func;
 
       Func.FContext.Scope := CURRENT_SCOPE;
@@ -3784,5 +3995,12 @@ begin
     Self.RaiseExceptionFmt(
       'specialize: compilation of `%s` produced no type', [ConcreteTypeName], DocPos);
 end;
+
+initialization
+  InitCriticalSection(LiteralPoolLock);
+
+finalization
+  FreeLiteralPool();
+  DoneCriticalSection(LiteralPoolLock);
 
 end.

@@ -1011,7 +1011,8 @@ begin
         ExprList([
           Call('__atomic_dec_ref', [SelfIdent]),
           MethodCall(SelfIdent, 'Free', []),
-          MethodCall(SelfIdent, 'Default', []),
+          // by the runtime class: Self may be typed as a parent class
+          Call('__object_finalize', [SelfIdent]),
           VarDecl(['block_start'], FContext.GetType(xtPointer),
             BinOp(op_sub, Id('raw'), IntLiteral(SizeOf(SizeInt)))),
           Call('freemem', [Id('block_start')])
@@ -1316,11 +1317,37 @@ begin
 end;
 
 // array and string
+// Field-by-field equality for records: each field compares with its own `=`,
+// so strings, arrays and nested records compare by value.
+function RecordEqSource(Rec: XType_Record; Negate: Boolean): string;
+var i: Int32;
+begin
+  Result := '';
+  for i := 0 to Rec.FieldNames.High do
+  begin
+    if Result <> '' then Result += ' and ';
+    Result += '(self.' + Rec.FieldNames.Data[i] + ' = Other.' + Rec.FieldNames.Data[i] + ')';
+  end;
+  if Result = '' then Result := 'True';
+  if Negate then Result := 'not (' + Result + ')';
+  Result := 'return ' + Result + LineEnding;
+end;
+
 function TTypeIntrinsics.GenerateEq(SelfType: XType; Args: array of XType): XTree_Function;
 var Body: XTree_ExprList;
 begin
   if SelfType = nil then Exit(nil);
   if Length(Args) <> 1 then Exit(nil);
+  if (SelfType is XType_Record) and not (SelfType is XType_Lambda) then
+  begin
+    Body := ExprList();
+    Body.List += Parse('__internal__', FContext, RecordEqSource(XType_Record(SelfType), False));
+    Result := FunctionDef('__eq__', ['Other'], [pbCopy], [SelfType],
+      FContext.GetType(xtBool), Body);
+    Result.SelfType := SelfType;
+    Result.InternalFlags := [];
+    Exit;
+  end;
   if not (SelfType is XType_Array) then Exit(nil);
 
   Body := ExprList();
@@ -1345,6 +1372,16 @@ var Body: XTree_ExprList;
 begin
   if SelfType = nil then Exit(nil);
   if Length(Args) <> 1 then Exit(nil);
+  if (SelfType is XType_Record) and not (SelfType is XType_Lambda) then
+  begin
+    Body := ExprList();
+    Body.List += Parse('__internal__', FContext, RecordEqSource(XType_Record(SelfType), True));
+    Result := FunctionDef('__neq__', ['Other'], [pbCopy], [SelfType],
+      FContext.GetType(xtBool), Body);
+    Result.SelfType := SelfType;
+    Result.InternalFlags := [];
+    Exit;
+  end;
   if not (SelfType is XType_Array) then Exit(nil);
 
   Body := ExprList();

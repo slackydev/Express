@@ -72,6 +72,7 @@ type
     // array managment
     bcREFCNT,
     bcINCLOCK, bcDECLOCK,
+    bcUNIQUE_LIT, // copy a string before an element write if it is a literal
     bcBCHK,
 
     // handling string table to var assignment, and basic string operators

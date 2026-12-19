@@ -75,6 +75,13 @@ begin
   Result := -1;
 end;
 
+// A VIP register can be borrowed as scratch when nothing else is free.
+// Its slot then holds something else and the variable must be reloaded.
+function VIPHolds(const Slot: TGPRSlot; Offset: Int64; APos: EMemPos): Boolean; inline;
+begin
+  Result := Slot.IsSet and (Slot.Offset = Offset) and (Slot.Pos = APos);
+end;
+
 procedure TGPRRegAllocator.ClearSlotAt(Idx: Integer);
 begin
   Slots[Idx].IsSet   := False;
@@ -181,6 +188,16 @@ var
     Result := not IsWriteAccess(Code, ArgId);
   end;
 
+  // Operands that hold an address but carry the pointee's type (ref vars,
+  // inlined ref params). They must be tracked, preloaded and spilled as
+  // 64-bit pointers, not as e.g. UInt32.
+  function IsAddressArg(Code:EBytecode; argId: Int32): Boolean;
+  begin
+    Result := ((Code in [bcDREF, bcDREF32, bcDREF64]) and (argId = 1))
+           or ((Code in [bcSTORE..bcSTOREF64_f64]) and (argId = 0))
+           or ((Code = bcADDR) and (argId = 0));
+  end;
+
 begin
   FC := 0;
   FillChar(FM, SizeOf(FM), 0);
@@ -212,6 +229,7 @@ begin
       if (arg.Pos <> mpLocal) then Continue;
       if (arg.Data.Addr < 0)  then Continue;
       bt := BaseJITType(arg.BaseType);
+      if IsAddressArg(instr.Code, j) then bt := xtInt64;
 
       if not (bt in [xtInt8, xtInt16, xtInt32, xtInt64,
                      xtUInt8, xtUInt16, xtUInt32, xtUInt64]) then Continue;
@@ -221,6 +239,7 @@ begin
         if (FM[k].Offset = arg.Data.Addr) and (FM[k].Pos = arg.Pos) then begin
           if IsProbabeReadAccess(instr.Code, j) then
             Inc(FM[k].Cnt, CurrentWeight);
+          if IsAddressArg(instr.Code, j) then FM[k].BType := xtInt64;
           found := True;
           Break;
         end;
@@ -291,11 +310,13 @@ begin
 
     vi := VIPSlotOf(arg.Data.Addr, arg.Pos);
     if vi >= 0 then begin
-      if not Slots[vi].IsSet then begin
+      if not VIPHolds(Slots[vi], arg.Data.Addr, arg.Pos) then begin
+        SpillSlot(vi);
         FillChar(tmp, SizeOf(tmp), 0);
         tmp.Pos       := arg.Pos;
         tmp.Data.Addr := arg.Data.Addr;
-        tmp.BaseType  := bt;
+        tmp.BaseType  := VIPBTypes[vi - GPR_VIP_IDX_START];
+        bt            := tmp.BaseType;
         Emitter^.Load_Int_Operand(tmp, GPR_POOL[vi]);
         Slots[vi].IsSet   := True;
         Slots[vi].IsDirty := False;
@@ -339,7 +360,12 @@ var vi: Integer;
 begin
   if dest.Pos = mpLocal then begin
     vi := VIPSlotOf(dest.Data.Addr, mpLocal);
-    if vi >= 0 then begin Result := GPR_POOL[vi]; Exit; end;
+    if vi >= 0 then begin
+      // borrowed: write back what it holds before it is overwritten
+      if not VIPHolds(Slots[vi], dest.Data.Addr, mpLocal) then SpillSlot(vi);
+      Result := GPR_POOL[vi];
+      Exit;
+    end;
   end;
   Result := GetScratch(ExclMask);
 end;
@@ -386,6 +412,9 @@ begin
     end;
   end;
 
+  // keep narrow integers at their declared width in the register
+  Emitter^.Normalize_Int_Reg(GPR_POOL[fi], bt);
+
   for i := 0 to 4 do
     if (i <> fi) and Slots[i].IsSet and (Slots[i].Offset = dest.Data.Addr) and (Slots[i].Pos = dest.Pos) then
       ClearSlotAt(i);
@@ -403,9 +432,35 @@ begin
   for i := 0 to 4 do SpillSlot(i);
 end;
 
+// Put every borrowed VIP register back. Block boundaries assume the VIPs
+// are loaded, so this must run before any jump and at every jump target.
+procedure TGPRRegAllocator.RestoreVIPs;
+var
+  i, k: Integer;
+  preload: TOperand;
+begin
+  for k := 0 to VIPCount-1 do
+  begin
+    i := GPR_VIP_IDX_START + k;
+    if VIPHolds(Slots[i], VIPOffsets[k], VIPPos[k]) then Continue;
+    SpillSlot(i);
+    FillChar(preload, SizeOf(preload), 0);
+    preload.Pos       := VIPPos[k];
+    preload.Data.Addr := VIPOffsets[k];
+    preload.BaseType  := VIPBTypes[k];
+    Emitter^.Load_Int_Operand(preload, GPR_POOL[i]);
+    Slots[i].IsSet   := True;
+    Slots[i].IsDirty := False;
+    Slots[i].Offset  := VIPOffsets[k];
+    Slots[i].Pos     := VIPPos[k];
+    Slots[i].BType   := VIPBTypes[k];
+  end;
+end;
+
 procedure TGPRRegAllocator.InvalidateAll;
 var i: Integer;
 begin
+  RestoreVIPs;
   SpillAll;
   for i := 0 to GPR_VIP_IDX_START-1 do ClearSlotAt(i);
 //for i := 0 to 4 do ClearSlotAt(i);
@@ -423,14 +478,21 @@ begin
     ClearSlotAt(i);
   end;
 
-  // VIP slots: keep the slot metadata and physical register binding intact
+  // VIP slots: reload each from memory into its own register, writing back
+  // anything a borrowed register still holds first.
   for i := GPR_VIP_IDX_START to GPR_VIP_IDX_START + VIPCount - 1 do
   begin
+    SpillSlot(i);
     FillChar(preload, SizeOf(preload), 0);
-    preload.Pos       := Slots[i].Pos;
-    preload.Data.Addr := Slots[i].Offset;
-    preload.BaseType  := Slots[i].BType;
+    preload.Pos       := VIPPos[i - GPR_VIP_IDX_START];
+    preload.Data.Addr := VIPOffsets[i - GPR_VIP_IDX_START];
+    preload.BaseType  := VIPBTypes[i - GPR_VIP_IDX_START];
     Emitter^.Load_Int_Operand(preload, GPR_POOL[i]);
+    Slots[i].IsSet   := True;
+    Slots[i].IsDirty := False;
+    Slots[i].Offset  := preload.Data.Addr;
+    Slots[i].Pos     := preload.Pos;
+    Slots[i].BType   := preload.BaseType;
   end;
 end;
 

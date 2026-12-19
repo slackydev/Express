@@ -31,7 +31,7 @@ print sb[0] + sb[1]            // -> hello world
 type TPair<A:numeric, B> = class
   var first: A
   var second: B
-  func Create(a: A; b: B)
+  constructor Create(a: A; b: B)
     self.first  := a
     self.second := b
   func GetFirst(): A
@@ -60,12 +60,12 @@ var pZ := new TPair<UInt8, string>(1, 'hello')
 
 // ── 3. Generic method on generic type ─────────────────────────────────────────
 func TBox<T>.Fill(value: T)
-  for(var i := 0; i < self.Len(); i += 1)
+  for(var i := 0; i < self.Len(); i += 1) do
     self[i] := value
 
 func TBox<T>.ToStr(): string
   Result := '['
-  for(var i := 0; i < self.Len(); i += 1)
+  for(var i := 0; i < self.Len(); i += 1) do
     if(i > 0)then Result += ', '
     Result += self[i].ToStr()
   Result += ']'
