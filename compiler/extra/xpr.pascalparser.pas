@@ -53,7 +53,10 @@ type
     function NextIf(Token: ETokenKind): Boolean;
     function NextIfIdent(const IdentVal: string): Boolean;
     procedure Consume(Token: ETokenKind);
-    procedure SkipNewlines; inline;
+    procedure SkipNewlines;
+    procedure SkipTrivia(Process: Boolean);
+    function IsIncludeDirective(const Tok: TToken): Boolean;
+    procedure HandleDirective(const Tok: TToken);
 
     // -- operator precedence (Pratt) ----------------------------------------
     function GetPascalPrecedence(Token: ETokenKind): Int8;
@@ -124,6 +127,7 @@ uses xpr.Errors, xpr.Utils;
 function ParsePascal(Tokenizer: TTokenizer; ctx: TCompilerContext = nil): XTree_Node;
 var
   Parser: TPascalParser;
+  OldMode: TDialectMode;
 begin
   if ctx = nil then
     ctx := TCompilerContext.Create(Tokenizer.Data);
@@ -135,7 +139,7 @@ begin
   ctx.AddType('nativeuint',ctx.GetType(xtUInt));
   ctx.AddType('sizeint',   ctx.GetType(xtInt));
   ctx.AddType('sizeuint',  ctx.GetType(xtUInt));
-  ctx.AddType('cardinal',  ctx.GetType(xtInt));
+  ctx.AddType('cardinal',  ctx.GetType(xtUInt32));
   ctx.AddType('integer',   ctx.GetType(xtInt32));
   ctx.AddType('longint',   ctx.GetType(xtInt32));
   ctx.AddType('smallint',  ctx.GetType(xtInt16));
@@ -145,11 +149,18 @@ begin
   ctx.AddType('byte',      ctx.GetType(xtUInt8));
   ctx.AddType('boolean',   ctx.GetType(xtBool));
 
-  Parser := TPascalParser.Create(Tokenizer, ctx);
+  // Every node snapshots ctx.FSettings on creation, so the dialect set here
+  // travels with the nodes into compilation. Restore the caller's mode after,
+  // since a Pascal unit can be parsed from inside an Express compile.
+  OldMode := ctx.FSettings.ModeSwtich;
   ctx.FSettings.ModeSwtich := msPascal;
-  Result := Parser.ParseProgram();
-  ctx.FSettings.ModeSwtich := msExpress;
-  Parser.Free();
+  Parser := TPascalParser.Create(Tokenizer, ctx);
+  try
+    Result := Parser.ParseProgram();
+  finally
+    ctx.FSettings.ModeSwtich := OldMode;
+    Parser.Free();
+  end;
 end;
 
 
@@ -183,9 +194,90 @@ begin
   SkipNewlines();
 end;
 
+// Strip the braces some tokenizer paths leave on, and split into the
+// directive name (lower case) and its argument.
+procedure SplitDirective(const Raw: string; out Cmd, Arg, Text: string);
+var P: Int32;
+begin
+  Text := Trim(Raw);
+  if (Length(Text) > 2) and (Text[1] = '{') and (Text[2] = '$') then
+  begin
+    Text := Copy(Text, 3, Length(Text) - 2);
+    if (Length(Text) > 0) and (Text[Length(Text)] = '}') then
+      SetLength(Text, Length(Text) - 1);
+    Text := Trim(Text);
+  end;
+
+  P := Pos(' ', Text);
+  if P > 0 then
+  begin
+    Cmd := XprCase(Trim(Copy(Text, 1, P - 1)));
+    Arg := Trim(Copy(Text, P + 1, Length(Text)));
+  end else
+  begin
+    Cmd := XprCase(Text);
+    Arg := '';
+  end;
+end;
+
+function TPascalParser.IsIncludeDirective(const Tok: TToken): Boolean;
+var Cmd, Arg, Text: string;
+begin
+  SplitDirective(Tok.Value, Cmd, Arg, Text);
+  Result := (Cmd = 'i') or (Cmd = 'include') or (Cmd = 'include_once');
+end;
+
+{ Directives other than includes may appear anywhere in Pascal source,
+  including inside statements and expressions. They are applied as soon as
+  the parser moves past them, so nodes created afterwards snapshot the new
+  settings. Lape and FPC switches that Express has no use for are accepted
+  and ignored, so Lape scripts do not fail on them. }
+procedure TPascalParser.HandleDirective(const Tok: TToken);
+var Cmd, Arg, Text, Name: string;
+begin
+  SplitDirective(Tok.Value, Cmd, Arg, Text);
+  Name := Cmd;
+  if (Name <> '') and (Name[Length(Name)] in ['+', '-']) then
+    SetLength(Name, Length(Name) - 1);
+
+  case Name of
+    // Lape switches
+    'autoinvoke', 'scopedenums', 'coperators', 'booleval', 'b',
+    'explicitself', 'memoryinit', 'autoobjectify', 'constaddress',
+    'loose', 'x', 'extendedsyntax',
+    // FPC / Delphi switches with no meaning here
+    'mode', 'modeswitch', 'h', 'longstrings', 'hints', 'notes', 'warnings',
+    'warn', 'apptype', 'codepage', 'smartlink', 'optimization', 'packrecords',
+    'align', 'calling', 'typedaddress', 't', 'q', 'overflowchecks':
+      Exit;
+  end;
+
+  FContext.ProcessDirective(Text, Tok.DocPos);
+end;
+
+{ Move past newlines and non-include directives. With Process the directives
+  are applied, otherwise they are only skipped (for look-ahead). }
+procedure TPascalParser.SkipTrivia(Process: Boolean);
+begin
+  while True do
+  begin
+    case FTokenizer.Tokens[FPos].Token of
+      tkNEWLINE: Inc(FPos);
+      tkDIRECTIVE:
+        begin
+          if IsIncludeDirective(FTokenizer.Tokens[FPos]) then Exit;
+          if Process then HandleDirective(FTokenizer.Tokens[FPos]);
+          Inc(FPos);
+        end;
+    else
+      Exit;
+    end;
+  end;
+end;
+
 procedure TPascalParser.SkipNewlines;
 begin
-  while FTokenizer.Tokens[FPos].Token = tkNEWLINE do Inc(FPos);
+  SkipTrivia(True);
 end;
 
 function TPascalParser.DocPos: TDocPos;
@@ -205,16 +297,18 @@ begin
   while steps < n do
   begin
     Inc(i);
-    if FTokenizer.Tokens[i].Token <> tkNEWLINE then Inc(steps);
+    if FTokenizer.Tokens[i].Token = tkNEWLINE then Continue;
+    if (FTokenizer.Tokens[i].Token = tkDIRECTIVE) and
+       (not IsIncludeDirective(FTokenizer.Tokens[i])) then Continue;
+    Inc(steps);
   end;
   Result := FTokenizer.Tokens[i];
 end;
 
 function TPascalParser.Next(): TToken;
 begin
-  repeat
-    Inc(FPos);
-  until FTokenizer.Tokens[FPos].Token <> tkNEWLINE;
+  Inc(FPos);
+  SkipTrivia(True);
   Result := FTokenizer.Tokens[FPos];
 end;
 
@@ -596,49 +690,27 @@ end;
 function TPascalParser.ParseDirective(): XTree_Node;
 var
   DirText, Cmd, Arg: string;
-  P: Int32;
-  Doc: TDocPos;
+  Tok: TToken;
 begin
-  Doc := DocPos;
-  DirText := Trim(Current.Value);
+  Tok := Current;
+  SplitDirective(Tok.Value, Cmd, Arg, DirText);
 
-  // In case the tokenizer left the braces on (e.g., "{$I file.pas}")
-  if (Length(DirText) > 2) and (DirText[1] = '{') and (DirText[2] = '$') then
-  begin
-    DirText := Copy(DirText, 3, Length(DirText) - 2);
-    if (Length(DirText) > 0) and (DirText[Length(DirText)] = '}') then
-      SetLength(DirText, Length(DirText) - 1);
-    DirText := Trim(DirText);
-  end;
-
-  Next(); // consume tkDIRECTIVE
-
-  P := Pos(' ', DirText);
-  if P > 0 then
-  begin
-    Cmd := XprCase(Trim(Copy(DirText, 1, P - 1)));
-    Arg := Trim(Copy(DirText, P + 1, Length(DirText)));
-  end else
-  begin
-    Cmd := XprCase(DirText);
-    Arg := '';
-  end;
-
-  // Rewrite include directives to Import Unit nodes
+  // Only include directives stay in the token stream; Next() applies the rest.
   if (Cmd = 'i') or (Cmd = 'include') or (Cmd = 'include_once') then
   begin
+    Next(); // consume tkDIRECTIVE
     // Strip quotes if they exist
     if (Length(Arg) >= 2) and ((Arg[1] = '''') or (Arg[1] = '"')) and (Arg[Length(Arg)] = Arg[1]) then
       Arg := Copy(Arg, 2, Length(Arg) - 2);
 
     // Alias '' natively forces Express to import it into the current scope (import as *)
-    Result := XTree_ImportUnit.Create(Arg, '', FContext, Doc);
+    Result := XTree_ImportUnit.Create(Arg, '', FContext, Tok.DocPos);
   end
   else
   begin
-    // Standard directives (like {$rangechecks on}) get passed straight to context
-    FContext.ProcessDirective(DirText);
-    Result := XTree_Pass.Create(FContext, Doc);
+    HandleDirective(Tok);
+    Next();
+    Result := XTree_Pass.Create(FContext, Tok.DocPos);
   end;
 end;
 
@@ -1908,9 +1980,18 @@ begin
         ExcTypeName += '.' + Current.Value;
         Consume(tkIDENT);
       end;
+      // Classes declared in this program are only registered at compile
+      // time, so leave an unresolved placeholder for the tree to resolve.
       CurHandler.ExceptionType := FContext.GetType(ExcTypeName);
+      if CurHandler.ExceptionType = nil then
+      begin
+        CurHandler.ExceptionType := XType.Create(xtUnknown);
+        CurHandler.ExceptionType.Name := ExcTypeName;
+        FContext.AddManagedType(CurHandler.ExceptionType);
+      end;
       Consume(tkKW_DO);
-      CurHandler.Body := ParseStatement();
+      // The tree expects a statement list as the handler body
+      CurHandler.Body := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
       Handlers.Add(CurHandler);
       NextIf(tkSEMI);
     end;

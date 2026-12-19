@@ -119,6 +119,11 @@ type
     procedure SetResTypeHint(AHintType: XType); virtual;
     function Copy(): XTree_Node; virtual;
 
+    // True when the node was created by the Pascal frontend. The dialect is
+    // part of the settings each node snapshots when it is created, so it holds
+    // per node even when Pascal and Express units are compiled together.
+    function IsPascal(): Boolean; inline;
+
     property ctx: TCompilerContext read FContext write FContext;
   end;
   XNodeList  = specialize TArrayList<XTree_Node>;
@@ -402,7 +407,8 @@ type
 
     // ------------------------------------------------------
     procedure RegisterInternals;
-    procedure ProcessDirective(const Directive: string);
+    procedure ProcessDirective(const Directive: string); overload;
+    procedure ProcessDirective(const Directive: string; const DocPos: TDocPos); overload;
     procedure PushSettingOverride(setting: TCompilerSettings);
     function PopSettingOverride(): TCompilerSettings;
     function CurrentSetting(Default: TCompilerSettings): TCompilerSettings;
@@ -3223,6 +3229,11 @@ end;
 
 
 procedure TCompilerContext.ProcessDirective(const Directive: string);
+begin
+  ProcessDirective(Directive, CurrentDocPos());
+end;
+
+procedure TCompilerContext.ProcessDirective(const Directive: string; const DocPos: TDocPos);
 var
   S: TStringArray;
   DirectiveName, DirectiveValue: string;
@@ -3256,14 +3267,14 @@ begin
         'on','true':   FSettings.RangeChecks := True;
         'off','false': FSettings.RangeChecks := False;
       else
-        RaiseException('Unknown rangecheck setting', CurrentDocPos());
+        RaiseException('Unknown rangecheck setting', DocPos);
       end;
     'inline':
       case DirectiveValue of
         'on',  'true' : FSettings.CanInline := True;
         'off', 'false': FSettings.CanInline := False;
       else
-        RaiseException('Unknown inline setting', CurrentDocPos());
+        RaiseException('Unknown inline setting', DocPos);
       end;
     'jit':
       case DirectiveValue of
@@ -3273,18 +3284,18 @@ begin
         'max': FSettings.JIT := 2;
         'full':FSettings.JIT := 3;
       else
-        RaiseException('Unknown JIT mode', CurrentDocPos());
+        RaiseException('Unknown JIT mode', DocPos);
       end;
     'assertions', 'c':
       case DirectiveValue of
         'on', 'true':  FSettings.Assertions := True;
         'off','false': FSettings.Assertions := False;
       else
-        RaiseException('Unknown assertions setting', CurrentDocPos());
+        RaiseException('Unknown assertions setting', DocPos);
       end;
 
     else
-      RaiseException('Unknown directive: '+DirectiveName, CurrentDocPos());
+      RaiseException('Unknown directive: '+DirectiveName, DocPos);
     end;
 end;
 
@@ -3423,6 +3434,11 @@ end;
 function XTree_Node.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags=[]): TXprVar;
 begin
   result := NullResVar;
+end;
+
+function XTree_Node.IsPascal(): Boolean;
+begin
+  Result := FSettings.ModeSwtich = msPascal;
 end;
 
 procedure XTree_Node.SetResTypeHint(AHintType: XType);

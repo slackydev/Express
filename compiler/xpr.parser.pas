@@ -195,21 +195,31 @@ end;
 function Parse(Tokenizer: TTokenizer; ctx: TCompilerContext = nil): XTree_Node;
 var
   Parser: TParser;
+  OldMode: TDialectMode;
 begin
   if ctx = nil then
     ctx := TCompilerContext.Create(Tokenizer.Data)
   else if ctx.MainFileContents = '' then
     ctx.MainFileContents := Tokenizer.Data;
 
+  // Nodes snapshot the context settings, so an Express unit parsed from
+  // inside a Pascal compile must not inherit the Pascal dialect.
+  OldMode := ctx.FSettings.ModeSwtich;
+  ctx.FSettings.ModeSwtich := msExpress;
   Parser := TParser.Create(Tokenizer, ctx);
-  Result := Parser.Parse();
-  Parser.Free();
+  try
+    Result := Parser.Parse();
+  finally
+    ctx.FSettings.ModeSwtich := OldMode;
+    Parser.Free();
+  end;
 end;
 
 function Parse(AName: string; ctx: TCompilerContext; AScript: string): XTree_Node;
 var
   Parser:    TParser;
   Tokenizer: TTokenizer;
+  OldMode:   TDialectMode;
 begin
   Tokenizer := Tokenize(AName, AScript);
 
@@ -218,9 +228,17 @@ begin
   else if ctx.MainFileContents = '' then
     ctx.MainFileContents := Tokenizer.Data;
 
+  // Nodes snapshot the context settings, so an Express unit parsed from
+  // inside a Pascal compile must not inherit the Pascal dialect.
+  OldMode := ctx.FSettings.ModeSwtich;
+  ctx.FSettings.ModeSwtich := msExpress;
   Parser := TParser.Create(Tokenizer, ctx);
-  Result := Parser.Parse();
-  Parser.Free();
+  try
+    Result := Parser.Parse();
+  finally
+    ctx.FSettings.ModeSwtich := OldMode;
+    Parser.Free();
+  end;
 end;
 
 constructor TParser.Create(T: TTokenizer; ctx: TCompilerContext);
@@ -2786,7 +2804,7 @@ begin
   hadDirective := False;
   while Current.Token = tkDIRECTIVE do
   begin
-    FContext.ProcessDirective(Current.Value);
+    FContext.ProcessDirective(Current.Value, Current.DocPos);
     Next();
     hadDirective := True;
   end;

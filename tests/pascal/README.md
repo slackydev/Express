@@ -9,8 +9,10 @@ changing the Express language. This folder measures that against Lape's own test
   EXC, CRASH, TIMEOUT and SKIP.
 * `probe.lpr` is a minimal host for it: compile one file, run it, print `EXC: ...` on error.
 * `lape_scope.txt` lists Lape tests left out by design, with the reason.
-* `lape_baseline.txt` is the result on main at d885112: 29 pass, 5 wrong output,
-  147 errors, 4 crashes, 5 skipped.
+* `regress/` holds our own Pascal regression tests (`name.pas` + expected `name.txt`);
+  the runner includes them as `X_name`.
+* `lape_baseline.txt` is the latest result. Lape suite: 29/190 on main at d885112,
+  34/190 after phase 1 (no crashes left).
 
 Out of scope by design: 1-indexed strings, Variant, WideString/UnicodeString, string
 copy-on-write beyond literals, and Lape-only switches such as `{$autoobjectify}`.

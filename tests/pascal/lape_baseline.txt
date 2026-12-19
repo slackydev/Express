@@ -4,7 +4,7 @@ EXC Algorithm_ArrayStatistics EXC: ExpressError: Error: Algorithm_ArrayStatistic
 PASS Algorithms_Ackermann_DWS 
 WRONGOUT Algorithms_Ackermann_RUTIS 
 EXC Algorithms_Binary-Trees EXC: ExpressError: Error: Algorithms_Binary-Trees.pas:18:35 Expected `tkIDENT` but found `tkKW_CONST("const")` 
-EXC Algorithms_Death-Star EXC: ExpressError: Error: system/exception.xpr:15:35 Unknown directive: extendedsyntax 
+EXC Algorithms_Death-Star EXC: ExpressError: Error: Algorithms_Death-Star.pas:8:21 Static arrays are not implemented 
 EXC Algorithms_Fasta-Redux EXC: ExpressError: Error: Algorithms_Fasta-Redux.pas:28:13 Static arrays are not implemented 
 PASS Algorithms_Fibonacci 
 PASS Algorithms_Hanoi 
@@ -13,7 +13,7 @@ EXC Algorithms_Mersenne-Twister EXC: ExpressError: Error: Algorithms_Mersenne-Tw
 EXC Algorithms_N-Body EXC: ExpressError: Error: Algorithms_N-Body.pas:26:15 Static arrays are not implemented 
 EXC Algorithms_Pi EXC: ExpressError: Error: Algorithms_Pi.pas:7:12 Static arrays are not implemented 
 EXC Algorithms_Primes EXC: ExpressError: Error: Algorithms_Primes.pas:12:31 Expected `tkKW_DO` but found `tkKW_WITH("with")` 
-EXC Algorithms_Record_Inheritance EXC: ExpressError: Error: system/exception.xpr:15:35 Unknown directive: autoinvoke 
+EXC Algorithms_Record_Inheritance EXC: ExpressError: Error: Algorithms_Record_Inheritance.pas:13:26 Expected `tkCOLON` but found `tkRPARENTHESES(")")` 
 EXC Algorithms_SHA256 EXC: ExpressError: Error: Algorithms_SHA256.pas:5:18 Expected `tkIDENT` but found `tkKW_CONST("const")` 
 EXC Algorithms_ShortestPath EXC: ExpressError: Error: Algorithms_ShortestPath.pas:29:15 Static arrays are not implemented 
 EXC Algorithms_Sort_Bit EXC: ExpressError: Error: Algorithms_Sort_Bit.pas:65:45 Identifier `Int32` is not defined 
@@ -27,7 +27,7 @@ PASS Algorithms_Sort_Shell
 WRONGOUT Algorithms_Spectral-Norm 
 EXC Algorithms_fft EXC: ExpressError: Error: Algorithms_fft.pas:194:16 Cannot access fields on type `array of Single` 
 EXC Arithmetics_Boolean EXC: ExpressError: Error: Arithmetics_Boolean.pas:14:2 Assert expects first argument to be of type Bool 
-EXC Arithmetics_Float EXC: ExpressError: Error: system/exception.xpr:15:35 Unknown directive: ifdecl 
+EXC Arithmetics_Float EXC: ExpressError: Error: Arithmetics_Float.pas:81:0 Unknown directive: ifdecl 
 EXC Arithmetics_Integer EXC: ExpressError: Error: Arithmetics_Integer.pas:316:20 Integer literal `9223372036854775808` is out of range (Int64: -9223372036854775808..9223
 EXC Arithmetics_String EXC: ExpressError: Error: Arithmetics_String.pas:18:16 Operation `=` is not compatible with (`Char`, `String`) 
 EXC ArrayHelpers EXC: ExpressError: Error: ArrayHelpers.pas:8:10 Unmatched generic function: incorrect number of arguments. 
@@ -37,8 +37,8 @@ EXC Bugs_ArrayHelperAnonType EXC: ExpressError: Error: Bugs_ArrayHelperAnonType.
 EXC Bugs_ArrayHelperExceptionLoc EXC: ExpressError: Error: Bugs_ArrayHelperExceptionLoc.pas:6:6 Function not matched `First` 
 EXC Bugs_ArrayIndexAndProp EXC: ExpressError: Error: Bugs_ArrayIndexAndProp.pas:12:9 Expected `tkEQ` but found `tkIDENT("TThing")` 
 EXC Bugs_AssignSystemDot EXC: ExpressError: Error: Bugs_AssignSystemDot.pas:6:16 Identifier `system` is not defined 
-EXC Bugs_AutoInvokeTypeMethods EXC: ExpressError: Error: system/exception.xpr:15:35 Unknown directive: autoinvoke 
-EXC Bugs_AutoInvoke_ShortCircuit EXC: ExpressError: Error: system/exception.xpr:15:35 Unknown directive: autoinvoke 
+EXC Bugs_AutoInvokeTypeMethods EXC: ExpressError: Error: Bugs_AutoInvokeTypeMethods.pas:5:9 Invalid type definition at `type` 
+WRONGOUT Bugs_AutoInvoke_ShortCircuit 
 WRONGOUT Bugs_BadDestVar 
 EXC Bugs_BigEnumToSet EXC: ExpressError: Error: Bugs_BigEnumToSet.pas:10:13 Static arrays are not implemented 
 EXC Bugs_BigParameter EXC: ExpressError: Error: Bugs_BigParameter.pas:4:19 Static arrays are not implemented 
@@ -46,7 +46,7 @@ EXC Bugs_BoolComparison EXC: ExpressError: Error: Bugs_BoolComparison.pas:1:27 E
 EXC Bugs_CastStatToDynArray EXC: ExpressError: Error: Bugs_CastStatToDynArray.pas:6:20 Static arrays are not implemented 
 EXC Bugs_ChainAssignment EXC: ExpressError: Error: Bugs_ChainAssignment.pas:36:9 Right-hand side of assignment failed to compile. 
 EXC Bugs_ChangeConstantDynArray EXC: ExpressError: Error: Bugs_ChangeConstantDynArray.pas:18:6 Expected `tkIDENT` but found `tkINTEGER("0")` 
-CRASH Bugs_CharToStackString 
+PASS Bugs_CharToStackString 
 EXC Bugs_ConstantLargeSet EXC: ExpressError: Error: Bugs_ConstantLargeSet.pas:2:18 Invalid type definition at `30` 
 EXC Bugs_ConstantParamReference EXC: ExpressError: Error: Bugs_ConstantParamReference.pas:6:15 Expected `tkIDENT` but found `tkKW_CONST("const")` 
 EXC Bugs_CopyConstref EXC: ExpressError: Error: Bugs_CopyConstref.pas:1:30 Expected `tkCOLON` but found `tkIDENT("a")` 
@@ -59,14 +59,14 @@ EXC Bugs_DupNameOverloadedMethod EXC: ExpressError: Error: Bugs_DupNameOverloade
 EXC Bugs_DynArrNil EXC: ExpressError: Error: Bugs_DynArrNil.pas:12:7 Operation `+` is not compatible with (`array of Int32`, `Int64`) 
 EXC Bugs_DynArrStackVar EXC: ExpressError: Error: Bugs_DynArrStackVar.pas:12:23 Expected `tkIDENT` but found `tkKW_CONST("const")` 
 WRONGOUT Bugs_EnumDuplicateName 
-EXC Bugs_EnumWithGap EXC: ExpressError: Error: system/exception.xpr:15:35 Unknown directive: scopedenums 
+PASS Bugs_EnumWithGap 
 PASS Bugs_EnumWithGapToString 
 PASS Bugs_FinallyException 
 PASS Bugs_FinallyFollowUp 
 EXC Bugs_FinallyHalt EXC: ExpressError: Error: Bugs_FinallyHalt.pas:8:4 Function not matched `Halt` 
 EXC Bugs_InRangeBoolMismatch EXC: ExpressError: Error: Bugs_InRangeBoolMismatch.pas:20:9 Cant resolve function: InRange -> Int32,Int64,Int64, 
 PASS Bugs_IncRecord 
-CRASH Bugs_InheritedAddrFold EXC: EAccessViolation: Access violation 
+EXC Bugs_InheritedAddrFold EXC: ExpressError: Error: Bugs_InheritedAddrFold.pas:7:0 `virtual` and `override` only apply to methods of a class 
 PASS Bugs_IntegerPromotion 
 PASS Bugs_LazyConstant 
 EXC Bugs_LoopSpill EXC: ExpressError: Error: Bugs_LoopSpill.pas:6:11 Static arrays are not implemented 
@@ -80,7 +80,7 @@ EXC Bugs_OverloadMethodOfObject EXC: ExpressError: Error: Bugs_OverloadMethodOfO
 PASS Bugs_OverloadedArrayIndex 
 EXC Bugs_OverrideImportedScriptMeth EXC: ExpressError: Error: Bugs_OverrideImportedScriptMeth.pas:3:23 Expected `tkCOLON` but found `tkSEMI(";")` 
 EXC Bugs_OverrideOverloadedMethod EXC: ExpressError: Error: Bugs_OverrideOverloadedMethod.pas:4:9 Invalid type definition at `type` 
-EXC Bugs_PaddedRecordEquality EXC: ExpressError: Error: Bugs_PaddedRecordEquality.pas:7:7 Invalid type definition at `IFDECL Extended` 
+EXC Bugs_PaddedRecordEquality EXC: ExpressError: Error: Bugs_PaddedRecordEquality.pas:7:7 Unknown directive: ifdecl 
 EXC Bugs_Property_AssignProperty EXC: ExpressError: Error: Bugs_Property_AssignProperty.pas:3:0 Unexpected token in top-level: `tkIDENT("property")` 
 EXC Bugs_Property_AssignPropertyProperty EXC: ExpressError: Error: Bugs_Property_AssignPropertyProperty.pas:4:24 Expected `tkCOLON` but found `tkKW_OF("of")` 
 EXC Bugs_Property_IndexingArray EXC: ExpressError: Error: Bugs_Property_IndexingArray.pas:9:9 Expected `tkEQ` but found `tkIDENT("TPoint")` 
@@ -88,7 +88,7 @@ EXC Bugs_Property_PropertyIndex EXC: ExpressError: Error: Bugs_Property_Property
 PASS Bugs_RecordCompare 
 PASS Bugs_RecordInitSwap 
 EXC Bugs_ResultOpenArrayCast EXC: ExpressError: Error: Bugs_ResultOpenArrayCast.pas:20:27 Operation `=` is not compatible with (`record(X: Int32; Y: Int32)`, `array of Int64`
-EXC Bugs_ResultOverrideConstRef EXC: ExpressError: Error: system/exception.xpr:15:35 Unknown directive: memoryinit 
+EXC Bugs_ResultOverrideConstRef EXC: ExpressError: Error: Bugs_ResultOverrideConstRef.pas:5:15 Static arrays are not implemented 
 EXC Bugs_SetOfChar EXC: ExpressError: Error: Bugs_SetOfChar.pas:4:18 Unexpected token in top-level: `tkKW_OF("of")` 
 PASS Bugs_ShortEnum 
 EXC Bugs_StackSpill EXC: ExpressError: Error: Bugs_StackSpill.pas:4:6 Expected `tkIDENT` but found `tkINTEGER("0")` 
@@ -102,7 +102,7 @@ SKIP Bugs_VariantEq
 SKIP Bugs_VariantIf
 EXC Bugs_WhileIn EXC: ExpressError: Error: Bugs_WhileIn.pas:6:23 Expected `tkRSQUARE` but found `tkDOTDOT("..")` 
 EXC Bugs_WhileNestedMethod EXC: ExpressError: Error: Bugs_WhileNestedMethod.pas:9:20 Unexpected token in expression: `tkSEMI(";")` 
-EXC Bugs_WhileOr EXC: ExpressError: Error: Bugs_WhileOr.pas:6:2 Unexpected token in expression: `tkDIRECTIVE("booleval on")` 
+PASS Bugs_WhileOr 
 EXC Cast EXC: ExpressError: Error: Cast.pas:12:16 Cannot assign `String` to `Char` 
 EXC Construct_Case EXC: ExpressError: Error: Construct_Case.pas:6:5 Expected `tkCOLON` but found `tkDOTDOT("..")` 
 EXC Construct_For EXC: ExpressError: Error: Construct_For.pas:3:6 Expected `tkIDENT` but found `tkINTEGER("1")` 
@@ -111,11 +111,11 @@ EXC Construct_If EXC: ExpressError: Error: Construct_If.pas:6:4 Unexpected token
 WRONGOUT Construct_Repeat 
 EXC Construct_Try EXC: ExpressError: Error: Construct_Try.pas:16:2 Unexpected token in expression: `tkKW_FINALLY("finally")` 
 EXC Construct_While EXC: ExpressError: Error: Construct_While.pas:8:2 Unexpected token in expression: `tkKW_ELSE("else")` 
-EXC Directive_AutoInvoke EXC: ExpressError: Error: Directive_AutoInvoke.pas:20:2 Unexpected token in expression: `tkDIRECTIVE("autoinvoke off")` 
+EXC Directive_AutoInvoke EXC: ExpressError: Error: Directive_AutoInvoke.pas:39:23 Operation `or` is not compatible with (`Bool`, `func(): Bool`) 
 EXC Directive_Macro EXC: Exception: Invalid symbol """ at line 15 
 SKIP Directive_MemoryInit
 EXC Enum EXC: ExpressError: Error: Enum.pas:5:20 Unexpected token in top-level: `tkLPARENTHESES("(")` 
-EXC Exception_Catch EXC: ExpressError: Error: system/exception.xpr:15:35 Unknown directive: x 
+EXC Exception_Catch EXC: ExpressError: Error: Exception_Catch.pas:31:14 Unexpected token in expression: `tkRPARENTHESES(")")` 
 EXC Exception_Raise EXC: ExpressError: Error: Exception_Raise.pas:4:30 Unexpected token in expression: `tkSEMI(";")` 
 SKIP ExplicitSelf
 EXC MethodOfType_Constant EXC: ExpressError: Error: MethodOfType_Constant.pas:43:8 Unexpected token in expression: `tkRPARENTHESES(")")` 
@@ -124,11 +124,11 @@ EXC Method_DefaultParam EXC: ExpressError: Error: Method_DefaultParam.pas:9:9 Ca
 PASS Method_Forward 
 EXC Method_Inheritance EXC: ExpressError: Error: Method_Inheritance.pas:9:7 Invalid type definition at `type` 
 EXC Method_LooseMethodDeclaration EXC: ExpressError: Error: Method_LooseMethodDeclaration.pas:7:18 Expected `tkCOLON` but found `tkSEMI(";")` 
-EXC Method_Nest EXC: ExpressError: Error: Method_Nest.pas:81:2 Function not matched `nest` 
+EXC Method_Nest EXC: ExpressError: Error: Method_Nest.pas:6:0 `virtual` and `override` only apply to methods of a class 
 SKIP Method_Objectify
 EXC Method_OfType EXC: ExpressError: Error: Method_OfType.pas:30:6 Unexpected token in expression: `tkRPARENTHESES(")")` 
 EXC Method_Overload EXC: ExpressError: Error: Method_Overload.pas:35:14 Self expression has no type 
-CRASH Method_Override EXC: EAccessViolation: Access violation 
+EXC Method_Override EXC: ExpressError: Error: Method_Override.pas:6:0 `virtual` and `override` only apply to methods of a class 
 EXC Method_Parameters EXC: ExpressError: Error: Method_Parameters.pas:21:20 Expected `tkIDENT` but found `tkKW_CONST("const")` 
 PASS Method_Recursion 
 PASS Method_Return 
@@ -138,10 +138,10 @@ EXC Operator_InOvl EXC: ExpressError: Error: Operator_InOvl.pas:26:17 Expected `
 EXC Operators_Array EXC: ExpressError: Error: Operators_Array.pas:14:10 Static arrays are not implemented 
 EXC Operators_Binary EXC: ExpressError: Error: Operators_Binary.pas:4:32 Identifier `UInt8` is not defined 
 EXC Operators_Comparison EXC: ExpressError: Error: Operators_Comparison.pas:22:16 Operation `<` is not compatible with (`String`, `String`) 
-EXC Operators_Compound EXC: ExpressError: Error: system/exception.xpr:15:35 Unknown directive: coperators 
+EXC Operators_Compound EXC: ExpressError: Error: Operators_Compound.pas:22:9 Operation `+` is not compatible with (`array of Int32`, `Int64`) 
 EXC Operators_ConstPointer EXC: ExpressError: Error: Operators_ConstPointer.pas:25:6 Invalid type definition at `const` 
 EXC Operators_If EXC: ExpressError: Error: Operators_If.pas:12:14 Type `Variant` is not defined 
-EXC Operators_Method EXC: ExpressError: Error: system/exception.xpr:15:35 Unknown directive: autoinvoke 
+EXC Operators_Method EXC: ExpressError: Error: Operators_Method.pas:16:9 Cant resolve function: IsScriptMethod -> func(Int64): String, 
 EXC Operators_Overload EXC: ExpressError: Error: Operators_Overload.pas:8:6 Expected `tkIDENT` but found `tkINTEGER("1")` 
 EXC Operators_Pointer EXC: ExpressError: Error: Operators_Pointer.pas:36:3 Cannot dereference non-pointer type `Int32` 
 EXC Operators_Record EXC: ExpressError: Error: Operators_Record.pas:22:9 Unexpected token in expression: `tkCOMMA(",")` 
@@ -151,28 +151,28 @@ EXC Operators_StrictPointer EXC: ExpressError: Error: Operators_StrictPointer.pa
 EXC Operators_StrictPointer2 EXC: ExpressError: Error: Operators_StrictPointer2.pas:4:26 Expected `tkEQ` but found `tkSEMI(";")` 
 EXC Overload_OpenArray EXC: ExpressError: Error: Overload_OpenArray.pas:53:2 Function not matched `Test` for arguments: array of Int64 
 PASS Parser_Comments 
-EXC Parser_Expr EXC: ExpressError: Error: Parser_Expr.pas:7:2 Unexpected token in expression: `tkDIRECTIVE("IF defined(Lape)")` 
-EXC Parser_IfDecl EXC: ExpressError: Error: Parser_IfDecl.pas:6:2 Unexpected token in expression: `tkDIRECTIVE("IFDECL Foo")` 
+EXC Parser_Expr EXC: ExpressError: Error: Parser_Expr.pas:7:2 Unknown directive: if 
+EXC Parser_IfDecl EXC: ExpressError: Error: Parser_IfDecl.pas:6:2 Unknown directive: ifdecl 
 PASS Parser_IfDef 
 EXC Parser_Include EXC: ExpressError: Error: Parser_Include.pas:5:40 Unexpected token in expression: `tkRPARENTHESES(")")` 
 EXC Parser_IncludeOnce EXC: ExpressError: Error: Parser_IncludeOnce.pas:1:0 Cannot find unit file: `../include.inc` 
 EXC Parser_Notation EXC: Exception: Invalid symbol "%" at line 8 
 PASS Parser_Presedence 
 PASS Parser_Scope 
-EXC Properties EXC: ExpressError: Error: system/exception.xpr:15:35 Unknown directive: autoinvoke 
+EXC Properties EXC: ExpressError: Error: Properties.pas:10:9 Expected `tkEQ` but found `tkIDENT("TFoo")` 
 EXC Record_Empty EXC: ExpressError: Error: Record_Empty.pas:5:12 Expected `tkCOLON` but found `tkEQ("=")` 
 EXC Record_TypeConst EXC: ExpressError: Error: Record_TypeConst.pas:5:14 Expected `tkCOLON` but found `tkEQ("=")` 
 EXC Record_TypeInheritance EXC: ExpressError: Error: Record_TypeInheritance.pas:8:16 Expected `tkCOLON` but found `tkRPARENTHESES(")")` 
 EXC ScopedEnumSet EXC: ExpressError: Error: ScopedEnumSet.pas:4:13 Unexpected token in top-level: `tkKW_OF("of")` 
 EXC StringHelpers EXC: ExpressError: Error: StringHelpers.pas:6:10 Unmatched generic function: incorrect number of arguments. 
-EXC Syntax_DirectiveHints EXC: ExpressError: Error: system/exception.xpr:15:35 Unknown directive: hints 
+EXC Syntax_DirectiveHints EXC: ExpressError: Error: Syntax_DirectiveHints.pas:6:16 Expected `tkEQ` but found `tkSEMI(";")` 
 EXC System_ArrayEquals EXC: ExpressError: Error: System_ArrayEquals.pas:33:9 Cant resolve function: ArrayEquals -> TIntegerArray,TIntegerArray, 
-EXC System_Assert EXC: ExpressError: Error: System_Assert.pas:2:2 Unexpected token in expression: `tkDIRECTIVE("assertions on")` 
+PASS System_Assert 
 EXC System_Break EXC: ExpressError: Error: System_Break.pas:4:6 Expected `tkIDENT` but found `tkINTEGER("1")` 
 EXC System_Continue EXC: ExpressError: Error: System_Continue.pas:6:8 Expected `tkASGN` but found `tkKW_TO("to")` 
 EXC System_Copy EXC: ExpressError: Error: System_Copy.pas:7:10 Static arrays are not implemented 
 EXC System_Delete EXC: ExpressError: Error: System_Delete.pas:5:28 Type `widestring` is not defined 
-CRASH System_Exit EXC: EAccessViolation: Access violation 
+PASS System_Exit 
 EXC System_Fallthrough EXC: ExpressError: Error: System_Fallthrough.pas:9:26 Function not matched `FallThrough` 
 EXC System_Goto EXC: ExpressError: Error: System_Goto.pas:6:19 Type `label` is not defined 
 EXC System_Halt EXC: ExpressError: Error: System_Halt.pas:16:2 Function not matched `NestIt` 
@@ -188,3 +188,8 @@ EXC System_SortWeighted EXC: ExpressError: Error: System_SortWeighted.pas:6:32 I
 EXC System_Swap EXC: ExpressError: Error: System_Swap.pas:5:19 Invalid type definition at `(` 
 EXC System_Unique EXC: ExpressError: Error: System_Unique.pas:7:13 Static arrays are not implemented 
 EXC System_Write EXC: ExpressError: Error: System_Write.pas:10:24 Expected `tkRSQUARE` but found `tkDOTDOT("..")` 
+PASS X_bare_exit 
+PASS X_char_to_string_decl 
+PASS X_dialect_isolation 
+PASS X_directives_anywhere 
+PASS X_pas1_on_handler 

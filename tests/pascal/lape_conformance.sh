@@ -10,6 +10,7 @@
 #   and prints "EXC: <class>: <message>" on an exception (see probe.lpr).
 #   Run from anywhere; the host is started in the repository root.
 #
+# Tests in tests/pascal/regress/ run too, named X_<file>.
 # Tests listed in tests/pascal/lape_scope.txt are SKIP (out of scope by design).
 set -u
 HOST=$(realpath "$1")
@@ -32,6 +33,12 @@ for f in *.lap Bugs/*.lap Algorithms/*.lap; do
   [ -f "${f%.lap}.txt" ] && cp "${f%.lap}.txt" "$CORPUS/$n.txt"
 done
 cp *.inc "$CORPUS/"
+# Our own Pascal regression tests run alongside, prefixed with X_
+for f in "$ROOT"/tests/pascal/regress/*.pas; do
+  b=$(basename "$f" .pas)
+  cp "$f" "$CORPUS/X_$b.pas"
+  [ -f "${f%.pas}.txt" ] && cp "${f%.pas}.txt" "$CORPUS/X_$b.txt"
+done
 
 RESULTS="$OUT/results.txt"; : > "$RESULTS"
 for f in "$CORPUS"/*.pas; do

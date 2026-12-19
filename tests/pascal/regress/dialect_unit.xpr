@@ -1,0 +1,2 @@
+func ExpressNot(x: Int32)
+  print(not x)

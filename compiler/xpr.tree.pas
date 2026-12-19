@@ -3172,7 +3172,8 @@ end;
 function XTree_Return.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 begin
   {$IFDEF DEBUGGING_TREE}WriteLn('Delayed @ ', Self.ClassName());{$ENDIF}
-  Self.Expr.DelayedCompile(Dest, Flags);
+  if Self.Expr <> nil then // bare `return` / `Exit`
+    Self.Expr.DelayedCompile(Dest, Flags);
   Result := NullResVar;
 end;
 
@@ -3645,6 +3646,8 @@ begin
   method.IsNested       := ctx.IsInsideFunction();
   method.NestingLevel   := CTX.Scope;
   method.ClassMethod    := Self.Values.Contains('virtual') or Self.Values.Contains('override'); //cfClassMethod in Flags;
+  if method.ClassMethod and not (SelfType is XType_Class) then
+    ctx.RaiseException('`virtual` and `override` only apply to methods of a class', FDocPos);
   method.RealParamcount := numRealParameters;
   method.CallingConvention := Self.CallingConvention;
   method.AccessStyle    := EMethodType.mtMethod;
@@ -6744,8 +6747,10 @@ begin
 
   for i := 0 to High(Handlers) do
   begin
+    if Handlers[i].ExceptionType = nil then
+      ctx.RaiseException('Exception handler has no exception type', Handlers[i].Body.FDocPos);
     if Handlers[i].ExceptionType.BaseType = xtUnknown then
-      Handlers[i].ExceptionType := ctx.GetType(Handlers[i].ExceptionType.Name);
+      Handlers[i].ExceptionType := ctx.GetType(Handlers[i].ExceptionType.Name, Handlers[i].Body.FDocPos);
 
     Conditions[i] := XTree_TypeIs.Create(
       ErrorIdent,
@@ -6766,8 +6771,13 @@ begin
       ctx, Handlers[i].Body.FDocPos
     );
 
-    for j := 0 to High(XTree_ExprList(Handlers[i].Body).List) do
-      ThenNode.List += XTree_ExprList(Handlers[i].Body).List[j];
+    if Handlers[i].Body is XTree_ExprList then
+    begin
+      for j := 0 to High(XTree_ExprList(Handlers[i].Body).List) do
+        ThenNode.List += XTree_ExprList(Handlers[i].Body).List[j];
+    end
+    else if Handlers[i].Body <> nil then
+      ThenNode.List += Handlers[i].Body;
 
     Bodys[i] := ThenNode;
   end;
@@ -7754,7 +7764,7 @@ begin
       op_NOT:
         begin
           // --- Pascals `not` duality ---
-          if (ctx.FSettings.ModeSwtich = msPascal) and (leftType.BaseType in XprIntTypes) then
+          if Self.IsPascal() and (leftType.BaseType in XprIntTypes) then
           begin
             Self.OP := op_INV;
             FResType := leftType;
@@ -9117,6 +9127,11 @@ begin
       ctx.RaiseExceptionFmt('Cannot assign `%s` to `%s`', [RightVar.VarType.ToString(), LeftVar.VarType.ToString()], FDocPos);
     Exit;
   end;
+
+  // Char to string is allowed by CanAssign but needs a real conversion;
+  // a plain MOV would store the character as if it were a string pointer.
+  if (LeftVar.VarType is XType_String) and (RightVar.VarType is XType_Char) then
+    RightVar := ctx.EmitUpcastIfNeeded(RightVar, LeftVar.VarType, True);
 
   // Check if we need to perform reference counting
   if LeftVar.IsManaged(ctx) then
