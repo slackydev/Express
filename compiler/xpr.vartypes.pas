@@ -246,7 +246,9 @@ begin
   end;
 
   Result := ctx.GetType(GetEvalRes(OP, Self.BaseType, Other.BaseType));
-  if (Result = nil) and (Other is XType_Ordinal) then
+  // XType_Pointer (and so strings, arrays, classes) derives from XType_Ordinal,
+  // but must not fall back to integer arithmetic on its address.
+  if (Result = nil) and (Other is XType_Ordinal) and not (Other is XType_Pointer) then
     Result := ctx.GetType(GetEvalRes(OP, Self.BaseIntType, XType_Ordinal(Other).BaseIntType));
 end;
 
@@ -312,7 +314,7 @@ begin
     Exit(ctx.GetType(GetEvalRes(OP, Self.BaseType, xtUnknown)));
 
   Result := ctx.GetType(GetEvalRes(OP, Self.BaseType, Other.BaseType));
-  if (Result = nil) and (Other is XType_Ordinal) then
+  if (Result = nil) and (Other is XType_Ordinal) and not (Other is XType_Pointer) then
     Result := ctx.GetType(GetEvalRes(OP, Self.BaseType, XType_Ordinal(Other).BaseIntType));
 end;
 
@@ -622,9 +624,6 @@ begin
   if ((OP = op_EQ) or (OP = op_NEQ)) and (Other.BaseType = xtPointer) then
     Exit(ctx.GetType(xtBool));
 
-  // XXX Find the real cause of this:
-  if ((OP = op_EQ) or (OP = op_NEQ)) and ((Other is XType_Integer) and (Other.BaseType = xtInt)) then
-    Exit(ctx.GetType(xtBool));
 
   Result := nil; // strict type!
   //Result := inherited;
@@ -707,9 +706,6 @@ begin
   if ((OP = op_EQ) or (OP = op_NEQ)) and ((Other.BaseType = xtPointer)) then
     Exit(ctx.GetType(xtBool));
 
-  // XXX Find the real cause of this:
-  if ((OP = op_EQ) or (OP = op_NEQ)) and ((Other is XType_Integer) and (Other.BaseType = xtInt)) then
-    Exit(ctx.GetType(xtBool));
 
   Result := nil; // strict type!
   //Result := inherited;
@@ -1062,8 +1058,11 @@ begin
   if op = op_IS then
     Exit(ctx.GetType(xtBool));
 
-  // For now, classes don't support binary operators.
-  // This could be extended later for operator overloading.
+  // Classes don't support built-in arithmetic (XType_Pointer would allow
+  // obj + 1); operator overloads are resolved by the caller when this is nil.
+  if OP in ArithOps then
+    Exit(nil);
+
   Result := inherited;
 end;
 

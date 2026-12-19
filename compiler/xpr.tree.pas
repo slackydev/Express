@@ -8179,8 +8179,12 @@ begin
 
   // ---------------------------------------------------------------------------
   // Emit the binary operation. This logic remains the same.
+  // Check the operand types as written too: the arithmetic upcast above can
+  // turn one side of a pointer-like comparison (obj = nil) into an Int64.
   Instr := LeftVar.VarType.EvalCode(OP, RightVar.VarType);
-  if (Instr <> icNOOP) and (leftVar.VarType.ResType(OP, RightVar.VarType, FContext) <> nil) then
+  if (Instr <> icNOOP) and
+     ((LeftVar.VarType.ResType(OP, RightVar.VarType, FContext) <> nil) or
+      (Left.ResType().ResType(OP, Right.ResType(), FContext) <> nil)) then
     Self.Emit(GetInstr(Instr, [LeftVar, RightVar, Result]), FDocPos)
   else
   begin
