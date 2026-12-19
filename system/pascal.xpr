@@ -228,3 +228,62 @@ func FillMem<T>(ref p: T; size: Int; v: Int = 0)
 
 func FillChar<T>(ref p: T; size: Int; v: Int)
   FillByte(Addr(p), size, v)
+
+// Lape Delete(var arr, index, count = rest) on strings and arrays (0-based)
+func Delete<T>(ref arr: T; index: Int)
+  if (index < 0) then index := 0
+  if (index < arr.Len()) then arr := arr.Slice(0, index)
+
+func Delete<T>(ref arr: T; index, count: Int)
+  var n := arr.Len()
+  if (index < 0) then index := 0
+  if (index >= n) or (count <= 0) then return
+  var stop := index + count
+  if (stop >= n) then
+    arr := arr.Slice(0, index)
+  else
+    arr := arr.Slice(0, index).Concat(arr.Slice(stop))
+
+// Lape Insert(item, var arr, index = 0, count = 0): item is one element or
+// an array/string of them, and count elements at index are replaced
+func Insert<E, T>(item: E; ref arr: T; index, count: Int)
+  var n := arr.Len()
+  if (index < 0) then index := 0
+  if (index > n) then index := n
+  var stop := index + count
+  if (count < 0) then stop := index
+  if (stop > n) then stop := n
+  var tail := arr.Slice(stop)
+  if (stop >= n) then tail := arr.Slice(0, 0)
+  arr := arr.Slice(0, index).Concat(item).Concat(tail)
+
+func Insert<E, T>(item: E; ref arr: T; index: Int)
+  Insert(item, arr, index, 0)
+
+func Insert<E, T>(item: E; ref arr: T)
+  Insert(item, arr, 0, 0)
+
+// Lape's free array statistics; numbers give a Double, records their own type
+func ArraySum<T>(arr: array of T): T
+  Result := arr.Sum()
+
+func ArrayMean<T>(arr: array of T): T
+  Result := arr.Mean()
+
+func ArrayMean<T:numeric>(arr: array of T): Double
+  Result := arr.Mean()
+
+func ArrayMedian<T>(arr: array of T): T
+  Result := arr.Median()
+
+func ArrayMedian<T:numeric>(arr: array of T): Double
+  Result := arr.Median()
+
+func ArrayMode<T>(arr: array of T): T
+  Result := arr.Mode()
+
+func ArrayStdev<T:numeric>(arr: array of T): Double
+  Result := arr.StdDev()
+
+func ArrayVariance<T:numeric>(arr: array of T): Double
+  Result := arr.Variance()

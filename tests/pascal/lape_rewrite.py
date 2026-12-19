@@ -20,6 +20,11 @@ PER_FILE = {
         ("cShades[ClampInt(intensity+1, 1, Length(cShades))]",
          "cShades[ClampInt(intensity, 0, Length(cShades)-1)]"),
     ],
+    "System_Delete.pas": [
+        ("Delete(a, 3);", "Delete(a, 2);"),
+        ("Delete(b, 3);", "Delete(b, 2);"),
+        ("Delete(c, 3, 2);", "Delete(c, 2, 2);"),
+    ],
     "Algorithms_SHA256.pas": [("Pointer(@Data[1])", "Pointer(@Data[0])")],
     # 0-based strings, and `/` on two integers divides as integers (Oxygene)
     "Algorithms_Fasta-Redux.pas": [

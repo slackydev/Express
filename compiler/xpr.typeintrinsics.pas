@@ -64,8 +64,10 @@ const
     '    return i'                                   + LineEnding +
     'return -1'                                      + LineEnding;
 
+  // returns the item it took out
   SRC_DELETE =
     'if(self = nil) then return'                        + LineEnding +
+    'Result := self[Index]'                             + LineEnding +
     'var h := self.High()'                              + LineEnding +
     JIT_RC_STATE                                        + LineEnding +
     'for(var j := Index; j < h; j += 1) do'             + LineEnding +
@@ -1495,7 +1497,8 @@ begin
   if not (Args[0].BaseType in XprIntTypes) then Exit(nil);
   Body := ExprList();
   Body.List += Parse('__internal__', FContext, SRC_DELETE);
-  Result := FunctionDef('Delete', ['Index'], [pbCopy], [FContext.GetType(xtInt)], nil, Body);
+  Result := FunctionDef('Delete', ['Index'], [pbCopy], [FContext.GetType(xtInt)],
+                        (SelfType as XType_Array).ItemType, Body);
   Result.SelfType := SelfType;
 end;
 
@@ -1865,6 +1868,13 @@ begin
 end;
 
 // array and string
+// a number goes into an array of another number type the way an assignment would
+function ConcatWidens(ItemType, Arg: XType): Boolean;
+begin
+  Result := (ItemType.BaseType in XprNumericTypes) and (Arg.BaseType in XprNumericTypes) and
+            not (Arg is XType_Array) and ItemType.CanAssign(Arg);
+end;
+
 function TTypeIntrinsics.GenerateConcatItem(SelfType: XType; Args: array of XType): XTree_Function;
 var
   Body: XTree_ExprList;
@@ -1876,7 +1886,7 @@ begin
   if Length(Args) <> 1 then Exit;
 
   ItemType := (SelfType as XType_Array).ItemType;
-  if not ItemType.Equals(Args[0]) then Exit;
+  if not (ItemType.Equals(Args[0]) or ConcatWidens(ItemType, Args[0])) then Exit;
 
   Body := ExprList();
   if (not (SelfType is XType_String)) and ItemType.IsManagedType(FContext) then
@@ -1903,7 +1913,7 @@ begin
   ItemType := (SelfType as XType_Array).ItemType;
 
   // Single-item overload: arr.Concat(scalar) - no intermediate array allocation
-  if ItemType.Equals(Args[0]) then
+  if ItemType.Equals(Args[0]) or ConcatWidens(ItemType, Args[0]) then
   begin
     Result := GenerateConcatItem(SelfType, Args);
     Exit;

@@ -2932,7 +2932,8 @@ begin
     else if Self.GenericMap.Get(XprCase(Name), generics) and
             not (SkipFreeGenerics and (XTree_GenericFunction(generics).GenericFunction.SelfType = nil)) then
     begin
-      generics := XTree_GenericFunction(generics).OverloadFor(Length(Arguments));
+      generics := XTree_GenericFunction(generics).OverloadForArgs(SelfType, Arguments);
+      if generics = nil then Exit(NullVar);
       Func := XTree_GenericFunction(generics).CopyMethod(Arguments, SelfType, RetType, ExplicitTypeParams, DocPos);
 
       CURRENT_SCOPE :=  Func.FContext.Scope;

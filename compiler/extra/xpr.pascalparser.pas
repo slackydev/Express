@@ -228,7 +228,9 @@ begin
   ctx.AddType('longbool',  ctx.GetType(xtBool));
   ctx.AddType('wordbool',  ctx.GetType(xtBool));
   ctx.AddType('bytebool',  ctx.GetType(xtBool));
-  ctx.AddType('widestring', ctx.GetType(xtUnicodeString));
+  // Pascal strings here are UTF-8 AnsiStrings; the wide kinds name the same type
+  ctx.AddType('widestring',    ctx.GetType(xtAnsiString));
+  ctx.AddType('unicodestring', ctx.GetType(xtAnsiString));
   PCharT := XType_Pointer.Create(ctx.GetType(xtAnsiChar));
   ctx.AddManagedType(PCharT);
   ctx.AddType('pchar',     PCharT);

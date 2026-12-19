@@ -451,6 +451,8 @@ type
 
     function AcceptsArgCount(n: Int32): Boolean;
     function OverloadFor(n: Int32): XTree_GenericFunction;
+    function OverloadForArgs(ASelfType: XType; const ArgTypes: XTypeArray): XTree_GenericFunction;
+    function ConstraintsFit(ASelfType: XType; const ArgTypes: XTypeArray): Boolean;
 
     constructor Create(AMethod: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
@@ -4101,6 +4103,95 @@ begin
     Inc(Guard);
   end;
   Result := Self;
+end;
+
+// Does each constrained type param (<T:numeric>) fit what the arguments bind it to?
+// A param that cannot be bound here counts as fitting; CopyMethod reports on it.
+function XTree_GenericFunction.ConstraintsFit(ASelfType: XType; const ArgTypes: XTypeArray): Boolean;
+
+  function Bind(Pattern, Concrete: XType; const Key: string): XType;
+  begin
+    Result := nil;
+    if (Pattern = nil) or (Concrete = nil) then Exit;
+    if Pattern.BaseType = xtUnknown then
+    begin
+      if XprCase(Pattern.Name) = Key then Result := Concrete;
+      Exit;
+    end;
+    if (Pattern is XType_Array) and (Concrete is XType_Array) and
+       (XType_Array(Pattern).ItemType <> nil) then
+      Result := Bind(XType_Array(Pattern).ItemType, XType_Array(Concrete).ItemType, Key);
+  end;
+
+var
+  i, j: Int32;
+  Key, C: string;
+  T: XType;
+  F: XTree_Function;
+begin
+  Result := True;
+  F := GenericFunction;
+  for i := 0 to High(F.TypeParams) do
+    begin
+      if (i > High(F.TypeConstraints)) or (F.TypeConstraints[i] = '') then Continue;
+      C := XprCase(F.TypeConstraints[i]);
+      Key := XprCase(F.TypeParams[i]);
+      T := nil;
+      if (F.SelfType <> nil) and (ASelfType <> nil) then T := Bind(F.SelfType, ASelfType, Key);
+      for j := 0 to Min(High(ArgTypes), High(F.ArgTypes)) do
+        if T = nil then T := Bind(F.ArgTypes[j], ArgTypes[j], Key);
+      if (T = nil) and (ASelfType is XType_Array) then T := XType_Array(ASelfType).ItemType;
+      if T = nil then Continue;
+      if (C = 'numeric') and not ((T is XType_Numeric) and not (T is XType_Pointer)) then Exit(False);
+      if (C = 'array') and not (T is XType_Array) then Exit(False);
+      if (C = 'class') and not (T is XType_Class) then Exit(False);
+    end;
+end;
+
+// the newest overload that takes these arguments and whose constraints they meet,
+// else the newest that takes as many (which then reports)
+function XTree_GenericFunction.OverloadForArgs(ASelfType: XType; const ArgTypes: XTypeArray): XTree_GenericFunction;
+var G: XTree_GenericFunction; Guard: Int32; AnySelfFits: Boolean;
+
+  // func array.First<T>: only an array is its self
+  function SelfFits(F: XTree_Function): Boolean;
+  var C: string;
+  begin
+    Result := True;
+    if (F.SelfType = nil) or (ASelfType = nil) or (F.SelfType.BaseType <> xtUnknown) then Exit;
+    C := XprCase(F.SelfType.Name);
+    if C = 'array' then Result := ASelfType is XType_Array
+    else if C = 'class' then Result := ASelfType is XType_Class
+    else if C = 'numeric' then Result := (ASelfType is XType_Numeric) and not (ASelfType is XType_Pointer);
+  end;
+
+begin
+  // a method call on a self no overload takes: not this generic at all
+  if ASelfType <> nil then
+  begin
+    AnySelfFits := False;
+    G := Self;
+    Guard := 0;
+    while (G <> nil) and (Guard < 64) do
+    begin
+      if (G.GenericFunction.SelfType <> nil) and SelfFits(G.GenericFunction) then AnySelfFits := True;
+      G := G.PrevOverload;
+      Inc(Guard);
+    end;
+    if not AnySelfFits then Exit(nil);
+  end;
+
+  G := Self;
+  Guard := 0;
+  while (G <> nil) and (Guard < 64) do
+  begin
+    if G.AcceptsArgCount(Length(ArgTypes)) and
+       ((G.GenericFunction.SelfType <> nil) = (ASelfType <> nil)) and
+       SelfFits(G.GenericFunction) and G.ConstraintsFit(ASelfType, ArgTypes) then Exit(G);
+    G := G.PrevOverload;
+    Inc(Guard);
+  end;
+  Result := OverloadFor(Length(ArgTypes));
 end;
 
 function XTree_GenericFunction.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;

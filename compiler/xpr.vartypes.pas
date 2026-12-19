@@ -430,7 +430,8 @@ end;
 
 function XType_Record.ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType;
 begin
-  if OP in [op_ADD..op_XOR] then
+  // records have no built-in order: < > <= >= are the user's operators or nothing
+  if OP in [op_ADD..op_XOR, op_GT, op_GTE, op_LT, op_LTE] then
     Exit(nil);
   Result := inherited;
 end;

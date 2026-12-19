@@ -1,6 +1,6 @@
-EXC Algorithm_ArrayDifference EXC: ExpressError: Error: /tmp/lc/corpus/Algorithm_ArrayDifference.pas:45:15 Cant resolve function: Difference -> TIntegerArray, 
-EXC Algorithm_ArrayMinMax EXC: ExpressError: Error: system/pascal.xpr:163:12 Unmatched generic function: incorrect number of arguments. 
-EXC Algorithm_ArrayStatistics EXC: ExpressError: Error: /tmp/lc/corpus/Algorithm_ArrayStatistics.pas:36:15 Cant resolve function: ArrayMean -> array of Int32, 
+PASS Algorithm_ArrayDifference 
+PASS Algorithm_ArrayMinMax 
+PASS Algorithm_ArrayStatistics 
 PASS Algorithms_Ackermann_DWS 
 PASS Algorithms_Ackermann_RUTIS 
 PASS Algorithms_Binary-Trees 
@@ -29,12 +29,12 @@ EXC Algorithms_fft EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_fft.pas:5
 EXC Arithmetics_Boolean EXC: ExpressError: Error: /tmp/lc/corpus/Arithmetics_Boolean.pas:14:2 Assert expects first argument to be of type Bool 
 PASS Arithmetics_Float 
 EXC Arithmetics_Integer EXC: ExpressError: Error: /tmp/lc/corpus/Arithmetics_Integer.pas:316:20 Integer literal `9223372036854775808` is out of range (Int64: -9223372036854775808..9223
-EXC Arithmetics_String EXC: ExpressError: Error: /tmp/lc/corpus/Arithmetics_String.pas:98:22 Cannot assign `String` to `UnicodeString` 
-EXC ArrayHelpers EXC: ExpressError: Error: /tmp/lc/corpus/ArrayHelpers.pas:11:9 Cannot access fields on type `TIntegerArray` 
+RUNERR Arithmetics_String === Fatal RuntimeError ==================== Assertion failure: 'Length(a)' 
+EXC ArrayHelpers EXC: ExpressError: Error: /tmp/lc/corpus/ArrayHelpers.pas:54:3 Function not matched `Insert` for arguments: TIntegerArray, Int64 
 EXC Bitmap EXC: ExpressError: Error: /tmp/lc/corpus/Bitmap.pas:70:9 Identifier `new` is not defined 
 PASS Bugs_ArrayAppendOpenArray 
 PASS Bugs_ArrayHelperAnonType 
-EXC Bugs_ArrayHelperExceptionLoc EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ArrayHelperExceptionLoc.pas:6:6 Function not matched `First` 
+CRASH Bugs_ArrayHelperExceptionLoc === Fatal RuntimeError ==================== Access violation 
 PASS Bugs_ArrayIndexAndProp 
 EXC Bugs_AssignSystemDot EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_AssignSystemDot.pas:6:16 Identifier `system` is not defined 
 EXC Bugs_AutoInvokeTypeMethods EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_AutoInvokeTypeMethods.pas:42:12 Function not matched `getBar` 
@@ -170,15 +170,15 @@ EXC System_ArrayEquals EXC: ExpressError: Error: /tmp/lc/corpus/System_ArrayEqua
 PASS System_Assert 
 RUNERR System_Break === Fatal RuntimeError ==================== Assertion failure: 'Breaking double' 
 RUNERR System_Continue === Fatal RuntimeError ==================== Assertion failure: 'i < 20' 
-EXC System_Copy EXC: ExpressError: Error: /tmp/lc/corpus/System_Copy.pas:4:21 Cannot assign `String` to `UnicodeString` 
-EXC System_Delete EXC: ExpressError: Error: /tmp/lc/corpus/System_Delete.pas:5:21 Cannot assign `String` to `UnicodeString` 
+WRONGOUT System_Copy 
+PASS System_Delete 
 PASS System_Exit 
 SKIP System_Fallthrough
 SKIP System_Goto
 PASS System_Halt 
 EXC System_IncDecSuccPred EXC: ExpressError: Error: /tmp/lc/corpus/System_IncDecSuccPred.pas:7:9 Left operand type could not be resolved for operator `=` 
 RUNERR System_IndexOf === Fatal RuntimeError ==================== Assertion failure 
-EXC System_Insert EXC: ExpressError: Error: /tmp/lc/corpus/System_Insert.pas:3:21 Cannot assign `String` to `UnicodeString` 
+EXC System_Insert EXC: ExpressError: Error: /tmp/lc/corpus/System_Insert.pas:28:9 Cannot assign `String` to `Int64` 
 EXC System_RangeChecks EXC: ExpressError: Error: /tmp/lc/corpus/System_RangeChecks.pas:84:2 Cannot pass `array of Int64` as `array of Int32` (argument 2) 
 PASS System_Remove 
 PASS System_Reverse 
@@ -188,6 +188,7 @@ RUNERR System_SortWeighted === Fatal RuntimeError ==================== Assertion
 EXC System_Swap EXC: ExpressError: Error: /tmp/lc/corpus/System_Swap.pas:5:19 Invalid type definition at `(` 
 PASS System_Unique 
 SKIP System_Write
+PASS X_array_helpers 
 PASS X_bare_exit 
 PASS X_char_to_string_decl 
 PASS X_conditionals 

@@ -1,0 +1,149 @@
+(*
+  Array helpers, after Lape's. Generic array methods: the compiler's own array
+  methods (Len, Slice, Sort, Mean, ...) come first, these fill in the rest.
+*)
+
+func array.First<T>(): T
+  Result := self[0]
+
+func array.Last<T>(): T
+  Result := self[self.High()]
+
+func array.IsEmpty<T>(): Bool
+  Result := self.Len() = 0
+
+func array.Clear<T>()
+  self.SetLen(0)
+
+func array.Equals<T>(other: array of T): Bool
+  if (self.Len() != other.Len()) then return False
+  for (var i := 0; i < self.Len(); i += 1) do
+    if (self[i] != other[i]) then return False
+  Result := True
+
+// items start..stop, both included
+func array.CopyRange<T>(start, stop: Int): array of T
+  Result := self.Slice(start, stop + 1)
+
+// items start..stop, both included
+func array.DeleteRange<T>(start, stop: Int)
+  var n := self.Len()
+  if (start < 0) then start := 0
+  if (stop >= n) then stop := n - 1
+  if (stop < start) then return
+  var count := stop - start + 1
+  for (var j := start; j + count < n; j += 1) do
+    self[j] := self[j + count]
+  self.SetLen(n - count)
+
+func array.Random<T>(): T
+  if (self.Len() = 0) then return Result
+  Result := self[RandInt(0, self.High())]
+
+// slice with a step: stop is exclusive, negative indices count from the end
+func array.Slice<T>(start, stop, step: Int): array of T
+  var n := self.Len()
+  if (step = 0) or (n = 0) then return Result
+  if (start < 0) then start += n
+  if (stop < 0) then stop += n
+  if (step > 0) then
+    if (start < 0) then start := 0
+    if (stop > n) then stop := n
+    while (start < stop) do
+      Result.Append(self[start])
+      start += step
+  else
+    if (start > n - 1) then start := n - 1
+    if (stop < -1) then stop := -1
+    while (start > stop) do
+      Result.Append(self[start])
+      start += step
+
+func array.IndicesOf<T>(x: T): array of Int32
+  for (var i := 0; i < self.Len(); i += 1) do
+    if (self[i] = x) then Result.Append(i)
+
+// the first time each item occurs, in order
+func array.Unique<T>(): array of T
+  for (var i := 0; i < self.Len(); i += 1) do
+    if not Result.Contains(self[i]) then Result.Append(self[i])
+
+// a sorted copy that needs nothing but `<` (records with their own operators)
+func array.__SortedByLess<T>(): array of T
+  Result := self.Copy()
+  for (var i := 1; i < Result.Len(); i += 1) do
+    var item := Result[i]
+    var j := i - 1
+    while (j >= 0) and (item < Result[j]) do
+      Result[j + 1] := Result[j]
+      j -= 1
+    Result[j + 1] := item
+
+// the most frequent item; on a tie the smallest
+func array.Mode<T>(): T
+  if (self.Len() = 0) then return Result
+  var s := self.__SortedByLess()
+  var best := 0
+  var run := 0
+  Result := s[0]
+  for (var i := 0; i < s.Len(); i += 1) do
+    if (i > 0) and not (s[i - 1] < s[i]) then
+      run += 1
+    else
+      run := 1
+    if (run > best) then
+      best := run
+      Result := s[i]
+
+func array.Stdev<T:numeric>(): Double
+  Result := self.StdDev()
+
+// Min, Max, Sum and Median for items with their own operators (records)
+func array.Min<T>(): T
+  if (self.Len() = 0) then return Result
+  Result := self[0]
+  for (var i := 1; i < self.Len(); i += 1) do
+    if (self[i] < Result) then Result := self[i]
+
+func array.Max<T>(): T
+  if (self.Len() = 0) then return Result
+  Result := self[0]
+  for (var i := 1; i < self.Len(); i += 1) do
+    if (self[i] > Result) then Result := self[i]
+
+func array.Sum<T>(): T
+  if (self.Len() = 0) then return Result
+  Result := self[0]
+  for (var i := 1; i < self.Len(); i += 1) do
+    Result := Result + self[i]
+
+func array.Median<T>(): T
+  var n := self.Len()
+  if (n = 0) then return Result
+  var s := self.__SortedByLess()
+  if ((n % 2) = 1) then return s[n / 2]
+  Result := (s[n / 2 - 1] + s[n / 2]) / 2.0
+
+func array.Mean<T>(): T
+  if (self.Len() = 0) then return Result
+  Result := self.Sum() / Double(self.Len())
+
+// items in self that are not in other
+func array.Difference<T>(other: array of T): array of T
+  for (var i := 0; i < self.Len(); i += 1) do
+    if not other.Contains(self[i]) then Result.Append(self[i])
+
+// items in just one of the two
+func array.SymDifference<T>(other: array of T): array of T
+  Result := self.Difference(other)
+  var rest := other.Difference(self)
+  for (var i := 0; i < rest.Len(); i += 1) do
+    Result.Append(rest[i])
+
+// items in both
+func array.Intersection<T>(other: array of T): array of T
+  for (var i := 0; i < self.Len(); i += 1) do
+    if other.Contains(self[i]) and not Result.Contains(self[i]) then Result.Append(self[i])
+
+func array.SetLength<T>(n: Int)
+  self.SetLen(n)

@@ -452,6 +452,15 @@ begin
     Free();
   end;
 
+  // generic array helpers (First, Last, Mode, Difference, ...): only what a
+  // script calls is ever compiled
+  with XTree_ImportUnit.Create('system/arrays.xpr', '', ctx, DocPos) do
+  try
+    Compile(NullResVar, []);
+  finally
+    Free();
+  end;
+
   ctx.MainFileContents:=oldFileContents;
 end;
 
