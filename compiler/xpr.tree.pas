@@ -2729,7 +2729,7 @@ begin
   TargetType := ResType() as XType_Class;
 
   // 1. Compile the expression being cast.
-  SourceVar := Expression.Compile(NullResVar, Flags);
+  SourceVar := Expression.Compile(NullResVar, Flags).IfRefDeref(ctx);
   if not (SourceVar.VarType is XType_Class) and not (SourceVar.VarType.BaseType = xtPointer) then
     ctx.RaiseExceptionFmt('Only class types can be dynamically cast, got %s', [SourceVar.VarType.ToString()], Expression.FDocPos);
 
@@ -2887,7 +2887,8 @@ begin
   if TargetType = nil then
     ctx.RaiseExceptionFmt('Unknown type name `%s` in "is" expression.', [TargetTypeNode.Name], TargetTypeNode.FDocPos);
 
-  SourceVar := Expression.Compile(NullResVar, Flags);
+  // A ref parameter / self holds the slot's address: test the object, not the address.
+  SourceVar := Expression.Compile(NullResVar, Flags).IfRefDeref(ctx);
 
   // 2. Determine the destination variable for the boolean result.
   if Dest = NullResVar then
@@ -6507,6 +6508,7 @@ var
   ExType: XType;
   MessageType: XType;
   MessageOffset: PtrInt;
+  IsBorrowed: Boolean;
 begin
   ExType := ExceptionObject.ResType();
 
@@ -6531,7 +6533,10 @@ begin
 
   // in case we created a class or rather if we did NOT, incref!
   ExceptionVar := ExceptionObject.Compile(NullResVar, Flags);
-  if not ExceptionVar.IsTemporary then
+  // A ref operand (ref param, field, element) is borrowed: take a reference.
+  IsBorrowed := ExceptionVar.Reference or not ExceptionVar.IsTemporary;
+  ExceptionVar := ExceptionVar.IfRefDeref(ctx);
+  if IsBorrowed then
     Self.Emit(GetInstr(icINCLOCK, [ExceptionVar]), FDocPos);
 
   Self.Emit(GetInstr(icRAISE, [ExceptionVar]), FDocPos);
