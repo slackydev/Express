@@ -41,15 +41,15 @@ EXC Bugs_AutoInvokeTypeMethods EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_Aut
 SKIP Bugs_AutoInvoke_ShortCircuit
 WRONGOUT Bugs_BadDestVar 
 PASS Bugs_BigEnumToSet 
-EXC Bugs_BigParameter EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_BigParameter.pas:8:20 A set with ranges is only supported on the right of `in` 
+EXC Bugs_BigParameter EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_BigParameter.pas:8:25 Identifier `TBigArray` is not defined 
 EXC Bugs_BoolComparison EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_BoolComparison.pas:107:20 Type `LongBool` is not defined 
 PASS Bugs_CastStatToDynArray 
 EXC Bugs_ChainAssignment EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ChainAssignment.pas:36:9 Right-hand side of assignment failed to compile. 
 EXC Bugs_ChangeConstantDynArray EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ChangeConstantDynArray.pas:10:9 Right-hand side of assignment failed to compile. 
 PASS Bugs_CharToStackString 
-EXC Bugs_ConstantLargeSet EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ConstantLargeSet.pas:3:22 Unexpected token in top-level: `tkKW_OF("of")` 
+EXC Bugs_ConstantLargeSet EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ConstantLargeSet.pas:9:18 Unsupported right side in field access expression 
 PASS Bugs_ConstantParamReference 
-EXC Bugs_CopyConstref EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_CopyConstref.pas:13:2 Function not matched `BuggyBuggy` for arguments: Bool 
+EXC Bugs_CopyConstref EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_CopyConstref.pas:13:2 Function not matched `BuggyBuggy` for arguments: set of Int64 
 PASS Bugs_CopyOnWrite 
 EXC Bugs_DelayedMethodOfObjectAddr EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_DelayedMethodOfObjectAddr.pas:5:15 Expected `tkCOLON` but found `tkKW_OF("of")` 
 PASS Bugs_DelayedOverloadMethodOfObject 
@@ -70,8 +70,8 @@ EXC Bugs_InheritedAddrFold EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_Inherit
 PASS Bugs_IntegerPromotion 
 PASS Bugs_LazyConstant 
 EXC Bugs_LoopSpill EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_LoopSpill.pas:19:2 Could not infer type for variable `!for6` 
-EXC Bugs_LoopSubRange EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_LoopSubRange.pas:2:16 Unexpected token in top-level: `tkKW_OF("of")` 
-EXC Bugs_LowHighEqualSize EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_LowHighEqualSize.pas:4:24 A set with ranges is only supported on the right of `in` 
+PASS Bugs_LoopSubRange 
+EXC Bugs_LowHighEqualSize EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_LowHighEqualSize.pas:4:24 Cannot assign `set of Int64` to `array of Int32` 
 PASS Bugs_MethodNodeFolding 
 PASS Bugs_MultiWith 
 EXC Bugs_ObjectConstDot EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ObjectConstDot.pas:22:11 Identifier `new` is not defined 
@@ -89,7 +89,7 @@ PASS Bugs_RecordCompare
 PASS Bugs_RecordInitSwap 
 PASS Bugs_ResultOpenArrayCast 
 EXC Bugs_ResultOverrideConstRef EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ResultOverrideConstRef.pas:50:19 Cant resolve function: TestRec -> array of Int32, 
-EXC Bugs_SetOfChar EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_SetOfChar.pas:4:18 Unexpected token in top-level: `tkKW_OF("of")` 
+PASS Bugs_SetOfChar 
 PASS Bugs_ShortEnum 
 PASS Bugs_StackSpill 
 EXC Bugs_StaticArrayAssign EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_StaticArrayAssign.pas:8:4 Cannot assign `array of Int32` to `array of Int64` 
@@ -145,8 +145,8 @@ EXC Operators_Method EXC: ExpressError: Error: /tmp/lc/corpus/Operators_Method.p
 EXC Operators_Overload EXC: ExpressError: Error: /tmp/lc/corpus/Operators_Overload.pas:37:9 Invalid cast: Cannot convert type `record(x: Int32; y: Int32)` to `UInt64`. 
 EXC Operators_Pointer EXC: ExpressError: Error: /tmp/lc/corpus/Operators_Pointer.pas:36:3 Cannot dereference non-pointer type `Int32` 
 EXC Operators_Record EXC: ExpressError: Error: /tmp/lc/corpus/Operators_Record.pas:22:9 Unexpected token in expression: `tkCOMMA(",")` 
-EXC Operators_SetEnum EXC: ExpressError: Error: /tmp/lc/corpus/Operators_SetEnum.pas:5:15 Unexpected token in top-level: `tkKW_OF("of")` 
-EXC Operators_SetRange EXC: ExpressError: Error: /tmp/lc/corpus/Operators_SetRange.pas:5:15 Unexpected token in top-level: `tkKW_OF("of")` 
+PASS Operators_SetEnum 
+PASS Operators_SetRange 
 EXC Operators_StrictPointer EXC: ExpressError: Error: /tmp/lc/corpus/Operators_StrictPointer.pas:3:24 Expected `tkEQ` but found `tkSEMI(";")` 
 EXC Operators_StrictPointer2 EXC: ExpressError: Error: /tmp/lc/corpus/Operators_StrictPointer2.pas:4:26 Expected `tkEQ` but found `tkSEMI(";")` 
 EXC Overload_OpenArray EXC: ExpressError: Error: /tmp/lc/corpus/Overload_OpenArray.pas:53:2 Function not matched `Test` for arguments: array of Int64 
@@ -163,7 +163,7 @@ PASS Properties
 EXC Record_Empty EXC: ExpressError: Error: /tmp/lc/corpus/Record_Empty.pas:9:38 A record can only extend a record 
 PASS Record_TypeConst 
 PASS Record_TypeInheritance 
-EXC ScopedEnumSet EXC: ExpressError: Error: /tmp/lc/corpus/ScopedEnumSet.pas:4:13 Unexpected token in top-level: `tkKW_OF("of")` 
+EXC ScopedEnumSet EXC: ExpressError: Error: /tmp/lc/corpus/ScopedEnumSet.pas:4:20 A set holds ordinals (integers, chars, booleans, enums) 
 EXC StringHelpers EXC: ExpressError: Error: /tmp/lc/corpus/StringHelpers.pas:6:10 Unmatched generic function: incorrect number of arguments. 
 EXC Syntax_DirectiveHints EXC: ExpressError: Error: /tmp/lc/corpus/Syntax_DirectiveHints.pas:6:16 Expected `tkEQ` but found `tkSEMI(";")` 
 EXC System_ArrayEquals EXC: ExpressError: Error: /tmp/lc/corpus/System_ArrayEquals.pas:91:24 Cannot pass `array of array of Int64` as `array of record(x: Int32; y: Int32)` (argument 2

@@ -814,10 +814,24 @@ type
     function Copy(): XTree_Node; override;
   end;
 
+  // A set built from elements and ranges, [a, b..c]: its type is the set its
+  // context asks for (a set variable, the other side of a set operator), else a
+  // set of the first element's type.
+  XTree_SetLiteral = class(XTree_Node)
+    Lo, Hi: XNodeArray;   // Hi[i] = nil: Lo[i] is a single element
+    constructor Create(ALo, AHi: XNodeArray; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
+    function ResType(): XType; override;
+    function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function Copy(): XTree_Node; override;
+  end;
+
   XTree_BinaryOp = class(XTree_Node)
     Left, Right: XTree_Node;
     OP: EOperator;
     InViaContains: Boolean;
+    ViaSetOp: string;         // a set operator: the set's intrinsic that does it
+    ViaSetOpOnRight: Boolean; // the set is the right operand (a >= b is b <= a)
 
     constructor Create(Operation:EOperator; ALeft, ARight: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     function ToString(offset:string=''): string; override;
@@ -2058,6 +2072,9 @@ var
   ItemType, CommonItemType: XType;
   RecHint: XType_Record;
 begin
+  // a list where a set is expected is that set
+  if FResTypeHint is XType_Set then Exit(FResTypeHint);
+
   // Contextual typing: a list next to a record (r = [1, 2], arr + [1, 2] for an
   // array of records) is that record, when the field count matches.
   if (FResTypeHint <> nil) and (Length(Items) > 0) then
@@ -2110,6 +2127,22 @@ var
   FieldNode: XTree_Field;
 begin
   ItemCount := Length(Self.Items);
+
+  // a list in a set context builds the set
+  if ((Dest <> NullResVar) and (Dest.VarType is XType_Set)) or
+     ((Dest = NullResVar) and (Self.ResType() is XType_Set)) then
+  begin
+    with XTree_SetLiteral.Create(Self.Items, nil, ctx, FDocPos) do
+    try
+      FSettings := Self.FSettings;
+      SetResTypeHint(Self.ResType());
+      Result := Compile(Dest, Flags);
+    finally
+      Lo := nil;
+      Free;
+    end;
+    Exit;
+  end;
 
   // Check if a destination was provided
   if Dest <> NullResVar then
@@ -7395,6 +7428,15 @@ begin
   // --- Type Checking --------
   collectionType := Self.Collection.ResType();
 
+  // a set is walked through its elements in order: s.ToArray()
+  if collectionType is XType_Set then
+  begin
+    itemAssignment := XTree_Invoke.Create(XTree_Identifier.Create('ToArray', ctx, FDocPos), [], ctx, Self.Collection.FDocPos);
+    XTree_Invoke(itemAssignment).SelfExpr := Self.Collection;
+    Self.Collection := itemAssignment;
+    collectionType := Self.Collection.ResType();
+  end;
+
   if not((collectionType is XType_Array) or (collectionType is XType_Class)) then // Also covers XType_String
     ctx.RaiseExceptionFmt('Cannot iterate over non-array type `%s` in a for-in loop.',
       [collectionType.ToString()], Self.Collection.FDocPos);
@@ -8198,6 +8240,25 @@ begin
       FResType := ctx.GetType(xtBool);
     end;
 
+    // sets: x in s is s.Contains(x); + - * <= >= are the set's intrinsics
+    if (OP = op_IN) and (rightType is XType_Set) and XType_Set(rightType).ElemAccepts(leftType) then
+    begin
+      InViaContains := True;
+      FResType := ctx.GetType(xtBool);
+    end
+    else if (leftType is XType_Set) and (FResType <> nil) then
+    begin
+      ViaSetOp := '';
+      ViaSetOpOnRight := False;
+      case OP of
+        op_ADD: if rightType is XType_Set then ViaSetOp := '__setunion__' else ViaSetOp := '__setwith__';
+        op_SUB: if rightType is XType_Set then ViaSetOp := '__setdiff__'  else ViaSetOp := '__setwithout__';
+        op_MUL: ViaSetOp := '__setinter__';
+        op_LTE: ViaSetOp := '__setsubset__';
+        op_GTE: begin ViaSetOp := '__setsubset__'; ViaSetOpOnRight := True; end;
+      end;
+    end;
+
     if FResType = nil then
       ctx.RaiseExceptionFmt(eNotCompatible3, [OperatorToStr(OP), leftType.ToString(), rightType.ToString()], Right.FDocPos);
 
@@ -8345,6 +8406,25 @@ begin
   // short circuit logical operators
   if OP in [op_AND, op_OR] then
     Exit(DoShortCircuitOp());
+
+  // a set operator: ask the set
+  if ViaSetOp <> '' then
+  begin
+    if ViaSetOpOnRight then
+      LeftTemp := XTree_Invoke.Create(XTree_Identifier.Create(ViaSetOp, ctx, FDocPos), [Left], ctx, FDocPos)
+    else
+      LeftTemp := XTree_Invoke.Create(XTree_Identifier.Create(ViaSetOp, ctx, FDocPos), [Right], ctx, FDocPos);
+    with XTree_Invoke(LeftTemp) do
+    try
+      if ViaSetOpOnRight then SelfExpr := Self.Right else SelfExpr := Self.Left;
+      Result := Compile(Dest, Flags);
+    finally
+      SelfExpr := nil;
+      Args := nil;
+      Free;
+    end;
+    Exit;
+  end;
 
   // x in arr: no operator or overload took it, so ask the array
   if InViaContains then
@@ -9169,13 +9249,13 @@ begin
   end;
 
   // -- Initializer List Assignment --------------------------------------------
-  if Right is XTree_InitializerList then
+  if (Right is XTree_InitializerList) or (Right is XTree_SetLiteral) then
   begin
     LeftVar := Left.CompileLValue(NullResVar);
     if LeftVar = NullResVar then
       ctx.RaiseException('Left hand side of assignment did not compile to a valid LValue', Left.FDocPos);
 
-    if TryAssignOverload_Initializer(LeftVar) then
+    if (Right is XTree_InitializerList) and TryAssignOverload_Initializer(LeftVar) then
       Exit(NullResVar);
 
     RightVar := ctx.GetTempVar(LeftVar.VarType);
@@ -10453,6 +10533,105 @@ begin
   end;
   if Left <> nil then Result := XTree_InRanges.Create(Left.Copy, L, H, FContext, FDocPos)
   else Result := XTree_InRanges.Create(nil, L, H, FContext, FDocPos);
+  Result.FSettings := Self.FSettings;
+end;
+
+{ XTree_SetLiteral }
+constructor XTree_SetLiteral.Create(ALo, AHi: XNodeArray; ACTX: TCompilerContext; DocPos: TDocPos);
+begin
+  inherited Create(ACTX, DocPos);
+  Self.Lo := ALo;
+  Self.Hi := AHi;
+end;
+
+// The set type of the literal: the one its context asks for, else a set of its
+// first element's type.
+function XTree_SetLiteral.ResType(): XType;
+var
+  Elem: XType;
+  L, H: Int64;
+  i: Int32;
+begin
+  if FResTypeHint is XType_Set then Exit(FResTypeHint);
+  if FResType <> nil then Exit(FResType);
+  if Length(Lo) = 0 then
+    ctx.RaiseException('Cannot infer the type of an empty set `[]`', FDocPos);
+
+  Elem := Lo[0].ResType();
+  if (Elem = nil) or not ((Elem.BaseType in XprOrdinalTypes) or (Elem.BaseType = xtBool)) then
+    ctx.RaiseExceptionFmt('A set holds ordinals, not `%s`', [Elem.ToString()], FDocPos);
+
+  L := 0; H := 255;
+  if Elem is XType_Enum then
+  begin
+    L := High(Int64); H := Low(Int64);
+    for i := 0 to High(XType_Enum(Elem).MemberValues) do
+    begin
+      if XType_Enum(Elem).MemberValues[i] < L then L := XType_Enum(Elem).MemberValues[i];
+      if XType_Enum(Elem).MemberValues[i] > H then H := XType_Enum(Elem).MemberValues[i];
+    end;
+  end
+  else if Elem.BaseType = xtBool then
+    H := 1;
+
+  FResType := XType_Set.Create(Elem, ctx.GetType(xtUInt64), L, H);
+  ctx.AddManagedType(FResType);
+  Result := FResType;
+end;
+
+function XTree_SetLiteral.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+var
+  i: Int32;
+  T: XType;
+  Call: XTree_Invoke;
+begin
+  T := Self.ResType();
+  if (Dest <> NullResVar) and (Dest.VarType is XType_Set) then
+  begin
+    Result := Dest;
+    T := Dest.VarType;
+  end else
+    Result := ctx.GetTempVar(T);
+  Self.Emit(GetInstr(icFILL, [Result, Immediate(T.Size()), Immediate(0)]), FDocPos);
+
+  for i := 0 to High(Lo) do
+  begin
+    if (i <= High(Hi)) and (Hi[i] <> nil) then
+      Call := XTree_Invoke.Create(XTree_Identifier.Create('IncludeRange', ctx, FDocPos), [Lo[i], Hi[i]], ctx, FDocPos)
+    else
+      Call := XTree_Invoke.Create(XTree_Identifier.Create('Include', ctx, FDocPos), [Lo[i]], ctx, FDocPos);
+    Call.FSettings := Self.FSettings;
+    Call.SelfExpr := XTree_VarStub.Create(Result, ctx, FDocPos);
+    try
+      Call.Compile(NullResVar, Flags);
+    finally
+      Call.Args := nil;
+      Call.Free;
+    end;
+  end;
+end;
+
+function XTree_SetLiteral.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+var i: Int32;
+begin
+  for i := 0 to High(Lo) do
+  begin
+    Lo[i].DelayedCompile(Dest, Flags);
+    if (i <= High(Hi)) and (Hi[i] <> nil) then Hi[i].DelayedCompile(Dest, Flags);
+  end;
+  Result := NullResVar;
+end;
+
+function XTree_SetLiteral.Copy(): XTree_Node;
+var i: Int32; L, H: XNodeArray;
+begin
+  SetLength(L, Length(Lo)); SetLength(H, Length(Lo));
+  for i := 0 to High(Lo) do
+  begin
+    L[i] := Lo[i].Copy;
+    if (i <= High(Hi)) and (Hi[i] <> nil) then H[i] := Hi[i].Copy else H[i] := nil;
+  end;
+  Result := XTree_SetLiteral.Create(L, H, FContext, FDocPos);
   Result.FSettings := Self.FSettings;
 end;
 

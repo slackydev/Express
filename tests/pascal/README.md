@@ -18,7 +18,8 @@ changing the Express language. This folder measures that against Lape's own test
   56/190 with runtime errors counted, after `in` ranges, subranges and int bounds;
   64/190 after static arrays and auto-invoke; 68/190 after array helpers and list typing;
   71/190 after conditional compilation; 75/190 after record inheritance, record
-  constants and static type methods.
+  constants and static type methods; 79/190 after sets.
+  Output is compared after trimming trailing whitespace, as Lape's own runner (lptest.pas) does.
 
 Out of scope by design: 1-indexed strings, Variant, WideString/UnicodeString, string
 copy-on-write beyond literals, and Lape-only switches such as `{$autoobjectify}`.

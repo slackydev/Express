@@ -2601,6 +2601,10 @@ var
 begin
   Result := nil;
   TTypeIntrinsics(TypeIntrinsics).FContext := Self;
+  // a set's own operations come first: Len, ToStr and Contains mean something else for it
+  if SelfType is XType_Set then
+    Result := (TypeIntrinsics as TTypeIntrinsics).GenerateSetOp(Name, SelfType, Arguments);
+  if Result = nil then
   case Lowercase(Name) of
     // Core
     '_refcnt': Result := (TypeIntrinsics as TTypeIntrinsics).GenerateRefcount(SelfType, Arguments);

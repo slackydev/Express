@@ -54,8 +54,10 @@ for f in "$CORPUS"/*.pas; do
   elif echo "$out" | grep -q "^=== Fatal RuntimeError"; then s=RUNERR
   elif [ $rc != 0 ]; then s=RC$rc
   elif [ -f "$CORPUS/$b.txt" ]; then
-    # compare ignoring CRs and trailing blank lines, as Lape's own runner does
-    if [ "$(tr -d '\r' < "$CORPUS/$b.txt")" = "$(echo "$out" | tr -d '\r')" ]
+    # compare ignoring CRs and trailing whitespace, as Lape's own runner (Trim) does
+    exp=$(tr -d '\r' < "$CORPUS/$b.txt"); got=$(echo "$out" | tr -d '\r')
+    exp=${exp%"${exp##*[![:space:]]}"}; got=${got%"${got##*[![:space:]]}"}
+    if [ "$exp" = "$got" ]
     then s=PASS; else s=WRONGOUT; fi
   else s=PASS; fi
   echo "$s $b $(echo "$out" | grep -m1 -A1 '^EXC:\|^=== Fatal RuntimeError' | tr '\n' ' ' | cut -c1-160)" >> "$RESULTS"

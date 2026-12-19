@@ -164,3 +164,10 @@ func InRange<T, L, H>(x: T; lo: L; hi: H): Bool
 @inline
 func Sqr<T>(x: T): T
   Result := x * x
+
+// sets
+func Include<S, E>(ref s: S; e: E)
+  s.Include(e)
+
+func Exclude<S, E>(ref s: S; e: E)
+  s.Exclude(e)

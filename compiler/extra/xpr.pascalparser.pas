@@ -145,6 +145,8 @@ type
     // -- type declarations -------------------------------------------------
     function ParseTypeBlock(): XNodeArray;
     function ParseTypeDefinition(): XType;
+    function ParseSetOf(): XType;
+    function MakeSetType(Elem: XType; Lo, Hi: Int64): XType;
     function ParseEnum(const TypeName: string; Scoped: Boolean): XNodeArray;
     function ParseRecord(isPacked: Boolean; Parent: XType_Record = nil): XType_Record;
     function ParseClassDecl(const ClsName, GenericParams: string): XTree_ClassDecl;
@@ -1136,6 +1138,7 @@ var
   BaseType: XType;
   PtrType: XType_Pointer;
   GenericType: XTree_TypeDecl;
+  SetT: XType;
   i: Int32;
 begin
   Result := nil;
@@ -1197,6 +1200,21 @@ begin
     if Current.Token = tkKW_CLASS then
     begin
       Result += ParseClassDecl(TypeName, GenericParams);
+      NextIf(tkSEMI);
+      Continue;
+    end;
+
+    // set of (a, b = 5): the enum is declared in place, its members are global
+    if (Current.Token = tkIDENT) and (XprCase(Current.Value) = 'set') and
+       (Peek(1).Token = tkKW_OF) and (Peek(2).Token = tkLPARENTHESES) then
+    begin
+      Next(); Next();
+      Result += ParseEnum('!' + TypeName + '.elem', False);
+      SetT := MakeSetType(FContext.GetType('!' + TypeName + '.elem'), 0, 255);
+      Result += XTree_TypeDecl.Create(TypeName, SetT, FContext, Doc);
+      SetLength(FNamedTypes, Length(FNamedTypes) + 1);
+      FNamedTypes[High(FNamedTypes)].Name := XprCase(TypeName);
+      FNamedTypes[High(FNamedTypes)].T    := SetT;
       NextIf(tkSEMI);
       Continue;
     end;
@@ -1271,6 +1289,69 @@ begin
   end;
 end;
 
+// `set of T`, after `set of`: T is a type, an integer or char subrange, or (in a
+// type block) an enum written in place.
+function TPascalParser.MakeSetType(Elem: XType; Lo, Hi: Int64): XType;
+var i: Int32;
+begin
+  Elem := ResolveParseType(Elem);
+  if Elem is XType_Enum then
+  begin
+    Lo := High(Int64); Hi := Low(Int64);
+    for i := 0 to High(XType_Enum(Elem).MemberValues) do
+    begin
+      if XType_Enum(Elem).MemberValues[i] < Lo then Lo := XType_Enum(Elem).MemberValues[i];
+      if XType_Enum(Elem).MemberValues[i] > Hi then Hi := XType_Enum(Elem).MemberValues[i];
+    end;
+  end
+  else if (Elem <> nil) and (Elem.BaseType = xtBool) then
+  begin
+    Lo := 0; Hi := 1;
+  end;
+  if (Elem = nil) or not (Elem.BaseType in XprOrdinalTypes) then
+    FContext.RaiseException('A set holds ordinals (integers, chars, booleans, enums)', DocPos);
+  Result := XType_Set.Create(Elem, FContext.GetType(xtUInt64), Lo, Hi);
+  FContext.AddManagedType(Result);
+end;
+
+function TPascalParser.ParseSetOf(): XType;
+var
+  Lo, Hi: Int64;
+  Neg: Boolean;
+  IsChar: Boolean;
+
+  function Bound(): Int64;
+  begin
+    Neg := NextIf(tkMINUS);
+    if Current.Token = tkINTEGER then
+    begin
+      Result := StrToInt64(Current.Value);
+      IsChar := False;
+    end
+    else
+    begin
+      Result := Ord(Current.Value[1]);
+      IsChar := True;
+    end;
+    if Neg then Result := -Result;
+    Next();
+  end;
+
+begin
+  // set of 1..255, set of 'a'..'z'
+  if ((Current.Token in [tkINTEGER, tkMINUS]) or
+      ((Current.Token in [tkCHAR, tkSTRING]) and (Length(Current.Value) = 1))) and
+     ((Peek(1).Token = tkDOTDOT) or (Peek(2).Token = tkDOTDOT)) then
+  begin
+    Lo := Bound();
+    Consume(tkDOTDOT);
+    Hi := Bound();
+    if IsChar then Exit(MakeSetType(FContext.GetType(xtAnsiChar), Lo, Hi));
+    Exit(MakeSetType(FContext.GetType(xtInt32), Lo, Hi));
+  end;
+  Result := MakeSetType(ParseTypeDefinition(), 0, 255);
+end;
+
 function TPascalParser.ParseTypeDefinition(): XType;
 var
   TypeName, MangledName: string;
@@ -1304,6 +1385,13 @@ begin
       Result := FContext.GetType(xtInt32);
     Consume(tkINTEGER);
     Exit;
+  end;
+
+  // set of T
+  if (Current.Token = tkIDENT) and (XprCase(Current.Value) = 'set') and (Peek(1).Token = tkKW_OF) then
+  begin
+    Next(); Next();
+    Exit(ParseSetOf());
   end;
 
   if NextIf(tkKW_PACKED) then
@@ -3504,7 +3592,7 @@ begin
         Consume(tkRSQUARE);
         // [a, b..c] is only meaningful as the right side of `in`, which fills in Left
         if HasRange then
-          Result := XTree_InRanges.Create(nil, Args, RangeHi, FContext, Doc)
+          Result := XTree_SetLiteral.Create(Args, RangeHi, FContext, Doc)
         else
           Result := XTree_InitializerList.Create(Args, FContext, Doc);
       end;
@@ -3698,11 +3786,10 @@ begin
             FContext, DocPos);
         end
     else
-      if (op.Token = tkIN) and (Right is XTree_InRanges) and (XTree_InRanges(Right).Left = nil) then
-      begin
-        XTree_InRanges(Right).Left := Left;
-        Left := Right;
-      end else
+      if (op.Token = tkIN) and (Right is XTree_SetLiteral) then
+        // x in [a, b..c]: test the ranges directly, no set needed
+        Left := XTree_InRanges.Create(Left, XTree_SetLiteral(Right).Lo, XTree_SetLiteral(Right).Hi, FContext, Doc)
+      else
         Left := XTree_BinaryOp.Create(AsOperator(op.Token), Left, Right, FContext, Doc);
     end;
   end;
