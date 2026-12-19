@@ -104,6 +104,7 @@ type
     // A host soft stop seen by Run. Run resets RunCode on each re-entry so
     // cleanup code can finish; this keeps the stop alive across those runs.
     SoftStopPending: Boolean;
+    UnhandledError: Boolean; // set by RunSafe when a script error went unhandled
     RecursionDepth: Int32;
     ProgramStart: PtrUInt;
 
@@ -116,6 +117,7 @@ type
     Data: TByteArray;      // static stack is a tad faster, but limited to 2-4MB max
     BasePtr: PByte;        // Base pointer for stack
     StackPtr: PByte;       // Pointer to current stack position
+    GlobalTop: PByte;      // end of the globals: host calls never start their frame below it
     GlobalBase: PByte;
     ConstPtr: PByte;
 
@@ -147,7 +149,7 @@ type
     procedure x86_64_Compile(var BC: TBytecode; AllowJumps: Boolean);
     {$ENDIF}
 
-    function CallFunction(BC: TBytecode; Location: PtrUInt; Args: array of Pointer): Int32;
+    function CallFunction(var BC: TBytecode; Location: PtrUInt; Args: array of Pointer): Int32;
     procedure RunSafe(var BC: TBytecode; ResetExceptions:Boolean=True);
     procedure Run(var BC: TBytecode);
 
@@ -485,6 +487,7 @@ begin
   // StackPtr starts at zero offset — no globals owned here
   BasePtr  := MainInterp.BasePtr;      // locals live here in main thread
   StackPtr := @Data[0];                // thread-local stack starts fresh
+  GlobalTop := StackPtr;
   GlobalBase := MainInterp.GlobalBase; // Global variables
 
   CallStack.Init(32);
@@ -534,6 +537,7 @@ begin
 
   BasePtr  := @Data[0];
   StackPtr := @Data[0] + StackPos;
+  GlobalTop := StackPtr;
 end;
 
 
@@ -1299,27 +1303,66 @@ end;
 // The engine room. We try to keep things super lean here.
 // =============================================================================
 
-function TInterpreter.CallFunction(BC: TBytecode; Location: PtrUInt; Args: array of Pointer): Int32;
+function TInterpreter.CallFunction(var BC: TBytecode; Location: PtrUInt; Args: array of Pointer): Int32;
+{ Runs one script function from the host, usually after the main program
+  has run. It goes through RunSafe, so script exceptions are handled (or
+  reported) and native errors don't escape into the host. A sentinel frame
+  makes the function's RET halt, and the interpreter's stacks and registers
+  are put back afterwards, so calls can be repeated. Returns the RunCode:
+  VM_HALTED on success. }
 var
   i: Int32;
-  OldMask: TFPUExceptionMask;
+  SavedStackPtr, SavedBasePtr: PByte;
+  SavedCallTop, SavedTryTop, SavedDepth: Int32;
+  SavedArgCount: SizeInt;
+  SavedStart, SavedPC: PtrUInt;
+  SavedIsThread: Boolean;
 begin
-  OldMask := GetExceptionMask;
-  SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
+  SavedStackPtr := Self.StackPtr;
+  SavedBasePtr  := Self.BasePtr;
+  SavedCallTop  := Self.CallStack.Top;
+  SavedTryTop   := Self.TryStack.Top;
+  SavedArgCount := Self.ArgStack.Count;
+  SavedDepth    := Self.RecursionDepth;
+  SavedStart    := Self.ProgramStart;
+  SavedPC       := Self.ProgramCounter;
+  SavedIsThread := Self.IsThread;
+
+  // An exception that ended the main run can leave StackPtr anywhere;
+  // the function's frame must not overlap the globals.
+  if (Self.GlobalTop <> nil) and (PtrUInt(Self.StackPtr) < PtrUInt(Self.GlobalTop)) then
+    Self.StackPtr := Self.GlobalTop;
 
   Self.ProgramStart  := Location + 1;
-  Self.ProgramCounter:= Self.ProgramStart;
-//Self.IsThread      := True; // <-- If we use RunSafe
-  Self.HasCreatedJIT := True; // XXX No JIT for now. Setup cost and mutates BC
+  Self.IsThread      := True;  // makes RunSafe start at ProgramStart
+  Self.HasCreatedJIT := True;  // XXX No JIT for now. Setup cost and mutates BC
 
-  // set args
   for i:=0 to High(Args) do Self.ArgStack.Push(Args[i]);
+  Self.CallStack.Push(nil, Self.StackPtr, Self.BasePtr, Self.ProgramStart);
 
-  // run unsafe
+  // the call has no handler of its own: a try frame left from the main
+  // run must not catch its exceptions
+  Self.TryStack.Top := -1;
+
   Self.SoftStopPending := False;
-  Self.Run(BC);
-  Result := Self.RunCode;
-  SetExceptionMask(OldMask);
+  Self.RunCode := VM_RUNNING;
+  try
+    Self.RunSafe(BC, True);
+    Result := Self.RunCode;
+    if Self.UnhandledError then
+      Result := VM_EXCEPTION;
+  finally
+    Self.StackPtr       := SavedStackPtr;
+    Self.BasePtr        := SavedBasePtr;
+    Self.MemBases[mpLocal] := SavedBasePtr;
+    Self.CallStack.Top  := SavedCallTop;
+    Self.TryStack.Top   := SavedTryTop;
+    Self.ArgStack.Count := SavedArgCount;
+    Self.RecursionDepth := SavedDepth;
+    Self.ProgramStart   := SavedStart;
+    Self.ProgramCounter := SavedPC;
+    Self.IsThread       := SavedIsThread;
+  end;
 end;
 
 procedure TInterpreter.RunSafe(var BC: TBytecode; ResetExceptions:Boolean=True);
@@ -1340,6 +1383,7 @@ var
         Exit(True);
       end;
 
+      Self.UnhandledError := True;
       WriteLn('Fatal: ', Self.GetCurrentExceptionString());
       Writeln('RuntimeError: ', BC.Docpos.Data[ProgramCounter].ToString() + ' - Code:', BC.Code.Data[ProgramCounter].Code, ', pc: ', ProgramCounter);
       Writeln();
@@ -1395,6 +1439,7 @@ begin
   // callbacks against the inner, short-lived interpreter.
   XprGetCurrentContext(PrevCtxInterp, PrevCtxBC);
   XprSetCurrentContext(Self, BC);
+  Self.UnhandledError := False;
   ExceptionStack.Init([]);
   IsFatal := False;
   WasSoftStop := False;
@@ -1440,6 +1485,7 @@ begin
         begin
           if Self.RunCode = VM_EXCEPTION then
           begin
+            Self.UnhandledError := True;
             WriteLn('=== RunSafe Fatal Crashlog =================');
             Writeln('>> ', E.ToString);
             DumpExceptionBacktrace(Output);
@@ -1454,6 +1500,7 @@ begin
   // All try-stacks are exhausted, shows unhandled failure
   if (not WasSoftStop) and (IsFatal and (ExceptionStack.Size <> 0)) then
   begin
+    Self.UnhandledError := True;
     Writeln('=== Fatal RuntimeError ====================');
     WriteLn(Self.GetCurrentExceptionString());
     ei := 0;

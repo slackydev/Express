@@ -429,12 +429,13 @@ var
   Method: PtrInt;
 begin
   Result := False;
+  if Length(FInterpreter.Data) = 0 then
+    raise EExpressError.Create('Call needs a VM: use Run or SetupVM first.');
   Method := Self.GetMethod(FunctionName);
   if Method <> -1 then
-  begin
-    Self.FInterpreter.CallFunction(Self.FEmitter.Bytecode, Method, Args);
-    Result := True;
-  end;
+    // False when the function raised (or was stopped): the result
+    // arguments are then not meaningful
+    Result := Self.FInterpreter.CallFunction(Self.FEmitter.Bytecode, Method, Args) = VM_HALTED;
 end;
 
 function TExpress.XprTypeFromVariant(const AValue: Variant): XType;
