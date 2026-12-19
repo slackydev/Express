@@ -82,7 +82,7 @@ type
     // -- type declarations -------------------------------------------------
     function ParseTypeBlock(): XNodeArray;
     function ParseTypeDefinition(): XType;
-    function ParseEnum(const TypeName: string): XNodeArray;
+    function ParseEnum(const TypeName: string; Scoped: Boolean): XNodeArray;
     function ParseRecord(isPacked: Boolean): XType_Record;
     function ParseClassDecl(const ClsName, GenericParams: string): XTree_ClassDecl;
 
@@ -792,10 +792,18 @@ begin
       Continue;
     end;
 
-    // enum
+    // enum:  (a, b)  or Lape's scoped  enum(a, b)
     if Current.Token = tkLPARENTHESES then
     begin
-      Result += ParseEnum(TypeName);
+      Result += ParseEnum(TypeName, False);
+      NextIf(tkSEMI);
+      Continue;
+    end;
+    if (Current.Token = tkIDENT) and (XprCase(Current.Value) = 'enum') and
+       (Peek(1).Token = tkLPARENTHESES) then
+    begin
+      Next();
+      Result += ParseEnum(TypeName, True);
       NextIf(tkSEMI);
       Continue;
     end;
@@ -972,8 +980,11 @@ begin
 end;
 
 { Enum with optional explicit ordinal values:
-    type TColor = (clRed, clGreen = 5, clBlue); }
-function TPascalParser.ParseEnum(const TypeName: string): XNodeArray;
+    type TColor = (clRed, clGreen = 5, clBlue, clNeg = -1);
+  The type is an Express enum, so TColor.clRed works. Unless Scoped (Lape's
+  enum(...) form) every member is also declared as a constant of the enum
+  type, so the bare name works as in Pascal. }
+function TPascalParser.ParseEnum(const TypeName: string; Scoped: Boolean): XNodeArray;
 var
   EnumIdx: Int64;
   EnumName: string;
@@ -982,6 +993,7 @@ var
   i: Int32;
   Doc: TDocPos;
   ET: XType_Enum;
+  Neg: Boolean;
 begin
   Result := nil;
   Doc := DocPos;
@@ -995,14 +1007,18 @@ begin
     EnumName := Current.Value;
     Next();
 
-    // Optional explicit value:  clGreen = 5
-    if NextIf(tkEQ) then
+    // Optional explicit value:  clGreen = 5 / clNeg = -1
+    if NextIf(tkEQ) or NextIf(tkASGN) then
     begin
+      Neg := NextIf(tkMINUS);
+      if Current.Token <> tkINTEGER then
+        FContext.RaiseException('Enum values must be integer literals', DocPos);
       EnumIdx := StrToInt64(Current.Value);
+      if Neg then EnumIdx := -EnumIdx;
       Next();
     end;
 
-    SetLength(Names,  Length(Names)  + 1); Names[High(Names)]   := EnumName;
+    SetLength(Names, Length(Names) + 1);   Names[High(Names)]   := EnumName;
     SetLength(Values, Length(Values) + 1); Values[High(Values)] := EnumIdx;
     Inc(EnumIdx);
 
@@ -1010,20 +1026,28 @@ begin
   end;
   Consume(tkRPARENTHESES);
 
-  // Emit one const VarDecl per member
-  for i := 0 to High(Names) do
-    Result += XTree_VarDecl.Create(
-      Names[i],
-      XTree_Int.Create(IntToStr(Values[i]), FContext, Doc),
-      FContext.GetType(xtInt), True, FContext, Doc);
-
-  // Register the enum type (aliases to Int for now)
+  ET := XType_Enum.Create(Names, Values);
+  FContext.AddManagedType(ET);
   if TypeName <> '' then
-  begin
-    ET := XType_Enum.Create(Names, Values);
-    FContext.AddManagedType(ET);
     FContext.AddType(TypeName, ET, False);
+
+  if Scoped or (TypeName = '') then
+  begin
+    if TypeName = '' then
+      // anonymous enum (var x: (a, b)): plain integer constants
+      for i := 0 to High(Names) do
+        Result += XTree_VarDecl.Create(Names[i],
+          XTree_Int.Create(IntToStr(Values[i]), FContext, Doc),
+          FContext.GetType(xtInt), True, FContext, Doc);
+    Exit;
   end;
+
+  for i := 0 to High(Names) do
+    Result += XTree_VarDecl.Create(Names[i],
+      XTree_Field.Create(
+        XTree_Identifier.Create(TypeName, FContext, Doc),
+        XTree_Identifier.Create(Names[i], FContext, Doc), FContext, Doc),
+      ET, True, FContext, Doc);
 end;
 
 function TPascalParser.ParseRecord(isPacked: Boolean): XType_Record;
@@ -2279,7 +2303,8 @@ begin
 
     // Inc(x[, n])  →  x := x + n
     // Dec(x[, n])  →  x := x - n
-    if (S = 'inc') or (S = 'dec') then
+    if ((S = 'inc') or (S = 'dec')) and (Peek(1).Token = tkLPARENTHESES) and
+       (Peek(2).Token <> tkRPARENTHESES) then
     begin
       IsInc := (S = 'inc');
       Next(); Consume(tkLPARENTHESES);
@@ -2293,6 +2318,15 @@ begin
       Exit(XTree_Assign.Create(op_Asgn, LValue,
         XTree_BinaryOp.Create(StepOp, LValue, Step, FContext, Doc),
         FContext, Doc));
+    end;
+
+    // Ord(x)  ->  Int64(x): any ordinal (the system Ord only takes a Char)
+    if (S = 'ord') and (Peek(1).Token = tkLPARENTHESES) then
+    begin
+      Next(); Consume(tkLPARENTHESES);
+      LValue := ParseExpression();
+      Consume(tkRPARENTHESES);
+      Exit(XTree_Invoke.Create(XTree_Identifier.Create('Int64', FContext, Doc), [LValue], FContext, Doc));
     end;
 
     // Assigned(p)  →  p <> nil
@@ -2430,6 +2464,12 @@ begin
       Continue;
     end;
 
+    // After a dot comes a member name, never a builtin form (r.Inc(), x.Exit)
+    if (op.Token = tkDOT) and (Current.Token = tkIDENT) then
+    begin
+      Right := XTree_Identifier.Create(Current.Value, FContext, DocPos);
+      Next();
+    end else
     // All other binary operators
     Right := ParsePrimary();
     if Right = nil then

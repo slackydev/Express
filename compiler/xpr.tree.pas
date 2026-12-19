@@ -8351,8 +8351,11 @@ begin
 
 
   // ---------------------------------------------------------------------------
-  // String/Char concatenation - promote chars to strings before adding
-  if (OP = op_ADD) and
+  // String/Char concatenation and comparison - promote chars to strings
+  // first (a char compared to a string used to compare raw bits)
+  if ((OP = op_ADD) or
+      ((OP in [op_EQ, op_NEQ]) and
+       ((Left.ResType().BaseType in XprStringTypes) or (Right.ResType().BaseType in XprStringTypes)))) and
      (Left.ResType().BaseType in XprStringTypes + XprCharTypes) and
      (Right.ResType().BaseType in XprStringTypes + XprCharTypes) then
   begin
@@ -8366,6 +8369,20 @@ begin
     RightVar := Right.Compile(NullResVar, Flags).IfRefDeref(ctx);
     LeftVar  := ctx.EmitUpcastIfNeeded(LeftVar,  CommonTypeVar, False);
     RightVar := ctx.EmitUpcastIfNeeded(RightVar, CommonTypeVar, False);
+
+    // comparisons go through the normal string = string path
+    if OP <> op_ADD then
+    begin
+      with XTree_BinaryOp.Create(OP,
+             XTree_VarStub.Create(LeftVar,  ctx, FDocPos),
+             XTree_VarStub.Create(RightVar, ctx, FDocPos), ctx, FDocPos) do
+      try
+        FSettings := Self.FSettings;
+        Exit(Compile(Dest, Flags));
+      finally
+        Free;
+      end;
+    end;
 
     Instr := LeftVar.VarType.EvalCode(op_ADD, RightVar.VarType);
     if Instr = icNOOP then

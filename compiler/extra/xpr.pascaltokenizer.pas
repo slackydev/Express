@@ -117,6 +117,7 @@ type
   end;
 var
   c: Char;
+  litStr: string;
   startPos, startLine, P, P2: Int32;
   identStr, dir, arg: string;
   tok: ETokenKind;
@@ -397,29 +398,60 @@ begin
         else Result.AppendInc(tkGT, '>', 1);
 
       // -- string literals --
-      '''':
+      // A literal is a run of quoted parts and #nn / #$hh char codes with
+      // nothing between them: 'a'#65'b' = 'aAb'. Doubled quotes escape a
+      // quote. A literal of exactly one character is a Char, as in Pascal.
+      '''', '#':
         begin
           startLine := Result.DocPos.Line;
-          startPos := Result.Pos;
-          Inc(Result.Pos);
-          while (Result.Current <> #0) do
+          litStr := '';
+          while Result.Current in ['''', '#'] do
           begin
             if Result.Current = '''' then
-              if Result.Peek(1) = '''' then Inc(Result.Pos) else Break;
-            Result.Next_CheckNewline();
+            begin
+              Inc(Result.Pos);
+              while True do
+              begin
+                if Result.Current = #0 then
+                  raise Exception.Create('Unterminated string literal at line ' + IntToStr(startLine));
+                if Result.Current = '''' then
+                begin
+                  if Result.Peek(1) = '''' then
+                  begin
+                    litStr += '''';
+                    Inc(Result.Pos, 2);
+                    Continue;
+                  end;
+                  Inc(Result.Pos);
+                  Break;
+                end;
+                litStr += Result.Current;
+                Result.Next_CheckNewline();
+              end;
+            end else
+            begin
+              Inc(Result.Pos); // '#'
+              startPos := Result.Pos;
+              if Result.Current = '$' then
+              begin
+                Inc(Result.Pos);
+                while Result.Current in ['0'..'9', 'a'..'f', 'A'..'F'] do Inc(Result.Pos);
+              end else
+                while Result.Current in ['0'..'9'] do Inc(Result.Pos);
+              P := StrToIntDef(Copy(Result.Data, startPos, Result.Pos - startPos), -1);
+              if (P < 0) or (P > 255) then
+                raise Exception.Create('Invalid character literal at line ' + IntToStr(Result.DocPos.Line));
+              litStr += Chr(P);
+            end;
           end;
-          if Result.Current = #0 then
-            raise Exception.Create('Unterminated string literal at line ' + IntToStr(startLine));
-          
-          identStr := Copy(Result.Data, startPos + 1, Result.Pos - startPos - 1);
-          identStr := StringReplace(identStr, '''''', '''', [rfReplaceAll]);
-          Result.Append(tkSTRING, identStr);
-          Inc(Result.Pos);
+          if Length(litStr) = 1 then
+            Result.Append(tkCHAR, litStr)
+          else
+            Result.Append(tkSTRING, litStr);
         end;
 
       // -- numbers --
       '$': Result.AddHexNumber();
-      '#': Result.AddChar();
       '0'..'9': Result.AddNumber();
 
       // -- identifiers & keywords --

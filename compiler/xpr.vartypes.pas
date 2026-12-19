@@ -288,6 +288,14 @@ function XType_Char.ResType(OP: EOperator; Other: XType; ctx: TCompilerContext):
 begin
   if (OP = op_ADD) and (other is XType_String) then
     Result := other
+  // char + char concatenates (the code generator already builds a string)
+  else if (OP = op_ADD) and (other is XType_Char) then
+  begin
+    if (Self.BaseType = xtUnicodeChar) or (Other.BaseType = xtUnicodeChar) then
+      Result := ctx.GetType(xtUnicodeString)
+    else
+      Result := ctx.GetType(xtAnsiString);
+  end
   else
     Result := inherited;
 end;

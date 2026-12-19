@@ -61,3 +61,44 @@ type
   TIntegerArray = array of Int32
   TStringArray  = array of string;
   TDoubleArray  = array of Double;
+
+// --- Operators Pascal code expects ------------------------------------------
+// String ordering
+@inline
+operator < (a, b: String): Bool
+  Result := __StrCompare(a, b) < 0
+
+@inline
+operator > (a, b: String): Bool
+  Result := __StrCompare(a, b) > 0
+
+@inline
+operator <= (a, b: String): Bool
+  Result := __StrCompare(a, b) <= 0
+
+@inline
+operator >= (a, b: String): Bool
+  Result := __StrCompare(a, b) >= 0
+
+// Char and String compare as one-character strings
+@inline
+operator = (a: Char; b: String): Bool
+  Result := ('' + a) = b
+
+@inline
+operator = (a: String; b: Char): Bool
+  Result := a = ('' + b)
+
+@inline
+operator != (a: Char; b: String): Bool
+  Result := ('' + a) != b
+
+@inline
+operator != (a: String; b: Char): Bool
+  Result := a != ('' + b)
+
+// arr + item appends (Lape), arr + arr concatenates
+operator + <T>(a: array of T; b: T): array of T
+  Result := a.Copy()
+  Result.Append(b)
+

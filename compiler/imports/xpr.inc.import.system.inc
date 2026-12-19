@@ -381,6 +381,12 @@ begin
   Write(PAnsiString(Params^[0])^);
 end;
 
+// Ordinal string comparison: <0, 0, >0
+procedure _StrCompare(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  PInt64(Result)^ := CompareStr(PAnsiString(Params^[0])^, PAnsiString(Params^[1])^);
+end;
+
 // Right-align a value's text in Width characters (Pascal `x:w`)
 procedure _PadLeft(const Params: PParamArray; const Result: Pointer); cdecl;
 var S: AnsiString; W: Int64;

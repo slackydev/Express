@@ -240,8 +240,10 @@ begin
   ctx.ParseNativeDecls(
     'func __WriteNoLn(s: String)' + LineEnding +
     'func __PadLeft(s: String; width: Int64): String' + LineEnding +
-    'func __FormatFixed(x: Double; width, decimals: Int64): String' + LineEnding,
+    'func __FormatFixed(x: Double; width, decimals: Int64): String' + LineEnding +
+    'func __StrCompare(a, b: String): Int64' + LineEnding,
     [Bind('__WriteNoLn',   @_WriteNoLn),
+     Bind('__StrCompare',  @_StrCompare),
      Bind('__PadLeft',     @_PadLeft),
      Bind('__FormatFixed', @_FormatFixed)]
   );
