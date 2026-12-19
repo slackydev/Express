@@ -133,6 +133,8 @@ type
     function GetClassID(): Int32;
     function GetClass(): XType;
     function GetVMTIndex(): Int32;
+    function CanAssign(Other: XType): Boolean; override;
+    function PointerCompatible(Func: XType_Method): Boolean;
     function Equals(Other: XType): Boolean; override;
     function ToString(): string; override;
     function Hash(): string; override;
@@ -544,8 +546,11 @@ function XType_Pointer.CanAssign(Other: XType): Boolean;
 begin
   System.Assert(Other <> nil, 'XType_Pointer.CanAssign: Other = nil, How can this be!?');
 
-  // A pointer can be assigned 'nil' and untyped pointer
-  if (Other is XType_Pointer) and ((Other as XType_Pointer).ItemType = nil) then
+  // A pointer can be assigned 'nil' and untyped pointer. Only real pointers:
+  // classes and methods also derive from XType_Pointer with no ItemType,
+  // and ^Int32 := obj must not compile to a raw MOV.
+  if (Other is XType_Pointer) and (Other.BaseType = xtPointer) and
+     ((Other as XType_Pointer).ItemType = nil) then
     Exit(True);
 
   // A pointer can be assigned another pointer of the exact same type.
@@ -729,7 +734,12 @@ end;
 
 function XType_String.ToString(): string;
 begin
-  Result := 'String';
+  // the two string kinds must read differently in messages
+  // ("Cannot assign `String` to `String`" otherwise)
+  if Self.BaseType = xtUnicodeString then
+    Result := 'UnicodeString'
+  else
+    Result := 'String';
 end;
 
 function XType_String.Hash(): string;
@@ -789,6 +799,52 @@ begin
   end;
 end;
 
+
+// A method variable takes nil, an untyped Pointer, or a method of the same
+// signature. Inherited from XType_Pointer it took any pointer-like value,
+// a function of another signature or an object, as a raw MOV.
+function XType_Method.CanAssign(Other: XType): Boolean;
+begin
+  if (Other.BaseType = xtPointer) and (Other is XType_Pointer) and
+     (XType_Pointer(Other).ItemType = nil) then
+    Exit(True);
+  if not (Other is XType_Method) then Exit(False);
+  if Self.Equals(Other) then Exit(True);
+  Result := Self.PointerCompatible(XType_Method(Other));
+end;
+
+// Same shape as Equals, but a parameter or result that is a raw pointer
+// (^T or Pointer) on both sides matches any other raw pointer. The array
+// intrinsics hand func(^T) to internals declared with func(Pointer).
+function XType_Method.PointerCompatible(Func: XType_Method): Boolean;
+
+  function Same(A, B: XType): Boolean;
+  begin
+    Result := A.Equals(B) or
+      ((A.BaseType = xtPointer) and (B.BaseType = xtPointer) and
+       (A is XType_Pointer) and (B is XType_Pointer));
+  end;
+
+var
+  i, n: Int32;
+begin
+  Result := (Func.ClassMethod    = Self.ClassMethod)
+        and (Func.RealParamcount = Self.RealParamcount)
+        and (((Func.ReturnType = nil) and (Self.ReturnType = nil)) or
+             ((Func.ReturnType <> nil) and (Self.ReturnType <> nil) and
+              Same(Self.ReturnType, Func.ReturnType)));
+  if not Result then Exit(False);
+  if Length(Self.Params) <> Length(Func.Params) then Exit(False);
+
+  n := High(Self.Params);
+  if (n >= Length(Self.Passing)) or (n >= Length(Func.Passing)) then
+    Exit(False);
+
+  for i := 0 to n do
+    if (Self.Passing[i] <> Func.Passing[i]) or
+       (not Same(Self.Params[i], Func.Params[i])) then
+      Exit(False);
+end;
 
 function XType_Method.Equals(Other: XType): Boolean;
 var

@@ -139,7 +139,11 @@ type
     {$IFNDEF xpr_NoFFIJIT}
     IsJITDirect: Boolean;  // True when body is one complete bcJIT block
     JitBodyPtr:  Pointer;  // The native code pointer from bcJIT.Args[4]
+    JitPC:       Int32;    // index of that bcJIT, for resuming after a bail-out
     {$ENDIF}
+    // Serializes runs on the closure's interpreter (recursive: a callback
+    // may re-enter itself through native code on the same thread).
+    Lock:        TRTLCriticalSection;
   end;
 
   TXprCallbackTypeInfo = packed record
@@ -588,6 +592,99 @@ end;
 
 // -- Callback binder -----------------------------------------------------------
 
+// Fills a callback frame: zeroed like bcNEWFRAME, then the arguments,
+// the result pointer and the captures where the prologue would put them.
+procedure FillCallbackFrame(Data: PXprClosureData; Frame: PByte; Ret: Pointer; Args: PPointerArray);
+var i: Int32;
+begin
+  FillByte(Frame^, Data^.FrameSize + SizeOf(Pointer), 0);
+
+  for i := 0 to Data^.ArgCount - 1 do
+    if Data^.ArgIsRef[i] then
+      // Ref param: ffi gives avalue[i] = pointer to a Pointer (the ref value);
+      // the frame slot holds the pointer itself (address of the original).
+      PPointer(Frame + Data^.ArgOffsets[i])^ := PPointer(Args^[i])^
+    else
+      Move(Args^[i]^, (Frame + Data^.ArgOffsets[i])^, Data^.ArgSizes[i]);
+
+  if Data^.HasReturn then
+    PPointer(Frame + Data^.RetOffset)^ := Ret;
+
+  for i := 0 to Data^.CaptureCount - 1 do
+    PPointer(Frame + Data^.CaptureOffsets[i])^ := Data^.CaptureRefs[i];
+end;
+
+// Runs the callback body on the closure's interpreter from StartPC with
+// BasePtr = Frame, under RunSafe: script exceptions are handled or reported
+// there and native errors never unwind through the libffi frames. The
+// interpreter's registers and stacks are saved and restored, so a callback
+// that re-enters itself (callback -> native -> same callback) resumes the
+// outer run intact. Call with Data^.Lock held.
+//   FrameInStack: Frame lies at the interpreter's stack top (the frame then
+//                 takes stack room); otherwise it is the JIT path's buffer.
+//   TryHandler:   >= 0 pushes the body's own IncTry frame first (resuming
+//                 after a JIT bail-out, past the IncTry the JIT skipped).
+procedure RunCallbackBody(Data: PXprClosureData; Frame: PByte; FrameInStack: Boolean;
+                          StartPC: Int32; TryHandler: PtrInt);
+var
+  Interp: ^TInterpreter;
+  SavedStackPtr, SavedBasePtr: PByte;
+  SavedCallTop, SavedTryTop, SavedDepth: Int32;
+  SavedArgCount: SizeInt;
+  SavedStart, SavedPC: PtrUInt;
+  SavedIsThread: Boolean;
+  SavedRunCode: Int32;
+  SavedTry: array of TCallFrame;
+begin
+  Interp := Data^.Interp;
+
+  SavedStackPtr := Interp^.StackPtr;
+  SavedBasePtr  := Interp^.BasePtr;
+  SavedCallTop  := Interp^.CallStack.Top;
+  SavedTryTop   := Interp^.TryStack.Top;
+  SavedArgCount := Interp^.ArgStack.Count;
+  SavedDepth    := Interp^.RecursionDepth;
+  SavedStart    := Interp^.ProgramStart;
+  SavedPC       := Interp^.ProgramCounter;
+  SavedIsThread := Interp^.IsThread;
+  SavedRunCode  := Interp^.RunCode;
+  // the call starts with an empty try stack; an outer run's frames are
+  // kept aside so this run's pushes don't overwrite them
+  SavedTry := nil;
+  if SavedTryTop >= 0 then
+    SavedTry := Copy(Interp^.TryStack.Frames, 0, SavedTryTop + 1);
+
+  try
+    if FrameInStack then
+      Interp^.StackPtr := Frame + Data^.FrameSize;
+    Interp^.BasePtr := Frame;
+    Interp^.TryStack.Top := -1;
+    Interp^.CallStack.Push(nil, Interp^.StackPtr, Frame, Data^.FuncEntry);
+    if TryHandler >= 0 then
+      Interp^.TryStack.Push(Pointer(TryHandler), Interp^.StackPtr, Frame, 0);
+
+    Interp^.ProgramStart    := StartPC;
+    Interp^.IsThread        := True; // RunSafe starts at ProgramStart
+    Interp^.SoftStopPending := False;
+    Interp^.RunCode         := VM_RUNNING;
+    Interp^.RunSafe(Data^.BC^, True);
+  finally
+    if SavedTryTop >= 0 then
+      Move(SavedTry[0], Interp^.TryStack.Frames[0], (SavedTryTop + 1) * SizeOf(TCallFrame));
+    Interp^.StackPtr          := SavedStackPtr;
+    Interp^.BasePtr           := SavedBasePtr;
+    Interp^.MemBases[mpLocal] := SavedBasePtr;
+    Interp^.CallStack.Top     := SavedCallTop;
+    Interp^.TryStack.Top      := SavedTryTop;
+    Interp^.ArgStack.Count    := SavedArgCount;
+    Interp^.RecursionDepth    := SavedDepth;
+    Interp^.ProgramStart      := SavedStart;
+    Interp^.ProgramCounter    := SavedPC;
+    Interp^.IsThread          := SavedIsThread;
+    Interp^.RunCode           := SavedRunCode;
+  end;
+end;
+
 procedure ExpressCallbackBinder(
   var Cif:      TFFICif;
       Ret:      Pointer;
@@ -597,52 +694,28 @@ var
   Data:   PXprClosureData;
   Interp: ^TInterpreter;
   Frame:  PByte;
-  i:      Int32;
 begin
   Data   := PXprClosureData(UserData);
   Interp := Data^.Interp;
 
-  // Build the frame directly - replaces bcNEWFRAME dispatch
-  Frame            := @Interp^.Data[0];
-  FillByte(Frame^, Data^.FrameSize + SizeOf(Pointer), 0);
-  Interp^.BasePtr  := Frame;
-  Interp^.StackPtr := Frame + Data^.FrameSize;
-
-  // Write args directly into their precomputed frame slots - replaces bcPOP
-  for i := 0 to Data^.ArgCount - 1 do
-    if Data^.ArgIsRef[i] then
-      // Ref param: ffi gives us avalue[i] = pointer to a Pointer (the ref value).
-      // The Express ref frame slot must hold the pointer itself (address of original).
-      // ArgSizes[i] = SizeOf(Pointer) for ref params (set in XprCreateClosure).
-      PPointer(Frame + Data^.ArgOffsets[i])^ := PPointer(Args^[i])^
-    else
-      Move(Args^[i]^, (Frame + Data^.ArgOffsets[i])^, Data^.ArgSizes[i]);
-
-  // Write result pointer into its slot - replaces bcPOPH
-  if Data^.HasReturn then
-    PPointer(Frame + Data^.RetOffset)^ := Ret;
-
-  // Write captured refs into their slots - replaces bcPOPH for captures
-  for i := 0 to Data^.CaptureCount - 1 do
-    PPointer(Frame + Data^.CaptureOffsets[i])^ := Data^.CaptureRefs[i];
-
-  // Reset minimal execution state
-  Interp^.ArgStack.Count := 0;
-  Interp^.CallStack.Top  := -1;
-  Interp^.TryStack.Top   := -1;
-  Interp^.RecursionDepth := 0;
-  Interp^.RunCode        := 1;
-
-  // Sentinel frame - direct write, no Push() call overhead
-  Interp^.CallStack.Top                        := 0;
-  Interp^.CallStack.Frames[0].ReturnAddress    := nil;
-  Interp^.CallStack.Frames[0].StackPtr         := Interp^.StackPtr;
-  Interp^.CallStack.Frames[0].FrameBase        := Frame;
-  Interp^.CallStack.Frames[0].FunctionHeaderPC := 0;
-
-  // Jump past prologue - straight to first real instruction
-  Interp^.ProgramCounter := Data^.BodyEntry;
-  Interp^.Run(Data^.BC^);
+  EnterCriticalSection(Data^.Lock);
+  try
+    // Build the frame at the interpreter's stack top, not at Data[0]: a
+    // recursive callback must not overwrite the frame of the one below it.
+    Frame := Interp^.StackPtr;
+    if PtrUInt(Frame - @Interp^.Data[0]) + PtrUInt(Data^.FrameSize) + 2*SizeOf(Pointer)
+       > PtrUInt(Length(Interp^.Data)) then
+    begin
+      // no script can run here and no exception may unwind through libffi
+      WriteLn('Fatal: callback stack overflow (recursion too deep)');
+      if Data^.HasReturn then FillByte(Ret^, Data^.RetSize, 0);
+      Exit;
+    end;
+    FillCallbackFrame(Data, Frame, Ret, Args);
+    RunCallbackBody(Data, Frame, True, Data^.BodyEntry, -1);
+  finally
+    LeaveCriticalSection(Data^.Lock);
+  end;
 end;
 
 // -- Closure creation ----------------------------------------------------------
@@ -725,6 +798,7 @@ begin
 
   // 2. Fallback to libffi
   Data := AllocMem(SizeOf(TXprClosureData));
+  InitCriticalSection(Data^.Lock);
   try
     Data^.Interp := AllocMem(SizeOf(TInterpreter));
     Data^.Interp^ := TInterpreter.NewForThread(
@@ -821,6 +895,7 @@ begin
   if not FFILoaded() then Exit;
 
   Data := AllocMem(SizeOf(TXprClosureData));
+  InitCriticalSection(Data^.Lock);
   try
     Data^.Interp := AllocMem(SizeOf(TInterpreter));
     Data^.Interp^ := TInterpreter.NewForThread(MainInterp, FuncEntry, BC.Code.Size);
@@ -955,6 +1030,7 @@ begin
 
   // Whole body covered - grab the pre-compiled native code pointer.
   Data^.JitBodyPtr  := Pointer(instr^.Args[4].Data.Addr);
+  Data^.JitPC       := (PtrUInt(instr) - PtrUInt(@BC.Code.Data[0])) div SizeOf(TBytecodeInstruction);
   Data^.IsJITDirect := Data^.JitBodyPtr <> nil;
   Result            := Data^.IsJITDirect;
 end;
@@ -976,47 +1052,53 @@ procedure JitDirectBinder(
       Ret:      Pointer;
       Args:     PPointerArray;
       UserData: Pointer); cdecl;
+const
+  LOCAL_FRAME = 2048;
 var
-  Data:    PXprClosureData;
-  Frame:   PByte;
-  i:       Int32;
-  JitFunc: TJitMethod;
+  Data:     PXprClosureData;
+  Frame:    PByte;
+  Local:    array[0..LOCAL_FRAME-1] of Byte;
+  JitFunc:  TJitMethod;
+  BailOut:  Int32;
+  Handler:  PtrInt;
+  EntryIns: ^TBytecodeInstruction;
 begin
-  Data  := PXprClosureData(UserData);
-  Frame := @Data^.Interp^.Data[0];
+  Data := PXprClosureData(UserData);
 
-  // zero-initialise the frame like bcNEWFRAME does
-  FillByte(Frame^, Data^.FrameSize + SizeOf(Pointer), 0);
-  Data^.Interp^.BasePtr := Frame; // keep Interp consistent
+  // A frame of its own per call, on the native stack: recursive and
+  // concurrent calls of the same callback no longer share Data[0].
+  if Data^.FrameSize + SizeOf(Pointer) <= LOCAL_FRAME then
+    Frame := @Local[0]
+  else
+    Frame := GetMem(Data^.FrameSize + SizeOf(Pointer));
+  try
+    FillCallbackFrame(Data, Frame, Ret, Args);
 
-  // copy C arguments into their precomputed frame slots (bcPOP path)
-  for i := 0 to Data^.ArgCount - 1 do
-    if Data^.ArgIsRef[i] then
-      // Ref param: ffi gives avalue[i] = pointer-to-pointer; store inner ptr
-      PPointer(Frame + Data^.ArgOffsets[i])^ := PPointer(Args^[i])^
-    else
-      Move(Args^[i]^, (Frame + Data^.ArgOffsets[i])^, Data^.ArgSizes[i]);
+    // Call the JIT body directly:
+    //   rbx = Frame; the body reads args from [rbx + ArgOffset[i]] and writes
+    //   the result through the pointer at [rbx + RetOffset], which is Ret.
+    JitFunc := TJitMethod(Data^.JitBodyPtr);
+    BailOut := JitFunc(Frame);
 
-  // store the FFI result pointer into its frame slot (mirrors bcPOPH path).
-  // the JIT body writes the return value through this pointer.
-  if Data^.HasReturn then
-    PPointer(Frame + Data^.RetOffset)^ := Ret;
-
-  // Restore captured outer variable references (mirrors bcPOPH for captures)
-  for i := 0 to Data^.CaptureCount - 1 do
-    PPointer(Frame + Data^.CaptureOffsets[i])^ := Data^.CaptureRefs[i];
-
-  // Call the JIT body directly - no interpreter dispatch, no RunCode checks,
-  // no call/try-stack management, no program counter bookkeeping.
-  //   JitFunc(Frame)
-  //     => rbx = Frame
-  //     => body reads args from [rbx + ArgOffset[i]]
-  //     => body writes result to *(Pointer at [rbx + RetOffset])
-  //     => which equals Ret - already where libffi expects it.
-  JitFunc := TJitMethod(Data^.JitBodyPtr);
-  JitFunc(Frame);
-
-  // Done. libffi handles the rest.
+    // Non-zero = the JIT bailed out (e.g. a range check failed): finish the
+    // body in the interpreter from the failing instruction, as bcJIT does,
+    // so the error is raised there instead of a partial result returned.
+    if BailOut <> 0 then
+    begin
+      Handler := -1;
+      EntryIns := @Data^.BC^.Code.Data[Data^.BodyEntry];
+      if (Data^.JitPC > Data^.BodyEntry) and (EntryIns^.Code = bcIncTry) then
+        Handler := EntryIns^.Args[0].Data.Addr;
+      EnterCriticalSection(Data^.Lock);
+      try
+        RunCallbackBody(Data, Frame, False, Data^.JitPC + BailOut - 1, Handler);
+      finally
+        LeaveCriticalSection(Data^.Lock);
+      end;
+    end;
+  finally
+    if Frame <> @Local[0] then FreeMem(Frame);
+  end;
 end;
 {$ENDIF}
 
@@ -1028,6 +1110,7 @@ begin
   if Closure = nil then Exit;
   if Assigned(Closure^.FFIClosure) then
     ffi_closure_free(Closure^.FFIClosure);
+  DoneCriticalSection(Closure^.Lock);
   if Assigned(Closure^.Interp) then
   begin
     SetLength(Closure^.Interp^.Data,              0);  // thread stack

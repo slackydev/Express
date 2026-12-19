@@ -4000,6 +4000,16 @@ var
       Exit;
     end;
 
+    // ^T → recurse into the pointee
+    if (Template.BaseType = xtPointer) and (Template is XType_Pointer) and
+       (XType_Pointer(Template).ItemType <> nil) and
+       (ArgType.BaseType = xtPointer) and (ArgType is XType_Pointer) and
+       (XType_Pointer(ArgType).ItemType <> nil) then
+    begin
+      Learn(XType_Pointer(Template).ItemType, XType_Pointer(ArgType).ItemType);
+      Exit;
+    end;
+
     // func(T): U → recurse into params and return type
     // Handles both XType_Method and XType_Lambda (lambda wraps a method)
     if (Template is XType_Method) and (ArgType is XType_Method) then
@@ -4085,6 +4095,26 @@ var
       Exit;
     end;
 
+    // Recurse into ^T
+    if (Template.BaseType = xtPointer) and (Template is XType_Pointer) and
+       (XType_Pointer(Template).ItemType <> nil) then
+    begin
+      if (FallbackArg <> nil) and (FallbackArg.BaseType = xtPointer) and
+         (FallbackArg is XType_Pointer) then
+        inner := Resolve(XType_Pointer(Template).ItemType, XType_Pointer(FallbackArg).ItemType)
+      else
+        inner := Resolve(XType_Pointer(Template).ItemType, nil);
+
+      if inner <> XType_Pointer(Template).ItemType then
+      begin
+        Result := XType_Pointer.Create(inner);
+        ctx.AddManagedType(Result);
+        Exit;
+      end;
+      Result := Template;
+      Exit;
+    end;
+
     // Recurse into func(T): U - substitute T and U inside method types
     if Template is XType_Method then
     begin
@@ -4107,6 +4137,12 @@ var
         XType_Method(Result).ParamNames      := TM.ParamNames;
         XType_Method(Result).RealParamcount  := TM.RealParamcount;
         XType_Method(Result).CallingConvention := TM.CallingConvention;
+        XType_Method(Result).ParamDefaults   := TM.ParamDefaults;
+        XType_Method(Result).ClassMethod     := TM.ClassMethod;
+        XType_Method(Result).AccessStyle     := TM.AccessStyle;
+        XType_Method(Result).IsNested        := TM.IsNested;
+        XType_Method(Result).NestingLevel    := TM.NestingLevel;
+        XType_Method(Result).IsAutocast      := TM.IsAutocast;
         ctx.AddManagedType(Result);
         Exit;
       end;
@@ -5948,7 +5984,9 @@ begin
 
   AddressVar := ctx.GetTempVar(ctx.GetType(EExpressBaseType.xtPointer));
 
-  if (ArrVar.VarType is XType_Array) and ctx.CurrentSetting(Self.FSettings).RangeChecks then
+  // ForceTypeSize marks an intrinsic's header read (High at [-1], refcount
+  // at [-2]): those indexes are negative on purpose and never range-checked
+  if (ArrVar.VarType is XType_Array) and (ForceTypeSize = 0) and ctx.CurrentSetting(Self.FSettings).RangeChecks then
     ctx.EmitRangeCheck(ArrVar, IndexVar, ctx.TryGetVar('__G_RangeExceptionTemplate'), FDocPos);
 
   Self.Emit(GetInstr(icFMA, [IndexVar, Immediate(ItemSize), ArrVar, AddressVar]), FDocPos);
@@ -5998,7 +6036,7 @@ begin
 
     AddressVar := ctx.GetTempVar(ctx.GetType(EExpressBaseType.xtPointer));
 
-    if (ArrVar.VarType is XType_Array) and ctx.CurrentSetting(Self.FSettings).RangeChecks then
+    if (ArrVar.VarType is XType_Array) and (ForceTypeSize = 0) and ctx.CurrentSetting(Self.FSettings).RangeChecks then
       ctx.EmitRangeCheck(ArrVar, IndexVar, ctx.TryGetVar('__G_RangeExceptionTemplate'), FDocPos);
 
     Self.Emit(GetInstr(icFMA, [IndexVar, Immediate(ItemSize), ArrVar, AddressVar]), FDocPos);
