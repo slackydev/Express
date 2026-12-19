@@ -3592,7 +3592,7 @@ begin
         Consume(tkRSQUARE);
         // [a, b..c] is only meaningful as the right side of `in`, which fills in Left
         if HasRange then
-          Result := XTree_SetLiteral.Create(Args, RangeHi, FContext, Doc)
+          Result := XTree_RangeList.Create(Args, RangeHi, FContext, Doc)
         else
           Result := XTree_InitializerList.Create(Args, FContext, Doc);
       end;
@@ -3786,9 +3786,9 @@ begin
             FContext, DocPos);
         end
     else
-      if (op.Token = tkIN) and (Right is XTree_SetLiteral) then
+      if (op.Token = tkIN) and (Right is XTree_RangeList) then
         // x in [a, b..c]: test the ranges directly, no set needed
-        Left := XTree_InRanges.Create(Left, XTree_SetLiteral(Right).Lo, XTree_SetLiteral(Right).Hi, FContext, Doc)
+        Left := XTree_InRanges.Create(Left, XTree_RangeList(Right).Lo, XTree_RangeList(Right).Hi, FContext, Doc)
       else
         Left := XTree_BinaryOp.Create(AsOperator(op.Token), Left, Right, FContext, Doc);
     end;

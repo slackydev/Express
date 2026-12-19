@@ -411,6 +411,7 @@ type
     function GenerateSetLen(SelfType: XType; Args: array of XType): XTree_Function;
 
     function GenerateAppend(SelfType: XType; Args: array of XType): XTree_Function;
+    function GenerateAppendRange(SelfType: XType; Args: array of XType): XTree_Function;
     function GeneratePop(SelfType: XType; Args: array of XType): XTree_Function;
     function GenerateSlice(SelfType: XType; Args: array of XType): XTree_Function;
     function GenerateCopy(SelfType: XType; Args: array of XType): XTree_Function;
@@ -1186,6 +1187,45 @@ begin
     'self[self.High()] := Value'  + LineEnding);
 
   Result := FunctionDef('Append', ['Value'], [pbCopy], [ItemType], nil, Body);
+  Result.SelfType := SelfType;
+  Result.InternalFlags := [];
+end;
+
+// arr.__appendrange__(a, b): append the ordinals a..b, for a range in a list
+function TTypeIntrinsics.GenerateAppendRange(SelfType: XType; Args: array of XType): XTree_Function;
+var
+  Body: XTree_ExprList;
+  ItemType: XType;
+  ItemName, ItemOf: string;
+begin
+  Result := nil;
+  if (SelfType = nil) or not (SelfType is XType_Array) or (SelfType is XType_String) or (Length(Args) <> 2) then Exit;
+  ItemType := XType_Array(SelfType).ItemType;
+  if not ((ItemType.BaseType in XprOrdinalTypes) and (Args[0].BaseType in XprOrdinalTypes) and
+          (Args[1].BaseType in XprOrdinalTypes)) then Exit;
+
+  ItemName := '__rangeitem_' + IntToStr(PtrUInt(ItemType));
+  if FContext.GetType(ItemName) = nil then
+    FContext.AddType(ItemName, ItemType);
+  ItemOf := ItemName + '(k)';
+  if ItemType is XType_Enum then
+    case ItemType.Size of
+      1: ItemOf := ItemName + '(Int8(k))';
+      2: ItemOf := ItemName + '(Int16(k))';
+      4: ItemOf := ItemName + '(Int32(k))';
+    end;
+
+  Body := ExprList();
+  Body.List += Parse('__internal__', FContext,
+    'var lo := Int64(a)'                                  + LineEnding +
+    'var hi := Int64(b)'                                  + LineEnding +
+    'if(hi < lo) then return'                             + LineEnding +
+    'var n := self.Len()'                                 + LineEnding +
+    'self.SetLen(n + Int(hi - lo + 1))'                   + LineEnding +
+    'for(var k := lo; k <= hi; k += 1) do'                + LineEnding +
+    '  self[n + Int(k - lo)] := ' + ItemOf                + LineEnding);
+
+  Result := FunctionDef('__appendrange__', ['a', 'b'], [pbCopy, pbCopy], [Args[0], Args[1]], nil, Body);
   Result.SelfType := SelfType;
   Result.InternalFlags := [];
 end;

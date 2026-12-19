@@ -49,11 +49,11 @@ EXC Bugs_ChangeConstantDynArray EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_Ch
 PASS Bugs_CharToStackString 
 EXC Bugs_ConstantLargeSet EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ConstantLargeSet.pas:9:18 Unsupported right side in field access expression 
 PASS Bugs_ConstantParamReference 
-EXC Bugs_CopyConstref EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_CopyConstref.pas:13:2 Function not matched `BuggyBuggy` for arguments: set of Int64 
+PASS Bugs_CopyConstref 
 PASS Bugs_CopyOnWrite 
 EXC Bugs_DelayedMethodOfObjectAddr EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_DelayedMethodOfObjectAddr.pas:5:15 Expected `tkCOLON` but found `tkKW_OF("of")` 
 PASS Bugs_DelayedOverloadMethodOfObject 
-EXC Bugs_DoubleArrayIndex EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_DoubleArrayIndex.pas:16:2 Function not matched `Second` for arguments: array of array of Int64 
+PASS Bugs_DoubleArrayIndex 
 EXC Bugs_DoubleHalt EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_DoubleHalt.pas:6:2 Function not matched `Halt` 
 EXC Bugs_DupNameOverloadedMethod EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_DupNameOverloadedMethod.pas:42:2 Identifier `system` is not defined 
 PASS Bugs_DynArrNil 
@@ -71,7 +71,7 @@ PASS Bugs_IntegerPromotion
 PASS Bugs_LazyConstant 
 EXC Bugs_LoopSpill EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_LoopSpill.pas:19:2 Could not infer type for variable `!for6` 
 PASS Bugs_LoopSubRange 
-EXC Bugs_LowHighEqualSize EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_LowHighEqualSize.pas:4:24 Cannot assign `set of Int64` to `array of Int32` 
+PASS Bugs_LowHighEqualSize 
 PASS Bugs_MethodNodeFolding 
 PASS Bugs_MultiWith 
 EXC Bugs_ObjectConstDot EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ObjectConstDot.pas:22:11 Identifier `new` is not defined 
@@ -88,7 +88,7 @@ EXC Bugs_Property_PropertyIndex EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_Pr
 PASS Bugs_RecordCompare 
 PASS Bugs_RecordInitSwap 
 PASS Bugs_ResultOpenArrayCast 
-EXC Bugs_ResultOverrideConstRef EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ResultOverrideConstRef.pas:50:19 Cant resolve function: TestRec -> array of Int32, 
+EXC Bugs_ResultOverrideConstRef EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ResultOverrideConstRef.pas:56:19 Argument 0 compiled to NullResVar in call to `TestSArr` 
 PASS Bugs_SetOfChar 
 PASS Bugs_ShortEnum 
 PASS Bugs_StackSpill 
@@ -124,12 +124,12 @@ PASS Method_DefaultParam
 PASS Method_Forward 
 RUNERR Method_Inheritance === Fatal RuntimeError ==================== Assertion failure: 'a' 
 EXC Method_LooseMethodDeclaration EXC: ExpressError: Error: /tmp/lc/corpus/Method_LooseMethodDeclaration.pas:7:18 Expected `tkCOLON` but found `tkSEMI(";")` 
-EXC Method_Nest EXC: ExpressError: Error: /tmp/lc/corpus/Method_Nest.pas:82:3 Function not matched `nest` for arguments: array of Int32 
+EXC Method_Nest EXC: ExpressError: Error: /tmp/lc/corpus/Method_Nest.pas:49:12 Unmatched generic function: incorrect number of arguments. 
 SKIP Method_Objectify
 PASS Method_OfType 
 EXC Method_Overload EXC: ExpressError: Error: /tmp/lc/corpus/Method_Overload.pas:35:14 Self expression has no type 
 WRONGOUT Method_Override 
-EXC Method_Parameters EXC: ExpressError: Error: /tmp/lc/corpus/Method_Parameters.pas:105:2 Function not matched `TestBig` for arguments: array of Int64 
+PASS Method_Parameters 
 PASS Method_Recursion 
 RUNERR Method_Return === Fatal RuntimeError ==================== Assertion failure: 'b <> nom' 
 EXC Object EXC: ExpressError: Error: /tmp/lc/corpus/Object.pas:28:34 Unrecognized field or property `__index__` on type `TMyComplexObject` 
@@ -149,7 +149,7 @@ PASS Operators_SetEnum
 PASS Operators_SetRange 
 EXC Operators_StrictPointer EXC: ExpressError: Error: /tmp/lc/corpus/Operators_StrictPointer.pas:3:24 Expected `tkEQ` but found `tkSEMI(";")` 
 EXC Operators_StrictPointer2 EXC: ExpressError: Error: /tmp/lc/corpus/Operators_StrictPointer2.pas:4:26 Expected `tkEQ` but found `tkSEMI(";")` 
-EXC Overload_OpenArray EXC: ExpressError: Error: /tmp/lc/corpus/Overload_OpenArray.pas:53:2 Function not matched `Test` for arguments: array of Int64 
+PASS Overload_OpenArray 
 PASS Parser_Comments 
 PASS Parser_Expr 
 PASS Parser_IfDecl 
@@ -200,5 +200,6 @@ PASS X_override_free_routines
 PASS X_pas1_on_handler 
 PASS X_record_consts_static_methods 
 PASS X_record_init_reads_target 
+PASS X_sets 
 PASS X_static_arrays 
 PASS X_with_pointers_format 

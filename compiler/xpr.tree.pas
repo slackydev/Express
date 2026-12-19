@@ -240,6 +240,7 @@ type
   *)
   XTree_InitializerList = class(XTree_Node)
     Items: XNodeArray; // The list of expressions inside the brackets
+    TypedAs: XType;    // set when a call picked the list's type from its parameter
 
     constructor Create(AItems: XNodeArray; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
     function ResType(): XType; override;
@@ -512,6 +513,7 @@ type
     function ToString(Offset:string=''): string; override;
     function InfoString(funcType: XType): string;
     function ResolveMethod(out Func: TXprVar; out FuncType: XType): Boolean;
+    function RetypeListArgs(var Arguments: XTypeArray; RetType: XType; const ArgNames: TStringArray): TXprVar;
     function ResType(): XType; override;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
     function DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
@@ -814,15 +816,17 @@ type
     function Copy(): XTree_Node; override;
   end;
 
-  // A set built from elements and ranges, [a, b..c]: its type is the set its
-  // context asks for (a set variable, the other side of a set operator), else a
-  // set of the first element's type.
-  XTree_SetLiteral = class(XTree_Node)
+  // A bracketed list of elements and ranges, [a, b..c]. It is built as what its
+  // context asks for: a set (a set variable, the other side of a set operator)
+  // or an array (an array variable or parameter), and otherwise as a set of its
+  // first element's type.
+  XTree_RangeList = class(XTree_Node)
     Lo, Hi: XNodeArray;   // Hi[i] = nil: Lo[i] is a single element
     constructor Create(ALo, AHi: XNodeArray; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
     function ResType(): XType; override;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
     function DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function CompileLValue(Dest: TXprVar): TXprVar; override;
     function Copy(): XTree_Node; override;
   end;
 
@@ -2074,6 +2078,7 @@ var
 begin
   // a list where a set is expected is that set
   if FResTypeHint is XType_Set then Exit(FResTypeHint);
+  if TypedAs <> nil then Exit(TypedAs);
 
   // Contextual typing: a list next to a record (r = [1, 2], arr + [1, 2] for an
   // array of records) is that record, when the field count matches.
@@ -2132,7 +2137,7 @@ begin
   if ((Dest <> NullResVar) and (Dest.VarType is XType_Set)) or
      ((Dest = NullResVar) and (Self.ResType() is XType_Set)) then
   begin
-    with XTree_SetLiteral.Create(Self.Items, nil, ctx, FDocPos) do
+    with XTree_RangeList.Create(Self.Items, nil, ctx, FDocPos) do
     try
       FSettings := Self.FSettings;
       SetResTypeHint(Self.ResType());
@@ -5096,6 +5101,120 @@ begin
   PropertyAccess := False;
 end;
 
+function XTree_Invoke.RetypeListArgs(var Arguments: XTypeArray; RetType: XType; const ArgNames: TStringArray): TXprVar;
+var
+  Cands: TXprVarList;
+  FT: XType_Method;
+  c, i, off, pass: Int32;
+  P, SelfT: XType;
+  HasList: Boolean;
+
+  function IsList(Node: XTree_Node): Boolean;
+  begin
+    Result := (Node is XTree_InitializerList) or (Node is XTree_RangeList);
+  end;
+
+  // every element of the list can be one of P's items
+  function Fits(Node: XTree_Node; P: XType): Boolean;
+  var k: Int32; Elems: XNodeArray; Item: XType;
+  begin
+    Result := False;
+    // a record from its fields in order: TestRec([1, 2])
+    if (P is XType_Record) and not (P is XType_Set) and not (P is XType_Lambda) and
+       (Node is XTree_InitializerList) and (pass = 1) then
+    begin
+      Elems := XTree_InitializerList(Node).Items;
+      if Length(Elems) <> XType_Record(P).FieldTypes.Size then Exit;
+      for k := 0 to High(Elems) do
+        if IsList(Elems[k]) then
+        begin
+          if not Fits(Elems[k], XType_Record(P).FieldTypes.Data[k]) then Exit;
+        end
+        else if (Elems[k].ResType() = nil) or
+                not XType_Record(P).FieldTypes.Data[k].CanAssign(Elems[k].ResType()) then Exit;
+      Exit(True);
+    end;
+    if (P is XType_Array) and not (P is XType_String) then Item := XType_Array(P).ItemType
+    else if P is XType_Set then Item := XType_Set(P).ElemType
+    else Exit;
+    if Node is XTree_InitializerList then Elems := XTree_InitializerList(Node).Items
+    else if Node is XTree_RangeList then Elems := XTree_RangeList(Node).Lo + XTree_RangeList(Node).Hi
+    else Exit;
+    for k := 0 to High(Elems) do
+    begin
+      if Elems[k] = nil then Continue;
+      if IsList(Elems[k]) then
+      begin
+        if not Fits(Elems[k], Item) then Exit;
+      end
+      else if Elems[k].ResType() = nil then Exit
+      else if P is XType_Set then
+      begin
+        if not XType_Set(P).ElemAccepts(Elems[k].ResType()) then Exit;
+      end
+      else if not Item.CanAssign(Elems[k].ResType()) then Exit;
+    end;
+    Result := True;
+  end;
+
+  procedure Untype();
+  var k: Int32;
+  begin
+    for k := 0 to High(Args) do
+      if Args[k] is XTree_InitializerList then XTree_InitializerList(Args[k]).TypedAs := nil
+      else if Args[k] is XTree_RangeList then Args[k].SetResTypeHint(nil);
+  end;
+
+begin
+  Result := NullResVar;
+  HasList := False;
+  for i := 0 to High(Args) do
+    if IsList(Args[i]) then HasList := True;
+  if not HasList then Exit;
+
+  SelfT := nil;
+  if SelfExpr <> nil then SelfT := SelfExpr.ResType();
+
+  // first as arrays and sets, then also as records: [1, 2] is an array before
+  // it is a TPoint
+  Cands := ctx.GetVarList(XTree_Identifier(Method).Name);
+  for pass := 0 to 1 do
+  for c := 0 to Cands.High do
+  begin
+    if not (Cands.Data[c].VarType is XType_Method) then Continue;
+    FT := XType_Method(Cands.Data[c].VarType);
+    off := 0;
+    if SelfT <> nil then
+    begin
+      if not FT.TypeMethod then Continue;
+      off := 1;
+    end;
+    if Length(Args) + off > FT.RealParamcount then Continue;
+
+    for i := 0 to High(Args) do
+      if IsList(Args[i]) then
+      begin
+        P := FT.Params[i + off];
+        if not Fits(Args[i], P) then Continue;
+        if Args[i] is XTree_InitializerList then
+        begin
+          if (P is XType_Record) then XTree_InitializerList(Args[i]).SetResTypeHint(P)
+          else XTree_InitializerList(Args[i]).TypedAs := P;
+        end else
+          Args[i].SetResTypeHint(P);
+        Arguments[i] := Args[i].ResType();
+      end;
+
+    Result := ctx.ResolveMethod(XTree_Identifier(Method).Name, Arguments, SelfT, RetType,
+                                ExplicitTypeParams, Self.FDocPos, ArgNames);
+    if Result <> NullResVar then Exit;
+  end;
+
+  Untype();
+  for i := 0 to High(Args) do
+    if IsList(Args[i]) then Arguments[i] := Args[i].ResType();
+end;
+
 function XTree_Invoke.ResolveMethod(out Func: TXprVar; out FuncType: XType): Boolean;
 var
   i: Int32;
@@ -5143,6 +5262,23 @@ begin
         Arguments[i] := XTree_NamedArg(Args[i]).Value.ResType()
       else
         Arguments[i] := nil;
+    end
+    else if (Self.Args[i] is XTree_InitializerList) and
+            (XTree_InitializerList(Self.Args[i]).TypedAs = nil) and (Self.Args[i].FResTypeHint = nil) then
+    begin
+      // a list with no type of its own ([], or [[1, 2], Box(..)]): RetypeListArgs
+      // gives it the parameter's
+      try
+        if Length(XTree_InitializerList(Self.Args[i]).Items) = 0 then Arguments[i] := nil
+        else Arguments[i] := Self.Args[i].ResType();
+      except
+        Arguments[i] := nil;
+      end;
+      if Arguments[i] = nil then
+      begin
+        Arguments[i] := XType.Create(xtUnknown);
+        ctx.AddManagedType(Arguments[i]);
+      end;
     end
     else
       Arguments[i] := Self.Args[i].ResType();
@@ -5211,6 +5347,11 @@ begin
   end
   else
     Func := ctx.ResolveMethod(XTree_Identifier(Method).Name, Arguments, nil, rettype, ExplicitTypeParams, Self.FDocPos, ArgNames);
+
+  // A list literal takes its type from the parameter it is passed to:
+  // Test([1, 2]) for Test(a: array of Int32), and [1..3] as an array or a set.
+  if (Func = NullResVar) and (Method is XTree_Identifier) then
+    Func := RetypeListArgs(Arguments, rettype, ArgNames);
 
   // fallback for field stored function pointers
   if (Func = NullResVar) and (SelfExpr <> nil) and
@@ -9249,7 +9390,7 @@ begin
   end;
 
   // -- Initializer List Assignment --------------------------------------------
-  if (Right is XTree_InitializerList) or (Right is XTree_SetLiteral) then
+  if (Right is XTree_InitializerList) or (Right is XTree_RangeList) then
   begin
     LeftVar := Left.CompileLValue(NullResVar);
     if LeftVar = NullResVar then
@@ -10536,8 +10677,8 @@ begin
   Result.FSettings := Self.FSettings;
 end;
 
-{ XTree_SetLiteral }
-constructor XTree_SetLiteral.Create(ALo, AHi: XNodeArray; ACTX: TCompilerContext; DocPos: TDocPos);
+{ XTree_RangeList }
+constructor XTree_RangeList.Create(ALo, AHi: XNodeArray; ACTX: TCompilerContext; DocPos: TDocPos);
 begin
   inherited Create(ACTX, DocPos);
   Self.Lo := ALo;
@@ -10546,13 +10687,14 @@ end;
 
 // The set type of the literal: the one its context asks for, else a set of its
 // first element's type.
-function XTree_SetLiteral.ResType(): XType;
+function XTree_RangeList.ResType(): XType;
 var
   Elem: XType;
   L, H: Int64;
   i: Int32;
 begin
   if FResTypeHint is XType_Set then Exit(FResTypeHint);
+  if (FResTypeHint is XType_Array) and not (FResTypeHint is XType_String) then Exit(FResTypeHint);
   if FResType <> nil then Exit(FResType);
   if Length(Lo) = 0 then
     ctx.RaiseException('Cannot infer the type of an empty set `[]`', FDocPos);
@@ -10579,20 +10721,55 @@ begin
   Result := FResType;
 end;
 
-function XTree_SetLiteral.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+function XTree_RangeList.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
   i: Int32;
   T: XType;
   Call: XTree_Invoke;
 begin
   T := Self.ResType();
-  if (Dest <> NullResVar) and (Dest.VarType is XType_Set) then
+  if (Dest <> NullResVar) and ((Dest.VarType is XType_Set) or
+     ((Dest.VarType is XType_Array) and not (Dest.VarType is XType_String))) then
   begin
     Result := Dest;
     T := Dest.VarType;
   end else
+  begin
     Result := ctx.GetTempVar(T);
-  Self.Emit(GetInstr(icFILL, [Result, Immediate(T.Size()), Immediate(0)]), FDocPos);
+    Self.Emit(GetInstr(icFILL, [Result, Immediate(T.Size()), Immediate(0)]), FDocPos);
+  end;
+
+  // as an array: append each element and range in turn
+  if T is XType_Array then
+  begin
+    if Dest = Result then
+      with XTree_Invoke.Create(XTree_Identifier.Create('SetLen', ctx, FDocPos), [XTree_Int.Create('0', ctx, FDocPos)], ctx, FDocPos) do
+      try
+        SelfExpr := XTree_VarStub.Create(Result, ctx, FDocPos);
+        Compile(NullResVar, Flags);
+      finally
+        Free;
+      end;
+    for i := 0 to High(Lo) do
+    begin
+      if (i <= High(Hi)) and (Hi[i] <> nil) then
+        Call := XTree_Invoke.Create(XTree_Identifier.Create('__appendrange__', ctx, FDocPos), [Lo[i], Hi[i]], ctx, FDocPos)
+      else
+        Call := XTree_Invoke.Create(XTree_Identifier.Create('Append', ctx, FDocPos), [Lo[i]], ctx, FDocPos);
+      Call.FSettings := Self.FSettings;
+      Call.SelfExpr := XTree_VarStub.Create(Result, ctx, FDocPos);
+      try
+        Call.Compile(NullResVar, Flags);
+      finally
+        Call.Args := nil;
+        Call.Free;
+      end;
+    end;
+    Exit;
+  end;
+
+  if Dest = Result then
+    Self.Emit(GetInstr(icFILL, [Result, Immediate(T.Size()), Immediate(0)]), FDocPos);
 
   for i := 0 to High(Lo) do
   begin
@@ -10611,7 +10788,7 @@ begin
   end;
 end;
 
-function XTree_SetLiteral.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+function XTree_RangeList.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var i: Int32;
 begin
   for i := 0 to High(Lo) do
@@ -10622,7 +10799,12 @@ begin
   Result := NullResVar;
 end;
 
-function XTree_SetLiteral.Copy(): XTree_Node;
+function XTree_RangeList.CompileLValue(Dest: TXprVar): TXprVar;
+begin
+  Result := Self.Compile(Dest, []);
+end;
+
+function XTree_RangeList.Copy(): XTree_Node;
 var i: Int32; L, H: XNodeArray;
 begin
   SetLength(L, Length(Lo)); SetLength(H, Length(Lo));
@@ -10631,7 +10813,7 @@ begin
     L[i] := Lo[i].Copy;
     if (i <= High(Hi)) and (Hi[i] <> nil) then H[i] := Hi[i].Copy else H[i] := nil;
   end;
-  Result := XTree_SetLiteral.Create(L, H, FContext, FDocPos);
+  Result := XTree_RangeList.Create(L, H, FContext, FDocPos);
   Result.FSettings := Self.FSettings;
 end;
 

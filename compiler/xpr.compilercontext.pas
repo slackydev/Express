@@ -2623,6 +2623,7 @@ begin
     '__neq__'      : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateNeq(SelfType, Arguments);
 
     'append'  : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateAppend(SelfType, Arguments);
+    '__appendrange__': Result := (TypeIntrinsics as TTypeIntrinsics).GenerateAppendRange(SelfType, Arguments);
     'pop'     : Result := (TypeIntrinsics as TTypeIntrinsics).GeneratePop(SelfType, Arguments);
     'slice'   : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateSlice(SelfType, Arguments);
     'copy'    : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateCopy(SelfType, Arguments);
