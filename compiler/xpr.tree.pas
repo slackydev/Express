@@ -4889,6 +4889,16 @@ var
   FieldNode: XTree_Node;
 begin
   Result := False;
+
+  // `TFoo.Create(...)` on the class itself (not an instance) has no object
+  // to construct into: it used to resolve to nothing and crash the compiler.
+  if (SelfExpr is XTree_Identifier) and (Method is XTree_Identifier) and
+     (XprCase(XTree_Identifier(Method).Name) = 'create') and
+     (ctx.TryGetVar(XTree_Identifier(SelfExpr).Name).VarType = nil) and
+     (ctx.GetType(XTree_Identifier(SelfExpr).Name) is XType_Class) then
+    ctx.RaiseExceptionFmt('Constructors must be called with `new`: write `new %s(...)`, not `%s.Create(...)`',
+      [XTree_Identifier(SelfExpr).Name, XTree_Identifier(SelfExpr).Name], FDocPos);
+
   arguments := [];
   SetLength(arguments, Length(Self.Args));
 
@@ -6511,6 +6521,9 @@ var
   IsBorrowed: Boolean;
 begin
   ExType := ExceptionObject.ResType();
+
+  if ExType = nil then
+    ctx.RaiseException('Cannot raise an expression that has no value. Raised objects should inherit from Exception.', FDocPos);
 
   if not (ExType is XType_Class) then
     ctx.RaiseExceptionFmt('Cannot raise a non-class type `%s`. Raised objects should inherit from Exception.',
@@ -9018,8 +9031,16 @@ begin
 
     if (argType <> nil) and (argType.BaseType in [xtAnsiString, xtUnicodeString]) then
     begin
-      // String - no ToStr needed
-      toStrNode := argNode;
+      // String - no ToStr needed. Evaluate it now unless it is a literal or a
+      // plain variable: the concatenation below compiles later, so a call
+      // here (print GetStr(), GetInt()) would otherwise run after the others.
+      if (argNode is XTree_Const) or (argNode is XTree_Identifier) or (argNode is XTree_VarStub) then
+        toStrNode := argNode
+      else
+      begin
+        argVar := argNode.Compile(NullResVar, Flags).IfRefDeref(ctx);
+        toStrNode := XTree_VarStub.Create(argVar, ctx, FDocPos);
+      end;
     end
     else
     begin
