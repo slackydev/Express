@@ -1395,7 +1395,9 @@ var
   TypeName, MangledName: string;
   ExplicitTypes: XTypeArray;
   i: Int32;
-  IsFunc, IsRef: Boolean;
+  IsFunc, IsRef, OfObject: Boolean;
+  LFields: XStringList;
+  LTypes: XTypeList;
   ArgTypes: XTypeArray;
   ArgPass: TPassArgsBy;
   RetType, PType: XType;
@@ -1549,12 +1551,25 @@ begin
       RetType := ParseTypeDefinition();
     end;
 
-    // Silently skip common Pascal modifiers: 'of object' or 'is nested'
-    if NextIf(tkKW_OF) or NextIfIdent('of') then Next();   // object (a keyword token here)
+    // `of object`: a method bound to its object (@obj.Method), which is a
+    // closure; `is nested` is skipped
+    OfObject := False;
+    if NextIf(tkKW_OF) or NextIfIdent('of') then
+    begin
+      OfObject := True;
+      Next();   // object (a keyword token here)
+    end;
     if NextIfIdent('is') then Consume(tkIDENT);
 
     Result := XType_Method.Create('', ArgTypes, ArgPass, RetType, False);
     FContext.AddManagedType(Result);
+    if OfObject then
+    begin
+      LFields.Init(['method', 'size', 'args']);
+      LTypes.Init([Result, FContext.GetType(xtInt), FContext.GetType('!ClosureArray')]);
+      Result := XType_Lambda.Create(LFields, LTypes);
+      FContext.AddManagedType(Result);
+    end;
   end
   else if Current.Token = tkIDENT then
   begin

@@ -50,6 +50,7 @@ type
 
   (* Represents the addr(x) intrinsic *)
   XTree_Addr = class(XTree_Invoke)
+    FBound: XTree_Node; // addr(obj.Method): the XTree_BoundMethod it stands for
     function ResType(): XType; override;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags=[]): TXprVar; override;
   end;
@@ -246,6 +247,14 @@ begin
   if FResType = nil then
   begin
     if Length(Args) <> 1 then ctx.RaiseException('The "address-of" intrinsic expects exactly one argument.', FDocPos);
+    // addr(obj.Method): a closure bound to obj
+    // (this node is shared by every addr() call: decide afresh each time)
+    FBound := XTree_BoundMethod.TryFrom(Args[0], ctx);
+    if FBound <> nil then
+    begin
+      FResType := FBound.ResType();
+      Exit(FResType);
+    end;
     FResType := XType_Pointer.Create(Args[0].ResType());
     ctx.AddManagedType(FResType);
   end;
@@ -258,6 +267,10 @@ var
 begin
   if Length(Args) <> 1 then
     ctx.RaiseException('The "address-of" intrinsic expects exactly one argument.', FDocPos);
+
+  ResType();
+  if FBound <> nil then
+    Exit(FBound.Compile(Dest, Flags));
 
   LeftVar := Args[0].CompileLValue(NullResVar);
 

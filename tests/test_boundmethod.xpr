@@ -1,0 +1,46 @@
+// addr(obj.Method): a closure bound to obj, which outlives the scope it was made in
+type TFoo = class
+  var n: Int
+  @virtual
+  func Get(x: Int): Int
+    Result := self.n + x
+  func Bump()
+    self.n += 1
+
+type TBar = class(TFoo)
+  @override
+  func Get(x: Int): Int
+    Result := self.n * x
+
+type TRec = record
+  v: Int
+
+func TRec.Twice(): Int
+  Result := self.v * 2
+
+type TGet = lambda(Int): Int
+
+func Make(k: Int): TGet
+  var f := new TFoo()
+  f.n := k
+  Result := addr(f.Get)
+
+var g := Make(100)
+var junk := Make(7)
+print g(1), junk(1)
+
+var foo := new TFoo()
+var b := addr(foo.Bump)
+b(); b()
+print foo.n
+
+var bar: TFoo := new TBar()
+bar.n := 3
+var h: TGet := addr(bar.Get)
+print h(5)
+
+var r: TRec
+r.v := 21
+var t := addr(r.Twice)
+r.v := 0
+print t()

@@ -51,7 +51,7 @@ EXC Bugs_ConstantLargeSet EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_Constant
 PASS Bugs_ConstantParamReference 
 PASS Bugs_CopyConstref 
 PASS Bugs_CopyOnWrite 
-EXC Bugs_DelayedMethodOfObjectAddr EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_DelayedMethodOfObjectAddr.pas:7:8 Cannot access fields on type `Pointer` 
+PASS Bugs_DelayedMethodOfObjectAddr 
 PASS Bugs_DelayedOverloadMethodOfObject 
 PASS Bugs_DoubleArrayIndex 
 PASS Bugs_DoubleHalt 
@@ -200,6 +200,7 @@ PASS X_in_ranges_and_bounds
 PASS X_inline_var_toplevel 
 PASS X_list_context_and_call_index 
 PASS X_list_literal_params 
+PASS X_method_of_object 
 PASS X_multi_index 
 PASS X_override_free_routines 
 PASS X_pas1_on_handler 

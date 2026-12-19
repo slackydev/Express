@@ -481,6 +481,24 @@ type
     function Copy(): XTree_Node; override;
   end;
 
+  (* obj.Method taken as a value (Pascal @obj.Method, Express addr(obj.Method)):
+     a closure over a heap copy of obj, whose function forwards to obj.Method *)
+  XTree_BoundMethod = class(XTree_Node)
+    Obj: XTree_Node;
+    BoundName: string;
+    FMethod: XType;   // the method bound, self as its first parameter
+    FForwarder: TXprVar;
+
+    constructor Create(AObj: XTree_Node; ABoundName: string; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
+    // x.M where x's type has no field M but has a method M, else nil
+    class function TryFrom(Node: XTree_Node; ACTX: TCompilerContext): XTree_BoundMethod;
+    function FindMethod(): XType; // an XType_Method
+    function ResType(): XType; override;
+    function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function Copy(): XTree_Node; override;
+  end;
+
   XTree_ClosureFunction = class(XTree_Node)
     ClosureFunction: XTree_Function;
 
@@ -778,6 +796,7 @@ type
   XTree_UnaryOp = class(XTree_Node)
     Left: XTree_Node;
     OP: EOperator;
+    FBound: XTree_Node; // @obj.Method: the XTree_BoundMethod it stands for
 
     constructor Create(Operation:EOperator; ALeft: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     function ToString(offset:string=''): string; override;
@@ -4782,6 +4801,243 @@ end;
 // ============================================================================
 // Lambda / anonymous functions
 //
+{ XTree_BoundMethod }
+var
+  BoundMethodCount: Int32 = 0;
+
+constructor XTree_BoundMethod.Create(AObj: XTree_Node; ABoundName: string; ACTX: TCompilerContext; DocPos: TDocPos);
+begin
+  inherited Create(ACTX, DocPos);
+  Obj := AObj;
+  BoundName := ABoundName;
+end;
+
+class function XTree_BoundMethod.TryFrom(Node: XTree_Node; ACTX: TCompilerContext): XTree_BoundMethod;
+var T: XType; N: string; Probe: XTree_BoundMethod;
+begin
+  Result := nil;
+  if not ((Node is XTree_Field) and (XTree_Field(Node).Right is XTree_Identifier)) then Exit;
+  N := XTree_Identifier(XTree_Field(Node).Right).Name;
+  try
+    T := XTree_Field(Node).Left.ResType();
+  except
+    Exit;
+  end;
+  if T = nil then Exit;
+  if (T is XType_Record) and (XType_Record(T).FieldType(N) <> nil) then Exit;
+  if (T is XType_Class) and (XType_Class(T).FieldType(N) <> nil) then Exit;
+  Probe := XTree_BoundMethod.Create(XTree_Field(Node).Left, N, ACTX, Node.FDocPos);
+  Probe.FSettings := Node.FSettings;
+  if Probe.FindMethod() = nil then
+  begin
+    Probe.Obj := nil;
+    Probe.Free();
+    Exit;
+  end;
+  Result := Probe;
+end;
+
+// the newest method of that name whose self takes obj (the exact type first)
+function XTree_BoundMethod.FindMethod(): XType;
+var
+  List: TXprVarList;
+  T: XType;
+  M: XType_Method;
+  i: Int32;
+begin
+  if FMethod <> nil then Exit(FMethod);
+  Result := nil;
+  T := Obj.ResType();
+  List := ctx.GetVarList(BoundName);
+  for i := List.High downto 0 do
+  begin
+
+    if not (List.Data[i].VarType is XType_Method) or (List.Data[i].VarType is XType_Lambda) then Continue;
+    M := XType_Method(List.Data[i].VarType);
+    if (not M.TypeMethod) or (Length(M.Params) = 0) or (M.AccessStyle <> mtMethod) then Continue;
+    if M.Params[0].Equals(T) then
+    begin
+      Result := M;
+      Break;
+    end;
+    if (Result = nil) and M.Params[0].CanAssign(T) and (T is XType_Class) then
+      Result := M;
+  end;
+  FMethod := Result;
+end;
+
+function XTree_BoundMethod.ResType(): XType;
+var
+  M, Sig: XType_Method;
+  Params: XTypeArray;
+  Pass: TPassArgsBy;
+  i: Int32;
+  LFields: XStringList;
+  LTypes: XTypeList;
+begin
+  if FResType = nil then
+  begin
+    M := XType_Method(FindMethod());
+    if M = nil then
+      ctx.RaiseExceptionFmt('`%s` is not a method of `%s`', [BoundName, Obj.ResType().ToString()], FDocPos);
+    // what a caller sees: the method's parameters after self
+    SetLength(Params, M.RealParamcount - 1);
+    SetLength(Pass, M.RealParamcount - 1);
+    for i := 1 to M.RealParamcount - 1 do
+    begin
+      Params[i-1] := M.Params[i];
+      Pass[i-1]   := M.Passing[i];
+    end;
+    Sig := XType_Method.Create('', Params, Pass, M.ReturnType, False);
+    ctx.AddManagedType(Sig);
+    LFields.Init(['method', 'size', 'args']);
+    LTypes.Init([Sig as XType, ctx.GetType(xtInt), ctx.GetType('!ClosureArray')]);
+    FResType := XType_Lambda.Create(LFields, LTypes);
+    ctx.AddManagedType(FResType);
+  end;
+  Result := FResType;
+end;
+
+function XTree_BoundMethod.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+var
+  M: XType_Method;
+  T, BoxT: XType;
+  ArgNames: TStringArray;
+  ArgPass: TPassArgsBy;
+  ArgTypes: XTypeArray;
+  CallArgs: XNodeArray;
+  Call: XTree_Invoke;
+  Body: XTree_ExprList;
+  Fwd: XTree_Function;
+  FwdVar, closure: TXprVar;
+  closure_node: XTree_VarStub;
+  BoxName: string;
+  i, n, CURRENT_SCOPE: Int32;
+  ArgsField: XTree_Field;
+  SetLenCall: XTree_Invoke;
+
+  procedure Put(L, R: XTree_Node);
+  begin
+    with XTree_Assign.Create(op_Asgn, L, R, ctx, FDocPos) do
+    try
+      FSettings := ctx.CurrentSetting(Self.FSettings);
+      Compile(NullResVar, Flags);
+    finally
+      Free();
+    end;
+  end;
+
+begin
+  ResType();
+  M := XType_Method(FindMethod());
+  T := Obj.ResType();
+  n := M.RealParamcount - 1;
+
+  // 1. the forwarder: func(a1..an; hidden ref __bself: T) => __bself.Method(a1..an)
+  SetLength(ArgNames, n + 1);
+  SetLength(ArgPass, n + 1);
+  SetLength(ArgTypes, n + 1);
+  SetLength(CallArgs, n);
+  for i := 0 to n - 1 do
+  begin
+    ArgNames[i] := '__barg' + IntToStr(i);
+    ArgPass[i]  := M.Passing[i + 1];
+    ArgTypes[i] := M.Params[i + 1];
+    CallArgs[i] := XTree_Identifier.Create(ArgNames[i], ctx, FDocPos);
+  end;
+  ArgNames[n] := '__bself';
+  ArgPass[n]  := pbRef;
+  ArgTypes[n] := T;
+
+  Call := XTree_Invoke.Create(XTree_Identifier.Create(BoundName, ctx, FDocPos), CallArgs, ctx, FDocPos);
+  Call.SelfExpr := XTree_Identifier.Create('__bself', ctx, FDocPos);
+  if M.ReturnType <> nil then
+    Body := XTree_ExprList.Create(XTree_Assign.Create(op_Asgn, XTree_Identifier.Create('Result', ctx, FDocPos), Call, ctx, FDocPos), ctx, FDocPos)
+  else
+    Body := XTree_ExprList.Create(XTree_Node(Call), ctx, FDocPos);
+
+  Inc(BoundMethodCount);
+  Fwd := XTree_Function.Create('__bound' + IntToStr(BoundMethodCount) + '_' + BoundName,
+                               ArgNames, ArgPass, ArgTypes, M.ReturnType, Body, ctx, FDocPos);
+  Fwd.FSettings := Self.FSettings;
+
+  // compiled on its own, at global scope, like a generic instance
+  CURRENT_SCOPE := ctx.Scope;
+  if not ctx.IsInsideFunction(CURRENT_SCOPE) then
+    ctx.SyncStackPosMax(GLOBAL_SCOPE, CURRENT_SCOPE);
+  ctx.Scope := GLOBAL_SCOPE;
+  Inc(ctx.DetachedCompile);
+  try
+    FwdVar := Fwd.Compile(NullResVar, []);
+  finally
+    Dec(ctx.DetachedCompile);
+  end;
+  // Fwd.Compile queued its body in ctx.DelayedNodes
+  ctx.Scope := CURRENT_SCOPE;
+  if not ctx.IsInsideFunction(CURRENT_SCOPE) then
+    for i := 1 to CURRENT_SCOPE do
+      ctx.SyncStackPosMax(i, GLOBAL_SCOPE);
+  // __bself is the closure's one hidden argument
+  XType_Method(FwdVar.VarType).RealParamcount := n;
+  FForwarder := FwdVar;
+
+  // 2. the closure record: method, size = 1, args[0] = a heap copy of obj
+  closure := ctx.GetTempVar(Self.ResType());
+  Self.Emit(GetInstr(icFILL, [closure, Immediate(closure.VarType.Size()), Immediate(0)]), FDocPos);
+  closure_node := XTree_VarStub.Create(closure, ctx, FDocPos);
+
+  FwdVar.MemPos := mpGlobal;
+  Self.Emit(GetInstr(icCOPY_GLOBAL, [closure, FwdVar]), FDocPos);
+
+  Put(XTree_Field.Create(closure_node, XTree_Identifier.Create('size', ctx, FDocPos), ctx, FDocPos),
+      XTree_Int.Create('1', ctx, FDocPos));
+
+  ArgsField := XTree_Field.Create(closure_node, XTree_Identifier.Create('args', ctx, FDocPos), ctx, FDocPos);
+  SetLenCall := XTree_Invoke.Create(XTree_Identifier.Create('SetLen', ctx, FDocPos),
+                                    [XTree_Int.Create('1', ctx, FDocPos)], ctx, FDocPos);
+  SetLenCall.SelfExpr := ArgsField;
+  SetLenCall.FSettings := Self.FSettings;
+  SetLenCall.Compile(NullResVar, Flags);
+
+  // the copy lives on the heap, so the closure may outlive this scope
+  BoxT := XType_Pointer.Create(T);
+  ctx.AddManagedType(BoxT);
+  BoxName := '__bbox' + IntToStr(BoundMethodCount);
+  with XTree_VarDecl.Create(BoxName,
+         XTree_Invoke.Create(XTree_Identifier.Create('AllocMem', ctx, FDocPos),
+                             [XTree_Int.Create(IntToStr(T.Size()), ctx, FDocPos)], ctx, FDocPos),
+         BoxT, False, ctx, FDocPos) do
+  try
+    FSettings := ctx.CurrentSetting(Self.FSettings);
+    Compile(NullResVar, Flags);
+  finally
+    Free();
+  end;
+  Put(XTree_UnaryOp.Create(op_DEREF, XTree_Identifier.Create(BoxName, ctx, FDocPos), ctx, FDocPos), Obj);
+  Put(XTree_Index.Create(XTree_Field.Create(closure_node, XTree_Identifier.Create('args', ctx, FDocPos), ctx, FDocPos),
+                         XTree_Int.Create('0', ctx, FDocPos), ctx, FDocPos),
+      XTree_Identifier.Create(BoxName, ctx, FDocPos));
+
+  Result := closure;
+  if Dest <> NullResVar then
+  begin
+    Self.Emit(GetInstr(icMOV, [Dest, closure]), FDocPos);
+    Result := Dest;
+  end;
+end;
+
+function XTree_BoundMethod.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+begin
+  if Obj <> nil then Obj.DelayedCompile(Dest, Flags);
+  Result := NullResVar;
+end;
+
+function XTree_BoundMethod.Copy(): XTree_Node;
+begin
+  Result := XTree_BoundMethod.Create(Obj.Copy(), BoundName, FContext, FDocPos);
+  Result.FSettings := Self.FSettings;
+end;
+
 constructor XTree_ClosureFunction.Create(AMethod: XTree_Function; ACTX: TCompilerContext; DocPos: TDocPos);
 begin
   inherited Create(ACTX, DocPos);
@@ -5427,6 +5683,10 @@ begin
         ctx.AddManagedType(Arguments[i]);
       end;
     end
+    else if (Self.Args[i] is XTree_Field) and (XTree_Field(Self.Args[i]).FResType = nil) and
+            (XTree_BoundMethod.TryFrom(Self.Args[i], ctx) <> nil) then
+      // obj.Method as an argument (addr(obj.Method)): typed as the bound closure
+      Arguments[i] := XTree_BoundMethod.TryFrom(Self.Args[i], ctx).ResType()
     else
       Arguments[i] := Self.Args[i].ResType();
   end;
@@ -8180,6 +8440,14 @@ begin
     if Self.Left = nil then
       ctx.RaiseException('Left operand of unary operator cannot be nil', FDocPos);
 
+    if (OP = op_Addr) and (FBound = nil) then
+      FBound := XTree_BoundMethod.TryFrom(Self.Left, ctx);
+    if FBound <> nil then
+    begin
+      FResType := FBound.ResType();
+      Exit(FResType);
+    end;
+
     leftType := Self.Left.ResType();
     if leftType = nil then
       ctx.RaiseExceptionFmt('Left operand of unary operator has no resolved type', [OperatorToStr(OP)], Self.Left.FDocPos);
@@ -8245,6 +8513,8 @@ begin
     ctx.RaiseException('Left operand of unary operator cannot be nil during compilation', FDocPos);
 
   Self.ResType();
+  if FBound <> nil then
+    Exit(FBound.Compile(Dest, Flags));
 
   Result := Dest;
   if Result = NullResVar then
@@ -8380,6 +8650,11 @@ var
 begin
   if Self.Left = nil then
     ctx.RaiseException('Left operand of unary operator cannot be nil during compilation', FDocPos);
+
+  // @obj.Method is a closure: its temporary is where it lives
+  ResType();
+  if FBound <> nil then
+    Exit(FBound.Compile(NullResVar, []));
 
   Result := Dest;
   if Result = NullResVar then Result := ctx.GetTempVar(ResType());
