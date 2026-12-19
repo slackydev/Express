@@ -757,6 +757,9 @@ type
   XTree_UnaryOp = class(XTree_Node)
     Left: XTree_Node;
     OP: EOperator;
+    // Semantic option, chosen by the frontend: `not` on an ordinal operand
+    // is bitwise (op_INV) rather than a boolean test. Off for Express.
+    OrdinalNotIsBitwise: Boolean;
 
     constructor Create(Operation:EOperator; ALeft: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     function ToString(offset:string=''): string; override;
@@ -7763,8 +7766,8 @@ begin
 
       op_NOT:
         begin
-          // --- Pascals `not` duality ---
-          if Self.IsPascal() and (leftType.BaseType in XprIntTypes) then
+          // `not` that is logical on booleans and bitwise on integers
+          if Self.OrdinalNotIsBitwise and (leftType.BaseType in XprIntTypes) then
           begin
             Self.OP := op_INV;
             FResType := leftType;
@@ -10095,6 +10098,7 @@ end;
 function XTree_UnaryOp.Copy(): XTree_Node;
 begin
   Result := XTree_UnaryOp.Create(Self.OP, Self.Left.Copy, FContext, FDocPos);
+  XTree_UnaryOp(Result).OrdinalNotIsBitwise := Self.OrdinalNotIsBitwise;
   Result.FSettings := Self.FSettings;
 end;
 

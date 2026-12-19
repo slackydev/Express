@@ -51,9 +51,6 @@ type
     xtClass
   );
 
-  // Source dialect a tree node was parsed from
-  TDialectMode = (msExpress, msPascal);
-
   // used in context, and interpreter (JIT)
   TCompilerSettings = record
     RangeChecks: Boolean; //
@@ -62,7 +59,6 @@ type
     Optimizations: Int32; // maybe a set
     LoopDepth: Int32;     // later optimizations
     JITPenalty: Int32;    // usercontrol over JIT allocator
-    ModeSwtich: TDialectMode; // Tree compilation style, snapshotted per node
     Assertions: Boolean;
   end;
   PCompilerSettings = ^TCompilerSettings;

@@ -119,11 +119,6 @@ type
     procedure SetResTypeHint(AHintType: XType); virtual;
     function Copy(): XTree_Node; virtual;
 
-    // True when the node was created by the Pascal frontend. The dialect is
-    // part of the settings each node snapshots when it is created, so it holds
-    // per node even when Pascal and Express units are compiled together.
-    function IsPascal(): Boolean; inline;
-
     property ctx: TCompilerContext read FContext write FContext;
   end;
   XNodeList  = specialize TArrayList<XTree_Node>;
@@ -652,7 +647,6 @@ begin
 
   FUnitASTCache   := TCompiledFile.Create(@HashStr);
   FUnitDelayedDone := TCompiledFile.Create(@HashStr);
-  FSettings.ModeSwtich := msExpress;
 
   NameScopeDepth := 0;
   DetachedCompile := 0;
@@ -3434,11 +3428,6 @@ end;
 function XTree_Node.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags=[]): TXprVar;
 begin
   result := NullResVar;
-end;
-
-function XTree_Node.IsPascal(): Boolean;
-begin
-  Result := FSettings.ModeSwtich = msPascal;
 end;
 
 procedure XTree_Node.SetResTypeHint(AHintType: XType);

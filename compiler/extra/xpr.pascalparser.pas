@@ -127,7 +127,6 @@ uses xpr.Errors, xpr.Utils;
 function ParsePascal(Tokenizer: TTokenizer; ctx: TCompilerContext = nil): XTree_Node;
 var
   Parser: TPascalParser;
-  OldMode: TDialectMode;
 begin
   if ctx = nil then
     ctx := TCompilerContext.Create(Tokenizer.Data);
@@ -149,16 +148,10 @@ begin
   ctx.AddType('byte',      ctx.GetType(xtUInt8));
   ctx.AddType('boolean',   ctx.GetType(xtBool));
 
-  // Every node snapshots ctx.FSettings on creation, so the dialect set here
-  // travels with the nodes into compilation. Restore the caller's mode after,
-  // since a Pascal unit can be parsed from inside an Express compile.
-  OldMode := ctx.FSettings.ModeSwtich;
-  ctx.FSettings.ModeSwtich := msPascal;
   Parser := TPascalParser.Create(Tokenizer, ctx);
   try
     Result := Parser.ParseProgram();
   finally
-    ctx.FSettings.ModeSwtich := OldMode;
     Parser.Free();
   end;
 end;
@@ -2190,6 +2183,9 @@ begin
         StepOp,
         RHSExpr(ParsePrimary(), 8),
         FContext, Doc);
+      // Pascal's `not` is bitwise on integers
+      if StepOp = op_NOT then
+        XTree_UnaryOp(Result).OrdinalNotIsBitwise := True;
     end else
       FContext.RaiseExceptionFmt(
         'Unexpected token in expression: `%s`', [Current.ToString], Doc);
