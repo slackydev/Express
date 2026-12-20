@@ -1,0 +1,3 @@
+// a name from the implementation of a unit is private to it
+import 'tests/units/geometry.xpr' as G
+print G::Sq(2.0)

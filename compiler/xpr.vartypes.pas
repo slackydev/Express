@@ -170,6 +170,9 @@ type
     CallingConvention: string;
     AccessStyle: EMethodType;
     IsAutocast: Boolean;
+    // a header without a body (Pascal `forward`, a unit interface header):
+    // the routine with its body replaces it in name lookups
+    IsForward: Boolean;
 
     constructor Create(AName: string; AParams: XTypeArray; APassBy: TPassArgsBy; ARetType: XType; ATypeMethod: Boolean); reintroduce; virtual;
     function GetClassID(): Int32;

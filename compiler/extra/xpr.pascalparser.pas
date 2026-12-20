@@ -60,6 +60,8 @@ type
     FMethodStubs: array of TMethodStubInfo;
     FTempCounter: Int32; // unique names for parser-made temporaries
     FDefines: array of string; // {$DEFINE} names, lower case
+    // in a unit's interface: routine headers there are forward declarations
+    FInInterface: Boolean;
 
     // -- static-array lowering: what the parser knows about types and variables
     FStaticTypes: array of XType;        // array type objects made from array[..]
@@ -145,6 +147,7 @@ type
 
     // -- top-level ---------------------------------------------------------
     function ParseProgram(): XTree_Node;
+    function IsSectionWord(): Boolean;
     function ParseDeclarations(): XNodeArray;
     function ParseDirective(): XTree_Node;
 
@@ -954,18 +957,87 @@ end;
 //  ParseProgram  –  handles program / unit / library preambles
 // -----------------------------------------------------------------------------
 
+// interface, implementation, initialization, finalization: end a declaration block
+function TPascalParser.IsSectionWord(): Boolean;
+var S: string;
+begin
+  if Current.Token <> tkIDENT then Exit(False);
+  S := XprCase(Current.Value);
+  Result := (S = 'interface') or (S = 'implementation') or
+            (S = 'initialization') or (S = 'finalization');
+end;
+
 function TPascalParser.ParseProgram(): XTree_Node;
 var
   RootNodes: XNodeArray;
   DeclNodes: XNodeArray;
-  i: Int32;
-  UName, S: string;
+  i, k: Int32;
+  UName, S, UnitIdent: string;
+  IsUnit: Boolean;
+  // a unit's sections: interface, implementation, initialization, finalization
+  Sections: array[0..3] of XNodeArray;
+  Section: Int32;
+  Lists: array[0..3] of XTree_ExprList;
+
+  // statements up to `finalization`, `end.` or the end of the file
+  procedure ParseSectionStatements();
+  begin
+    while not (Current.Token = tkUNKNOWN) do
+    begin
+      if (Current.Token = tkIDENT) and (XprCase(Current.Value) = 'finalization') then Break;
+      if Current.Token = tkKW_END then begin Next(); NextIf(tkDOT); Break; end;
+      if Current.Token = tkSEMI then begin Next(); Continue; end;
+      RootNodes += ParseListStatement();
+      NextIf(tkSEMI);
+    end;
+  end;
+
+  // moves what was parsed so far into the current section of a unit
+  procedure FlushSection();
+  var j: Int32;
+  begin
+    if not IsUnit then Exit;
+    for j := 0 to High(RootNodes) do
+      Sections[Section] += RootNodes[j];
+    SetLength(RootNodes, 0);
+  end;
+
+  procedure EnterSection(Index: Int32);
+  begin
+    FlushSection();
+    if IsUnit and (Index < Section) then
+      FContext.RaiseExceptionFmt('`%s` cannot come here: the sections of a unit are interface, implementation, initialization and finalization, in that order',
+        [Current.Value], DocPos);
+    Section := Index;
+    FInInterface := IsUnit and (Index = 0);
+  end;
+
 begin
   SetLength(RootNodes, 0);
+  IsUnit := False;
+  UnitIdent := '';
+  Section := 0;
+  for k := 0 to 3 do Sections[k] := nil;
+  FInInterface := False;
 
   // program / unit / library Name;
-  if (Current.Token in [tkKW_PROGRAM, tkKW_SPECIALIZE {reused}]) or
-     NextIfIdent('library') or NextIfIdent('unit') or
+  if (Current.Token = tkIDENT) and (XprCase(Current.Value) = 'unit') then
+  begin
+    Next();
+    IsUnit := True;
+    UnitIdent := Current.Value;
+    Consume(tkIDENT);
+    while NextIf(tkDOT) do  // dotted unit names: Geometry.Shapes
+    begin
+      UnitIdent += '.' + Current.Value;
+      Consume(tkIDENT);
+    end;
+    NextIf(tkSEMI);
+    // declarations before `interface` count as interface
+    FInInterface := True;
+  end
+  else if (Current.Token in [tkKW_PROGRAM, tkKW_SPECIALIZE {reused}]) or
+     NextIfIdent('library') or
      (Current.Token = tkKW_PROGRAM) then
   begin
     if Current.Token in [tkKW_PROGRAM] then Next();
@@ -988,30 +1060,22 @@ begin
     begin
       S := XprCase(Current.Value);
 
-      if S = 'interface' then   begin Next(); Continue; end;
-      if S = 'implementation' then begin Next(); Continue; end;
+      if S = 'interface' then begin EnterSection(0); Next(); Continue; end;
+      if S = 'implementation' then begin EnterSection(1); Next(); Continue; end;
 
       if S = 'initialization' then
       begin
+        EnterSection(2);
         Next();
-        // Treat as the main begin block
-        while not (Current.Token in [tkIDENT, tkKW_BEGIN, tkUNKNOWN]) or
-              (not ((Current.Token = tkIDENT) and
-                    (XprCase(Current.Value) = 'finalization'))) do
-        begin
-          if Current.Token = tkSEMI then begin Next(); Continue; end;
-          if Current.Token in [tkUNKNOWN] then Break;
-          RootNodes += ParseListStatement();
-          NextIf(tkSEMI);
-        end;
+        ParseSectionStatements();
         Continue;
       end;
 
       if S = 'finalization' then
       begin
-        // Skip finalization section
+        EnterSection(3);
         Next();
-        while not (Current.Token in [tkUNKNOWN, tkDOT]) do Next();
+        ParseSectionStatements();
         Break;
       end;
 
@@ -1041,8 +1105,18 @@ begin
 
     if Current.Token = tkKW_BEGIN then
     begin
+      // a unit's `begin ... end.` is its initialization
+      if IsUnit then EnterSection(2);
       RootNodes += ParseBlock();
       NextIf(tkDOT); // end.
+      Break;
+    end;
+
+    // a unit without initialization ends with `end.`
+    if IsUnit and (Current.Token = tkKW_END) then
+    begin
+      Next();
+      NextIf(tkDOT);
       Break;
     end;
 
@@ -1096,6 +1170,19 @@ begin
       'Unexpected token in top-level: `%s`', [Current.ToString], DocPos);
   end;
 
+  FInInterface := False;
+  if IsUnit then
+  begin
+    FlushSection();
+    for k := 0 to 3 do
+      if Sections[k] <> nil then
+        Lists[k] := XTree_ExprList.Create(Sections[k], FContext, DocPos)
+      else
+        Lists[k] := nil;
+    // the root is always a statement list (CompileAST relies on it)
+    Exit(XTree_ExprList.Create([XTree_Unit.Create(UnitIdent, Lists[0], Lists[1], Lists[2], Lists[3], FContext, DocPos)], FContext, DocPos));
+  end;
+
   Result := XTree_ExprList.Create(RootNodes, FContext, DocPos);
 end;
 
@@ -1115,7 +1202,7 @@ begin
     S := XprCase(Current.Value);
     if (S = 'procedure') or (S = 'function') or (S = 'constructor') or (S = 'destructor') then
     begin
-      FuncNode := ParseRoutine(S = 'function', S = 'constructor');
+      FuncNode := ParseRoutine(S = 'function', S = 'constructor', FInInterface);
       if FuncNode <> nil then Result += FuncNode;
       Exit;
     end;
@@ -1127,7 +1214,7 @@ begin
     tkKW_CONST:       Result := ParseVarBlock(True);
     tkKW_FUNC, tkKW_OPERATOR, tkKW_PROPERTY:
       begin
-        FuncNode := ParseRoutine(XprCase(Current.Value) = 'function');
+        FuncNode := ParseRoutine(XprCase(Current.Value) = 'function', False, FInInterface);
         if FuncNode <> nil then Result += FuncNode;
       end;
     tkKW_CONSTRUCTOR:
@@ -1187,7 +1274,7 @@ begin
   Result := nil;
   Next(); // consume 'type'
 
-  while Current.Token = tkIDENT do
+  while (Current.Token = tkIDENT) and not IsSectionWord() do
   begin
     Doc := DocPos;
     TypeName := Current.Value;
@@ -2018,7 +2105,7 @@ begin
   Result := nil;
   Next(); // consume 'var' / 'const'
 
-  while Current.Token = tkIDENT do
+  while (Current.Token = tkIDENT) and not IsSectionWord() do
   begin
     Idents.Init([]);
     repeat
@@ -4030,6 +4117,11 @@ begin
       if (op.Token = tkIN) and (Right is XTree_RangeList) then
         // x in [a, b..c]: test the ranges directly, no set needed
         Left := XTree_InRanges.Create(Left, XTree_RangeList(Right).Lo, XTree_RangeList(Right).Hi, FContext, Doc)
+      // x is TFoo, x as TFoo: class tests, as in the Express parser
+      else if (op.Token = tkKW_IS) and (Right is XTree_Identifier) then
+        Left := XTree_TypeIs.Create(Left, Right, FContext, Doc)
+      else if (op.Token = tkKW_AS) and (Right is XTree_Identifier) then
+        Left := XTree_DynCast.Create(Left, Right, FContext, Doc)
       else
         Left := XTree_BinaryOp.Create(AsOperator(op.Token), Left, Right, FContext, Doc);
     end;

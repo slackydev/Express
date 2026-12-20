@@ -91,6 +91,10 @@ type
     // A function with nothing to clean up has no try frame, so the handler
     // that catches must cut the call stack back to this depth itself.
     CallTop: Int32;
+    // Try frames only: ArgStack.Count when the frame was pushed (-1: unknown).
+    // An error between a call's pushes and the call itself (a virtual call
+    // on nil) leaves its arguments there; the handler drops them.
+    ArgCount: SizeInt;
   end;
 
   // Maintain a stack of all frames, used for calls and for try
@@ -512,6 +516,7 @@ begin
   Frames[Top].FrameBase        := FrameBase;
   Frames[Top].FunctionHeaderPC := FuncHeaderPC;
   Frames[Top].CallTop          := ACallTop;
+  Frames[Top].ArgCount         := -1;
 end;
 
 function TCallStack.Pop: TCallFrame;
@@ -1556,6 +1561,8 @@ var
 
     StackPtr := TryFrame.StackPtr;
     BasePtr  := TryFrame.FrameBase;
+    if TryFrame.ArgCount >= 0 then
+      ArgStack.Count := TryFrame.ArgCount;
     ProgramCounter := PtrUInt(TryFrame.ReturnAddress);
   end;
 var
@@ -1719,6 +1726,7 @@ begin
     TryStack.Push(Pointer(pc^.args[0].Data.Addr), StackPtr, BasePtr, PtrUInt(pc^.args[1].Data.Arg), CallStack.Top)
   else
     TryStack.Push(Pointer(pc^.args[0].Data.Addr), StackPtr, BasePtr, 0, CallStack.Top);
+  TryStack.Frames[TryStack.Top].ArgCount := ArgStack.Count;
 end;
 
 { bcCALL: does what INVOKE, NEWFRAME and the callee's POP/POPH prologue would

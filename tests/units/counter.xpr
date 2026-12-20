@@ -1,0 +1,22 @@
+// A unit written flat, as in Pascal: the declarations start at the column of
+// the section words. Its private `Secret` must not clash with the importer's.
+unit Counter
+
+interface
+func Next(): Int
+  ref count
+  count += 1
+  Result := count
+
+func Peek(): String
+  ref count
+  Result := Secret() + count.ToStr()
+
+implementation
+var count: Int
+
+func Secret(): String
+  Result := 'count='
+
+finalization
+print 'Counter: finalization'

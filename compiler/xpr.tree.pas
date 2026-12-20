@@ -144,6 +144,41 @@ type
     function Copy(): XTree_Node; override;
   end;
 
+  (*
+    A unit: a file that starts with `unit Name` (or Pascal's `unit Name;`).
+      interface       declarations every importer sees
+      implementation  declarations only the unit itself sees
+      initialization  runs where the unit is first imported
+      finalization    runs once at program exit (also after an unhandled
+                      error or Halt), units in reverse import order
+    Each section is optional. Names of the private sections get a private
+    namespace prefix (see TCompilerContext.PrivateNamespace).
+  *)
+  XTree_Unit = class(XTree_Node)
+    UnitIdent: string;
+    InterfaceBody, ImplementationBody, InitBody, FinalBody: XTree_ExprList;
+    PrivNS: string;
+    constructor Create(AName: string; AInterface, AImplementation, AInit, AFinal: XTree_ExprList;
+                       ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
+    function ToString(offset: string = ''): string; override;
+    function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function Copy(): XTree_Node; override;
+  end;
+
+  (*
+    A unit's finalization, emitted at program exit by CompileAST. It runs only
+    when the unit's initialization has finished (its Flag is set).
+  *)
+  XTree_UnitFinalizer = class(XTree_Node)
+    Body: XTree_ExprList;
+    Flag: TXprVar;
+    UnitCTX: TMiniContext;
+    Guarded: XTree_Node;
+    constructor Create(ABody: XTree_ExprList; AFlag: TXprVar; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
+    function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+  end;
+
   XTree_TypeDecl = class(Xtree_Node)
     Name: string;
     TypeDef: XType;
@@ -1472,7 +1507,7 @@ begin
     if SelfType <> nil then
       Exit(Format('`%s` has no method `%s`', [SelfType.ToString(), Name]) +
            DidYouMean(Name, MethodNamesOf(ctx, SelfType)));
-    Exit(Format('Function `%s` is not defined', [Name]) + DidYouMean(Name, ctx.VisibleNames()));
+    Exit(Format('Function `%s` is not defined', [Name]) + ctx.PrivateNote(Name) + DidYouMean(Name, ctx.VisibleNames()));
   end;
 
   if SelfType <> nil then
@@ -1584,6 +1619,11 @@ begin
 
   // FINALLY ->
   astnode.ctx.PatchArg(tryFinallyPatch, ia1, astnode.ctx.CodeSize());
+
+  // Units' finalization sections, the last imported first. This is where
+  // the program ends on every path (normal, unhandled error, Halt).
+  for i := High(astnode.ctx.UnitFinalizers) downto 0 do
+    astnode.ctx.UnitFinalizers[i].Compile(NullResVar, [cfRootBody]);
 
 
   // ---------------------------------------------------------------------------
@@ -2254,6 +2294,174 @@ begin
   Result := NullResVar;
 end;
 
+// ============================================================================
+// UNIT
+//
+constructor XTree_Unit.Create(AName: string; AInterface, AImplementation, AInit, AFinal: XTree_ExprList;
+                              ACTX: TCompilerContext; DocPos: TDocPos);
+begin
+  inherited Create(ACTX, DocPos);
+  Self.UnitIdent          := AName;
+  Self.InterfaceBody      := AInterface;
+  Self.ImplementationBody := AImplementation;
+  Self.InitBody           := AInit;
+  Self.FinalBody          := AFinal;
+  Self.PrivNS             := '';
+end;
+
+function XTree_Unit.ToString(offset: string): string;
+begin
+  Result := offset + _AQUA_ + 'Unit ' + _YELLOW_ + UnitIdent + _WHITE_ + '(...)';
+end;
+
+function XTree_Unit.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+var
+  SavedPrivate: string;
+  SavedRecord, SavedDeclare: Boolean;
+  SavedNames: XStringList;
+  Flag: TXprVar;
+
+  // A routine without a body in the interface, whose body the implementation
+  // has, is only its header (a forward declaration).
+  procedure MarkHeaders();
+  var
+    i, j: Int32;
+    F, G: XTree_Function;
+  begin
+    if (InterfaceBody = nil) or (ImplementationBody = nil) then Exit;
+    for i := 0 to High(InterfaceBody.List) do
+    begin
+      if not (InterfaceBody.List[i] is XTree_Function) then Continue;
+      F := XTree_Function(InterfaceBody.List[i]);
+      if F.isForwardDecl or (F.TypeName <> '') or (F.SelfType <> nil) then Continue;
+      if (F.ProgramBlock <> nil) and (Length(F.ProgramBlock.List) > 0) then Continue;
+      for j := 0 to High(ImplementationBody.List) do
+        if ImplementationBody.List[j] is XTree_Function then
+        begin
+          G := XTree_Function(ImplementationBody.List[j]);
+          if (G.TypeName = '') and (G.SelfType = nil) and (XprCase(G.Name) = XprCase(F.Name)) then
+          begin
+            F.isForwardDecl := True;
+            Break;
+          end;
+        end;
+    end;
+  end;
+
+begin
+  if PrivNS = '' then
+  begin
+    Inc(ctx.UnitCounter);
+    ctx.NoteSpelling(UnitIdent);
+    // `!` cannot be written in a name, so no other code can reach these
+    PrivNS := ctx.CurrentNamespace + '!' + XprCase(UnitIdent) + IntToStr(ctx.UnitCounter) + '::';
+  end;
+
+  MarkHeaders();
+  // the sections are the unit's top level, not nested blocks
+  Flags += [cfRootBody];
+
+  SavedPrivate := ctx.PrivateNamespace;
+  SavedRecord  := ctx.RecordInterface;
+  SavedDeclare := ctx.DeclarePrivate;
+  SavedNames   := ctx.InterfaceNames;
+  ctx.InterfaceNames.Init([]);
+  try
+    // The whole unit sees its private names (routine bodies in the
+    // interface too). The interface declares public names, and notes them.
+    ctx.PrivateNamespace := PrivNS;
+    ctx.DeclarePrivate   := False;
+    ctx.RecordInterface  := True;
+    if InterfaceBody <> nil then
+      InterfaceBody.Compile(NullResVar, Flags);
+    ctx.RecordInterface := False;
+
+    // the other sections declare private names
+    ctx.DeclarePrivate := True;
+    if ImplementationBody <> nil then
+      ImplementationBody.Compile(NullResVar, Flags);
+
+    Flag := NullResVar;
+    if FinalBody <> nil then
+    begin
+      Flag := ctx.RegVar('!initialized', ctx.GetType(xtBool), FDocPos);
+      Flag.IsGlobal := not ctx.IsInsideFunction();
+      if Flag.IsGlobal then Flag.MemPos := mpGlobal;
+    end;
+
+    if InitBody <> nil then
+      InitBody.Compile(NullResVar, Flags);
+
+    if FinalBody <> nil then
+    begin
+      with XTree_Assign.Create(op_Asgn, XTree_VarStub.Create(Flag, ctx, FDocPos),
+                               XTree_Bool.Create('True', ctx, FDocPos), ctx, FDocPos) do
+        Compile(NullResVar, Flags - [cfRootBody]);
+      ctx.UnitFinalizers += XTree_UnitFinalizer.Create(FinalBody, Flag, ctx, FinalBody.FDocPos);
+    end;
+  finally
+    ctx.PrivateNamespace := SavedPrivate;
+    ctx.RecordInterface  := SavedRecord;
+    ctx.DeclarePrivate   := SavedDeclare;
+    ctx.InterfaceNames   := SavedNames;
+  end;
+  Result := NullResVar;
+end;
+
+function XTree_Unit.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+var
+  SavedPrivate: string;
+begin
+  SavedPrivate := ctx.PrivateNamespace;
+  try
+    ctx.PrivateNamespace := PrivNS;
+    if InterfaceBody <> nil then InterfaceBody.DelayedCompile(Dest, Flags);
+    if ImplementationBody <> nil then ImplementationBody.DelayedCompile(Dest, Flags);
+    if InitBody <> nil then InitBody.DelayedCompile(Dest, Flags);
+    if FinalBody <> nil then FinalBody.DelayedCompile(Dest, Flags);
+  finally
+    ctx.PrivateNamespace := SavedPrivate;
+  end;
+  Result := NullResVar;
+end;
+
+function XTree_Unit.Copy(): XTree_Node;
+  function C(L: XTree_ExprList): XTree_ExprList;
+  begin
+    if L = nil then Result := nil else Result := L.Copy() as XTree_ExprList;
+  end;
+begin
+  Result := XTree_Unit.Create(UnitIdent, C(InterfaceBody), C(ImplementationBody),
+                              C(InitBody), C(FinalBody), FContext, FDocPos);
+  Result.FSettings := Self.FSettings;
+end;
+
+constructor XTree_UnitFinalizer.Create(ABody: XTree_ExprList; AFlag: TXprVar; ACTX: TCompilerContext; DocPos: TDocPos);
+begin
+  inherited Create(ACTX, DocPos);
+  Self.Body    := ABody;
+  Self.Flag    := AFlag;
+  // the unit's namespaces and file, to compile the body as part of the unit
+  Self.UnitCTX := ACTX.GetMiniContext();
+  Self.Guarded := nil;
+end;
+
+function XTree_UnitFinalizer.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+var
+  ProgramCTX: TMiniContext;
+begin
+  ProgramCTX := ctx.GetMiniContext();
+  ctx.SetMiniContext(UnitCTX);
+  try
+    Guarded := XTree_If.Create([XTree_VarStub.Create(Flag, ctx, FDocPos)], [Body], nil, ctx, FDocPos);
+    Guarded.Compile(NullResVar, Flags);
+  finally
+    ctx.SetMiniContext(ProgramCTX);
+    ProgramCTX.Free();
+  end;
+  Result := NullResVar;
+end;
+
 function XTree_ImportUnit.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 begin
   // The compile step simply delegates the work to the compiler context.
@@ -2343,7 +2551,7 @@ begin
       Self.FResType := ctx.GetType(Self.Name);
     end
     else
-      ctx.RaiseException(Format(eUndefinedIdentifier, [Self.Name]) + DidYouMean(Self.Name, ctx.VisibleNames()), FDocPos);
+      ctx.RaiseException(Format(eUndefinedIdentifier, [Self.Name]) + ctx.PrivateNote(Self.Name) + DidYouMean(Self.Name, ctx.VisibleNames()), FDocPos);
   end;
   Result := inherited;
 end;
@@ -4542,6 +4750,7 @@ begin
   // Address is resolved after compilation as part of linking
   // this variable will be pushed to a list for late resolution.
   methodVar := TXprVar.Create(method, 0);
+  method.IsForward := IsForwardDecl;
   ctx.RegMethod(Name, methodVar, FDocPos);
 
   // If this was a class method, we need to update the compile-time VMT entry

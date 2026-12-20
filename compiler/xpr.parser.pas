@@ -56,6 +56,9 @@ type
     FLooping:   Int32;
     FInFunction:Int32;
     FStopAtIn: Boolean;
+    // In a unit: the column its section words (interface, ...) start at, so
+    // a block ends at the next section; -1 elsewhere.
+    FSectionIndent: Int32;
     
     FLineInsenstive: specialize TArrayList<Boolean>;
 
@@ -71,6 +74,11 @@ type
     function AtEndOfLine(): Boolean;
 
     function LineStartIndent(Line: Int32): Int32;
+
+    // -- Units ----------------------------------------------------------------
+    function SectionIndex(): Int32;
+    function IsUnitHeader(): Boolean;
+    function ParseUnit(): XTree_Node;
   public
     constructor Create(T: TTokenizer; ctx: TCompilerContext);
     function Parse(): XTree_Node;
@@ -236,12 +244,112 @@ begin
   FLooping     := 0;
   FInFunction  := 0;
   FStopAtIn    := False;
+  FSectionIndent := -1;
   FLineInsenstive.Init([False]);
 end;
 
 function TParser.Parse(): XTree_Node;
 begin
+  SkipTokens(SEPARATORS);
+  // the root is always a statement list (CompileAST relies on it)
+  if IsUnitHeader() then
+    Exit(XTree_ExprList.Create([ParseUnit()], FContext, DocPos));
   Result := XTree_ExprList.Create(ParseBlock(-1), FContext, DocPos);
+end;
+
+// -- Units ----------------------------------------------------------------------
+//
+//  unit Shapes
+//
+//  interface
+//    func Area(r: Double): Double
+//
+//  implementation
+//    func Area(r: Double): Double
+//      Result := PI * Sqr(r)
+//
+//  initialization
+//    print 'Shapes loaded'
+//
+//  finalization
+//    print 'Shapes done'
+//
+//  A section word stands alone on its line, at the column of `unit`. Its
+//  declarations may be indented under it, as above, or start at that same
+//  column as in Pascal. Every section is optional; they come in this order.
+//
+const
+  UNIT_SECTIONS: array[0..3] of string = ('interface', 'implementation', 'initialization', 'finalization');
+
+// The section the current token opens, or -1.
+function TParser.SectionIndex(): Int32;
+var
+  i: Int32;
+  S: string;
+begin
+  Result := -1;
+  if Current.Token <> tkIDENT then Exit;
+  if not (Peek(1).Token in SEPARATORS + [tkUNKNOWN]) then Exit;
+  S := XprCase(Current.Value);
+  for i := 0 to High(UNIT_SECTIONS) do
+    if S = UNIT_SECTIONS[i] then Exit(i);
+end;
+
+// `unit Name` alone on the first line of a file
+function TParser.IsUnitHeader(): Boolean;
+begin
+  Result := (Current.Token = tkIDENT) and (XprCase(Current.Value) = 'unit') and
+            (Peek(1).Token = tkIDENT) and (Peek(2).Token in SEPARATORS + [tkUNKNOWN]);
+end;
+
+function TParser.ParseUnit(): XTree_Node;
+var
+  Doc: TDocPos;
+  Name: string;
+  Section, k, LastSection, SavedSectionIndent: Int32;
+  Bodies: array[0..3] of XNodeArray;
+  Lists: array[0..3] of XTree_ExprList;
+  Nodes: XNodeArray;
+begin
+  Doc := DocPos;
+  SavedSectionIndent := FSectionIndent;
+  FSectionIndent := CurrentIndent();
+  Next(); // consume `unit`
+  Name := Consume(tkIDENT).Value;
+
+  for k := 0 to 3 do Bodies[k] := nil;
+  LastSection := -1;
+  try
+    while True do
+    begin
+      SkipTokens(SEPARATORS);
+      if Current.Token = tkUNKNOWN then Break;
+
+      Section := SectionIndex();
+      if (Section < 0) or (CurrentIndent() <> FSectionIndent) then
+        RaiseExpected('`interface`, `implementation`, `initialization` or `finalization`', FPos);
+      if Section <= LastSection then
+        RaiseExceptionFmt('`%s` cannot come here: the sections of a unit are interface, implementation, initialization and finalization, each at most once and in that order',
+          [UNIT_SECTIONS[Section]]);
+      LastSection := Section;
+      Next(); // consume the section word
+
+      // statements at the column of `unit` or deeper, up to the next section
+      Nodes := ParseBlock(FSectionIndent - 1);
+      for k := 0 to High(Nodes) do
+        Bodies[Section] += Nodes[k];
+    end;
+  finally
+    FSectionIndent := SavedSectionIndent;
+  end;
+
+  for k := 0 to 3 do
+    if Bodies[k] <> nil then
+      Lists[k] := XTree_ExprList.Create(Bodies[k], FContext, Doc)
+    else
+      Lists[k] := nil;
+
+  Result := XTree_Unit.Create(Name, Lists[0], Lists[1], Lists[2], Lists[3], FContext, Doc);
 end;
 
 // -- Basics -------------------------------------------------------------------
@@ -485,6 +593,10 @@ begin
 
     // Dedented back to or past parent - stop, let caller handle it.
     if CurrentIndent() <= ParentIndent then break;
+
+    // the next section of a unit
+    if (FSectionIndent >= 0) and (CurrentIndent() = FSectionIndent) and (SectionIndex() >= 0) then
+      break;
 
     // Indented inconsistently (past parent but below block level)
     if CurrentIndent() < blockIndent then
