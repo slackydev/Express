@@ -949,11 +949,16 @@ begin
     end;
   end;
 
-  // regular JZ/RELJMP successful cases land here
-  SuccessLabel := Emitter.CurrentPosition;
-
+  // Write back what the fall-through path left in registers. This must come
+  // before SuccessLabel: a JZ/JNZ/RELJMP that exits the block has already
+  // spilled its own state, and its registers hold other values than the
+  // fall-through path's, so spilling the fall-through's slots on that path
+  // would store garbage (e.g. a compare result) into the variables.
   GPRAlloc.SpillAll;
   XMMAlloc.SpillAllDirty;
+
+  // regular JZ/RELJMP successful cases land here
+  SuccessLabel := Emitter.CurrentPosition;
   Emitter.XOR_Reg_Reg(rax, rax);     // return 0, AFTER spill (spill uses rax)
 
   // All bailout JMPs converge here
