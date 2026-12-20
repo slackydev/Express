@@ -36,5 +36,8 @@ import 'tests/test_refcount.xpr'
 print 'Running test_fixes:'
 import 'tests/test_fixes.xpr'
 
+print 'Running test_static_array:'
+import 'tests/test_static_array.xpr'
+
 print 'Running test_thread:'
 import 'tests/test_thread.xpr'
