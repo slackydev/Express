@@ -1,0 +1,11 @@
+(*
+  TObject is the root of every class: a class declared without a parent
+  descends from it, as in Pascal. It has no fields, so a subclass keeps its
+  own layout (Exception.Message stays the first field).
+*)
+type
+  TObject = class
+    // The name of the object's runtime class, not of the variable's type.
+    func ClassName(): String
+      Result := __class_name_of(Pointer(self))
+

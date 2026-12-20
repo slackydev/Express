@@ -1,0 +1,7 @@
+TCat
+True
+EDivByZero
+EAccessViolation
+EMine mine
+else
+outer EMine again

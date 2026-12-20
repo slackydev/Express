@@ -31,7 +31,7 @@ procedure ImportPascalCompatModules(ctx: TCompilerContext);
 implementation
 
 uses 
-  xpr.Tree, xpr.Utils, xpr.Tokenizer, Math, xpr.Interpreter,
+  xpr.Tree, xpr.Utils, xpr.Tokenizer, Math, xpr.Interpreter, xpr.Bytecode,
   xpr.Vartypes,
   xpr.Parser,
   xpr.ffi,
@@ -91,14 +91,16 @@ begin
     'func __astring_setlength(ref s:ansistring; sz:sizeint)'     + LineEnding +
     'func __ustring_setlength(ref s:unicodestring; sz:sizeint)'  + LineEnding +
     'func __astring_refcount(ref p: ansistring): sizeint'        + LineEnding +
-    'func __ustring_refcount(ref p: unicodestring): sizeint'     + LineEnding,
+    'func __ustring_refcount(ref p: unicodestring): sizeint'     + LineEnding +
+    'func __class_name_of(p: pointer): string'                   + LineEnding,
     [Bind('__atomic_inc_ref',     @_AtomicIncRef),
      Bind('__atomic_dec_ref',     @_AtomicDecRef),
      Bind('__object_finalize',    @_ObjectFinalize),
      Bind('__astring_setlength',  @_AnsiSetLength),
      Bind('__ustring_setlength',  @_UnicodeSetLength),
      Bind('__astring_refcount',   @_Ansirefcount),
-     Bind('__ustring_refcount',   @_UnicodeRefcount)]
+     Bind('__ustring_refcount',   @_UnicodeRefcount),
+     Bind('__class_name_of',      @_ClassNameOf)]
   );
 
   ctx.ParseNativeDecls(
@@ -443,6 +445,14 @@ begin
     Free();
   end;  
   
+  // TObject, the root of every class: before any class is declared
+  with XTree_ImportUnit.Create('system/object.xpr', '', ctx, DocPos) do
+  try
+    Compile(NullResVar, []);
+  finally
+    Free();
+  end;
+
   // Everything with exception handling needs this!
   // This uses refcounted classes, so it needs the above!
   with XTree_ImportUnit.Create('system/exception.xpr', '', ctx, DocPos) do

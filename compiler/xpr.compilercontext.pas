@@ -160,6 +160,7 @@ type
 
     CompilingStack: XStringList;
     NamespaceStack: XStringList;
+    PrivateNamespace: string;
 
     destructor Destroy; override;
   end;
@@ -239,6 +240,29 @@ type
     // unwind and withstack
     UnwindStack: TUnwindList;
 
+    // The caught exception of each except handler being compiled, innermost
+    // last: what a bare `raise` re-raises.
+    HandlerExceptionVars: TXprVarList;
+
+    // Units. Names declared in a unit's implementation (and initialization,
+    // finalization) section (DeclarePrivate) get PrivateNamespace as their
+    // prefix instead of the current namespace, so only code of that unit
+    // finds them: lookups in the unit try it first. While a unit's interface
+    // is compiled, the names it declares are kept in InterfaceNames, so that
+    // a routine whose header the interface declared stays public when its
+    // body comes in the implementation.
+    PrivateNamespace: string;
+    DeclarePrivate: Boolean;
+    RecordInterface: Boolean;
+    InterfaceNames: XStringList;
+    UnitCounter: Int32;
+    // finalization sections still to emit at program exit, in import order
+    UnitFinalizers: array of XTree_Node;
+    // Pascal `uses`: each used unit lives in its own namespace (`unit::`),
+    // and the importer's lookups fall back to it, the last used unit first.
+    // UsesOwner[i] (a namespace, '' for the program) uses UsesNS[i].
+    UsesOwner, UsesNS: array of string;
+
     // Per function being compiled (innermost last): where its returns emitted
     // the DecTry that closes the function's own try frame. If the function
     // turns out to need no cleanup handler, the frame and these are removed.
@@ -286,8 +310,9 @@ type
     procedure PushLoopScope();
     procedure PopLoopScope();
 
-    procedure ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos);
-    procedure DelayedImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos);
+    procedure ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean = False);
+    procedure DelayedImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean = False);
+    function UsedNamespaces(): TStringArray;
 
     function GetMiniContext(): TMiniContext;
     procedure SetMiniContext(MCTX: TMiniContext);
@@ -309,6 +334,10 @@ type
 
     // namespace
     function GetCurrentNamespace: string;
+    function InMethodOf(T: XType; Descendants: Boolean): Boolean;
+    function DeclNamespace(const Name: string; IsRoutine: Boolean): string;
+    function IsForeignPrivate(const Key: string): Boolean;
+    function PrivateNote(const Name: string): string;
 
     procedure PushCurrentMethod(Method: XType);
     function PopCurrentMethod(): XType;
@@ -618,6 +647,9 @@ begin
   inherited;
 end;
 
+const
+  UNIT_EXTENSIONS: array[0..2] of string = ('.xpr', '.pas', '.pp');
+
 (*
   Tries to find a unit file on disk using a prioritized search path.
   Returns the canonical, absolute path if found, or an empty string otherwise.
@@ -673,6 +705,9 @@ begin
   FSettingOverride.Init([]);
   LoopScopeStack.Init([]);
   UnwindStack.Init([]);
+  HandlerExceptionVars.Init([]);
+  InterfaceNames.Init([]);
+  UnitFinalizers := nil;
   WithStack.Init([]);
   DelayedNodes :=[];
 
@@ -806,6 +841,32 @@ begin
   UnwindStack.Pop();
 end;
 
+(*
+  The prefix a global declared now gets: the current namespace, or in a unit's
+  private sections the unit's private namespace. A routine stays public there
+  when the unit's interface declared its header. While the interface is
+  compiled, its names are noted for that.
+*)
+function TCompilerContext.DeclNamespace(const Name: string; IsRoutine: Boolean): string;
+var
+  i: Int32;
+  Key: string;
+begin
+  Key := XprCase(CurrentNamespace + Name);
+  if RecordInterface then
+    InterfaceNames.Add(Key);
+
+  if (PrivateNamespace = '') or not DeclarePrivate then
+    Exit(CurrentNamespace);
+
+  if IsRoutine then
+    for i := 0 to InterfaceNames.High do
+      if InterfaceNames.Data[i] = Key then
+        Exit(CurrentNamespace);
+
+  Result := PrivateNamespace;
+end;
+
 function TCompilerContext.GetCurrentNamespace: string;
 begin
   if FNamespaceStack.High >= 0 then
@@ -830,6 +891,35 @@ begin
   UnwindStack.Pop();
 end;
 
+(*
+  True inside a method (or a lambda in one) whose self is T, or with
+  Descendants also a class derived from T: who may use T's private and
+  protected fields.
+*)
+function TCompilerContext.InMethodOf(T: XType; Descendants: Boolean): Boolean;
+var
+  i: Int32;
+  M: XType_Method;
+  S: XType;
+begin
+  Result := False;
+  for i := FCurrentMethodStack.High downto 0 do
+  begin
+    if not (FCurrentMethodStack.Data[i] is XType_Method) then Continue;
+    M := XType_Method(FCurrentMethodStack.Data[i]);
+    if not (M.ClassMethod or M.TypeMethod) or (Length(M.Params) = 0) then Continue;
+    S := M.Params[0];
+    while S <> nil do
+    begin
+      if (S = T) or S.Equals(T) then Exit(True);
+      if Descendants and (S is XType_Class) then
+        S := XType_Class(S).Parent
+      else
+        S := nil;
+    end;
+  end;
+end;
+
 function TCompilerContext.GetCurrentMethod: XType;
 begin
   if Self.FCurrentMethodStack.High >= 0 then
@@ -840,12 +930,29 @@ end;
 
 
 // This is the new, simplified import logic.
-procedure TCompilerContext.ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos);
+(*
+  The namespaces of the units the current namespace `uses`, the last used
+  first: where a name that is not found as such is looked up next.
+*)
+function TCompilerContext.UsedNamespaces(): TStringArray;
+var
+  i: Int32;
+  Owner: string;
+begin
+  Result := nil;
+  Owner := CurrentNamespace;
+  for i := High(UsesOwner) downto 0 do
+    if UsesOwner[i] = Owner then
+      Insert(UsesNS[i], Result, Length(Result));
+end;
+
+procedure TCompilerContext.ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean);
 var
   UnitAST: XTree_Node;
-  LangExt, UnitCode, ResolvedPath, ImportingFileDir: string;
+  LangExt, UnitCode, ResolvedPath, ImportingFileDir, SavedPrivate, CacheKey: string;
   UnitTokenizer: TTokenizer;
   i: Int32;
+  SavedRecord, SavedDeclare: Boolean;
 begin
   UnitAlias := Xprcase(UnitAlias);
 
@@ -859,6 +966,16 @@ begin
 
   Self.LibrarySearchPaths.Add(GetCurrentDir);
   ResolvedPath := ResolveUnitPath(UnitPath, ImportingFileDir, Self.LibrarySearchPaths);
+  // `uses Foo` names a unit, not a file: try the source extensions, also
+  // in lower case for case-sensitive file systems
+  if (ResolvedPath = '') and (ExtractFileExt(UnitPath) = '') then
+    for i := 0 to High(UNIT_EXTENSIONS) do
+    begin
+      ResolvedPath := ResolveUnitPath(UnitPath + UNIT_EXTENSIONS[i], ImportingFileDir, Self.LibrarySearchPaths);
+      if ResolvedPath = '' then
+        ResolvedPath := ResolveUnitPath(LowerCase(UnitPath) + UNIT_EXTENSIONS[i], ImportingFileDir, Self.LibrarySearchPaths);
+      if ResolvedPath <> '' then Break;
+    end;
   Self.LibrarySearchPaths.Pop();
 
   if ResolvedPath = '' then
@@ -868,12 +985,27 @@ begin
     if FCompilingStack.Data[i] = ResolvedPath then
       RaiseExceptionFmt('Circular import detected: `%s` is already being compiled.',[ResolvedPath], DocPos);
 
+  // a used unit is one unit for the whole program, whoever uses it
+  if UsesUnit then
+  begin
+    CacheKey := '#uses:' + UnitAlias;
+    i := 0;
+    while (i <= High(UsesOwner)) and not ((UsesOwner[i] = CurrentNamespace) and (UsesNS[i] = UnitAlias + '::')) do
+      Inc(i);
+    if i > High(UsesOwner) then
+    begin
+      Insert(CurrentNamespace, UsesOwner, Length(UsesOwner));
+      Insert(UnitAlias + '::', UsesNS, Length(UsesNS));
+    end;
+  end else
+    CacheKey := UnitPath+':'+CurrentNamespace+UnitAlias;
+
 
   // 1. Check the AST cache. If not found, parse the unit and cache the result.
   //    A unit already imported under the same name in the same namespace is
   //    not compiled again (its body would run twice, its functions clash).
   //    Add and DelayedImportUnit use the same key.
-  if (not FUnitASTCache.Get(UnitPath+':'+CurrentNamespace+UnitAlias, UnitAST)) then
+  if (not FUnitASTCache.Get(CacheKey, UnitAST)) then
   begin
     UnitCode := LoadFileContents(ResolvedPath);
     if UnitCode = '' then
@@ -897,7 +1029,7 @@ begin
         UnitTokenizer := Default(TTokenizer);  // force finalize strings/arrays now
       end;
     end;
-    FUnitASTCache.Add(UnitPath+':'+CurrentNamespace+UnitAlias, UnitAST)
+    FUnitASTCache.Add(CacheKey, UnitAST)
   end else
   begin
 
@@ -908,36 +1040,54 @@ begin
   if UnitAlias <> '' then
     FNamespaceStack.Add({CurrentNamespace + }UnitAlias + '::');
 
+  // the imported unit does not see the importer's private names
+  SavedPrivate := Self.PrivateNamespace;
+  SavedRecord  := Self.RecordInterface;
+  SavedDeclare := Self.DeclarePrivate;
+  Self.PrivateNamespace := '';
+  Self.RecordInterface  := False;
+  Self.DeclarePrivate   := False;
   try
     // The AST's compile methods will now automatically use the new prefix.
     UnitAST.Compile(NullResVar, [cfRootBody]);
   finally
     // 3. Pop the namespace prefix off the stack when done.
     if UnitAlias <> '' then FNamespaceStack.Pop();
+    Self.PrivateNamespace := SavedPrivate;
+    Self.RecordInterface  := SavedRecord;
+    Self.DeclarePrivate   := SavedDeclare;
   end;
   FCompilingStack.Pop();
 end;
 
 // In TCompilerContext implementation
-procedure TCompilerContext.DelayedImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos);
+procedure TCompilerContext.DelayedImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean);
 var
   UnitAST: XTree_Node;
+  SavedPrivate, CacheKey: string;
 begin
   UnitAlias := Xprcase(UnitAlias);
+  if UsesUnit then
+    CacheKey := '#uses:' + UnitAlias
+  else
+    CacheKey := UnitPath+':'+CurrentNamespace+UnitAlias;
 
-  if (not FUnitASTCache.Get(UnitPath+':'+CurrentNamespace+UnitAlias, UnitAST)) then
-    RaiseExceptionFmt('Internal compiler error: AST for unit `%s` not found during delayed compile.',[UnitPath+':'+CurrentNamespace+UnitAlias], DocPos);
+  if (not FUnitASTCache.Get(CacheKey, UnitAST)) then
+    RaiseExceptionFmt('Internal compiler error: AST for unit `%s` not found during delayed compile.',[CacheKey], DocPos);
 
   // a repeated import of the same unit: its delayed part already ran
-  if FUnitDelayedDone.Contains(UnitPath+':'+CurrentNamespace+UnitAlias) then
+  if FUnitDelayedDone.Contains(CacheKey) then
     Exit;
-  FUnitDelayedDone.Add(UnitPath+':'+CurrentNamespace+UnitAlias, UnitAST);
+  FUnitDelayedDone.Add(CacheKey, UnitAST);
 
   if UnitAlias <> '' then FNamespaceStack.Add({CurrentNamespace + }UnitAlias + '::');
+  SavedPrivate := Self.PrivateNamespace;
+  Self.PrivateNamespace := '';
   try
     UnitAST.DelayedCompile(NullResVar, [cfRootBody]);
   finally
     if UnitAlias <> '' then FNamespaceStack.Pop();
+    Self.PrivateNamespace := SavedPrivate;
   end;
 end;
 
@@ -958,6 +1108,7 @@ begin
 
   Result.CompilingStack.Init(Self.FCompilingStack.RawOfManaged());
   Result.NamespaceStack.Init(Self.FNamespaceStack.RawOfManaged());
+  Result.PrivateNamespace := Self.PrivateNamespace;
 
   Result.vars[GLOBAL_SCOPE]  := VarDecl[GLOBAL_SCOPE];
   Result.types[GLOBAL_SCOPE] := TypeDecl[GLOBAL_SCOPE];
@@ -981,6 +1132,7 @@ begin
 
   Self.FCompilingStack.Init(MCTX.CompilingStack.RawOfManaged());
   Self.FNamespaceStack.Init(MCTX.NamespaceStack.RawOfManaged());
+  Self.PrivateNamespace := MCTX.PrivateNamespace;
 
   for i := Scope + 1 to oldScope do
   begin
@@ -1181,6 +1333,18 @@ var
 begin
   Result := NullResVar;
 
+  if PrivateNamespace <> '' then
+  begin
+    idx := Self.VarDecl[scope].GetDef(XprCase(PrivateNamespace + Name), NULL_INT_LIST);
+    if (idx.Data <> nil) then
+      for k := 0 to idx.High do
+      begin
+        Decoded := DecodeVarIndex(idx.Data[k]);
+        if Decoded.Depth <= NameScopeDepth then
+          Exit(Self.Variables.Data[Decoded.Index]);
+      end;
+  end;
+
   if CurrentNamespace <> '' then
   begin
     idx := Self.VarDecl[scope].GetDef(XprCase(CurrentNamespace + Name), NULL_INT_LIST);
@@ -1211,9 +1375,22 @@ function TCompilerContext.TryGetGlobalVar(Name: string): TXprVar;
 var
   idx: XIntList;
   k: Int32;
+  NS: string;
   Decoded: TEncodedVar;
 begin
   Result := NullResVar;
+
+  if PrivateNamespace <> '' then
+  begin
+    idx := Self.VarDecl[GLOBAL_SCOPE].GetDef(XprCase(PrivateNamespace + Name), NULL_INT_LIST);
+    if (idx.Data <> nil) then
+      for k := 0 to idx.High do
+      begin
+        Decoded := DecodeVarIndex(idx.Data[k]);
+        if Decoded.Depth <= NameScopeDepth then
+          Exit(Self.Variables.Data[Decoded.Index]);
+      end;
+  end;
 
   if CurrentNamespace <> '' then
   begin
@@ -1239,6 +1416,14 @@ begin
         Exit(Self.Variables.Data[Decoded.Index]);
     end;
   end;
+
+  // then the used units, the last used first
+  for NS in UsedNamespaces() do
+  begin
+    idx := Self.VarDecl[GLOBAL_SCOPE].GetDef(XprCase(NS + Name), NULL_INT_LIST);
+    if idx.Data <> nil then
+      Exit(Self.Variables.Data[DecodeVarIndex(idx.Data[0]).Index]);
+  end;
 end;
 
 
@@ -1247,7 +1432,7 @@ function TCompilerContext.GetVar(Name: string; Pos:TDocPos): TXprVar;
 var
   idx: XIntList;
   i, k: Int32;
-  PrefixedName: string;
+  PrefixedName, NS: string;
   Decoded: TEncodedVar;
 begin
   Result := NullResVar;
@@ -1256,6 +1441,25 @@ begin
   // Search scopes from the inside out (current scope -> parent -> ... -> global)
   for i := Self.Scope downto GLOBAL_SCOPE do
   begin
+    // the unit's private names first
+    if PrivateNamespace <> '' then
+    begin
+      idx := Self.VarDecl[i].GetDef(XprCase(PrivateNamespace + Name), NULL_INT_LIST);
+      if (idx.Data <> nil) then
+        for k := 0 to idx.High do
+        begin
+          Decoded := DecodeVarIndex(idx.Data[k]);
+          if Decoded.Depth <= NameScopeDepth then
+          begin
+            Result := Self.Variables.Data[Decoded.Index];
+            Result.NestingLevel := Self.Scope - i;
+            if (not IsInsideFunction(i)) then
+              Result.IsGlobal := True;
+            Exit;
+          end;
+        end;
+    end;
+
     // prefer local w/ namespace
     if CurrentNamespace <> '' then
     begin
@@ -1295,10 +1499,23 @@ begin
     end;
   end;
 
+  // then the used units, the last used first
+  for NS in UsedNamespaces() do
+  begin
+    idx := Self.VarDecl[GLOBAL_SCOPE].GetDef(XprCase(NS + Name), NULL_INT_LIST);
+    if idx.Data <> nil then
+    begin
+      Result := Self.Variables.Data[DecodeVarIndex(idx.Data[0]).Index];
+      Result.NestingLevel := Self.Scope - GLOBAL_SCOPE;
+      Result.IsGlobal := True;
+      Exit;
+    end;
+  end;
+
   // NoDocPos = No raise, we have no where to raise this..
   // so this seems like a logical natural way to avoid error
   if (Pos.Column <> -1) then
-    RaiseException(Format(eUndefinedIdentifier, [Name]) + DidYouMean(Name, VisibleNames()), Pos);
+    RaiseException(Format(eUndefinedIdentifier, [Name]) + PrivateNote(Name) + DidYouMean(Name, VisibleNames()), Pos);
 end;
 
 function TCompilerContext.TryGetVar(Name: string): TXprVar;
@@ -1334,8 +1551,8 @@ end;
 function TCompilerContext.GetVarList(Name: string): TXprVarList;
 var
   IndexList: XIntList;
-  i: Int32;
-  PrefixedName: string;
+  i, Penalty: Int32;
+  PrefixedName, NS: string;
 
   procedure AddVarsFromIndexList(const IndexList: XIntList; IsGlobal: Boolean; CostDistance: Int32);
   var
@@ -1366,17 +1583,35 @@ begin
   // Search scopes from the inside out (current scope -> parent -> ... -> global)
   for i := Self.Scope downto GLOBAL_SCOPE do
   begin
+    // in a unit its private names come first, then the namespace, then the rest
+    Penalty := 0;
+    if PrivateNamespace <> '' then
+    begin
+      IndexList := Self.VarDecl[i].GetDef(XprCase(PrivateNamespace + Name), NULL_INT_LIST);
+      AddVarsFromIndexList(IndexList, not IsInsideFunction(i), (Self.Scope - i));
+      Penalty := 1;
+    end;
+
     if CurrentNamespace <> '' then
     begin
       IndexList := Self.VarDecl[i].GetDef(XprCase(PrefixedName), NULL_INT_LIST);
-      AddVarsFromIndexList(IndexList, not IsInsideFunction(i), (Self.Scope - i));
+      AddVarsFromIndexList(IndexList, not IsInsideFunction(i), Penalty + (Self.Scope - i));
+      Inc(Penalty);
+    end;
 
-      IndexList := Self.VarDecl[i].GetDef(XprCase(Name), NULL_INT_LIST);
-      AddVarsFromIndexList(IndexList, not IsInsideFunction(i), 1+(Self.Scope - i));
-    end else
+    IndexList := Self.VarDecl[i].GetDef(XprCase(Name), NULL_INT_LIST);
+    AddVarsFromIndexList(IndexList, not IsInsideFunction(i), Penalty + (Self.Scope - i));
+  end;
+
+  // then the used units: only the last used one that has the name, as in
+  // Pascal, where a later unit hides an earlier one's routine
+  for NS in UsedNamespaces() do
+  begin
+    IndexList := Self.VarDecl[GLOBAL_SCOPE].GetDef(XprCase(NS + Name), NULL_INT_LIST);
+    if IndexList.Data <> nil then
     begin
-      IndexList := Self.VarDecl[i].GetDef(XprCase(Name), NULL_INT_LIST);
-      AddVarsFromIndexList(IndexList, not IsInsideFunction(i), (Self.Scope - i));
+      AddVarsFromIndexList(IndexList, True, Penalty + Self.Scope + 1);
+      Break;
     end;
   end;
 end;
@@ -1404,7 +1639,7 @@ end;
 function TCompilerContext.GetType(Name: string): XType;
 var
   i: Int32;
-  PrefixedName: string;
+  PrefixedName, NS: string;
 begin
   if (scope < 0) or (scope >= Length(TypeDecl)) then
     Exit(nil);
@@ -1414,6 +1649,12 @@ begin
   for i := Scope downto GLOBAL_SCOPE do
   begin
     if TypeDecl[i] = nil then Continue;
+
+    if PrivateNamespace <> '' then
+    begin
+      Result := TypeDecl[i].GetDef(XprCase(PrivateNamespace + Name), nil);
+      if Result <> nil then Exit;
+    end;
 
     if CurrentNamespace <> '' then
     begin
@@ -1425,6 +1666,14 @@ begin
     if Result <> nil then Exit;
   end;
 
+  // then the used units, the last used first
+  if TypeDecl[GLOBAL_SCOPE] <> nil then
+    for NS in UsedNamespaces() do
+    begin
+      Result := TypeDecl[GLOBAL_SCOPE].GetDef(XprCase(NS + Name), nil);
+      if Result <> nil then Exit;
+    end;
+
   Result := nil;
 end;
 
@@ -1432,7 +1681,7 @@ function TCompilerContext.GetType(Name: string; Pos:TDocPos): XType;
 begin
   Result := Self.GetType(XprCase(Name));
   if Result = nil then
-    RaiseException(Format(eUndefinedType, [Name]) + DidYouMean(Name, VisibleTypeNames()), Pos);
+    RaiseException(Format(eUndefinedType, [Name]) + PrivateNote(Name) + DidYouMean(Name, VisibleTypeNames()), Pos);
 end;
 
 function TCompilerContext.GetType(BaseType: EExpressBaseType): XType;
@@ -1527,6 +1776,7 @@ begin
   ClassTyp.ClassID := Self.Intermediate.ClassVMTs.Size();
 
   Result := TVirtualMethodTable.Create(ClassTyp.ClassID, ParentID);
+  if ClassTyp.Name <> '' then Result.Name := ClassTyp.Name else Result.Name := Name;
 
   // not needed
   if ClassTyp.Parent <> nil then
@@ -1547,7 +1797,7 @@ var
 begin
   if not IsInsideFunction() then
   begin
-    Name := CurrentNamespace + Name;
+    Name := DeclNamespace(Name, False) + Name;
     targetScope := GLOBAL_SCOPE;  // always register globals at scope 0
   end else
     targetScope := Scope;
@@ -1681,7 +1931,7 @@ begin
   );
 
   if ((scope = GLOBAL_SCOPE) or (not IsInsideFunction())) and (not TypeExtension) then
-    PrefixedName := CurrentNamespace + Name
+    PrefixedName := DeclNamespace(Name, Value.VarType.BaseType in [xtMethod, xtExternalMethod]) + Name
   else
     PrefixedName := Name;
 
@@ -1698,6 +1948,13 @@ begin
   if GlobalInLocal then
   begin
     exists := self.VarDecl[GLOBAL_SCOPE].Get(XprCase(PrefixedName), declList);
+    // a routine's body replaces its header (forward declaration)
+    if exists and (Value.VarType is XType_Method) and not XType_Method(Value.VarType).IsForward then
+      for i := declList.High downto 0 do
+        with Self.Variables.Data[DecodeVarIndex(declList.Data[i]).Index] do
+          if (VarType is XType_Method) and XType_Method(VarType).IsForward and
+             VarType.Equals(Value.VarType) then
+            declList.Delete(i);
     if exists then
     begin
       if (Value.VarType.BaseType in [xtMethod, xtExternalMethod]) then
@@ -3265,6 +3522,62 @@ begin
   Result := NameSpelling.GetDef(Key, Key);
 end;
 
+// A name in the private namespace of a unit other than the one compiled now
+function TCompilerContext.IsForeignPrivate(const Key: string): Boolean;
+var p: SizeInt;
+begin
+  p := Pos('::!', Key);
+  if (p = 0) and (Copy(Key, 1, 1) = '!') and (Pos('::', Key) > 0) then p := 1;
+  if p = 0 then Exit(False);
+  Result := (PrivateNamespace = '') or (Copy(Key, 1, Length(PrivateNamespace)) <> XprCase(PrivateNamespace));
+end;
+
+(*
+  When `Name` (as written, maybe `M::Name`) is not found but a unit declares
+  it in its implementation, says so: it is private to that unit.
+*)
+function TCompilerContext.PrivateNote(const Name: string): string;
+var
+  i, b, k: Int32;
+  Key, Want, UnitPart: string;
+  p, q: SizeInt;
+
+  function Check(const AKey: string): Boolean;
+  begin
+    Result := False;
+    p := Pos('!', AKey);
+    if p = 0 then Exit;
+    q := Pos('::', Copy(AKey, p, MaxInt));
+    if q = 0 then Exit;
+    // `ns::!unitN::name` without its private part is `ns::name`
+    if Copy(AKey, 1, p-1) + Copy(AKey, p + q + 1, MaxInt) <> Want then Exit;
+    UnitPart := Copy(AKey, p + 1, q - 2);
+    Result := True;
+  end;
+
+begin
+  Result := '';
+  Want := XprCase(Name);
+  for i := 0 to High(VarDecl) do
+    if VarDecl[i] <> nil then
+      for b := 0 to High(VarDecl[i].Items) do
+        for k := 0 to High(VarDecl[i].Items[b]) do
+          if Check(VarDecl[i].Items[b][k].key) then
+            Break;
+  if UnitPart = '' then
+    for i := 0 to High(TypeDecl) do
+      if TypeDecl[i] <> nil then
+        for b := 0 to High(TypeDecl[i].Items) do
+          for k := 0 to High(TypeDecl[i].Items[b]) do
+            if Check(TypeDecl[i].Items[b][k].key) then
+              Break;
+  if UnitPart = '' then Exit;
+  // drop the counter that made the namespace unique
+  while (UnitPart <> '') and (UnitPart[Length(UnitPart)] in ['0'..'9']) do
+    SetLength(UnitPart, Length(UnitPart) - 1);
+  Result := Format(': it is private to unit `%s` (declared outside its interface)', [Spelled(UnitPart)]);
+end;
+
 // Every variable and function name in sight, for "did you mean" suggestions
 function TCompilerContext.VisibleNames(): TStringArray;
 var
@@ -3276,10 +3589,11 @@ begin
     if (i < 0) or (i > High(VarDecl)) or (VarDecl[i] = nil) then Continue;
     for b := 0 to High(VarDecl[i].Items) do
       for k := 0 to High(VarDecl[i].Items[b]) do
-        begin
-          SetLength(Result, Length(Result) + 1);
-          Result[High(Result)] := Spelled(VarDecl[i].Items[b][k].key);
-        end;
+          if not IsForeignPrivate(VarDecl[i].Items[b][k].key) then
+          begin
+            SetLength(Result, Length(Result) + 1);
+            Result[High(Result)] := Spelled(VarDecl[i].Items[b][k].key);
+          end;
   end;
 end;
 
@@ -3293,10 +3607,11 @@ begin
     if (i < 0) or (i > High(TypeDecl)) or (TypeDecl[i] = nil) then Continue;
     for b := 0 to High(TypeDecl[i].Items) do
       for k := 0 to High(TypeDecl[i].Items[b]) do
-        begin
-          SetLength(Result, Length(Result) + 1);
-          Result[High(Result)] := Spelled(TypeDecl[i].Items[b][k].key);
-        end;
+          if not IsForeignPrivate(TypeDecl[i].Items[b][k].key) then
+          begin
+            SetLength(Result, Length(Result) + 1);
+            Result[High(Result)] := Spelled(TypeDecl[i].Items[b][k].key);
+          end;
   end;
 end;
 

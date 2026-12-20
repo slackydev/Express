@@ -1,0 +1,18 @@
+// An Express unit used from Pascal (tests/pascal/regress/units.pas)
+unit RegressCounter
+
+interface
+  func NextCount(): Int
+
+implementation
+  var count: Int
+  func NextCount(): Int
+    ref count
+    count += 1
+    Result := count
+
+initialization
+  print 'RegressCounter: initialization'
+
+finalization
+  print 'RegressCounter: finalization'

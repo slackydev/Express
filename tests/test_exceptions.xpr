@@ -1,0 +1,94 @@
+// TObject, typed runtime errors and re-raising.
+func ex_check(cond: Bool; lbl: string)
+  if cond then
+    print 'passed: ' + lbl
+  else
+    print 'FAIL: ' + lbl
+    raise Exception('test_exceptions failed: ' + lbl)
+
+type TExBase = class
+  var n: Int
+  @virtual
+  func V(): Int
+    Result := 1
+type TExChild = class(TExBase)
+type TExOther = class
+
+// -- TObject --
+var exb: TExBase := new TExChild()
+ex_check(exb.ClassName() = 'TExChild', 'ClassName is the runtime class')
+ex_check(exb is TObject, 'a class without a parent is a TObject')
+var exo: TObject := new TExOther()
+ex_check(exo.ClassName() = 'TExOther', 'ClassName through a TObject')
+ex_check((new ERangeError('x')).ClassName() = 'ERangeError', 'Exception is a TObject')
+
+// -- runtime errors arrive as their own class --
+func ex_class_of_div(d: Int): String
+  try
+    print 10 div d
+  except on E: EDivByZero do
+    Result := E.ClassName()
+ex_check(ex_class_of_div(0) = 'EDivByZero', 'division by zero raises EDivByZero')
+
+func ex_class_of_nil(): String
+  var o: TExBase
+  try
+    print o.n
+  except on E: ENativeError do   // still an ENativeError
+    Result := E.ClassName()
+ex_check(ex_class_of_nil() = 'EAccessViolation', 'nil access raises EAccessViolation')
+
+func ex_class_of_nilcall(): String
+  var o: TExBase
+  try
+    print o.V()
+  except on E: EAccessViolation do
+    Result := E.ClassName()
+ex_check(ex_class_of_nilcall() = 'EAccessViolation', 'virtual call on nil raises EAccessViolation')
+
+func ex_class_of_cast(): String
+  var o: TExBase := new TExBase()
+  try
+    var c := o as TExChild
+  except on E: EInvalidCast do
+    Result := E.ClassName() + ': ' + E.Message
+ex_check(ex_class_of_cast() = 'EInvalidCast: Invalid class cast: cannot cast an object of class TExBase to TExChild', 'bad cast raises EInvalidCast')
+
+func ex_recurse(n: Int): Int
+  Result := ex_recurse(n + 1) + 1
+func ex_class_of_overflow(): String
+  try
+    ex_recurse(0)
+  except on E: EStackOverflow do
+    Result := E.ClassName()
+ex_check(ex_class_of_overflow() = 'EStackOverflow', 'runaway recursion raises EStackOverflow')
+
+{$assertions on}
+func ex_class_of_assert(): String
+  try
+    Assert(False, 'no')
+  except on E: EAssertionFailed do
+    Result := E.ClassName()
+ex_check(ex_class_of_assert() = 'EAssertion', 'Assert is caught as EAssertionFailed')
+
+// -- bare raise re-raises the handled exception --
+func ex_reraise(): String
+  try
+    try
+      raise ERangeError('first')
+    except on E: ERangeError do
+      try
+        raise EAssertion('inner')
+      except
+        pass
+      raise
+  except on E: Exception do
+    Result := E.ClassName() + ' ' + E.Message
+ex_check(ex_reraise() = 'ERangeError first', 'bare raise re-raises the exception of its handler')
+
+func ex_unnamed(): String
+  try
+    raise EConvertError('c')
+  except on EConvertError do
+    Result := 'caught'
+ex_check(ex_unnamed() = 'caught', 'on EType do without a name')

@@ -1,0 +1,28 @@
+// Units: interface, implementation, initialization and finalization.
+// The finalization of tests/units/*.xpr prints at program exit, last
+// imported first (see tests/pascal/regress/units_* for the full order).
+import 'tests/units/geometry.xpr' as G
+import 'tests/units/geometry.xpr' as G   // a second import is not run again
+import 'tests/units/counter.xpr' as *
+
+func un_check(cond: Bool; lbl: string)
+  if cond then
+    print 'passed: ' + lbl
+  else
+    print 'FAIL: ' + lbl
+    raise Exception('test_units failed: ' + lbl)
+
+var v: G::TVec
+v.x := 3; v.y := 4
+un_check(G::Len(v) = 5, 'interface header with its body in the implementation')
+un_check(G::Calls() = 1, 'private state of the unit')
+un_check(G::Describe() = 'Geometry v1', 'interface body sees private names')
+un_check(G::Loaded = 1, 'initialization ran once')
+
+// a private name of an alias-less unit does not clash with ours
+func Secret(): String
+  Result := 'mine'
+un_check(Secret() = 'mine', 'own Secret, not the one of the unit')
+un_check(Next() = 1, 'flat unit routine')
+un_check(Next() = 2, 'flat unit state')
+un_check(Peek() = 'count=2', 'flat unit sees its private Secret')

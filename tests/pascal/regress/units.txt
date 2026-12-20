@@ -1,0 +1,9 @@
+RegressCounter: initialization
+RegressShapes: initialization
+main
+25
+-1 100 1
+1
+RegressShapes: 1 calls, counter at 2
+RegressShapes: finalization
+RegressCounter: finalization

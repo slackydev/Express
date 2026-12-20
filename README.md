@@ -47,12 +47,12 @@ func HeavyWork(n: Int)
 ## Features
 
 - Static typing with integers, floats, strings, booleans, enums, arrays, records and classes
-- Single-inheritance classes with virtual dispatch and `inherited` calls
+- Single-inheritance classes with virtual dispatch and `inherited` calls, all rooted in `TObject`
 - `if/elif/else`, `for`, `while`, `repeat..until`, `break`, `continue`
-- Typed exceptions via `try/except on E: SomeType do`
+- Typed exceptions via `try/except on E: SomeType do`, bare `raise` to re-raise, and runtime errors raised as their own classes (`EDivByZero`, `EAccessViolation`, `ERangeError`, ...)
 - Extension methods - attach new methods to any type including built-in arrays
 - Reference counting for strings, arrays and class instances
-- Module imports with `import 'path' as Alias`
+- Module imports with `import 'path' as Alias`, and units with `interface`, `implementation`, `initialization` and `finalization` sections
 - Pointers, `addr()`, pointer indexing and dereferencing
 - Destructuring assignment from records: `(x, y) := myPoint`
 - Anonymous functions and closures
@@ -103,6 +103,84 @@ except on E: EMyError do
 except
   print 'Something else happened'
 ```
+
+Runtime errors arrive as classes of their own, all of them an `ENativeError`:
+`EDivByZero`, `EAccessViolation`, `EInvalidCast`, `EStackOverflow`, `EIntOverflow`,
+`EOutOfMemory`, `EConvertError` and `EAbstractError`; index errors are `ERangeError`.
+A bare `raise` in a handler re-raises the exception it caught, and every object
+knows its class through `ClassName()`:
+
+```pascal
+try
+  print 10 div zero
+except on E: EDivByZero do
+  print E.ClassName() + ': ' + E.Message  // EDivByZero: Division by zero
+  raise
+```
+
+### Units
+
+A file that starts with `unit Name` is a unit. What its `interface` declares is
+public; what the `implementation` declares is private to the unit. The
+`initialization` runs where the unit is first imported, and the `finalization`
+runs once when the program ends (also after an unhandled error or `Halt`), the
+last imported unit first. Every section is optional.
+
+```pascal
+unit Shapes
+
+interface
+func Area(r: Double): Double      // a header, its body is below
+
+implementation
+var calls: Int                    // only Shapes sees this
+
+func Area(r: Double): Double
+  ref calls
+  calls += 1
+  Result := PI * r * r
+
+initialization
+print 'Shapes loaded'
+
+finalization
+print 'Shapes done after ' + calls.ToStr() + ' calls'
+```
+
+```pascal
+import 'shapes.xpr' as S
+print S::Area(2)
+```
+
+Sections are written flat, as in Pascal; indenting the declarations under the
+section words is allowed too. Pascal units (`unit X; interface ... end.`) work the same way through
+`uses X`, which finds `X.xpr`, `X.pas` or `X.pp`, so Pascal and Express units
+can use each other. As in Pascal, a used unit's names can be written both
+bare and qualified (`Shapes.Area`, also with dotted unit names). The
+program's own names hide bare ones, and a unit later in `uses` hides an
+earlier one, while the qualified name always reaches the unit's own. A unit
+used by several others is compiled and initialized once.
+
+### Field visibility
+
+`public` (the default), `protected` and `private` go in front of the field they
+apply to. A private field is for the methods of its own type, a protected one
+also for those of descendant classes:
+
+```pascal
+type TAccount = class
+  var Owner: String
+  private var balance: Int
+  protected var limit: Int
+
+type TPoint = record
+  x, y: Int
+  private tag: Int
+```
+
+Pascal code uses its usual sections (`private`, `protected`, `public`,
+`published`, `strict private`, `strict protected`). As in Delphi, a field that
+is not `strict` is also open to the rest of the file that declares it.
 
 ### Extension methods
 

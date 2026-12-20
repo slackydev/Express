@@ -4,12 +4,35 @@ type
 
     constructor Create(aMessage: string)
       self.Message := aMessage
-  
-  ENativeError = class(Exception)
-  ERangeError  = class(Exception)
-  EAssertion   = class(Exception)
+
+  // Runtime errors: a native error is raised as the class that names it, and
+  // all of them are an ENativeError, so `on E: ENativeError` still takes any.
+  ENativeError     = class(Exception)
+  EDivByZero       = class(ENativeError)
+  EAccessViolation = class(ENativeError)
+  EInvalidCast     = class(ENativeError)
+  EIntOverflow     = class(ENativeError)
+  EStackOverflow   = class(ENativeError)
+  EOutOfMemory     = class(ENativeError)
+  EConvertError    = class(ENativeError)
+  EAbstractError   = class(ENativeError)
+
+  ERangeError      = class(Exception)
+
+  // Assert raises EAssertion; Pascal code catches it as EAssertionFailed.
+  EAssertionFailed = class(Exception)
+  EAssertion       = class(EAssertionFailed)
 
 
-// This is a magic compiler variable, and must never be free'd.
+// These are magic compiler variables, and must never be free'd: runtime
+// errors are raised as fresh objects of their classes (see NATIVE_ERROR_TEMPLATES).
 var __G_NativeExceptionTemplate := new ENativeError('A native VM error occurred')
 var __G_RangeExceptionTemplate  := new ERangeError('Index out of range')
+var __G_DivByZeroTemplate       := new EDivByZero('Division by zero')
+var __G_AccessViolationTemplate := new EAccessViolation('Access violation')
+var __G_InvalidCastTemplate     := new EInvalidCast('Invalid cast')
+var __G_IntOverflowTemplate     := new EIntOverflow('Integer overflow')
+var __G_StackOverflowTemplate   := new EStackOverflow('Stack overflow')
+var __G_OutOfMemoryTemplate     := new EOutOfMemory('Out of memory')
+var __G_ConvertErrorTemplate    := new EConvertError('Conversion error')
+var __G_AbstractErrorTemplate   := new EAbstractError('Abstract method called')

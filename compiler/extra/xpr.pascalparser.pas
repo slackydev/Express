@@ -60,6 +60,11 @@ type
     FMethodStubs: array of TMethodStubInfo;
     FTempCounter: Int32; // unique names for parser-made temporaries
     FDefines: array of string; // {$DEFINE} names, lower case
+    // in a unit's interface: routine headers there are forward declarations
+    FInInterface: Boolean;
+    // the units this file uses (and its own name), in XprCase: `Unit.Name`
+    // is that unit's Name
+    FUsedUnits: array of string;
 
     // -- static-array lowering: what the parser knows about types and variables
     FStaticTypes: array of XType;        // array type objects made from array[..]
@@ -135,6 +140,8 @@ type
 
     // -- helpers -----------------------------------------------------------
     function IsVisibility: Boolean;
+    // consumes a visibility section word (`strict private`, ...)
+    procedure ParseVisibilitySection(var Vis: EFieldVisibility; var IsStrict: Boolean);
     // Skip a method stub in a class body (header only, no begin..end)
     procedure SkipMethodStub(const ClsName: string = '');
     // Collect one modifier token name; returns '' when no modifier found
@@ -145,6 +152,8 @@ type
 
     // -- top-level ---------------------------------------------------------
     function ParseProgram(): XTree_Node;
+    function UnitQualifier(): string;
+    function IsSectionWord(): Boolean;
     function ParseDeclarations(): XNodeArray;
     function ParseDirective(): XTree_Node;
 
@@ -821,6 +830,24 @@ end;
 //  Helpers
 // -----------------------------------------------------------------------------
 
+procedure TPascalParser.ParseVisibilitySection(var Vis: EFieldVisibility; var IsStrict: Boolean);
+var S: string;
+begin
+  IsStrict := False;
+  S := XprCase(Current.Value);
+  if S = 'strict' then
+  begin
+    IsStrict := True;
+    Next();
+    S := XprCase(Current.Value);
+    if not ((S = 'private') or (S = 'protected')) then Exit;
+  end;
+  if S = 'private' then Vis := fvPrivate
+  else if S = 'protected' then Vis := fvProtected
+  else Vis := fvPublic; // public, published
+  Next();
+end;
+
 function TPascalParser.IsVisibility: Boolean;
 var S: string;
 begin
@@ -954,18 +981,89 @@ end;
 //  ParseProgram  –  handles program / unit / library preambles
 // -----------------------------------------------------------------------------
 
+// interface, implementation, initialization, finalization: end a declaration block
+function TPascalParser.IsSectionWord(): Boolean;
+var S: string;
+begin
+  if Current.Token <> tkIDENT then Exit(False);
+  S := XprCase(Current.Value);
+  Result := (S = 'interface') or (S = 'implementation') or
+            (S = 'initialization') or (S = 'finalization');
+end;
+
 function TPascalParser.ParseProgram(): XTree_Node;
 var
   RootNodes: XNodeArray;
   DeclNodes: XNodeArray;
-  i: Int32;
-  UName, S: string;
+  i, k: Int32;
+  UName, S, UnitIdent: string;
+  ImportNode: XTree_ImportUnit;
+  IsUnit: Boolean;
+  // a unit's sections: interface, implementation, initialization, finalization
+  Sections: array[0..3] of XNodeArray;
+  Section: Int32;
+  Lists: array[0..3] of XTree_ExprList;
+
+  // statements up to `finalization`, `end.` or the end of the file
+  procedure ParseSectionStatements();
+  begin
+    while not (Current.Token = tkUNKNOWN) do
+    begin
+      if (Current.Token = tkIDENT) and (XprCase(Current.Value) = 'finalization') then Break;
+      if Current.Token = tkKW_END then begin Next(); NextIf(tkDOT); Break; end;
+      if Current.Token = tkSEMI then begin Next(); Continue; end;
+      RootNodes += ParseListStatement();
+      NextIf(tkSEMI);
+    end;
+  end;
+
+  // moves what was parsed so far into the current section of a unit
+  procedure FlushSection();
+  var j: Int32;
+  begin
+    if not IsUnit then Exit;
+    for j := 0 to High(RootNodes) do
+      Sections[Section] += RootNodes[j];
+    SetLength(RootNodes, 0);
+  end;
+
+  procedure EnterSection(Index: Int32);
+  begin
+    FlushSection();
+    if IsUnit and (Index < Section) then
+      FContext.RaiseExceptionFmt('`%s` cannot come here: the sections of a unit are interface, implementation, initialization and finalization, in that order',
+        [Current.Value], DocPos);
+    Section := Index;
+    FInInterface := IsUnit and (Index = 0);
+  end;
+
 begin
   SetLength(RootNodes, 0);
+  IsUnit := False;
+  UnitIdent := '';
+  Section := 0;
+  for k := 0 to 3 do Sections[k] := nil;
+  FInInterface := False;
 
   // program / unit / library Name;
-  if (Current.Token in [tkKW_PROGRAM, tkKW_SPECIALIZE {reused}]) or
-     NextIfIdent('library') or NextIfIdent('unit') or
+  if (Current.Token = tkIDENT) and (XprCase(Current.Value) = 'unit') then
+  begin
+    Next();
+    IsUnit := True;
+    UnitIdent := Current.Value;
+    Consume(tkIDENT);
+    while NextIf(tkDOT) do  // dotted unit names: Geometry.Shapes
+    begin
+      UnitIdent += '.' + Current.Value;
+      Consume(tkIDENT);
+    end;
+    Insert(XprCase(UnitIdent), FUsedUnits, Length(FUsedUnits));
+    NextIf(tkSEMI);
+    // declarations before `interface` count as interface
+    FInInterface := True;
+  end
+  else if (Current.Token in [tkKW_PROGRAM, tkKW_SPECIALIZE {reused}]) or
+     NextIfIdent('library') or
      (Current.Token = tkKW_PROGRAM) then
   begin
     if Current.Token in [tkKW_PROGRAM] then Next();
@@ -988,30 +1086,22 @@ begin
     begin
       S := XprCase(Current.Value);
 
-      if S = 'interface' then   begin Next(); Continue; end;
-      if S = 'implementation' then begin Next(); Continue; end;
+      if S = 'interface' then begin EnterSection(0); Next(); Continue; end;
+      if S = 'implementation' then begin EnterSection(1); Next(); Continue; end;
 
       if S = 'initialization' then
       begin
+        EnterSection(2);
         Next();
-        // Treat as the main begin block
-        while not (Current.Token in [tkIDENT, tkKW_BEGIN, tkUNKNOWN]) or
-              (not ((Current.Token = tkIDENT) and
-                    (XprCase(Current.Value) = 'finalization'))) do
-        begin
-          if Current.Token = tkSEMI then begin Next(); Continue; end;
-          if Current.Token in [tkUNKNOWN] then Break;
-          RootNodes += ParseListStatement();
-          NextIf(tkSEMI);
-        end;
+        ParseSectionStatements();
         Continue;
       end;
 
       if S = 'finalization' then
       begin
-        // Skip finalization section
+        EnterSection(3);
         Next();
-        while not (Current.Token in [tkUNKNOWN, tkDOT]) do Next();
+        ParseSectionStatements();
         Break;
       end;
 
@@ -1032,7 +1122,11 @@ begin
           begin
             if Current.Token = tkSTRING then Next(); // skip filename
           end;
-          RootNodes += XTree_ImportUnit.Create(UName, '', FContext, DocPos);
+          // its names are both `UName.X` and, unless something hides them, `X`
+          ImportNode := XTree_ImportUnit.Create(UName, UName, FContext, DocPos);
+          ImportNode.UsesUnit := True;
+          RootNodes += ImportNode;
+          Insert(XprCase(UName), FUsedUnits, Length(FUsedUnits));
         until not NextIf(tkCOMMA);
         NextIf(tkSEMI);
         Continue;
@@ -1041,8 +1135,18 @@ begin
 
     if Current.Token = tkKW_BEGIN then
     begin
+      // a unit's `begin ... end.` is its initialization
+      if IsUnit then EnterSection(2);
       RootNodes += ParseBlock();
       NextIf(tkDOT); // end.
+      Break;
+    end;
+
+    // a unit without initialization ends with `end.`
+    if IsUnit and (Current.Token = tkKW_END) then
+    begin
+      Next();
+      NextIf(tkDOT);
       Break;
     end;
 
@@ -1096,6 +1200,19 @@ begin
       'Unexpected token in top-level: `%s`', [Current.ToString], DocPos);
   end;
 
+  FInInterface := False;
+  if IsUnit then
+  begin
+    FlushSection();
+    for k := 0 to 3 do
+      if Sections[k] <> nil then
+        Lists[k] := XTree_ExprList.Create(Sections[k], FContext, DocPos)
+      else
+        Lists[k] := nil;
+    // the root is always a statement list (CompileAST relies on it)
+    Exit(XTree_ExprList.Create([XTree_Unit.Create(UnitIdent, Lists[0], Lists[1], Lists[2], Lists[3], FContext, DocPos)], FContext, DocPos));
+  end;
+
   Result := XTree_ExprList.Create(RootNodes, FContext, DocPos);
 end;
 
@@ -1115,7 +1232,7 @@ begin
     S := XprCase(Current.Value);
     if (S = 'procedure') or (S = 'function') or (S = 'constructor') or (S = 'destructor') then
     begin
-      FuncNode := ParseRoutine(S = 'function', S = 'constructor');
+      FuncNode := ParseRoutine(S = 'function', S = 'constructor', FInInterface);
       if FuncNode <> nil then Result += FuncNode;
       Exit;
     end;
@@ -1127,7 +1244,7 @@ begin
     tkKW_CONST:       Result := ParseVarBlock(True);
     tkKW_FUNC, tkKW_OPERATOR, tkKW_PROPERTY:
       begin
-        FuncNode := ParseRoutine(XprCase(Current.Value) = 'function');
+        FuncNode := ParseRoutine(XprCase(Current.Value) = 'function', False, FInInterface);
         if FuncNode <> nil then Result += FuncNode;
       end;
     tkKW_CONSTRUCTOR:
@@ -1187,7 +1304,7 @@ begin
   Result := nil;
   Next(); // consume 'type'
 
-  while Current.Token = tkIDENT do
+  while (Current.Token = tkIDENT) and not IsSectionWord() do
   begin
     Doc := DocPos;
     TypeName := Current.Value;
@@ -1409,6 +1526,47 @@ begin
   Result := MakeSetType(ParseTypeDefinition(), 0, 255);
 end;
 
+(*
+  At `Unit.Name` (or `A.B.Name` for unit A.B) where Unit is a used unit:
+  skips the unit's name and the dot, leaves Name current, and returns the
+  unit's namespace prefix. Otherwise returns '' and moves nothing. The
+  longest used name wins.
+*)
+function TPascalParser.UnitQualifier(): string;
+var
+  i, n, Best: Int32;
+  Q: string;
+begin
+  Result := '';
+  if (Length(FUsedUnits) = 0) or (Current.Token <> tkIDENT) or (Peek(1).Token <> tkDOT) then
+    Exit;
+  Best := 0;
+  Q := XprCase(Current.Value);
+  n := 0;
+  while True do
+  begin
+    // Q is n+1 identifiers long; it is followed by `.`, then an identifier
+    if Peek(2*n+1).Token <> tkDOT then Break;
+    if Peek(2*n+2).Token <> tkIDENT then Break;
+    for i := 0 to High(FUsedUnits) do
+      if FUsedUnits[i] = Q then
+      begin
+        Best := n + 1;
+      end;
+    Q += '.' + XprCase(Peek(2*n+2).Value);
+    Inc(n);
+  end;
+  if Best = 0 then Exit;
+  Result := '';
+  for i := 1 to Best do
+  begin
+    Result += XprCase(Current.Value);
+    if i < Best then Result += '.';
+    Next(); Next(); // the name and its dot
+  end;
+  Result += '::';
+end;
+
 function TPascalParser.ParseTypeDefinition(): XType;
 var
   TypeName, MangledName: string;
@@ -1592,13 +1750,22 @@ begin
   end
   else if Current.Token = tkIDENT then
   begin
-    // Handle qualified names (System.Integer etc.) – just take the last part
-    TypeName := Current.Value;
-    Next();
-    while NextIf(tkDOT) do
+    // a used unit's type: Shapes.TVec. Other qualified names
+    // (System.Integer etc.): just take the last part
+    TypeName := UnitQualifier();
+    if TypeName <> '' then
+    begin
+      TypeName += Current.Value;
+      Next();
+    end else
     begin
       TypeName := Current.Value;
       Next();
+      while NextIf(tkDOT) do
+      begin
+        TypeName := Current.Value;
+        Next();
+      end;
     end;
 
     // 'string[N]' - treat as plain string
@@ -1701,7 +1868,13 @@ var
   Fields: XStringList; Types: XTypeList;
   Idents: TStringArray; FieldType: XType; i: Integer;
   ConstName: string; ConstType: XType; ConstExpr: XTree_Node; Doc: TDocPos;
+  CurVis: EFieldVisibility; CurStrict, AnyHidden, UnitWide: Boolean;
+  Vis: array of EFieldVisibility;
+  RecDoc: string;
 begin
+  CurVis := fvPublic; CurStrict := False; AnyHidden := False; UnitWide := False;
+  Vis := nil;
+  RecDoc := DocPos.Document;
   Fields.Init([]);
   Types.Init([]);
   if Parent <> nil then
@@ -1722,8 +1895,8 @@ begin
       Break;
     end;
 
-    // Visibility sections inside records (rare but FPC allows them)
-    if IsVisibility then begin Next(); Continue; end;
+    // Visibility sections inside records (advanced records)
+    if IsVisibility then begin ParseVisibilitySection(CurVis, CurStrict); Continue; end;
 
     // const X [: T] = value;  - a constant of the record type, not a field
     if Current.Token = tkKW_CONST then
@@ -1759,12 +1932,24 @@ begin
     begin
       Fields.Add(Idents[i]);
       Types.Add(FieldType);
+      while Length(Vis) < Fields.Size - 1 do Insert(fvPublic, Vis, Length(Vis));
+      Insert(CurVis, Vis, Length(Vis));
+      if (CurVis <> fvPublic) then
+      begin
+        AnyHidden := True;
+        if not CurStrict then UnitWide := True;
+      end;
     end;
     NextIf(tkSEMI);
   end;
 
   Result := XType_Record.Create(Fields, Types);
   Result.Aligned := not isPacked;
+  if AnyHidden then
+  begin
+    Result.FieldVisibility := Vis;
+    if UnitWide then Result.UnitDoc := RecDoc;
+  end;
   FContext.AddManagedType(Result);
 end;
 
@@ -1796,8 +1981,13 @@ var
   TypeParams: TStringArray;
   SavePos, P, depth: Int32;
   S: string;
+  CurVis: EFieldVisibility;
+  CurStrict: Boolean;
+  FieldDecl: XTree_VarDecl;
 begin
   Doc := DocPos;
+  CurVis := fvPublic;
+  CurStrict := False;
   Consume(tkKW_CLASS);
 
   // Optional parent: class(TParent)
@@ -1847,8 +2037,8 @@ begin
   // -- class body ------------------------------------------------------------
   while not (Current.Token in [tkKW_END, tkUNKNOWN]) do
   begin
-    // Visibility keywords (private / public / protected / published / strict)
-    if IsVisibility then begin Next(); Continue; end;
+    // Visibility sections (private / public / protected / published / strict)
+    if IsVisibility then begin ParseVisibilitySection(CurVis, CurStrict); Continue; end;
 
     // 'class var' / 'class procedure' / 'class function'
     if Current.Token = tkKW_CLASS then
@@ -1962,7 +2152,10 @@ begin
       begin
         Next(); // consume ':'
         FieldType := ParseTypeDefinition();
-        Fields += XTree_VarDecl.Create(IdentList, nil, FieldType, False, FContext, Doc);
+        FieldDecl := XTree_VarDecl.Create(IdentList, nil, FieldType, False, FContext, Doc);
+        FieldDecl.Visibility := CurVis;
+        FieldDecl.UnitWide   := not CurStrict;
+        Fields += FieldDecl;
         NextIf(tkSEMI);
       end else
       begin
@@ -2018,7 +2211,7 @@ begin
   Result := nil;
   Next(); // consume 'var' / 'const'
 
-  while Current.Token = tkIDENT do
+  while (Current.Token = tkIDENT) and not IsSectionWord() do
   begin
     Idents.Init([]);
     repeat
@@ -3769,6 +3962,18 @@ begin
     tkKW_NIL:  begin Result := XTree_Pointer.Create('nil', FContext, Doc);         Next(); end;
     tkIDENT:
       begin
+        // a used unit's name: Shapes.LenSq(V) is LenSq of that unit, even
+        // where something else hides LenSq
+        S2 := UnitQualifier();
+        if S2 <> '' then
+        begin
+          S := XprCase(Current.Value);
+          Result := XTree_Identifier.Create(S2 + Current.Value, FContext, Doc);
+          Next();
+          if (not FNoAutoCall) and not (Current.Token in [tkLPARENTHESES, tkASGN]) and IsNoArgFunc(S) then
+            Result := XTree_Invoke.Create(Result, nil, FContext, Doc);
+          Exit;
+        end;
         S := XprCase(Current.Value);
         Result := XTree_Identifier.Create(Current.Value, FContext, Doc);
         Next();
@@ -4030,6 +4235,11 @@ begin
       if (op.Token = tkIN) and (Right is XTree_RangeList) then
         // x in [a, b..c]: test the ranges directly, no set needed
         Left := XTree_InRanges.Create(Left, XTree_RangeList(Right).Lo, XTree_RangeList(Right).Hi, FContext, Doc)
+      // x is TFoo, x as TFoo: class tests, as in the Express parser
+      else if (op.Token = tkKW_IS) and (Right is XTree_Identifier) then
+        Left := XTree_TypeIs.Create(Left, Right, FContext, Doc)
+      else if (op.Token = tkKW_AS) and (Right is XTree_Identifier) then
+        Left := XTree_DynCast.Create(Left, Right, FContext, Doc)
       else
         Left := XTree_BinaryOp.Create(AsOperator(op.Token), Left, Right, FContext, Doc);
     end;

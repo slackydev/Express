@@ -240,6 +240,7 @@ type
   TVirtualMethodTable = class(TObject)
     ParentID: Int32;
     SelfID: Int32;
+    Name: string; // the class name as declared, for TObject.ClassName
     {nMethods: Int32}
     Methods: array [0..511] of PtrInt;
     ManagedFields: array of TManagedField;
@@ -249,6 +250,31 @@ type
 
   TVMTList = specialize TArrayList<TVirtualMethodTable>;
 
+  // Who may use a field: anyone, the declaring type and its descendants, or
+  // the declaring type alone. A field declared in Pascal is also visible to
+  // the rest of its file (TFieldInfo.UnitDoc), unless it was `strict`, as in Delphi.
+  EFieldVisibility = (fvPublic, fvProtected, fvPrivate);
+
+  // The script classes a runtime error is raised as (see system/exception.xpr).
+  // Each has a template object in a global of the name below, which the
+  // interpreter learns of from bcSET_ERRHANDLER.
+  ENativeErrorKind = (nekGeneric, nekDivByZero, nekAccessViolation, nekInvalidCast,
+                      nekIntOverflow, nekStackOverflow, nekOutOfMemory, nekConvert,
+                      nekAbstract, nekRange);
+
+const
+  NATIVE_ERROR_TEMPLATES: array[ENativeErrorKind] of string = (
+    '__G_NativeExceptionTemplate',      // ENativeError
+    '__G_DivByZeroTemplate',            // EDivByZero
+    '__G_AccessViolationTemplate',      // EAccessViolation
+    '__G_InvalidCastTemplate',          // EInvalidCast
+    '__G_IntOverflowTemplate',          // EIntOverflow
+    '__G_StackOverflowTemplate',        // EStackOverflow
+    '__G_OutOfMemoryTemplate',          // EOutOfMemory
+    '__G_ConvertErrorTemplate',         // EConvertError
+    '__G_AbstractErrorTemplate',        // EAbstractError
+    '__G_RangeExceptionTemplate'        // ERangeError
+  );
 
 var
   TokenToOperatorArr: array [ETokenKind] of EOperator;

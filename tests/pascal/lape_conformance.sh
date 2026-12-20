@@ -36,7 +36,9 @@ cp *.inc "$CORPUS/"
 # Lape's own output conventions that Express does not copy, rewritten in the
 # expectations (see lape_rewrite.py)
 python3 "$ROOT/tests/pascal/lape_rewrite.py" "$CORPUS"/*.txt "$CORPUS"/*.pas
-# Our own Pascal regression tests run alongside, prefixed with X_
+# Our own Pascal regression tests run alongside, prefixed with X_; the units
+# they use (regress/units/) sit next to them under their own names
+cp "$ROOT"/tests/pascal/regress/units/* "$CORPUS/"
 for f in "$ROOT"/tests/pascal/regress/*.pas; do
   b=$(basename "$f" .pas)
   cp "$f" "$CORPUS/X_$b.pas"

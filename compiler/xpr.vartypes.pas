@@ -25,9 +25,11 @@ uses
 type
   XTypeList = specialize TArrayList<XType>;
 
-  TFieldInfo = packed record
+  TFieldInfo = record
     IsWritable: Boolean;
     IsPrivate: Boolean;
+    Visibility: EFieldVisibility;
+    UnitDoc: string;
   end;
 
   XFieldInfoList = specialize TArrayList<TFieldInfo>;
@@ -70,8 +72,12 @@ type
     FieldNames: XStringList;
     FieldTypes: XTypeList;
     Aligned: Boolean;
+    // parallel to FieldNames, or empty when every field is public
+    FieldVisibility: array of EFieldVisibility;
+    UnitDoc: string; // see TFieldInfo
 
     constructor Create(AFieldNames: XStringList; AFieldTypes: XTypeList); reintroduce; virtual;
+    function VisibilityOf(FieldName: string): EFieldVisibility;
     function Size: SizeInt; override;
     procedure Assert(); override;
     function CanAssign(Other: XType): Boolean; override;
@@ -170,6 +176,9 @@ type
     CallingConvention: string;
     AccessStyle: EMethodType;
     IsAutocast: Boolean;
+    // a header without a body (Pascal `forward`, a unit interface header):
+    // the routine with its body replaces it in name lookups
+    IsForward: Boolean;
 
     constructor Create(AName: string; AParams: XTypeArray; APassBy: TPassArgsBy; ARetType: XType; ATypeMethod: Boolean); reintroduce; virtual;
     function GetClassID(): Int32;
@@ -231,6 +240,8 @@ type
 
     function ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType; override;
     function IsWritable(FieldName: string): Boolean;
+    // the field's info and the class (self or an ancestor) declaring it
+    function FieldInfoOf(FieldName: string; out Info: TFieldInfo; out Owner: XType_Class): Boolean;
     function FieldType(FieldName: string): XType;
     function FieldOffset(FieldName: string): PtrInt;
     function ToString(): string; override;
@@ -397,6 +408,16 @@ begin
   Self.FieldNames := AFieldNames;
   Self.FieldTypes := AFieldTypes;
   Self.Aligned    := True;
+end;
+
+function XType_Record.VisibilityOf(FieldName: string): EFieldVisibility;
+var i: Int32;
+begin
+  Result := fvPublic;
+  FieldName := XprCase(FieldName);
+  for i := 0 to FieldNames.High do
+    if (i <= High(FieldVisibility)) and (XprCase(FieldNames.Data[i]) = FieldName) then
+      Exit(FieldVisibility[i]);
 end;
 
 function XType_Record.Size: SizeInt;
@@ -1377,6 +1398,25 @@ begin
 
     // If not found, move to the parent class.
     CurrentClass := CurrentClass.Parent;
+  end;
+end;
+
+function XType_Class.FieldInfoOf(FieldName: string; out Info: TFieldInfo; out Owner: XType_Class): Boolean;
+var i: Int32;
+begin
+  Result := False;
+  Info := Default(TFieldInfo);
+  FieldName := XprCase(FieldName);
+  Owner := Self;
+  while Owner <> nil do
+  begin
+    for i := 0 to Owner.FieldNames.High do
+      if XprCase(Owner.FieldNames.Data[i]) = FieldName then
+      begin
+        if i <= Owner.FieldInfo.High then Info := Owner.FieldInfo.Data[i];
+        Exit(True);
+      end;
+    Owner := Owner.Parent;
   end;
 end;
 
