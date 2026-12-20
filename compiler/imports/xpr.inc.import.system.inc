@@ -256,9 +256,14 @@ begin
   AnsiString(Result^) := Format(AnsiString(Params^[0]^), [Int64(Params^[1]^)]);
 end;
 
+// A printf spec ('%.2f') goes to Format. Without a `%` the spec is a Pascal
+// picture ('0.00', '#,##0.0'), as Pascal's FormatFloat takes it.
 procedure _FormatFloat(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
-  AnsiString(Result^) := Format(AnsiString(Params^[0]^), [Double(Params^[1]^)]);
+  if Pos('%', AnsiString(Params^[0]^)) > 0 then
+    AnsiString(Result^) := Format(AnsiString(Params^[0]^), [Double(Params^[1]^)])
+  else
+    AnsiString(Result^) := FormatFloat(AnsiString(Params^[0]^), Double(Params^[1]^));
 end;
 
 procedure _FormatStr(const Params: PParamArray; const Result: Pointer); cdecl;
