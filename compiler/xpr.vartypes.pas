@@ -75,8 +75,13 @@ type
     // parallel to FieldNames, or empty when every field is public
     FieldVisibility: array of EFieldVisibility;
     UnitDoc: string; // see TFieldInfo
+    // Pascal variant parts (`case Tag: T of 0: (a: X); 1: (b: Y)`), parallel to
+    // FieldNames, or empty when there are none: 0 is the fixed part, k > 0 the
+    // k-th arm. Every arm starts at the same offset, after the fixed part.
+    FieldArm: array of Int32;
 
     constructor Create(AFieldNames: XStringList; AFieldTypes: XTypeList); reintroduce; virtual;
+    function FieldOffsetAt(Index: Int32): PtrInt;
     function VisibilityOf(FieldName: string): EFieldVisibility;
     function Size: SizeInt; override;
     procedure Assert(); override;
@@ -423,24 +428,55 @@ end;
 function XType_Record.Size: SizeInt;
 var
   i: Int32;
-  FieldAlign, MaxAlign: SizeInt;
+  FieldEnd: SizeInt;
 begin
   Result := 0;
-  MaxAlign := 1;
-
   for i := 0 to Self.FieldTypes.High do
   begin
-    if Self.Aligned then
-    begin
-      FieldAlign := Self.FieldTypes.Data[i].Alignment();
-      if FieldAlign > MaxAlign then MaxAlign := FieldAlign;
-      Result := AlignOffset(Result, FieldAlign);
-    end;
-    Result += Self.FieldTypes.Data[i].Size();
+    FieldEnd := Self.FieldOffsetAt(i) + Self.FieldTypes.Data[i].Size();
+    if FieldEnd > Result then Result := FieldEnd;
   end;
 
   if Self.Aligned then
-    Result := AlignOffset(Result, MaxAlign);
+    Result := AlignOffset(Result, Self.Alignment());
+end;
+
+// Offset of field Index. Without variant parts the fields follow each other;
+// each arm of a variant part starts where the fixed part ends (aligned to the
+// widest field of any arm), and the arm's fields follow each other from there.
+function XType_Record.FieldOffsetAt(Index: Int32): PtrInt;
+var
+  i, Arm: Int32;
+  Cur, ArmBase: PtrInt;
+  VarAlign: SizeInt;
+  A: Int32;
+begin
+  Cur := 0;
+  ArmBase := -1;
+  Arm := 0;
+  for i := 0 to Index do
+  begin
+    if (i <= High(FieldArm)) and (FieldArm[i] <> Arm) then
+    begin
+      if ArmBase < 0 then
+      begin
+        // first arm: the variant part starts here, aligned for every arm
+        VarAlign := 1;
+        if Self.Aligned then
+          for A := i to Self.FieldTypes.High do
+            if Self.FieldTypes.Data[A].Alignment() > VarAlign then
+              VarAlign := Self.FieldTypes.Data[A].Alignment();
+        ArmBase := AlignOffset(Cur, VarAlign);
+      end;
+      Arm := FieldArm[i];
+      Cur := ArmBase;
+    end;
+    if Self.Aligned then
+      Cur := AlignOffset(Cur, Self.FieldTypes.Data[i].Alignment());
+    if i = Index then Exit(Cur);
+    Cur += Self.FieldTypes.Data[i].Size();
+  end;
+  Result := Cur;
 end;
 
 procedure XType_Record.Assert();
@@ -495,25 +531,11 @@ end;
 function XType_Record.FieldOffset(FieldName: string): PtrInt;
 var
   i: Int32;
-  FieldAlign: SizeInt;
 begin
-  Result := 0;
   FieldName := Xprcase(FieldName);
-
   for i := 0 to Self.FieldNames.High do
-  begin
-    if Self.Aligned then
-    begin
-      FieldAlign := Self.FieldTypes.Data[i].Alignment();
-      Result := AlignOffset(Result, FieldAlign);
-    end;
-
     if Xprcase(Self.FieldNames.Data[i]) = FieldName then
-      Exit(Result);
-
-    Result += Self.FieldTypes.Data[i].Size();
-  end;
-
+      Exit(Self.FieldOffsetAt(i));
   Result := -1;
 end;
 
@@ -568,6 +590,8 @@ begin
   for i := 0 to Self.FieldNames.High do
   begin
     Result := Result + Self.FieldNames.Data[i] + ':' + Self.FieldTypes.Data[i].Hash();
+    if (i <= High(Self.FieldArm)) and (Self.FieldArm[i] <> 0) then
+      Result := Result + '@' + IntToStr(Self.FieldArm[i]);
     if i < Self.FieldNames.High then Result := Result + ';';
   end;
   Result := Result + '}';
