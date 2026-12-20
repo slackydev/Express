@@ -116,7 +116,9 @@ begin
   Result := Result or (InRange(code, Ord(bcADDR), Ord(bcFMA_u64)));
 
   // uspecified deref uses Move-function, so that's a no-go
-  if (Arg.Code = bcDREF) and not(Arg.Args[2].Data.Addr in [1,2,4,8]) then
+  // a record copied into a local (see EmitJITBlock), up to 64 bytes
+  if (Arg.Code = bcDREF) and not(Arg.Args[2].Data.Addr in [1,2,4,8]) and
+     not ((Arg.Args[0].Pos = mpLocal) and InRange(Arg.Args[2].Data.Addr, 1, 64)) then
      Exit(False);
   
   // power and modulo for floats use external math functions, a no-go

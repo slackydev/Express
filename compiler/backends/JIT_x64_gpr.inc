@@ -457,6 +457,24 @@ begin
   end;
 end;
 
+// The locals in [Offset, Offset+Size) were just written in memory, behind
+// the allocator (a record copy): forget what registers hold of them. Expects
+// everything spilled (SpillAll) before the write.
+procedure TGPRRegAllocator.ForgetLocalRange(Offset, Size: Int64);
+var i: Integer; vipHit: Boolean;
+begin
+  vipHit := False;
+  for i := 0 to 4 do
+    if Slots[i].IsSet and (Slots[i].Pos = mpLocal) and
+       (Slots[i].Offset < Offset + Size) and (Slots[i].Offset + 8 > Offset) then
+    begin
+      if i >= GPR_VIP_IDX_START then vipHit := True
+      else ClearSlotAt(i);
+    end;
+  // a VIP register must hold its variable: reload it
+  if vipHit then InvalidateAllIncludingVIP;
+end;
+
 procedure TGPRRegAllocator.InvalidateAll;
 var i: Integer;
 begin
