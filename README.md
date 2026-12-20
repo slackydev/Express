@@ -155,7 +155,11 @@ print S::Area(2)
 Sections are written flat, as in Pascal; indenting the declarations under the
 section words is allowed too. Pascal units (`unit X; interface ... end.`) work the same way through
 `uses X`, which finds `X.xpr`, `X.pas` or `X.pp`, so Pascal and Express units
-can use each other.
+can use each other. As in Pascal, a used unit's names can be written both
+bare and qualified (`Shapes.Area`, also with dotted unit names). The
+program's own names hide bare ones, and a unit later in `uses` hides an
+earlier one, while the qualified name always reaches the unit's own. A unit
+used by several others is compiled and initialized once.
 
 ### Field visibility
 

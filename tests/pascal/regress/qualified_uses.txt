@@ -1,0 +1,7 @@
+RegressQualA: initialization
+RegressQualB: initialization
+main A B
+tag B / tag A / tag B
+changed
+3
+BA B

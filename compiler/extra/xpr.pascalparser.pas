@@ -62,6 +62,9 @@ type
     FDefines: array of string; // {$DEFINE} names, lower case
     // in a unit's interface: routine headers there are forward declarations
     FInInterface: Boolean;
+    // the units this file uses (and its own name), in XprCase: `Unit.Name`
+    // is that unit's Name
+    FUsedUnits: array of string;
 
     // -- static-array lowering: what the parser knows about types and variables
     FStaticTypes: array of XType;        // array type objects made from array[..]
@@ -149,6 +152,7 @@ type
 
     // -- top-level ---------------------------------------------------------
     function ParseProgram(): XTree_Node;
+    function UnitQualifier(): string;
     function IsSectionWord(): Boolean;
     function ParseDeclarations(): XNodeArray;
     function ParseDirective(): XTree_Node;
@@ -993,6 +997,7 @@ var
   DeclNodes: XNodeArray;
   i, k: Int32;
   UName, S, UnitIdent: string;
+  ImportNode: XTree_ImportUnit;
   IsUnit: Boolean;
   // a unit's sections: interface, implementation, initialization, finalization
   Sections: array[0..3] of XNodeArray;
@@ -1052,6 +1057,7 @@ begin
       UnitIdent += '.' + Current.Value;
       Consume(tkIDENT);
     end;
+    Insert(XprCase(UnitIdent), FUsedUnits, Length(FUsedUnits));
     NextIf(tkSEMI);
     // declarations before `interface` count as interface
     FInInterface := True;
@@ -1116,7 +1122,11 @@ begin
           begin
             if Current.Token = tkSTRING then Next(); // skip filename
           end;
-          RootNodes += XTree_ImportUnit.Create(UName, '', FContext, DocPos);
+          // its names are both `UName.X` and, unless something hides them, `X`
+          ImportNode := XTree_ImportUnit.Create(UName, UName, FContext, DocPos);
+          ImportNode.UsesUnit := True;
+          RootNodes += ImportNode;
+          Insert(XprCase(UName), FUsedUnits, Length(FUsedUnits));
         until not NextIf(tkCOMMA);
         NextIf(tkSEMI);
         Continue;
@@ -1516,6 +1526,47 @@ begin
   Result := MakeSetType(ParseTypeDefinition(), 0, 255);
 end;
 
+(*
+  At `Unit.Name` (or `A.B.Name` for unit A.B) where Unit is a used unit:
+  skips the unit's name and the dot, leaves Name current, and returns the
+  unit's namespace prefix. Otherwise returns '' and moves nothing. The
+  longest used name wins.
+*)
+function TPascalParser.UnitQualifier(): string;
+var
+  i, n, Best: Int32;
+  Q: string;
+begin
+  Result := '';
+  if (Length(FUsedUnits) = 0) or (Current.Token <> tkIDENT) or (Peek(1).Token <> tkDOT) then
+    Exit;
+  Best := 0;
+  Q := XprCase(Current.Value);
+  n := 0;
+  while True do
+  begin
+    // Q is n+1 identifiers long; it is followed by `.`, then an identifier
+    if Peek(2*n+1).Token <> tkDOT then Break;
+    if Peek(2*n+2).Token <> tkIDENT then Break;
+    for i := 0 to High(FUsedUnits) do
+      if FUsedUnits[i] = Q then
+      begin
+        Best := n + 1;
+      end;
+    Q += '.' + XprCase(Peek(2*n+2).Value);
+    Inc(n);
+  end;
+  if Best = 0 then Exit;
+  Result := '';
+  for i := 1 to Best do
+  begin
+    Result += XprCase(Current.Value);
+    if i < Best then Result += '.';
+    Next(); Next(); // the name and its dot
+  end;
+  Result += '::';
+end;
+
 function TPascalParser.ParseTypeDefinition(): XType;
 var
   TypeName, MangledName: string;
@@ -1699,13 +1750,22 @@ begin
   end
   else if Current.Token = tkIDENT then
   begin
-    // Handle qualified names (System.Integer etc.) – just take the last part
-    TypeName := Current.Value;
-    Next();
-    while NextIf(tkDOT) do
+    // a used unit's type: Shapes.TVec. Other qualified names
+    // (System.Integer etc.): just take the last part
+    TypeName := UnitQualifier();
+    if TypeName <> '' then
+    begin
+      TypeName += Current.Value;
+      Next();
+    end else
     begin
       TypeName := Current.Value;
       Next();
+      while NextIf(tkDOT) do
+      begin
+        TypeName := Current.Value;
+        Next();
+      end;
     end;
 
     // 'string[N]' - treat as plain string
@@ -3902,6 +3962,18 @@ begin
     tkKW_NIL:  begin Result := XTree_Pointer.Create('nil', FContext, Doc);         Next(); end;
     tkIDENT:
       begin
+        // a used unit's name: Shapes.LenSq(V) is LenSq of that unit, even
+        // where something else hides LenSq
+        S2 := UnitQualifier();
+        if S2 <> '' then
+        begin
+          S := XprCase(Current.Value);
+          Result := XTree_Identifier.Create(S2 + Current.Value, FContext, Doc);
+          Next();
+          if (not FNoAutoCall) and not (Current.Token in [tkLPARENTHESES, tkASGN]) and IsNoArgFunc(S) then
+            Result := XTree_Invoke.Create(Result, nil, FContext, Doc);
+          Exit;
+        end;
         S := XprCase(Current.Value);
         Result := XTree_Identifier.Create(Current.Value, FContext, Doc);
         Next();

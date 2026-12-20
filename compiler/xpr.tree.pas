@@ -137,6 +137,9 @@ type
   XTree_ImportUnit = class(XTree_Node)
     UnitPath: string;
     UnitAlias: string;
+    // Pascal `uses`: one unit for the program, in the namespace `UnitAlias::`,
+    // which the importer's lookups also fall back to
+    UsesUnit: Boolean;
     constructor Create(APath, AAlias: string; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
     function ToString(offset: string = ''): string; override;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
@@ -2294,7 +2297,7 @@ end;
 function XTree_ImportUnit.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 begin
   // The compile step simply delegates the work to the compiler context.
-  ctx.ImportUnit(Self.UnitPath, Self.UnitAlias, FDocPos);
+  ctx.ImportUnit(Self.UnitPath, Self.UnitAlias, FDocPos, Self.UsesUnit);
   Result := NullResVar;
 end;
 
@@ -2469,7 +2472,7 @@ end;
 function XTree_ImportUnit.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 begin
   // The compile step simply delegates the work to the compiler context.
-  ctx.DelayedImportUnit(Self.UnitPath, Self.UnitAlias, FDocPos);
+  ctx.DelayedImportUnit(Self.UnitPath, Self.UnitAlias, FDocPos, Self.UsesUnit);
   Result := NullResVar;
 end;
 
@@ -12099,6 +12102,7 @@ end;
 function XTree_ImportUnit.Copy(): XTree_Node;
 begin
   Result := XTree_ImportUnit.Create(Self.UnitPath, Self.UnitAlias, FContext, FDocPos);
+  XTree_ImportUnit(Result).UsesUnit := Self.UsesUnit;
   Result.FSettings   := Self.FSettings;
 end;
 

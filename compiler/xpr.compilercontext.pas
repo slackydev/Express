@@ -258,6 +258,10 @@ type
     UnitCounter: Int32;
     // finalization sections still to emit at program exit, in import order
     UnitFinalizers: array of XTree_Node;
+    // Pascal `uses`: each used unit lives in its own namespace (`unit::`),
+    // and the importer's lookups fall back to it, the last used unit first.
+    // UsesOwner[i] (a namespace, '' for the program) uses UsesNS[i].
+    UsesOwner, UsesNS: array of string;
 
     // Per function being compiled (innermost last): where its returns emitted
     // the DecTry that closes the function's own try frame. If the function
@@ -306,8 +310,9 @@ type
     procedure PushLoopScope();
     procedure PopLoopScope();
 
-    procedure ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos);
-    procedure DelayedImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos);
+    procedure ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean = False);
+    procedure DelayedImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean = False);
+    function UsedNamespaces(): TStringArray;
 
     function GetMiniContext(): TMiniContext;
     procedure SetMiniContext(MCTX: TMiniContext);
@@ -925,10 +930,26 @@ end;
 
 
 // This is the new, simplified import logic.
-procedure TCompilerContext.ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos);
+(*
+  The namespaces of the units the current namespace `uses`, the last used
+  first: where a name that is not found as such is looked up next.
+*)
+function TCompilerContext.UsedNamespaces(): TStringArray;
+var
+  i: Int32;
+  Owner: string;
+begin
+  Result := nil;
+  Owner := CurrentNamespace;
+  for i := High(UsesOwner) downto 0 do
+    if UsesOwner[i] = Owner then
+      Insert(UsesNS[i], Result, Length(Result));
+end;
+
+procedure TCompilerContext.ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean);
 var
   UnitAST: XTree_Node;
-  LangExt, UnitCode, ResolvedPath, ImportingFileDir, SavedPrivate: string;
+  LangExt, UnitCode, ResolvedPath, ImportingFileDir, SavedPrivate, CacheKey: string;
   UnitTokenizer: TTokenizer;
   i: Int32;
   SavedRecord, SavedDeclare: Boolean;
@@ -964,12 +985,27 @@ begin
     if FCompilingStack.Data[i] = ResolvedPath then
       RaiseExceptionFmt('Circular import detected: `%s` is already being compiled.',[ResolvedPath], DocPos);
 
+  // a used unit is one unit for the whole program, whoever uses it
+  if UsesUnit then
+  begin
+    CacheKey := '#uses:' + UnitAlias;
+    i := 0;
+    while (i <= High(UsesOwner)) and not ((UsesOwner[i] = CurrentNamespace) and (UsesNS[i] = UnitAlias + '::')) do
+      Inc(i);
+    if i > High(UsesOwner) then
+    begin
+      Insert(CurrentNamespace, UsesOwner, Length(UsesOwner));
+      Insert(UnitAlias + '::', UsesNS, Length(UsesNS));
+    end;
+  end else
+    CacheKey := UnitPath+':'+CurrentNamespace+UnitAlias;
+
 
   // 1. Check the AST cache. If not found, parse the unit and cache the result.
   //    A unit already imported under the same name in the same namespace is
   //    not compiled again (its body would run twice, its functions clash).
   //    Add and DelayedImportUnit use the same key.
-  if (not FUnitASTCache.Get(UnitPath+':'+CurrentNamespace+UnitAlias, UnitAST)) then
+  if (not FUnitASTCache.Get(CacheKey, UnitAST)) then
   begin
     UnitCode := LoadFileContents(ResolvedPath);
     if UnitCode = '' then
@@ -993,7 +1029,7 @@ begin
         UnitTokenizer := Default(TTokenizer);  // force finalize strings/arrays now
       end;
     end;
-    FUnitASTCache.Add(UnitPath+':'+CurrentNamespace+UnitAlias, UnitAST)
+    FUnitASTCache.Add(CacheKey, UnitAST)
   end else
   begin
 
@@ -1025,20 +1061,24 @@ begin
 end;
 
 // In TCompilerContext implementation
-procedure TCompilerContext.DelayedImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos);
+procedure TCompilerContext.DelayedImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean);
 var
   UnitAST: XTree_Node;
-  SavedPrivate: string;
+  SavedPrivate, CacheKey: string;
 begin
   UnitAlias := Xprcase(UnitAlias);
+  if UsesUnit then
+    CacheKey := '#uses:' + UnitAlias
+  else
+    CacheKey := UnitPath+':'+CurrentNamespace+UnitAlias;
 
-  if (not FUnitASTCache.Get(UnitPath+':'+CurrentNamespace+UnitAlias, UnitAST)) then
-    RaiseExceptionFmt('Internal compiler error: AST for unit `%s` not found during delayed compile.',[UnitPath+':'+CurrentNamespace+UnitAlias], DocPos);
+  if (not FUnitASTCache.Get(CacheKey, UnitAST)) then
+    RaiseExceptionFmt('Internal compiler error: AST for unit `%s` not found during delayed compile.',[CacheKey], DocPos);
 
   // a repeated import of the same unit: its delayed part already ran
-  if FUnitDelayedDone.Contains(UnitPath+':'+CurrentNamespace+UnitAlias) then
+  if FUnitDelayedDone.Contains(CacheKey) then
     Exit;
-  FUnitDelayedDone.Add(UnitPath+':'+CurrentNamespace+UnitAlias, UnitAST);
+  FUnitDelayedDone.Add(CacheKey, UnitAST);
 
   if UnitAlias <> '' then FNamespaceStack.Add({CurrentNamespace + }UnitAlias + '::');
   SavedPrivate := Self.PrivateNamespace;
@@ -1335,6 +1375,7 @@ function TCompilerContext.TryGetGlobalVar(Name: string): TXprVar;
 var
   idx: XIntList;
   k: Int32;
+  NS: string;
   Decoded: TEncodedVar;
 begin
   Result := NullResVar;
@@ -1375,6 +1416,14 @@ begin
         Exit(Self.Variables.Data[Decoded.Index]);
     end;
   end;
+
+  // then the used units, the last used first
+  for NS in UsedNamespaces() do
+  begin
+    idx := Self.VarDecl[GLOBAL_SCOPE].GetDef(XprCase(NS + Name), NULL_INT_LIST);
+    if idx.Data <> nil then
+      Exit(Self.Variables.Data[DecodeVarIndex(idx.Data[0]).Index]);
+  end;
 end;
 
 
@@ -1383,7 +1432,7 @@ function TCompilerContext.GetVar(Name: string; Pos:TDocPos): TXprVar;
 var
   idx: XIntList;
   i, k: Int32;
-  PrefixedName: string;
+  PrefixedName, NS: string;
   Decoded: TEncodedVar;
 begin
   Result := NullResVar;
@@ -1450,6 +1499,19 @@ begin
     end;
   end;
 
+  // then the used units, the last used first
+  for NS in UsedNamespaces() do
+  begin
+    idx := Self.VarDecl[GLOBAL_SCOPE].GetDef(XprCase(NS + Name), NULL_INT_LIST);
+    if idx.Data <> nil then
+    begin
+      Result := Self.Variables.Data[DecodeVarIndex(idx.Data[0]).Index];
+      Result.NestingLevel := Self.Scope - GLOBAL_SCOPE;
+      Result.IsGlobal := True;
+      Exit;
+    end;
+  end;
+
   // NoDocPos = No raise, we have no where to raise this..
   // so this seems like a logical natural way to avoid error
   if (Pos.Column <> -1) then
@@ -1490,7 +1552,7 @@ function TCompilerContext.GetVarList(Name: string): TXprVarList;
 var
   IndexList: XIntList;
   i, Penalty: Int32;
-  PrefixedName: string;
+  PrefixedName, NS: string;
 
   procedure AddVarsFromIndexList(const IndexList: XIntList; IsGlobal: Boolean; CostDistance: Int32);
   var
@@ -1540,6 +1602,18 @@ begin
     IndexList := Self.VarDecl[i].GetDef(XprCase(Name), NULL_INT_LIST);
     AddVarsFromIndexList(IndexList, not IsInsideFunction(i), Penalty + (Self.Scope - i));
   end;
+
+  // then the used units: only the last used one that has the name, as in
+  // Pascal, where a later unit hides an earlier one's routine
+  for NS in UsedNamespaces() do
+  begin
+    IndexList := Self.VarDecl[GLOBAL_SCOPE].GetDef(XprCase(NS + Name), NULL_INT_LIST);
+    if IndexList.Data <> nil then
+    begin
+      AddVarsFromIndexList(IndexList, True, Penalty + Self.Scope + 1);
+      Break;
+    end;
+  end;
 end;
 
 function TCompilerContext.GetTempVar(Typ: XType): TXprVar;
@@ -1565,7 +1639,7 @@ end;
 function TCompilerContext.GetType(Name: string): XType;
 var
   i: Int32;
-  PrefixedName: string;
+  PrefixedName, NS: string;
 begin
   if (scope < 0) or (scope >= Length(TypeDecl)) then
     Exit(nil);
@@ -1591,6 +1665,14 @@ begin
     Result := TypeDecl[i].GetDef(XprCase(Name), nil);
     if Result <> nil then Exit;
   end;
+
+  // then the used units, the last used first
+  if TypeDecl[GLOBAL_SCOPE] <> nil then
+    for NS in UsedNamespaces() do
+    begin
+      Result := TypeDecl[GLOBAL_SCOPE].GetDef(XprCase(NS + Name), nil);
+      if Result <> nil then Exit;
+    end;
 
   Result := nil;
 end;
