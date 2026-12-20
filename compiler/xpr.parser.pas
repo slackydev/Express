@@ -122,6 +122,7 @@ type
     // which means a generic instantiation rather than a comparison.
     function IsGenericCallAhead(): Boolean;
     function ParseImport(): XTree_ImportUnit;
+    function ParseStaticArrayType(AllowUntyped: Boolean): XType;
     function ParseAddType(Name: string=''; SkipFinalSeparators: Boolean=True;
                           AllowUntyped: Boolean=False;
                           BlockParentIndent: Int32=-1): XType;
@@ -653,6 +654,56 @@ end;
 //  'type' or 'record' keyword so ParseAddType knows what indent a block would
 //  start from.
 //
+{ array[N] of T  |  array[Lo..Hi] of T  |  array[N, M] of T (= array[N] of array[M] of T)
+  A fixed-size value type (XType_StaticArray). Bounds are integer literals. }
+function TParser.ParseStaticArrayType(AllowUntyped: Boolean): XType;
+var
+  Los, Counts: array of Int64;
+  Lo, Hi: Int64;
+  k: Int32;
+
+  function Bound(): Int64;
+  var Neg: Boolean;
+  begin
+    Neg := NextIf(tkMINUS);
+    if Current.Token <> tkINTEGER then
+      RaiseExceptionFmt(eExpectedButFound, ['an integer array bound', Current.Value]);
+    Result := StrToInt64(Current.Value);
+    if Neg then Result := -Result;
+    Next();
+  end;
+
+begin
+  Consume(tkLSQUARE);
+  Los := nil; Counts := nil;
+  repeat
+    Lo := Bound();
+    if NextIf(tkDOTDOT) then
+    begin
+      Hi := Bound();
+      if Hi < Lo then
+        FContext.RaiseExceptionFmt('Static array upper bound %d is below its lower bound %d', [Hi, Lo], DocPos);
+      SetLength(Los, Length(Los) + 1); Los[High(Los)] := Lo;
+      SetLength(Counts, Length(Counts) + 1); Counts[High(Counts)] := Hi - Lo + 1;
+    end else
+    begin
+      if Lo <= 0 then
+        FContext.RaiseExceptionFmt('Static array length must be positive, got %d', [Lo], DocPos);
+      SetLength(Los, Length(Los) + 1); Los[High(Los)] := 0;
+      SetLength(Counts, Length(Counts) + 1); Counts[High(Counts)] := Lo;
+    end;
+  until not NextIf(tkCOMMA);
+  Consume(tkRSQUARE);
+  Consume(tkKW_OF);
+
+  Result := ParseAddType('', False, AllowUntyped);
+  for k := High(Counts) downto 0 do
+  begin
+    Result := XType_StaticArray.Create(Result, Los[k], Counts[k]);
+    FContext.AddManagedType(Result);
+  end;
+end;
+
 function TParser.ParseAddType(Name: string='';
                               SkipFinalSeparators: Boolean=True;
                               AllowUntyped: Boolean=False;
@@ -866,9 +917,14 @@ begin
         end else
         begin
           Next();
-          Consume(tkKW_OF);
-          Result := XType_Array.Create(ParseAddType('', False, AllowUntyped));
-          FContext.AddManagedType(Result);
+          if Current.Token = tkLSQUARE then
+            Result := ParseStaticArrayType(AllowUntyped)
+          else
+          begin
+            Consume(tkKW_OF);
+            Result := XType_Array.Create(ParseAddType('', False, AllowUntyped));
+            FContext.AddManagedType(Result);
+          end;
         end;
       end;
 

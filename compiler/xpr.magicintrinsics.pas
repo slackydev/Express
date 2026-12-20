@@ -116,6 +116,19 @@ begin
   savedCtx    := ctx;
   savedDocPos := FDocPos;
 
+  // a static array: every item zero, through `x := []`
+  if TargetType is XType_StaticArray then
+  begin
+    with XTree_Assign.Create(op_Asgn, TargetArgNode,
+           XTree_InitializerList.Create([], ctx, FDocPos), ctx, FDocPos) do
+    try
+      Compile(NullResVar, Flags);
+    finally
+      Free;
+    end;
+    Exit(NullResVar);
+  end;
+
   case TargetType.BaseType of
     xtInt8..xtUInt64, xtBool, xtAnsiChar, xtUnicodeChar:
     begin

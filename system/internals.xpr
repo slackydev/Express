@@ -48,6 +48,23 @@ func __array_setlength(p: Pointer; NewLen, ElSize: Int; Dispose: _TDisposeFunc; 
   var OldLen := PInt(p)^ + 1     // Get old length from high_index
   p -= sizeof(int)
   
+  // --- A not-owned array (Refcount < 0): a static array seen as an array,
+  //     or a constant. Never freed or resized in place: a new array gets a copy.
+  if PInt(p)^ < 0 then
+    if DoFree then
+      return nil
+    var NewOwned: Pointer = __array_setlength(nil, NewLen, ElSize, Dispose, Assign)
+    var OwnedLen := if (NewLen < OldLen) NewLen else OldLen
+    if OwnedLen > 0 then
+      if Assign = nil then
+        MemMove(p+HeaderSize, NewOwned, OwnedLen * ElSize)
+      else
+        for (var i := OwnedLen-1; i >= 0; i -= 1) do
+          var left : Pointer = NewOwned+i*ElSize
+          var right: Pointer = p+HeaderSize+i*ElSize;
+          Assign(left,right)
+    return NewOwned
+
   // --- SUB-PATH 2A: LAST OWNER (Refcount <= 1) ---
   if PInt(p)^ <= 1 then
     if NewLen = OldLen then

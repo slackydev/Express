@@ -87,6 +87,31 @@ type
   // A set of ordinals 0..255 (Pascal `set of T`): a 256-bit value held in four
   // UInt64 words s0..s3, so it is stored, copied and compared like a record.
   // Its operations are type intrinsics (see TTypeIntrinsics.GenerateSetOp).
+  { array[Lo..Hi] of T: a fixed-size value, stored inline wherever it is
+    declared (a frame, a record, globals, another static array). Storage is
+    always 0-based; Lo only shifts a direct index a[i] and gives Low/High.
+    A variable of this type also keeps a dynamic-array header in the two
+    words before it (refcount -1 = not owned, High), so the read-only array
+    intrinsics can take it as `array of T` without a copy. The header is not
+    part of the type: Size and record layout are those of the items alone. }
+  XType_StaticArray = class(XType)
+    ItemType: XType;
+    Lo, Count: Int64;
+    FDynType: XType;
+    constructor Create(AItemType: XType; ALo, ACount: Int64); reintroduce; virtual;
+    function Hi: Int64;
+    function Size: SizeInt; override;
+    function Alignment(): SizeInt; override;
+    function CanAssign(Other: XType): Boolean; override;
+    function ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType; override;
+    function Equals(Other: XType): Boolean; override;
+    function ToString(): string; override;
+    function Hash(): string; override;
+    procedure Assert(); override;
+    // the `array of ItemType` this array is seen as by the array intrinsics
+    function DynType(ctx: TCompilerContext): XType;
+  end;
+
   XType_Set = class(XType_Record)
     ElemType: XType;
     Lo, Hi: Int64;   // the element range, for iterating and printing
@@ -415,7 +440,7 @@ end;
 function XType_Record.CanAssign(Other: XType): Boolean;
 var i: Int32;
 begin
-  if (Other.BaseType <> xtRecord) or (XType_Record(Other).FieldTypes.Size <> Self.FieldTypes.Size) then
+  if (not (Other is XType_Record)) or (XType_Record(Other).FieldTypes.Size <> Self.FieldTypes.Size) then
     Exit(False);
 
   Result := True;
@@ -607,6 +632,87 @@ begin
   end;
 end;
 
+
+//--------------
+
+constructor XType_StaticArray.Create(AItemType: XType; ALo, ACount: Int64);
+begin
+  Self.BaseType := xtRecord; // an inline aggregate, like a record
+  Self.ItemType := AItemType;
+  Self.Lo       := ALo;
+  Self.Count    := ACount;
+  Self.FDynType := nil;
+end;
+
+function XType_StaticArray.Hi: Int64;
+begin
+  Result := Lo + Count - 1;
+end;
+
+function XType_StaticArray.Size: SizeInt;
+begin
+  Result := Count * ItemType.Size();
+end;
+
+function XType_StaticArray.Alignment(): SizeInt;
+begin
+  Result := ItemType.Alignment();
+end;
+
+procedure XType_StaticArray.Assert();
+begin
+  if (ItemType = nil) or (ItemType.BaseType = xtUnknown) then
+    raise Exception.Create('Cannot resolve the item type of a static array');
+  ItemType.Assert();
+end;
+
+function XType_StaticArray.Equals(Other: XType): Boolean;
+begin
+  Result := (Other is XType_StaticArray) and
+            (XType_StaticArray(Other).Count = Self.Count) and
+            (XType_StaticArray(Other).Lo = Self.Lo) and
+            XType_StaticArray(Other).ItemType.Equals(Self.ItemType);
+end;
+
+// array[1..3] := array[0..2]: same items and count, any low bound (as FPC)
+function XType_StaticArray.CanAssign(Other: XType): Boolean;
+begin
+  Result := (Other is XType_StaticArray) and
+            (XType_StaticArray(Other).Count = Self.Count) and
+            XType_StaticArray(Other).ItemType.Equals(Self.ItemType);
+end;
+
+function XType_StaticArray.ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType;
+begin
+  if (OP = op_Index) and (Other is XType_Ordinal) then Exit(Self.ItemType);
+  if (OP = op_Asgn) and (Other <> nil) and Self.CanAssign(Other) then Exit(Self);
+  Result := nil;
+end;
+
+function XType_StaticArray.ToString(): string;
+begin
+  if Self.Name <> '' then Exit(Self.Name);
+  if Lo = 0 then
+    Result := 'array[' + IntToStr(Count) + '] of '
+  else
+    Result := 'array[' + IntToStr(Lo) + '..' + IntToStr(Hi) + '] of ';
+  if ItemType <> nil then Result += ItemType.ToString() else Result += '?';
+end;
+
+function XType_StaticArray.Hash(): string;
+begin
+  Result := 'sarr{' + IntToStr(Lo) + ',' + IntToStr(Count) + ',' + Self.ItemType.Hash() + '}';
+end;
+
+function XType_StaticArray.DynType(ctx: TCompilerContext): XType;
+begin
+  if FDynType = nil then
+  begin
+    FDynType := XType_Array.Create(ItemType);
+    ctx.AddManagedType(FDynType);
+  end;
+  Result := FDynType;
+end;
 
 //--------------
 var
