@@ -844,6 +844,19 @@ type
 
   // Membership in a list of values and inclusive ranges: x in [a, b..c].
   // Each Hi[i] is nil for a single value; Left is evaluated once.
+  (* a += b. On an array with an item that fits: Append in place, so a loop of
+     Result += x is linear. Anything else: a := a + b. *)
+  XTree_AddAssign = class(XTree_Node)
+    Left, Right: XTree_Node;
+    FAsPlusAssign: XTree_Node;
+
+    constructor Create(ALeft, ARight: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
+    function IsAppend(): Boolean;
+    function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function Copy(): XTree_Node; override;
+  end;
+
   XTree_InRanges = class(XTree_Node)
     Left: XTree_Node;
     Lo, Hi: XNodeArray;
@@ -11016,6 +11029,108 @@ begin
   S := nil;
   if SelfExpr <> nil then S := SelfExpr.Copy();
   Result := XTree_ShadowedCall.Create(Name, CopyNodeArray(Args), S, FContext, FDocPos);
+  Result.FSettings := Self.FSettings;
+end;
+
+{ XTree_AddAssign }
+constructor XTree_AddAssign.Create(ALeft, ARight: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos);
+begin
+  inherited Create(ACTX, DocPos);
+  Left  := ALeft;
+  Right := ARight;
+end;
+
+function XTree_AddAssign.IsAppend(): Boolean;
+var LT, RT: XType;
+begin
+  Result := False;
+  LT := Left.ResType();
+  if not (LT is XType_Array) or (LT is XType_String) or (LT.BaseType <> xtArray) then Exit;
+  RT := Right.ResType();
+  if RT = nil then Exit;
+  // arr += otherArr stays a concatenation
+  if (RT is XType_Array) and not (XType_Array(LT).ItemType is XType_Array) then Exit;
+  Result := XType_Array(LT).ItemType.CanAssign(RT);
+end;
+
+function XTree_AddAssign.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+var Call: XTree_Invoke; LT: XType; Items: XTree_Node; Tmp: TXprVar;
+
+  function ListOfLists(L: XTree_InitializerList): Boolean;
+  var i: Int32;
+  begin
+    Result := Length(L.Items) > 0;
+    for i := 0 to High(L.Items) do
+      if not (L.Items[i] is XTree_InitializerList) then Exit(False);
+  end;
+
+begin
+  LT := Left.ResType();
+  // arr += [x, y]: the list is an array of arr's own type, and the two concatenate
+  Items := Right;
+  // points += [x, y]: a list of plain values next to an array of records is one record
+  if (LT is XType_Array) and not (LT is XType_String) and (LT.BaseType = xtArray) and
+     (Right is XTree_InitializerList) and (XType_Array(LT).ItemType is XType_Record) and
+     not ListOfLists(XTree_InitializerList(Right)) then
+  begin
+    Right.SetResTypeHint(XType_Array(LT).ItemType);
+    Tmp := Right.Compile(ctx.GetTempVar(XType_Array(LT).ItemType), Flags);
+    Call := XTree_Invoke.Create(XTree_Identifier.Create('Append', ctx, FDocPos),
+                                [XTree_VarStub.Create(Tmp, ctx, FDocPos)], ctx, FDocPos);
+    Call.SelfExpr := Left;
+    Call.FSettings := Self.FSettings;
+    Call.Compile(NullResVar, Flags);
+    Exit(NullResVar);
+  end;
+  if (LT is XType_Array) and not (LT is XType_String) and (LT.BaseType = xtArray) and
+     ((Right is XTree_InitializerList) or (Right is XTree_RangeList)) then
+  begin
+    // built straight into an array of arr's type, as `arr := [..]` would be
+    Right.SetResTypeHint(LT);
+    Tmp := Right.Compile(ctx.GetTempVar(LT), Flags);
+    Items := XTree_VarStub.Create(Tmp, ctx, FDocPos);
+  end;
+  if (LT is XType_Array) and not (LT is XType_String) and (LT.BaseType = xtArray) and
+     (Items.ResType() <> nil) and LT.Equals(Items.ResType()) and
+     not (XType_Array(LT).ItemType is XType_Array) then
+  begin
+    Call := XTree_Invoke.Create(XTree_Identifier.Create('Concat', ctx, FDocPos), [Items], ctx, FDocPos);
+    Call.SelfExpr := Left;
+    Call.FSettings := Self.FSettings;
+    with XTree_Assign.Create(op_Asgn, Left, Call, ctx, FDocPos) do
+    begin
+      FSettings := Self.FSettings;
+      Compile(NullResVar, Flags);
+    end;
+    Exit(NullResVar);
+  end;
+  if IsAppend() then
+  begin
+    Call := XTree_Invoke.Create(XTree_Identifier.Create('Append', ctx, FDocPos), [Right], ctx, FDocPos);
+    Call.SelfExpr := Left;
+    Call.FSettings := Self.FSettings;
+    Call.Compile(NullResVar, Flags);
+    Exit(NullResVar);
+  end;
+  if FAsPlusAssign = nil then
+  begin
+    FAsPlusAssign := XTree_Assign.Create(op_Asgn, Left,
+                       XTree_BinaryOp.Create(op_ADD, Left, Right, ctx, FDocPos), ctx, FDocPos);
+    FAsPlusAssign.FSettings := Self.FSettings;
+  end;
+  Result := FAsPlusAssign.Compile(Dest, Flags);
+end;
+
+function XTree_AddAssign.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+begin
+  Left.DelayedCompile(Dest, Flags);
+  Right.DelayedCompile(Dest, Flags);
+  Result := NullResVar;
+end;
+
+function XTree_AddAssign.Copy(): XTree_Node;
+begin
+  Result := XTree_AddAssign.Create(Left.Copy(), Right.Copy(), FContext, FDocPos);
   Result.FSettings := Self.FSettings;
 end;
 

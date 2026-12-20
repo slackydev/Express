@@ -2808,6 +2808,8 @@ const
         FType := XType_Method(CandidateVar.VarType);
 
       if (SelfType <> nil) and not FType.TypeMethod then Continue;
+      // a method needs its self: Foo(arr) is not arr.Foo()
+      if (SelfType = nil) and FType.TypeMethod then Continue;
       // Primary check: exact match, or fewer args if trailing params have defaults
       if Length(EffectiveArgs) > FType.RealParamcount then Continue;
       if HasNames then

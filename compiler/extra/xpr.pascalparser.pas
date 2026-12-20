@@ -3870,10 +3870,13 @@ begin
           if binOp = op_Unknown then
             FContext.RaiseExceptionFmt('Unsupported compound assignment operator: %s',
               [OperatorToStr(CurrentOP)], DocPos);
-          Left := XTree_Assign.Create(
-            op_Asgn, Left,
-            XTree_BinaryOp.Create(binOp, Left, Right, FContext, DocPos),
-            FContext, DocPos);
+          if CurrentOP = op_AsgnADD then
+            Left := XTree_AddAssign.Create(Left, Right, FContext, DocPos)
+          else
+            Left := XTree_Assign.Create(
+              op_Asgn, Left,
+              XTree_BinaryOp.Create(binOp, Left, Right, FContext, DocPos),
+              FContext, DocPos);
         end
     else
       if (op.Token = tkIN) and (Right is XTree_RangeList) then

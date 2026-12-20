@@ -47,7 +47,7 @@ function GenerateRandom(n: Int32): TIntegerArray;
 var i: Int32;
 begin
   for i:=1 to n do
-    Result.Append(Random(0,$FFFFFF));
+    Result += Random(0,$FFFFFF); // appends in place, like Append
 end;
 
 // Like Lape, we can attach to types.
@@ -77,7 +77,7 @@ begin
   ShellSort(arr);
   WriteLn('Shellsort used:',MarkTime() - t,'ms');
   
-  Writeln('Did we manage to sort?', IsSorted(arr));
+  Writeln('Did we manage to sort?', arr.IsSorted());
   
   pt.x := 1000;
   pt.y := 99;
