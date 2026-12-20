@@ -435,7 +435,11 @@ var
     if (cp < 0) or not Bodies[cp].Live then Exit;
     if Bodies[cp].Start - cf - 1 <> call.nArgs - 1 then Exit;
     for a := 1 to call.nArgs - 1 do
-      if not (call.Args[a].Pos in [mpLocal, mpConst]) then Exit;
+      if call.RefArgs and (1 shl a) <> 0 then
+      begin
+        if call.Args[a].Pos <> mpLocal then Exit;
+      end
+      else if not (call.Args[a].Pos in [mpLocal, mpConst]) then Exit;
     Result := cp;
   end;
 
@@ -490,9 +494,7 @@ begin
       instr := @BC.Code.Data[j];
       if not (BC.Settings.Data[j].JIT in [2, 3]) then ok := False
       else if instr^.Code = bcCALL then ok := True
-      else ok := CanJIT_x86_64(instr^, True) and not (instr^.Code in [bcBCHK, bcUNIQUE_LIT,
-                 bcDIV, bcDIV_i32, bcDIV_u32, bcDIV_i64, bcDIV_u64,
-                 bcMOD, bcMOD_i32, bcMOD_u32, bcMOD_i64, bcMOD_u64])
+      else ok := CanJIT_x86_64(instr^, True) and not JitCanBail(instr^, MemBases[mpConst])
                  and JumpStaysIn(j, p, i);
       if not ok then Break;
     end;

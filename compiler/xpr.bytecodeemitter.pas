@@ -931,6 +931,9 @@ end;
     PUSH a0 .. PUSH an   (other code may sit between them)
     INVOKE f             ->  CALL f, a0 .. an
 
+  A PUSHREF (a ref parameter passed on: the operand holds the pointer) is
+  folded too, marked in the CALL's RefArgs.
+
   The callee starts `NOOP; NEWFRAME; POP/POPH × k`. Its pops copy the pushed
   values into fixed slots of the new frame, so bcCALL can write them there
   itself and enter the callee after its prologue, skipping the ArgStack and
@@ -946,7 +949,7 @@ procedure TBytecodeEmitter.FuseCalls();
 const
   MAX_CALL_ARGS = 4;   // operand slots 1..4
   MAX_SPAN      = 64;  // instructions searched back for the pushes
-  BARRIERS = [bcPUSHREF, bcPUSH_FP, bcPUSH_CLOSURE, bcPOP, bcRPOP, bcPOPH,
+  BARRIERS = [bcPUSH_FP, bcPUSH_CLOSURE, bcPOP, bcRPOP, bcPOPH,
               bcINVOKE, bcINVOKEX, bcINVOKE_VIRTUAL, bcCALL, bcNEWFRAME,
               bcRET, bcRET_RAISE, bcJMP, bcRELJMP, bcJZ, bcJNZ, bcJNIL,
               bcIncTry, bcDecTry, bcRAISE, bcSPAWN, bcFFICALL, bcFFICALL_DYN,
@@ -992,12 +995,14 @@ var
 begin
   if Bytecode.Code.Size = 0 then Exit;
 
-  // Execution resumes at a jump's target or the one after it (absolute
-  // jumps and try handlers differ), so treat both as entry points.
+  // A relative jump (JZ, RELJMP, ...) resumes right after JmpTo. Absolute
+  // jumps and try handlers differ, so for them treat both as entry points.
+  // (Marking JmpTo of an `if ... then f(x)` would rule out the call itself.)
   SetLength(IsTarget, Bytecode.Code.Size + 1);
   for i := 0 to JumpZones.High do
   begin
-    Mark(JumpZones.Data[i].JmpTo);
+    if JumpZones.Data[i].Kind <> jkRelative then
+      Mark(JumpZones.Data[i].JmpTo);
     Mark(JumpZones.Data[i].JmpTo + 1);
   end;
 
@@ -1020,7 +1025,7 @@ begin
     begin
       if (j < 0) or (i - j > MAX_SPAN) then begin ok := False; Break; end;
       if Bytecode.Code.Data[j].Code in BARRIERS then begin ok := False; Break; end;
-      if Bytecode.Code.Data[j].Code = bcPUSH then
+      if Bytecode.Code.Data[j].Code in [bcPUSH, bcPUSHREF] then
       begin
         Pushes[k - 1 - n] := j;
         Inc(n);
@@ -1036,9 +1041,12 @@ begin
     if not ok then Continue;
 
     Code^.Code := bcCALL;
+    Code^.RefArgs := 0;
     for f := 0 to k - 1 do
     begin
       Code^.Args[1 + f] := Bytecode.Code.Data[Pushes[f]].Args[0];
+      if Bytecode.Code.Data[Pushes[f]].Code = bcPUSHREF then
+        Code^.RefArgs := Code^.RefArgs or Byte(1 shl (1 + f));
       Bytecode.Code.Data[Pushes[f]].Code := bcERROR;
     end;
     Code^.nArgs := 1 + k;
