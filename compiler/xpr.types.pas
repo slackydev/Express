@@ -171,6 +171,13 @@ const
 const
   ARRAYLIST_MIN = 32;
 
+  // What is kept in the three words before a static array variable:
+  // [base][refcount][high]. Base is the address of item Lo (set where a local
+  // is declared, so indexing loads it like a dynamic array's pointer); the
+  // other two are a dynamic-array header, so the array intrinsics can read
+  // the variable in place.
+  XPR_STATIC_HEADER = 3 * SizeOf(SizeInt);
+
   // Offset of the AnsiString reference count before the first char, as the
   // RTL lays it out: [CodePage, ElementSize, (Dummy), Ref, Len]. FPC 3.3+
   // made Ref a Longint on 64-bit and dropped the padding.

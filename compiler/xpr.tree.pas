@@ -533,10 +533,14 @@ type
     SpecializeResType: string;
     ExplicitTypeParams: XTypeArray;  // from Compare<Int>(...) syntax
     PropertyAccess: Boolean;
+    FStaticChecked: Boolean;    // StaticRewrite ran
+    FStaticNode: XTree_Node;    // Len/High/Low of a static array: its constant
 
     constructor Create(AFunc: XTree_Node; ArgList: XNodeArray; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     function ToString(Offset:string=''): string; override;
     function InfoString(funcType: XType): string;
+    function StaticRewrite(): Boolean;
+    function ResolveMethodInner(out Func: TXprVar; out FuncType: XType): Boolean;
     function ResolveMethod(out Func: TXprVar; out FuncType: XType): Boolean;
     function RetypeListArgs(var Arguments: XTypeArray; RetType: XType; const ArgNames: TStringArray): TXprVar;
     function ResType(): XType; override;
@@ -585,12 +589,31 @@ type
     function ToString(Offset:string=''): string; override;
     function GetIndicesTypes(): XTypeArray;
     function ResType(): XType; override;
+    function CompileStatic(Dest: TXprVar; Flags: TCompilerFlags; LValue: Boolean): TXprVar;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
     function CompileLValue(Dest: TXprVar): TXprVar; override;
     function DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
     function Copy(): XTree_Node; override;
   end;
 
+
+  (*
+    A static array seen as `array of T`, for the array intrinsics and for
+    parameters of that type. A plain variable is used in place: its header
+    (the two words before it) is written and its address taken. Anything
+    else (a field, an element, a ref parameter, a call result) is copied
+    into a temporary first, so the view never outlives what it points at.
+  *)
+  XTree_StaticView = class(XTree_Node)
+    Expr: XTree_Node;
+    constructor Create(AExpr: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
+    function ToString(Offset:string=''): string; override;
+    function ResType(): XType; override;
+    function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function CompileLValue(Dest: TXprVar): TXprVar; override;
+    function DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function Copy(): XTree_Node; override;
+  end;
 
   (* if statement *)
   XTree_If = class(XTree_Annotating)
@@ -969,6 +992,271 @@ uses
   xpr.ffi,
   ffi,
   Math, Variants;
+
+// ============================================================================
+// Static arrays: helpers shared by indexing, assignment and the array view
+// ============================================================================
+
+var
+  StaticHeaderLock: TRTLCriticalSection;
+  StaticHeaders: array of record Count: Int64; P: Pointer; end;
+
+// A not-owned array header for `Count` items, with no items behind it: what a
+// range check (BCHK) reads to bound a 0-based index of a static array. One
+// per distinct count, kept for the life of the process.
+function StaticRangeHeader(Count: Int64): Pointer;
+var
+  i: Int32;
+  P: PSizeInt;
+begin
+  EnterCriticalSection(StaticHeaderLock);
+  try
+    for i := 0 to High(StaticHeaders) do
+      if StaticHeaders[i].Count = Count then Exit(StaticHeaders[i].P);
+    P := AllocMem(3 * SizeOf(SizeInt));
+    P[0] := -1;          // refcount: not owned
+    P[1] := Count - 1;   // high
+    Result := @P[2];
+    SetLength(StaticHeaders, Length(StaticHeaders) + 1);
+    StaticHeaders[High(StaticHeaders)].Count := Count;
+    StaticHeaders[High(StaticHeaders)].P := Result;
+  finally
+    LeaveCriticalSection(StaticHeaderLock);
+  end;
+end;
+
+procedure FreeStaticHeaders();
+var i: Int32;
+begin
+  for i := 0 to High(StaticHeaders) do
+    FreeMem(StaticHeaders[i].P - 2 * SizeOf(SizeInt));
+  StaticHeaders := nil;
+end;
+
+function IntTypeOfSize(ctx: TCompilerContext; n: Int32): XType;
+begin
+  case n of
+    1: Result := ctx.GetType(xtUInt8);
+    2: Result := ctx.GetType(xtUInt16);
+    4: Result := ctx.GetType(xtUInt32);
+  else Result := ctx.GetType(xtInt64);
+  end;
+end;
+
+// The slot of a Reference var, read as the pointer it holds.
+function AsPointerVar(ctx: TCompilerContext; V: TXprVar): TXprVar;
+begin
+  Result := V;
+  Result.Reference := False;
+  Result.VarType := ctx.GetType(xtPointer);
+end;
+
+// A pointer temp holding the address of V's items plus Shift bytes.
+function StaticBasePtr(Node: XTree_Node; V: TXprVar; Shift: PtrInt): TXprVar;
+var A: TXprVar; i: Int32;
+begin
+  if V.Reference then
+  begin
+    A := AsPointerVar(Node.ctx, V);
+    if Shift = 0 then Exit(A);
+    Result := Node.ctx.GetTempVar(Node.ctx.GetType(xtPointer));
+    Node.Emit(GetInstr(icADD, [A, Node.ctx.RegConst(Int64(Shift)), Result]), Node.FDocPos);
+  end else
+  begin
+    A := V;
+    A.Addr := V.Addr + Shift;
+    // a frame address is fixed: within one basic block it is taken once
+    with Node.ctx do
+    begin
+      for i := 0 to High(StaticAddrCache) do
+        if (StaticAddrCache[i].Block = BasicBlockID) and (StaticAddrCache[i].Scope = Scope) and
+           (StaticAddrCache[i].Addr = A.Addr) and (StaticAddrCache[i].MemPos = A.MemPos) and
+           (StaticAddrCache[i].IsGlobal = A.IsGlobal) then
+          Exit(StaticAddrCache[i].Ptr);
+      if (Length(StaticAddrCache) > 0) and (StaticAddrCache[0].Block <> BasicBlockID) then
+        StaticAddrCache := nil;
+    end;
+    Result := Node.ctx.GetTempVar(Node.ctx.GetType(xtPointer));
+    Node.Emit(GetInstr(icADDR, [Result, A]), Node.FDocPos);
+    with Node.ctx do
+    begin
+      SetLength(StaticAddrCache, Length(StaticAddrCache) + 1);
+      StaticAddrCache[High(StaticAddrCache)].Block := BasicBlockID;
+      StaticAddrCache[High(StaticAddrCache)].Scope := Scope;
+      StaticAddrCache[High(StaticAddrCache)].Addr := A.Addr;
+      StaticAddrCache[High(StaticAddrCache)].MemPos := A.MemPos;
+      StaticAddrCache[High(StaticAddrCache)].IsGlobal := A.IsGlobal;
+      StaticAddrCache[High(StaticAddrCache)].Ptr := Result;
+    end;
+  end;
+end;
+
+// Dst := Src for two values of one static array type (or any plain block of
+// Size bytes). Either side may be a Reference (a slot holding the address).
+procedure EmitStaticCopy(Node: XTree_Node; Dst, Src: TXprVar; Size: SizeInt);
+var
+  D, S, T: TXprVar;
+  Item: XType;
+  Off, n: SizeInt;
+begin
+  if Size <= 0 then Exit;
+
+  // the innermost item, if it is a plain value: copies go item by item in
+  // its own type, so the JIT sees the same type a slot was written with
+  Item := Dst.VarType;
+  while Item is XType_StaticArray do Item := XType_StaticArray(Item).ItemType;
+  if (Item = nil) or not (Item.BaseType in XprSimpleTypes + [xtPointer]) or (Size mod Item.Size <> 0) then
+    Item := nil;
+
+  if (not Dst.Reference) and (not Src.Reference) then
+  begin
+    if (Dst.Addr = Src.Addr) and (Dst.MemPos = Src.MemPos) and (Dst.IsGlobal = Src.IsGlobal) then Exit;
+    if (Item <> nil) and (Size div Item.Size <= 16) then
+    begin
+      n := Item.Size;
+      Off := 0;
+      while Off < Size do
+      begin
+        D := Dst; D.Addr := Dst.Addr + Off; D.VarType := Item;
+        S := Src; S.Addr := Src.Addr + Off; S.VarType := Item;
+        Node.Emit(GetInstr(icMOV, [D, S, Immediate(n)]), Node.FDocPos);
+        Inc(Off, n);
+      end;
+    end else
+      Node.Emit(GetInstr(icMOV, [Dst, Src, Immediate(Size)]), Node.FDocPos);
+  end
+  else if not Dst.Reference then
+  begin
+    D := Dst;
+    if (Item <> nil) and (Size = Item.Size) then D.VarType := Item;
+    Node.Emit(GetInstr(icDREF, [D, AsPointerVar(Node.ctx, Src), Immediate(Size)]), Node.FDocPos);
+  end
+  else if not Src.Reference then
+  begin
+    D := Dst; S := Src;
+    if (Item <> nil) and (Size = Item.Size) then
+    begin
+      D.VarType := Item;
+      S.VarType := Item;
+    end;
+    Node.Emit(GetInstr(icMOVH, [D, S, Immediate(Size)]), Node.FDocPos);
+  end else
+  begin
+    T := Node.ctx.GetTempVar(Src.VarType);
+    EmitStaticCopy(Node, T, Src, Size);
+    EmitStaticCopy(Node, Dst, T, Size);
+  end;
+end;
+
+// Dst := all zero
+procedure EmitStaticZero(Node: XTree_Node; Dst: TXprVar);
+var T: TXprVar;
+begin
+  if Dst.VarType.Size <= 0 then Exit;
+  if not Dst.Reference then
+    Node.Emit(GetInstr(icFILL, [Dst, Immediate(Dst.VarType.Size), Immediate(0)]), Node.FDocPos)
+  else
+  begin
+    T := Node.ctx.GetTempVar(Dst.VarType);
+    Node.Emit(GetInstr(icFILL, [T, Immediate(T.VarType.Size), Immediate(0)]), Node.FDocPos);
+    EmitStaticCopy(Node, Dst, T, Dst.VarType.Size);
+  end;
+end;
+
+// Items that need refcounting: not supported in a static array yet
+const
+  MAX_STATIC_VAR_SIZE = 1024 * 1024;
+
+function StaticHasManaged(ctx: TCompilerContext; T: XType): Boolean;
+begin
+  while T is XType_StaticArray do T := XType_StaticArray(T).ItemType;
+  Result := (T <> nil) and (T.BaseType <> xtUnknown) and T.IsManagedType(ctx);
+end;
+
+// The base word of a static array local: Addr(item Lo) - Lo * ItemSize
+function StaticSlotVar(ctx: TCompilerContext; V: TXprVar): TXprVar;
+begin
+  Result := V;
+  Result.Reference := False;
+  Result.VarType := ctx.GetType(xtPointer);
+  Result.Addr := V.Addr - XPR_STATIC_HEADER;
+end;
+
+// Set the base word of a local static array variable, once where it is declared
+procedure InitStaticSlot(Node: XTree_Node; V: TXprVar);
+var
+  T: XType_StaticArray;
+  A: TXprVar;
+begin
+  if not (V.VarType is XType_StaticArray) or V.Reference or V.IsGlobal or
+     not Node.ctx.IsInsideFunction() then Exit;
+  T := XType_StaticArray(V.VarType);
+  A := V;
+  A.Addr := V.Addr - T.Lo * T.ItemType.Size();
+  Node.Emit(GetInstr(icADDR, [StaticSlotVar(Node.ctx, V), A]), Node.FDocPos);
+  with Node.ctx do
+  begin
+    SetLength(StaticSlots, Length(StaticSlots) + 1);
+    StaticSlots[High(StaticSlots)].Method := Pointer(GetCurrentMethod());
+    StaticSlots[High(StaticSlots)].Addr := V.Addr;
+  end;
+end;
+
+// V is the variable `Node` names, with its header in front of it (RegVar)
+function IsStaticInPlace(Node: XTree_Node; V: TXprVar): Boolean;
+var D: TXprVar;
+begin
+  Result := False;
+  if not (Node is XTree_Identifier) or V.Reference then Exit;
+  D := Node.ctx.TryGetVar(XTree_Identifier(Node).Name);
+  Result := (D.VarType = V.VarType) and (D.VarType is XType_StaticArray) and (not D.Reference) and
+            (D.MemPos <> mpHeap) and (D.Addr = V.Addr) and (D.IsGlobal = V.IsGlobal);
+end;
+
+function HasStaticSlot(Node: XTree_Node; V: TXprVar): Boolean;
+var i: Int32;
+begin
+  Result := False;
+  if V.IsGlobal or not IsStaticInPlace(Node, V) then Exit;
+  with Node.ctx do
+    for i := High(StaticSlots) downto 0 do
+      if (StaticSlots[i].Addr = V.Addr) and (StaticSlots[i].Method = Pointer(GetCurrentMethod())) then
+        Exit(True);
+end;
+
+// The value of a node that can be read in place (no copy), or NullResVar
+function StaticPlace(Node: XTree_Node): TXprVar;
+begin
+  if (Node is XTree_Identifier) or (Node is XTree_Index) or (Node is XTree_Field) or
+     (Node is XTree_VarStub) or ((Node is XTree_UnaryOp) and (XTree_UnaryOp(Node).OP = op_DEREF)) then
+    Result := Node.CompileLValue(NullResVar)
+  else
+    Result := NullResVar;
+end;
+
+// The value of any node of a static array type, in place where possible
+function StaticValue(Node: XTree_Node; Flags: TCompilerFlags): TXprVar;
+begin
+  Result := StaticPlace(Node);
+  if Result = NullResVar then
+    Result := Node.Compile(NullResVar, Flags);
+end;
+
+// A compile-time integer index: a literal, or a negated one
+function StaticConstIndex(Node: XTree_Node; out V: Int64): Boolean;
+begin
+  Result := False;
+  if Node is XTree_Int then
+  begin
+    V := XTree_Int(Node).Value;
+    Exit(True);
+  end;
+  if (Node is XTree_UnaryOp) and (XTree_UnaryOp(Node).OP = op_SUB) and (XTree_UnaryOp(Node).Left is XTree_Int) then
+  begin
+    V := -XTree_Int(XTree_UnaryOp(Node).Left).Value;
+    Exit(True);
+  end;
+end;
 
 function InStrArray(const S: string; const Arr: TStringArray): Boolean;
 var i: Int32;
@@ -2228,6 +2516,16 @@ begin
   if Self.VarType <> nil then
     ctx.ResolveToFinalType(Self.VarType);
 
+  if (Self.VarType is XType_StaticArray) and StaticHasManaged(ctx, Self.VarType) then
+    ctx.RaiseExceptionFmt('Static arrays of managed items (strings, dynamic arrays, classes) are not supported yet: `%s`',
+      [Self.VarType.ToString()], FDocPos);
+
+  // Static arrays live inline on the 4MB VM stack (globals included), so a
+  // huge one would overflow it. Refuse clearly until heap-backed storage exists.
+  if (Self.VarType is XType_StaticArray) and (Self.VarType.Size() > MAX_STATIC_VAR_SIZE) then
+    ctx.RaiseExceptionFmt('Static array `%s` is too large (%d bytes, limit %d); use a dynamic array',
+      [Self.VarType.ToString(), Self.VarType.Size(), MAX_STATIC_VAR_SIZE], FDocPos);
+
   if VarType = nil then
   begin
     if Self.Expr = nil then
@@ -2247,6 +2545,7 @@ begin
     Self.Variables.Data[i].FResType := self.VarType;
     ctx.RegVar(Self.Variables.Data[i].Name, self.VarType, Self.FDocPos, varidx);
     CreatedIndices[i] := varidx;
+    InitStaticSlot(Self, ctx.Variables.Data[varidx]);
   end;
 
   if Self.Expr <> nil then
@@ -2397,6 +2696,8 @@ var
 begin
   // a list where a set is expected is that set
   if FResTypeHint is XType_Set then Exit(FResTypeHint);
+  // a list where a static array is expected fills that array
+  if FResTypeHint is XType_StaticArray then Exit(FResTypeHint);
   if TypedAs <> nil then Exit(TypedAs);
 
   // Contextual typing: a list next to a record (r = [1, 2], arr + [1, 2] for an
@@ -2498,6 +2799,32 @@ begin
     // from the array, and a temporary LValue skips ManagedAssign.
     if TargetType.IsManagedType(ctx) then
       TargetStub.VarDecl.IsTemporary := False;
+
+    // array[N] of T := [a, b, ..]: every item, or none (all zero)
+    if TargetType is XType_StaticArray then
+    begin
+      if (ItemCount <> 0) and (ItemCount <> XType_StaticArray(TargetType).Count) then
+        ctx.RaiseExceptionFmt('Incorrect number of initializers for `%s`: expected %d, got %d.',
+          [TargetType.ToString(), XType_StaticArray(TargetType).Count, ItemCount], FDocPos);
+      if ItemCount = 0 then
+        EmitStaticZero(Self, TargetVar);
+      for j := 0 to ItemCount - 1 do
+      begin
+        IndexNode := XTree_Index.Create(TargetStub,
+          XTree_Int.Create(IntToStr(XType_StaticArray(TargetType).Lo + j), ctx, FDocPos), ctx, FDocPos);
+        IndexNode.FSettings := Self.FSettings;
+        ItemResult := IndexNode.CompileLValue(NullResVar);
+        Items[j].SetResTypeHint(XType_StaticArray(TargetType).ItemType);
+        AssignNode := XTree_Assign.Create(op_Asgn, XTree_VarStub.Create(ItemResult, ctx, FDocPos), Items[j], ctx, FDocPos);
+        try
+          AssignNode.FSettings := Self.FSettings;
+          AssignNode.Compile(NullResVar, Flags);
+        finally
+          AssignNode.Free;
+        end;
+      end;
+      Exit(TargetVar);
+    end;
 
     case TargetType.BaseType of
       xtArray, xtAnsiString, xtUnicodeString:
@@ -2657,7 +2984,7 @@ begin
   begin
     // anonymous record?
     if (Expression is XTree_InitializerList) and (Self.TargetType.BaseType = xtRecord) and
-       (not(Self.TargetType is XType_Record)) then
+       (not(Self.TargetType is XType_Record)) and (not(Self.TargetType is XType_StaticArray)) then
     begin
       nameList.Init([]);
       typeList.Init([]);
@@ -2715,6 +3042,44 @@ var
   end;
 
 begin
+  // TIntArray(static): a new dynamic array with a copy of the items
+  if (Self.ResType() is XType_Array) and not (Self.ResType() is XType_String) and
+     (Expression.ResType() is XType_StaticArray) and
+     XType_Array(Self.ResType()).ItemType.Equals(XType_StaticArray(Expression.ResType()).ItemType) then
+  begin
+    with XTree_Invoke.Create(XTree_Identifier.Create('Copy', ctx, FDocPos), [], ctx, FDocPos) do
+    try
+      FSettings := ctx.CurrentSetting(Self.FSettings);
+      SelfExpr := XTree_StaticView.Create(Self.Expression, ctx, FDocPos);
+      Result := Compile(Dest, Flags);
+    finally
+      Free;
+    end;
+    Exit;
+  end;
+
+  // TVec([1, 2, 3])
+  if (Self.ResType() is XType_StaticArray) and (Expression is XTree_InitializerList) then
+  begin
+    Result := Dest;
+    if Result = NullResVar then
+      Result := ctx.GetTempVar(Self.ResType());
+    Expression.SetResTypeHint(Self.ResType());
+    Result := Expression.Compile(Result, Flags);
+    Exit;
+  end;
+
+  // a static array: a copy of what Expression is, as it is (same size items)
+  if (Self.ResType() is XType_StaticArray) and (Expression.ResType() <> nil) and
+     Self.ResType().CanAssign(Expression.ResType()) then
+  begin
+    Result := Dest;
+    if Result = NullResVar then
+      Result := ctx.GetTempVar(Self.ResType());
+    EmitStaticCopy(Self, Result, StaticValue(Expression, Flags), Self.ResType().Size);
+    Exit;
+  end;
+
   if Self.ResType() is XType_Record then
   begin
     Result := Dest;
@@ -4316,6 +4681,7 @@ begin
         end else
         begin
           Self.Emit(GetInstr(icPOP, [Immediate(arg.VarType.Size), arg]), FDocPos);
+          InitStaticSlot(Self, arg);
         end;
       end;
     end;
@@ -4604,6 +4970,16 @@ var
         if existing = nil then
           SubstMap[key] := ArgType;
       end;
+      Exit;
+    end;
+
+    // array of T from a static array (passed as an open array), array[N] of T
+    if ((Template is XType_Array) or (Template is XType_StaticArray)) and (ArgType is XType_StaticArray) then
+    begin
+      if Template is XType_Array then
+        Learn(XType_Array(Template).ItemType, XType_StaticArray(ArgType).ItemType)
+      else
+        Learn(XType_StaticArray(Template).ItemType, XType_StaticArray(ArgType).ItemType);
       Exit;
     end;
 
@@ -5848,6 +6224,20 @@ var
                 not XType_Record(P).FieldTypes.Data[k].CanAssign(Elems[k].ResType()) then Exit;
       Exit(True);
     end;
+    // a static array from all its items: TestSArr([1, 2])
+    if (P is XType_StaticArray) and (Node is XTree_InitializerList) then
+    begin
+      Elems := XTree_InitializerList(Node).Items;
+      if Length(Elems) <> XType_StaticArray(P).Count then Exit;
+      Item := XType_StaticArray(P).ItemType;
+      for k := 0 to High(Elems) do
+        if IsList(Elems[k]) then
+        begin
+          if not Fits(Elems[k], Item) then Exit;
+        end
+        else if (Elems[k].ResType() = nil) or not Item.CanAssign(Elems[k].ResType()) then Exit;
+      Exit(True);
+    end;
     if (P is XType_Array) and not (P is XType_String) then Item := XType_Array(P).ItemType
     else if P is XType_Set then Item := XType_Set(P).ElemType
     else Exit;
@@ -5912,7 +6302,7 @@ begin
         if not Fits(Args[i], P) then Continue;
         if Args[i] is XTree_InitializerList then
         begin
-          if (P is XType_Record) then XTree_InitializerList(Args[i]).SetResTypeHint(P)
+          if (P is XType_Record) or (P is XType_StaticArray) then XTree_InitializerList(Args[i]).SetResTypeHint(P)
           else XTree_InitializerList(Args[i]).TypedAs := P;
         end else
           Args[i].SetResTypeHint(P);
@@ -5929,7 +6319,159 @@ begin
     if IsList(Args[i]) then Arguments[i] := Args[i].ResType();
 end;
 
+// The type of a node if it can be had without side effects, else nil
+function SafeResType(Node: XTree_Node): XType;
+begin
+  Result := nil;
+  if Node = nil then Exit;
+  // only what can name a static array: a literal is typed by its context later
+  if not ((Node is XTree_Identifier) or (Node is XTree_Index) or (Node is XTree_Field) or
+          (Node is XTree_VarStub) or (Node is XTree_Invoke) or (Node is XTree_UnaryOp)) then Exit;
+  try
+    Result := Node.ResType();
+  except
+    Result := nil;
+  end;
+end;
+
+(*
+  Static arrays at a call: Len/High/Low are constants of the type, a call that
+  would change the length is an error, and a method of `array of T` called on
+  a static array gets the array as that (XTree_StaticView). Runs once.
+*)
+function XTree_Invoke.StaticRewrite(): Boolean;
+var
+  Name: string;
+  Target: XTree_Node;
+  T: XType_StaticArray;
+  NArgs, i: Int32;
+  Cands: TXprVarList;
+  Concrete: Boolean;
+begin
+  if not FStaticChecked then
+  begin
+    FStaticChecked := True;
+    if not (Method is XTree_Identifier) then Exit(False);
+    Name := XprCase(XTree_Identifier(Method).Name);
+
+    // High(TBigArray): the bounds of a static array type, by its name
+    if (SelfExpr = nil) and (Length(Args) = 1) and (Args[0] is XTree_Identifier) and
+       ((Name = 'high') or (Name = 'low') or (Name = 'length') or (Name = 'len')) and
+       (ctx.TryGetVar(XTree_Identifier(Args[0]).Name).VarType = nil) and
+       (ctx.GetType(XTree_Identifier(Args[0]).Name) is XType_StaticArray) then
+    begin
+      T := XType_StaticArray(ctx.GetType(XTree_Identifier(Args[0]).Name));
+      case Name of
+        'high': FStaticNode := XTree_Int.Create(IntToStr(T.Hi), ctx, FDocPos);
+        'low':  FStaticNode := XTree_Int.Create(IntToStr(T.Lo), ctx, FDocPos);
+      else      FStaticNode := XTree_Int.Create(IntToStr(T.Count), ctx, FDocPos);
+      end;
+      FStaticNode.FSettings := Self.FSettings;
+      Exit(True);
+    end;
+
+    Target := nil;
+    NArgs := Length(Args);
+    if (SelfExpr <> nil) and (SafeResType(SelfExpr) is XType_StaticArray) then
+      Target := SelfExpr
+    else if (SelfExpr = nil) and (Length(Args) >= 1) and (Args[0] <> nil) and
+            not (Args[0] is XTree_NamedArg) and
+            (Name <> 'sizeof') and (Name <> 'addr') and (Name <> 'default') and
+            (SafeResType(Args[0]) is XType_StaticArray) then
+    begin
+      Target := Args[0];
+      NArgs := Length(Args) - 1;
+    end;
+
+    if Target <> nil then
+    begin
+      T := XType_StaticArray(Target.ResType());
+
+      if NArgs = 0 then
+        case Name of
+          'len', 'length': FStaticNode := XTree_Int.Create(IntToStr(T.Count), ctx, FDocPos);
+          'high':          FStaticNode := XTree_Int.Create(IntToStr(T.Hi), ctx, FDocPos);
+          'low':           FStaticNode := XTree_Int.Create(IntToStr(T.Lo), ctx, FDocPos);
+        end;
+
+      if FStaticNode = nil then
+        case Name of
+          'setlen', 'setlength', 'append', 'extend', 'insert', 'delete', 'deleterange',
+          'remove', 'pop', 'clear', '__appendrange__':
+            ctx.RaiseExceptionFmt('Cannot change the length of a static array (`%s`)', [T.ToString()], FDocPos);
+        end;
+
+      // a.M(): `array of T`'s method, unless the static type has its own M
+      if (FStaticNode = nil) and (Target = SelfExpr) then
+      begin
+        Concrete := False;
+        Cands := ctx.GetVarList(Name);
+        for i := 0 to Cands.High do
+          if (Cands.Data[i].VarType is XType_Method) and XType_Method(Cands.Data[i].VarType).TypeMethod and
+             (Length(XType_Method(Cands.Data[i].VarType).Params) > 0) and
+             XType_Method(Cands.Data[i].VarType).Params[0].Equals(T) then
+            Concrete := True;
+        if not Concrete then
+          SelfExpr := XTree_StaticView.Create(SelfExpr, ctx, SelfExpr.FDocPos);
+      end;
+    end;
+
+    if FStaticNode <> nil then
+      FStaticNode.FSettings := Self.FSettings;
+  end;
+  Result := FStaticNode <> nil;
+end;
+
+(*
+  A static array passed where no overload takes it is passed as `array of T`
+  (an open array, as FPC does), if that then resolves.
+*)
 function XTree_Invoke.ResolveMethod(out Func: TXprVar; out FuncType: XType): Boolean;
+var
+  Saved: XNodeArray;
+  SavedNamed: XNodeArray;
+  i: Int32;
+  Changed: Boolean;
+begin
+  Result := ResolveMethodInner(Func, FuncType);
+  if Result or (Length(Args) = 0) then Exit;
+
+  Saved := System.Copy(Args);
+  SavedNamed := nil;
+  SetLength(SavedNamed, Length(Args));
+  Changed := False;
+  for i := 0 to High(Args) do
+  begin
+    SavedNamed[i] := nil;
+    if Args[i] = nil then Continue;
+    if Args[i] is XTree_NamedArg then
+    begin
+      if SafeResType(XTree_NamedArg(Args[i]).Value) is XType_StaticArray then
+      begin
+        SavedNamed[i] := XTree_NamedArg(Args[i]).Value;
+        XTree_NamedArg(Args[i]).Value := XTree_StaticView.Create(SavedNamed[i], ctx, SavedNamed[i].FDocPos);
+        Changed := True;
+      end;
+    end
+    else if SafeResType(Args[i]) is XType_StaticArray then
+    begin
+      Args[i] := XTree_StaticView.Create(Args[i], ctx, Args[i].FDocPos);
+      Changed := True;
+    end;
+  end;
+  if not Changed then Exit;
+
+  Result := ResolveMethodInner(Func, FuncType);
+  if not Result then
+  begin
+    Args := Saved;
+    for i := 0 to High(Args) do
+      if SavedNamed[i] <> nil then
+        XTree_NamedArg(Args[i]).Value := SavedNamed[i];
+  end;
+end;
+
+function XTree_Invoke.ResolveMethodInner(out Func: TXprVar; out FuncType: XType): Boolean;
 var
   i: Int32;
   arguments: XTypeArray;
@@ -6146,6 +6688,12 @@ begin
 
   if FResType = nil then
   begin
+    if StaticRewrite() then
+    begin
+      FResType := FStaticNode.ResType();
+      Exit(FResType);
+    end;
+
     if(Method is XTree_Identifier) and (Length(Args) = 1) and (ctx.GetType(XTree_Identifier(Method).Name) <> nil) then
     begin
       FResType := ctx.GetType(XTree_Identifier(Method).Name);
@@ -6331,6 +6879,11 @@ var
     begin
       paramIndex   := i + impliedArgs;
 
+      // a static array where `array of T` is expected: passed as that, in place
+      if (FuncType.Params[paramIndex] is XType_Array) and
+         (SafeResType(resolvedArgs[i]) is XType_StaticArray) then
+        resolvedArgs[i] := XTree_StaticView.Create(resolvedArgs[i], ctx, resolvedArgs[i].FDocPos);
+
       // we might need it as l-value (index for example)
       if (FuncType.Passing[paramIndex] = pbRef){ and (resolvedArgs[i] is XTree_Index)} then
         initialArg := resolvedArgs[i].CompileLValue(NullResVar)
@@ -6431,6 +6984,9 @@ var
   Import: PXprNativeImport;
   paramOffset, expectedArgs: Int32;
 begin
+  if StaticRewrite() then
+    Exit(FStaticNode.Compile(Dest, Flags));
+
   Result := NullResVar;
   Func   := NullResVar;
   FreeingInstance := False;
@@ -6663,7 +7219,7 @@ begin
 
   // A function call returning a record is addressable - the return value
   // lives on the stack and can be used as an lvalue for field access.
-  if Self.ResType() is XType_Record then
+  if (Self.ResType() is XType_Record) or (Self.ResType() is XType_StaticArray) then
   begin
     Result := Self.Compile(Dest, []);
     Exit;
@@ -6766,6 +7322,83 @@ end;
 // ============================================================================
 // Simple index operation
 //
+// ============================================================================
+// XTree_StaticView
+// ============================================================================
+
+constructor XTree_StaticView.Create(AExpr: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos);
+begin
+  inherited Create(ACTX, DocPos);
+  Self.Expr := AExpr;
+end;
+
+function XTree_StaticView.ToString(Offset:string=''): string;
+begin
+  Result := Offset + 'StaticView(' + Expr.ToString() + ')';
+end;
+
+function XTree_StaticView.ResType(): XType;
+begin
+  if FResType = nil then
+    FResType := XType_StaticArray(Expr.ResType()).DynType(ctx);
+  Result := FResType;
+end;
+
+function XTree_StaticView.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+var
+  T: XType_StaticArray;
+  V, D, H: TXprVar;
+  InPlace: Boolean;
+begin
+  T := Expr.ResType() as XType_StaticArray;
+  InPlace := False;
+  V := StaticValue(Expr, Flags);
+
+  // a plain variable has the header in front of it (see RegVar)
+  InPlace := IsStaticInPlace(Expr, V);
+
+  if not InPlace then
+  begin
+    D := ctx.GetTempVar(T);
+    EmitStaticCopy(Self, D, V, T.Size);
+    V := D;
+  end;
+
+  // the header: refcount -1 (not owned, never freed or resized in place), High
+  H := V;
+  H.VarType := ctx.GetType(xtInt);
+  H.Addr := V.Addr - 2 * SizeOf(SizeInt);
+  Self.Emit(GetInstr(icMOV, [H, ctx.RegConst(Int64(-1))]), FDocPos);
+  H.Addr := V.Addr - SizeOf(SizeInt);
+  Self.Emit(GetInstr(icMOV, [H, ctx.RegConst(Int64(T.Count - 1))]), FDocPos);
+
+  Result := ctx.GetTempVar(Self.ResType());
+  Self.Emit(GetInstr(icADDR, [Result, V]), FDocPos);
+  if Dest <> NullResVar then
+  begin
+    Self.Emit(GetInstr(icMOV, [Dest, Result]), FDocPos);
+    Result := Dest;
+  end;
+end;
+
+function XTree_StaticView.CompileLValue(Dest: TXprVar): TXprVar;
+begin
+  Result := Self.Compile(NullResVar, []);
+end;
+
+function XTree_StaticView.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+begin
+  Expr.DelayedCompile(Dest, Flags);
+  Result := NullResVar;
+end;
+
+function XTree_StaticView.Copy(): XTree_Node;
+begin
+  Result := XTree_StaticView.Create(Expr.Copy(), FContext, FDocPos);
+  Result.FSettings := Self.FSettings;
+end;
+
+
 constructor XTree_Index.Create(AExpr: XTree_Node; const AIndices:array of XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos);
 var i:Int32;
 begin
@@ -6893,6 +7526,12 @@ begin
     if exprType = nil then
       Exit(nil); // Prevent AV if the field/expr type could not be resolved
 
+    if exprType is XType_StaticArray then
+    begin
+      exprType := XType_StaticArray(exprType).ItemType;
+      Continue;
+    end;
+
     if (not (exprType is XType_Array)) and (not (exprType.BaseType = xtPointer)) then
       ctx.RaiseExceptionFmt('Cannot index into non-array type `%s`', [exprType.ToString], Self.Expr.FDocPos);
 
@@ -6914,6 +7553,100 @@ begin
 
   FResType := exprType;
   Exit(inherited);
+end;
+
+(*
+  a[i] on a static array: base + (i - Lo) * ItemSize, with Lo folded into the
+  base address, so a 0-based array costs exactly what a dynamic one does. A
+  literal index on a variable is only an offset, like a record field.
+*)
+function XTree_Index.CompileStatic(Dest: TXprVar; Flags: TCompilerFlags; LValue: Boolean): TXprVar;
+var
+  T: XType_StaticArray;
+  ArrVar, IndexVar, BaseVar, AddressVar, HdrVar: TXprVar;
+  ItemSize: SizeInt;
+  K: Int64;
+  Checked: Boolean;
+begin
+  T := XType_StaticArray(Expr.ResType());
+  ItemSize := T.ItemType.Size();
+
+  ArrVar := StaticValue(Expr, Flags);
+  if ArrVar = NullResVar then
+    ctx.RaiseException('Left expression compiled to NullResVar', Expr.FDocPos);
+
+  // -- a[3]: known at compile time ---------------------------------------------
+  if StaticConstIndex(Indices[0], K) then
+  begin
+    if (K < T.Lo) or (K > T.Hi) then
+      ctx.RaiseExceptionFmt('Index %d is out of range for `%s` (%d..%d)', [K, T.ToString(), T.Lo, T.Hi], Indices[0].FDocPos);
+
+    if not ArrVar.Reference then
+    begin
+      Result := ArrVar;
+      Result.Addr += (K - T.Lo) * ItemSize;
+      Result.VarType := T.ItemType;
+      Exit;
+    end;
+
+    AddressVar := StaticBasePtr(Self, ArrVar, (K - T.Lo) * ItemSize);
+  end else
+  // -- a[i] ----------------------------------------------------------------------
+  begin
+    if not (Indices[0].ResType() is XType_Ordinal) then
+      ctx.RaiseExceptionFmt('Static array index must be ordinal, got `%s`', [Indices[0].ResType().ToString()], Indices[0].FDocPos);
+    // a Char or Bool index is unsigned: widen it (as an Int8 it would sign-extend)
+    if Indices[0].ResType().BaseType in [xtBool, xtAnsiChar, xtUnicodeChar] then
+      Indices[0] := XTree_TypeCast.Create(ctx.GetType(xtInt), Indices[0], ctx, Indices[0].FDocPos);
+
+    Checked := ctx.CurrentSetting(Self.FSettings).RangeChecks;
+    if Checked then
+    begin
+      // the 0-based index, bounded by a header that holds the item count
+      if T.Lo <> 0 then
+        with XTree_BinaryOp.Create(op_SUB, Indices[0], XTree_Int.Create(IntToStr(T.Lo), ctx, FDocPos), ctx, FDocPos) do
+        try
+          FSettings := ctx.CurrentSetting(Self.FSettings);
+          IndexVar := Compile(NullResVar, Flags).IfRefDeref(ctx);
+        finally
+          Left := nil;
+          Free;
+        end
+      else
+        IndexVar := Indices[0].Compile(NullResVar, Flags).IfRefDeref(ctx);
+
+      HdrVar := ctx.GetTempVar(ctx.GetType(xtPointer));
+      Self.Emit(GetInstr(icMOV, [HdrVar, ctx.RegConst(StaticRangeHeader(T.Count))]), FDocPos);
+      ctx.EmitRangeCheck(HdrVar, IndexVar, ctx.TryGetVar('__G_RangeExceptionTemplate'), FDocPos);
+      BaseVar := StaticBasePtr(Self, ArrVar, 0);
+    end else
+    begin
+      IndexVar := Indices[0].Compile(NullResVar, Flags).IfRefDeref(ctx);
+      if HasStaticSlot(Expr, ArrVar) then
+        BaseVar := StaticSlotVar(ctx, ArrVar)   // set at the declaration
+      else
+        BaseVar := StaticBasePtr(Self, ArrVar, -T.Lo * ItemSize);
+    end;
+
+    AddressVar := ctx.GetTempVar(ctx.GetType(xtPointer));
+    Self.Emit(GetInstr(icFMA, [IndexVar, Immediate(ItemSize), BaseVar, AddressVar]), FDocPos);
+  end;
+
+  AddressVar.Reference := False;
+  AddressVar.VarType   := T.ItemType;
+  if LValue then
+  begin
+    Result := AddressVar;
+    Result.Reference   := True;
+    Result.IsTemporary := ArrVar.IsTemporary;
+  end
+  else if T.ItemType is XType_StaticArray then
+  begin
+    // a row read as a value: keep it a reference, readers copy what they need
+    Result := AddressVar;
+    Result.Reference := True;
+  end else
+    Result := AddressVar.Deref(ctx, Dest);
 end;
 
 function XTree_Index.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
@@ -6979,6 +7712,9 @@ begin
     Nested.FSettings := Self.FSettings;
     Exit(Nested.Compile(Dest, Flags));
   end;
+
+  if Expr.ResType() is XType_StaticArray then
+    Exit(CompileStatic(Dest, Flags, False));
 
   // -- Indices[x] ---------------------
   Index  := Indices[0];
@@ -7091,7 +7827,42 @@ var
   ArrVar, LocalVar, IndexVar, AddressVar: TXprVar;
   ItemSize, i: Int32;
   CurrentType: XType;
+  Nested: XTree_Node;
+  HasStatic: Boolean;
 begin
+  // a static array anywhere in a[i, j, ..]: one level at a time
+  if Length(Indices) > 1 then
+  begin
+    HasStatic := False;
+    CurrentType := Expr.ResType();
+    for i := 0 to High(Indices) do
+    begin
+      if CurrentType is XType_StaticArray then
+      begin
+        HasStatic := True;
+        Break;
+      end;
+      if CurrentType is XType_Array then CurrentType := XType_Array(CurrentType).ItemType
+      else if CurrentType is XType_Pointer then CurrentType := XType_Pointer(CurrentType).ItemType
+      else Break;
+      if CurrentType = nil then Break;
+    end;
+    if HasStatic then
+    begin
+      Nested := XTree_Index.Create(Expr, Indices[0], FContext, FDocPos);
+      Nested.FSettings := Self.FSettings;
+      for i := 1 to High(Indices) do
+      begin
+        Nested := XTree_Index.Create(Nested, Indices[i], FContext, FDocPos);
+        Nested.FSettings := Self.FSettings;
+      end;
+      Exit(Nested.CompileLValue(Dest));
+    end;
+  end;
+
+  if Expr.ResType() is XType_StaticArray then
+    Exit(CompileStatic(Dest, [], True));
+
   // -- Indices[x]: -------------------------------------
   ArrVar   := Expr.CompileLValue(NullResVar);
   // not addressable (a call returning an array): index the value it returns
@@ -8300,6 +9071,13 @@ begin
     itemAssignment := XTree_Invoke.Create(XTree_Identifier.Create('ToArray', ctx, FDocPos), [], ctx, Self.Collection.FDocPos);
     XTree_Invoke(itemAssignment).SelfExpr := Self.Collection;
     Self.Collection := itemAssignment;
+    collectionType := Self.Collection.ResType();
+  end;
+
+  // a static array is walked as `array of T`, in place
+  if collectionType is XType_StaticArray then
+  begin
+    Self.Collection := XTree_StaticView.Create(Self.Collection, ctx, Self.Collection.FDocPos);
     collectionType := Self.Collection.ResType();
   end;
 
@@ -10220,6 +10998,65 @@ begin
     finally
       Free;
     end;
+    Exit(NullResVar);
+  end;
+
+  // -- dynamic := static: a new array with a copy of the items ----------------
+  if (Left.ResType() is XType_Array) and not (Left.ResType() is XType_String) and
+     (Right.ResType() is XType_StaticArray) and
+     XType_Array(Left.ResType()).ItemType.Equals(XType_StaticArray(Right.ResType()).ItemType) then
+  begin
+    with XTree_Assign.Create(op_Asgn, Left,
+           XTree_TypeCast.Create(Left.ResType(), Right, ctx, Right.FDocPos), ctx, FDocPos) do
+    try
+      FSettings := ctx.CurrentSetting(Self.FSettings);
+      Result := Compile(Dest, Flags);
+    finally
+      Free;
+    end;
+    Exit;
+  end;
+
+  // -- static array := static array: a copy of the items ----------------------
+  if Left.ResType() is XType_StaticArray then
+  begin
+    // array[4] of Int64 := array[4] of Int32: item by item
+    if (Right.ResType() is XType_StaticArray) and
+       (XType_StaticArray(Right.ResType()).Count = XType_StaticArray(Left.ResType()).Count) and
+       not Left.ResType().CanAssign(Right.ResType()) and
+       XType_StaticArray(Left.ResType()).ItemType.CanAssign(XType_StaticArray(Right.ResType()).ItemType) and
+       (XType_StaticArray(Left.ResType()).Count <= 1024) then
+    begin
+      RightVar := StaticValue(Right, Flags);
+      LeftVar  := Left.CompileLValue(NullResVar);
+      for i := 0 to XType_StaticArray(Left.ResType()).Count - 1 do
+        with XTree_Assign.Create(op_Asgn,
+          XTree_Index.Create(XTree_VarStub.Create(LeftVar, ctx, FDocPos),
+            XTree_Int.Create(IntToStr(XType_StaticArray(Left.ResType()).Lo + i), ctx, FDocPos), ctx, FDocPos),
+          XTree_Index.Create(XTree_VarStub.Create(RightVar, ctx, FDocPos),
+            XTree_Int.Create(IntToStr(XType_StaticArray(Right.ResType()).Lo + i), ctx, FDocPos), ctx, FDocPos),
+          ctx, FDocPos) do
+        try
+          FSettings := ctx.CurrentSetting(Self.FSettings);
+          Compile(NullResVar, Flags);
+        finally
+          Free;
+        end;
+      Exit(NullResVar);
+    end;
+
+    if (Right.ResType() = nil) or not Left.ResType().CanAssign(Right.ResType()) then
+    begin
+      if Right.ResType() <> nil then
+        ctx.RaiseExceptionFmt('Cannot assign `%s` to `%s`', [Right.ResType().ToString(), Left.ResType().ToString()], FDocPos)
+      else
+        ctx.RaiseExceptionFmt('Cannot assign to `%s`', [Left.ResType().ToString()], FDocPos);
+    end;
+    RightVar := StaticValue(Right, Flags);
+    LeftVar  := Left.CompileLValue(NullResVar);
+    if LeftVar = NullResVar then
+      ctx.RaiseException('Left-hand side of assignment is not a valid destination.', Left.FDocPos);
+    EmitStaticCopy(Self, LeftVar, RightVar, Left.ResType().Size);
     Exit(NullResVar);
   end;
 
@@ -12317,5 +13154,13 @@ begin
   Result := Captured.Items;
 end;
 
+
+
+initialization
+  InitCriticalSection(StaticHeaderLock);
+
+finalization
+  FreeStaticHeaders();
+  DoneCriticalSection(StaticHeaderLock);
 
 end.

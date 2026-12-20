@@ -1,0 +1,125 @@
+// ============================================================
+// Static arrays: array[N] of T, array[Lo..Hi] of T, array[N, M] of T
+// Fixed-size values stored inline. Every check prints passed/FAIL.
+// ============================================================
+
+func sa_check(cond: Bool; lbl: string)
+  if (cond) then
+    print 'passed: ' + lbl
+  else
+    print 'FAIL: ' + lbl
+    raise Exception('test_static_array failed: ' + lbl)
+
+type TSaVec = array[3] of Double
+type TSaRec = record
+  id: Int32
+  v: TSaVec
+  tag: UInt8
+
+type TSaGrid = array[2, 3] of Int32
+
+func sa_norm2(v: TSaVec): Double
+  return v[0]*v[0] + v[1]*v[1] + v[2]*v[2]
+
+func sa_scaled(v: TSaVec; k: Double): TSaVec
+  for (var i := 0; i < 3; i += 1) do
+    Result[i] := v[i] * k
+
+func sa_poke(ref v: TSaVec)
+  v[1] := 42
+
+func sa_total(x: array of Int): Int
+  for (var e in x) do Result += e
+
+func sa_grid_sum(g: TSaGrid): Int
+  for (var i := 0; i < 2; i += 1) do
+    for (var j := 0; j < 3; j += 1) do
+      Result += g[i, j]
+
+func sa_local_loop(): Int
+  var a: array[100] of Int
+  for (var r := 0; r < 3; r += 1) do
+    for (var i := 0; i < 100; i += 1) do
+      a[i] += i
+  for (var i := 0; i < 100; i += 1) do
+    Result += a[i]
+
+func test_static_layout()
+  sa_check(SizeOf(TSaVec) = 24, '1.1 SizeOf array[3] of Double is 24')
+  sa_check(SizeOf(TSaRec) = 40, '1.2 a static array field is inline in a record')
+  sa_check(SizeOf(TSaGrid) = 24, '1.3 array[2, 3] of Int32 is 24 bytes')
+  var r: TSaRec
+  sa_check((Pointer(Addr(r.tag)) - Pointer(Addr(r))) = 32, '1.4 the field after it sits past its items')
+
+func test_static_values()
+  var a: array[3] of Int
+  a[0] := 10; a[1] := 20; a[2] := 30
+  var b := a
+  b[1] := 99
+  sa_check((a[1] = 20) and (b[1] = 99), '2.1 assignment copies the items')
+  sa_check((Len(a) = 3) and (High(a) = 2) and (Low(a) = 0), '2.2 Len/High/Low are the declared bounds')
+
+  var v: TSaVec := [1, 2, 2]
+  sa_check(sa_norm2(v) = 9, '2.3 passed by value')
+  var w := sa_scaled(v, 3)
+  sa_check((w[0] = 3) and (w[2] = 6) and (v[2] = 2), '2.4 returned by value')
+  sa_poke(v)
+  sa_check(v[1] = 42, '2.5 a ref parameter writes the items of the caller')
+
+  var r: TSaRec
+  r.v := w
+  r.v[1] := 7
+  sa_check((r.v[0] = 3) and (r.v[1] = 7) and (w[1] = 6), '2.6 a record field is its own copy')
+
+  var z: TSaVec := [5, 5, 5]
+  z := []
+  sa_check((z[0] = 0) and (z[2] = 0), '2.7 := [] clears it')
+
+func test_static_bounds()
+  var c: array[1..4] of Int32
+  for (var i := 1; i <= 4; i += 1) do
+    c[i] := i * 10
+  sa_check((c[1] = 10) and (c[4] = 40), '3.1 array[1..4] is indexed from 1')
+  sa_check((Low(c) = 1) and (High(c) = 4) and (Len(c) = 4), '3.2 Low/High of array[1..4]')
+  sa_check(c.IndexOf(30) = 2, '3.3 intrinsics see it 0-based')
+
+  var g: array[-2..2] of Int32
+  for (var i := -2; i <= 2; i += 1) do
+    g[i] := i * i
+  sa_check((g[-2] = 4) and (g[0] = 0) and (g.Sum() = 10), '3.4 negative bounds')
+
+func test_static_nested()
+  var m: TSaGrid
+  m[1, 2] := 5
+  m[0][1] := 4
+  sa_check((m[1][2] = 5) and (m[0, 1] = 4), '4.1 m[i, j] and m[i][j] are the same item')
+  sa_check(sa_grid_sum(m) = 9, '4.2 a 2D static array passed by value')
+  var row := m[1]
+  row[0] := 1
+  sa_check((m[1][0] = 0) and (row[2] = 5), '4.3 a row read out is a copy')
+
+  var list: array of TSaVec
+  list.SetLen(2)
+  list[1][2] := 8
+  sa_check(list[1][2] = 8, '4.4 a dynamic array of static arrays')
+
+func test_static_intrinsics()
+  var a: array[4] of Int := [4, 1, 3, 2]
+  sa_check(sa_total(a) = 10, '5.1 passed as array of Int')
+  sa_check(a.Contains(3) and not a.Contains(9), '5.2 Contains')
+  var s := 0
+  for (var x in a) do s += x
+  sa_check(s = 10, '5.3 for-in')
+  var srt := a.Sorted()
+  sa_check((srt[0] = 1) and (srt[3] = 4) and (a[0] = 4), '5.4 Sorted gives a new array, a is unchanged')
+  var d: array of Int := a
+  d[0] := 100
+  sa_check((a[0] = 4) and (d.Len() = 4), '5.5 a dynamic array from it is a copy')
+  sa_check(a.ToStr() = '[4, 1, 3, 2]', '5.6 ToStr')
+  sa_check(sa_local_loop() = 14850, '5.7 a local array in a loop')
+
+test_static_layout()
+test_static_values()
+test_static_bounds()
+test_static_nested()
+test_static_intrinsics()

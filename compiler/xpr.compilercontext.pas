@@ -257,6 +257,19 @@ type
     //
     PatchPositions: specialize TArrayList<PtrInt>;
     BasicBlockID: SizeInt;
+    // static array locals whose base word is set (see XPR_STATIC_HEADER)
+    StaticSlots: array of record
+      Method: Pointer;
+      Addr: PtrInt;
+    end;
+    // addresses of static array variables already taken in this basic block
+    StaticAddrCache: array of record
+      Block, Scope: SizeInt;
+      Addr: PtrInt;
+      MemPos: EMemPos;
+      IsGlobal: Boolean;
+      Ptr: TXprVar;
+    end;
 
     // auto managed memory
     ManagedTypes: TTypeMemManagement;
@@ -1372,6 +1385,8 @@ function TCompilerContext.GetTempVar(Typ: XType): TXprVar;
 begin
   Assert(Typ <> nil);
   Result := TXprVar.Create(Typ);
+  if Typ is XType_StaticArray then
+    IncStackPos(XPR_STATIC_HEADER);
   Result.Addr := StackPos;
   if not IsInsideFunction() then
     Result.IsGlobal := True;
@@ -1669,6 +1684,10 @@ begin
     PrefixedName := CurrentNamespace + Name
   else
     PrefixedName := Name;
+
+  // a static array keeps a not-owned dynamic-array header just before it
+  if Value.VarType is XType_StaticArray then
+    IncStackPos(XPR_STATIC_HEADER);
 
   Value.Addr := StackPos;
   if not IsInsideFunction() then
@@ -3016,6 +3035,17 @@ begin
   SetLength(FResolvingTypes, Length(FResolvingTypes) + 1);
   FResolvingTypes[High(FResolvingTypes)] := PseudoType;
   try
+  if PseudoType is XType_StaticArray then
+  begin
+    inner := XType_StaticArray(PseudoType).ItemType;
+    Self.ResolveToFinalType(inner);
+    if inner <> XType_StaticArray(PseudoType).ItemType then
+    begin
+      PseudoType := XType_StaticArray.Create(inner, XType_StaticArray(PseudoType).Lo, XType_StaticArray(PseudoType).Count);
+      Self.AddManagedType(PseudoType);
+    end;
+    Exit;
+  end;
   case PseudoType.BaseType of
     xtUnknown:
       begin
@@ -3968,6 +3998,19 @@ begin
       Exit;
     end;
     newFT.Free;
+    Exit(T);
+  end;
+
+  // array[N] of T
+  if T is XType_StaticArray then
+  begin
+    inner := SubstTypeParams(XType_StaticArray(T).ItemType, Params, Concretes);
+    if inner <> XType_StaticArray(T).ItemType then
+    begin
+      Result := XType_StaticArray.Create(inner, XType_StaticArray(T).Lo, XType_StaticArray(T).Count);
+      Self.AddManagedType(Result);
+      Exit;
+    end;
     Exit(T);
   end;
 

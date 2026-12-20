@@ -92,7 +92,7 @@ EXC Bugs_ResultOverrideConstRef EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_Re
 PASS Bugs_SetOfChar 
 PASS Bugs_ShortEnum 
 PASS Bugs_StackSpill 
-EXC Bugs_StaticArrayAssign EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_StaticArrayAssign.pas:8:4 Cannot assign `array of Int32` to `array of Int64` 
+PASS Bugs_StaticArrayAssign 
 PASS Bugs_StaticMethodSelf 
 PASS Bugs_StringCase 
 EXC Bugs_ToStringForDerivatives EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ToStringForDerivatives.pas:8:18 No earlier `ToString` with this signature for `inherited` to call 
