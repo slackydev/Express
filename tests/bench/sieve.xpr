@@ -1,0 +1,15 @@
+{$jit max}
+func main()
+  var n: Int = 20000000
+  var flags: array of Int8
+  flags.SetLen(n+1)
+  var t := MarkTime()
+  var count: Int = 0
+  for(var i: Int = 2; i <= n; i += 1) do
+    if (flags[i] = 0) then
+      count += 1
+      for(var j: Int = i*i; j <= n; j += i) do
+        flags[j] := 1
+  print 'ms ' + (MarkTime()-t).ToStr()
+  print 'chk ' + count.ToStr()
+main()

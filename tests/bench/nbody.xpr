@@ -1,0 +1,48 @@
+{$jit max}
+type TBody = record
+  x, y, z, vx, vy, vz, mass: Double
+
+func energy(ref b: array of TBody): Double
+  var e: Double = 0
+  for(var i: Int = 0; i < b.Len(); i += 1) do
+    e := e + 0.5 * b[i].mass * (b[i].vx*b[i].vx + b[i].vy*b[i].vy + b[i].vz*b[i].vz)
+    for(var j: Int = i+1; j < b.Len(); j += 1) do
+      var dx: Double = b[i].x - b[j].x
+      var dy: Double = b[i].y - b[j].y
+      var dz: Double = b[i].z - b[j].z
+      e := e - b[i].mass * b[j].mass / Sqrt(dx*dx + dy*dy + dz*dz)
+  return e
+
+func advance(ref b: array of TBody; dt: Double)
+  var n: Int = b.Len()
+  for(var i: Int = 0; i < n; i += 1) do
+    for(var j: Int = i+1; j < n; j += 1) do
+      var dx: Double = b[i].x - b[j].x
+      var dy: Double = b[i].y - b[j].y
+      var dz: Double = b[i].z - b[j].z
+      var d2: Double = dx*dx + dy*dy + dz*dz
+      var mag: Double = dt / (d2 * Sqrt(d2))
+      b[i].vx := b[i].vx - dx * b[j].mass * mag
+      b[i].vy := b[i].vy - dy * b[j].mass * mag
+      b[i].vz := b[i].vz - dz * b[j].mass * mag
+      b[j].vx := b[j].vx + dx * b[i].mass * mag
+      b[j].vy := b[j].vy + dy * b[i].mass * mag
+      b[j].vz := b[j].vz + dz * b[i].mass * mag
+  for(var i: Int = 0; i < n; i += 1) do
+    b[i].x := b[i].x + dt * b[i].vx
+    b[i].y := b[i].y + dt * b[i].vy
+    b[i].z := b[i].z + dt * b[i].vz
+
+func main()
+  var b: array of TBody
+  b.SetLen(5)
+  for(var i: Int = 0; i < 5; i += 1) do
+    b[i].x := i * 1.1; b[i].y := i * 0.7 - 1.0; b[i].z := i * 0.3 + 0.5
+    b[i].vx := 0.01 * i; b[i].vy := -0.02 * i; b[i].vz := 0.005
+    b[i].mass := 1.0 + i * 0.5
+  var t := MarkTime()
+  for(var s: Int = 0; s < 500000; s += 1) do
+    advance(b, 0.001)
+  print 'ms ' + (MarkTime()-t).ToStr()
+  print 'chk ' + energy(b).ToStr()
+main()

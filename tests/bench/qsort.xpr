@@ -1,0 +1,30 @@
+{$jit max}
+func qs(ref a: array of Int; lo, hi: Int)
+  var i: Int = lo
+  var j: Int = hi
+  var p: Int = a[(lo + hi) shr 1]
+  while (i <= j) do
+    while (a[i] < p) do i += 1
+    while (a[j] > p) do j -= 1
+    if (i <= j) then
+      var tmp: Int = a[i]
+      a[i] := a[j]
+      a[j] := tmp
+      i += 1
+      j -= 1
+  if (lo < j) then qs(a, lo, j)
+  if (i < hi) then qs(a, i, hi)
+
+func main()
+  var n: Int = 2000000
+  var a: array of Int
+  a.SetLen(n)
+  var s: Int = 12345
+  for(var i: Int = 0; i < n; i += 1) do
+    s := (s * 1103515245 + 12345) & 2147483647
+    a[i] := s % 1000000
+  var t := MarkTime()
+  qs(a, 0, n-1)
+  print 'ms ' + (MarkTime()-t).ToStr()
+  print 'chk ' + (a[0] + a[n shr 1] * 3 + a[n-1] * 7).ToStr()
+main()

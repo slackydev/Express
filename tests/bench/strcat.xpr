@@ -1,0 +1,14 @@
+{$jit max}
+func main()
+  var t := MarkTime()
+  var s: String = ''
+  for(var i: Int = 0; i < 50000; i += 1) do
+    s := s + IntToStr(i % 1000)
+    s := s + ','
+  var commas: Int = 0
+  for(var i: Int = 1; i <= s.Len(); i += 1) do
+    if (Ord(s[i]) = 44) then
+      commas += 1
+  print 'ms ' + (MarkTime()-t).ToStr()
+  print 'chk ' + s.Len().ToStr() + ' ' + commas.ToStr()
+main()

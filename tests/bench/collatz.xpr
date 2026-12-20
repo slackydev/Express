@@ -1,0 +1,20 @@
+{$jit max}
+func main()
+  var best: Int = 0
+  var bestn: Int = 0
+  var t := MarkTime()
+  for(var n: Int = 1; n < 1000000; n += 1) do
+    var x: Int = n
+    var steps: Int = 0
+    while (x != 1) do
+      if ((x & 1) = 0) then
+        x := x shr 1
+      else
+        x := 3*x + 1
+      steps += 1
+    if (steps > best) then
+      best := steps
+      bestn := n
+  print 'ms ' + (MarkTime()-t).ToStr()
+  print 'chk ' + bestn.ToStr() + ' ' + best.ToStr()
+main()

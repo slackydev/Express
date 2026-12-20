@@ -1,0 +1,12 @@
+{$jit max}
+func main()
+  var t := MarkTime()
+  var a: array of Int
+  for(var i: Int = 0; i < 1000000; i += 1) do
+    a.Append(i xor 12345)
+  var s: Int = 0
+  for(var i: Int = 0; i < a.Len(); i += 1) do
+    s += a[i]
+  print 'ms ' + (MarkTime()-t).ToStr()
+  print 'chk ' + s.ToStr()
+main()

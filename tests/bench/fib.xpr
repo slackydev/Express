@@ -1,0 +1,10 @@
+{$jit max}
+func fib(n: Int): Int
+  if (n < 2) then
+    return n
+  return fib(n-1) + fib(n-2)
+
+var t := MarkTime()
+var r := fib(32)
+print 'ms ' + (MarkTime()-t).ToStr()
+print 'chk ' + r.ToStr()
