@@ -1,0 +1,29 @@
+{$jit max}
+func main()
+  var n: Int = 400
+  var g, g2: array of array of Int8
+  g.SetLen(n); g2.SetLen(n)
+  for(var i: Int = 0; i < n; i += 1) do
+    g[i].SetLen(n); g2[i].SetLen(n)
+    for(var j: Int = 0; j < n; j += 1) do
+      if (((i*7 + j*13) % 5) = 0) then
+        g[i][j] := 1
+  var t := MarkTime()
+  for(var gen: Int = 0; gen < 100; gen += 1) do
+    for(var i: Int = 1; i < n-1; i += 1) do
+      for(var j: Int = 1; j < n-1; j += 1) do
+        var c: Int = g[i-1][j-1] + g[i-1][j] + g[i-1][j+1] + g[i][j-1] + g[i][j+1] + g[i+1][j-1] + g[i+1][j] + g[i+1][j+1]
+        if ((c = 3) or ((c = 2) and (g[i][j] = 1))) then
+          g2[i][j] := 1
+        else
+          g2[i][j] := 0
+    var tmp := g
+    g := g2
+    g2 := tmp
+  var alive: Int = 0
+  for(var i: Int = 0; i < n; i += 1) do
+    for(var j: Int = 0; j < n; j += 1) do
+      alive += g[i][j]
+  print 'ms ' + (MarkTime()-t).ToStr()
+  print 'chk ' + alive.ToStr()
+main()

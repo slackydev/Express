@@ -1,0 +1,31 @@
+{$jit max}
+type TShape = class
+  var k: Int
+  constructor Create(ak: Int)
+    self.k := ak
+  @virtual
+  func Area(x: Int): Int
+    return 0
+
+type TSquare = class(TShape)
+  @override
+  func Area(x: Int): Int
+    return x * self.k
+
+type TTri = class(TShape)
+  @override
+  func Area(x: Int): Int
+    return (x * self.k) shr 1
+
+func main()
+  var shapes: array of TShape
+  shapes.SetLen(2)
+  shapes[0] := new TSquare(3)
+  shapes[1] := new TTri(5)
+  var acc: Int = 0
+  var t := MarkTime()
+  for(var i: Int = 0; i < 10000000; i += 1) do
+    acc += shapes[i & 1].Area(i & 1023)
+  print 'ms ' + (MarkTime()-t).ToStr()
+  print 'chk ' + acc.ToStr()
+main()

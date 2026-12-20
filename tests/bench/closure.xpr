@@ -1,0 +1,16 @@
+{$jit max}
+type TF = lambda(Int): Int
+
+func apply(f: TF; n: Int): Int
+  var acc: Int = 0
+  for(var i: Int = 0; i < n; i += 1) do
+    acc += f(i)
+  return acc
+
+func main()
+  var k: Int = 7
+  var t := MarkTime()
+  var r := apply(lambda(x: Int): Int => (x * k) & 1023, 10000000)
+  print 'ms ' + (MarkTime()-t).ToStr()
+  print 'chk ' + r.ToStr()
+main()

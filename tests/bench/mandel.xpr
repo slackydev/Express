@@ -1,0 +1,23 @@
+{$jit max}
+func main()
+  var w: Int = 800
+  var h: Int = 600
+  var maxit: Int = 200
+  var total: Int = 0
+  var t := MarkTime()
+  for(var y: Int = 0; y < h; y += 1) do
+    var ci: Double = y * 2.0 / h - 1.0
+    for(var x: Int = 0; x < w; x += 1) do
+      var cr: Double = x * 3.0 / w - 2.0
+      var zr: Double = 0.0
+      var zi: Double = 0.0
+      var it: Int = 0
+      while ((it < maxit) and (zr*zr + zi*zi < 4.0)) do
+        var tmp: Double = zr*zr - zi*zi + cr
+        zi := 2.0*zr*zi + ci
+        zr := tmp
+        it += 1
+      total += it
+  print 'ms ' + (MarkTime()-t).ToStr()
+  print 'chk ' + total.ToStr()
+main()

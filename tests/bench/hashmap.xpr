@@ -1,0 +1,29 @@
+{$jit max}
+// open addressing, linear probe, same algorithm in FPC
+func main()
+  var cap: Int = 1 shl 21
+  var mask: Int = cap - 1
+  var keys, vals: array of Int
+  keys.SetLen(cap); vals.SetLen(cap)
+  for(var i: Int = 0; i < cap; i += 1) do
+    keys[i] := -1
+  var t := MarkTime()
+  var n: Int = 1000000
+  for(var i: Int = 0; i < n; i += 1) do
+    var key: Int = (i * 2654435761) & 268435455
+    var h: Int = ((key * 40503) xor (key shr 7)) & mask
+    while ((keys[h] != -1) and (keys[h] != key)) do
+      h := (h + 1) & mask
+    keys[h] := key
+    vals[h] := vals[h] + i
+  var found: Int = 0
+  for(var i: Int = 0; i < 2*n; i += 1) do
+    var key: Int = (i * 2654435761) & 268435455
+    var h: Int = ((key * 40503) xor (key shr 7)) & mask
+    while ((keys[h] != -1) and (keys[h] != key)) do
+      h := (h + 1) & mask
+    if (keys[h] = key) then
+      found += vals[h] & 7
+  print 'ms ' + (MarkTime()-t).ToStr()
+  print 'chk ' + found.ToStr()
+main()
