@@ -1,0 +1,5 @@
+// a protected field is for the methods of its class and descendants
+type TBase = class
+  protected var limit: Int
+var b := new TBase()
+print b.limit

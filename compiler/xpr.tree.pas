@@ -246,6 +246,10 @@ type
     Expr: XTree_Node;
     VarTypeName: string;
     IsConst, IsTypeOf: Boolean;
+    // as a class field: who may use it; UnitWide (Pascal, not `strict`)
+    // also lets the rest of the declaring file use it
+    Visibility: EFieldVisibility;
+    UnitWide: Boolean;
 
     constructor Create(AVariables: XIdentNodeList; AExpr: XTree_Node; AType: XType; Constant:Boolean; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     constructor Create(AVariable: string; AExpr: XTree_Node; AType: XType; Constant:Boolean; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
@@ -2620,7 +2624,21 @@ begin
 end;
 
 function XTree_Identifier.CompileLValue(Dest: TXprVar): TXprVar;
+var
+  FieldNode: XTree_Node;
 begin
+  // a field of a with subject (Pascal's implicit Self too) is written in
+  // place: compiled as a value, a class field would be a copy
+  if ctx.TryResolveWith(Self.Name, FDocPos, FieldNode) then
+  begin
+    try
+      Result := FieldNode.CompileLValue(Dest);
+    finally
+      FieldNode.Free;
+    end;
+    if Result <> NullResVar then Exit;
+  end;
+
   Result := Self.Compile(Dest,[]);
   Result.IsTemporary := False;
 end;
@@ -3513,8 +3531,10 @@ begin
     for j:=0 to FieldDecl.Variables.High do
     begin
       FieldNames.Add(FieldDecl.Variables.Data[j].Name);
-      Info.IsPrivate  := False;
+      Info.IsPrivate  := FieldDecl.Visibility = fvPrivate;
       Info.IsWritable := not FieldDecl.IsConst;
+      Info.Visibility := FieldDecl.Visibility;
+      if FieldDecl.UnitWide then Info.UnitDoc := FieldDecl.FDocPos.Document else Info.UnitDoc := '';
       FieldInfo.Add(Info);
 
       if FieldDecl.VarType <> nil then
@@ -6101,6 +6121,59 @@ begin
   Result := Offset + Self.Left.ToString() +'.'+ Right.ToString();
 end;
 
+(*
+  Field visibility: a public field is for anyone; a protected one for the
+  methods of the declaring class and its descendants; a private one for the
+  methods of the declaring type alone. A Pascal field that is not `strict`
+  is also open to the rest of its file, as in Delphi.
+*)
+procedure CheckFieldVisible(ctx: TCompilerContext; Left: XTree_Node; const FieldName: string; DocPos: TDocPos);
+var
+  Owner, S: XType;
+  Info: TFieldInfo;
+  DeclClass: XType_Class;
+  Vis: EFieldVisibility;
+  UnitDoc: string;
+begin
+  DeclClass := nil;
+  Owner := Left.ResType();
+  if Owner is XType_Class then
+  begin
+    if not XType_Class(Owner).FieldInfoOf(FieldName, Info, DeclClass) then Exit;
+    Vis := Info.Visibility;
+    UnitDoc := Info.UnitDoc;
+    Owner := DeclClass;
+  end
+  else if Owner is XType_Record then
+  begin
+    Vis := XType_Record(Owner).VisibilityOf(FieldName);
+    UnitDoc := XType_Record(Owner).UnitDoc;
+  end else
+    Exit;
+
+  if Vis = fvPublic then Exit;
+  if (UnitDoc <> '') and (DocPos.Document = UnitDoc) then Exit;
+  if ctx.InMethodOf(Owner, Vis = fvProtected) then Exit;
+  // `self.x` where self is (a descendant of) the owner: a method, or a
+  // lambda made in one, which is compiled outside the method
+  if IsSelf(Left) then
+  begin
+    S := Left.ResType();
+    while S <> nil do
+    begin
+      if (S = Owner) or S.Equals(Owner) then Exit;
+      if (Vis = fvProtected) and (S is XType_Class) then S := XType_Class(S).Parent else S := nil;
+    end;
+  end;
+
+  if Vis = fvProtected then
+    ctx.RaiseExceptionFmt('Field `%s` of `%s` is protected: only methods of `%s` and its descendants can use it',
+      [FieldName, Owner.ToString(), Owner.ToString()], DocPos)
+  else
+    ctx.RaiseExceptionFmt('Field `%s` of `%s` is private: only methods of `%s` can use it',
+      [FieldName, Owner.ToString(), Owner.ToString()], DocPos);
+end;
+
 function XTree_Field.ResType(): XType;
 var
   invoke: XTree_Invoke;
@@ -6230,6 +6303,7 @@ begin
 
       if Offset = -1 then
         ctx.RaiseExceptionFmt(eSyntaxError, 'Unrecognized fieldname `%s` in class `%s`', [Field.Name, Self.Left.ResType().ToString()], Field.FDocPos);
+      CheckFieldVisible(ctx, Self.Left, Field.Name, Field.FDocPos);
 
       // 1. Compile the 'Left' side to get the variable holding the object pointer.
       leftVar := Self.Left.Compile(NullResVar, Flags);
@@ -6258,6 +6332,7 @@ begin
       Offset  := XType_Record(Self.Left.ResType()).FieldOffset(Field.Name);
       if Offset = -1 then
         ctx.RaiseExceptionFmt(eSyntaxError, 'Unrecognized fieldname `%s`', [Field.Name], Field.FDocPos);
+      CheckFieldVisible(ctx, Self.Left, Field.Name, Field.FDocPos);
 
       leftVar := Self.Left.CompileLValue(NullResVar);
       if (LeftVar.Reference) then
@@ -6317,6 +6392,7 @@ begin
       Offset  := XType_Class(Self.Left.ResType()).FieldOffset(Field.Name);
       if Offset = -1 then
         ctx.RaiseExceptionFmt('Unrecognized fieldname `%s` in class `%s`', [Field.Name, Self.Left.ResType().ToString()], Field.FDocPos);
+      CheckFieldVisible(ctx, Self.Left, Field.Name, Field.FDocPos);
 
       if (not XType_Class(Self.Left.ResType()).IsWritable(Field.Name)) then
       begin
@@ -6354,6 +6430,7 @@ begin
 
       if Offset = -1 then
         ctx.RaiseExceptionFmt(eSyntaxError, 'Unrecognized fieldname `%s`', [Field.Name], Field.FDocPos);
+      CheckFieldVisible(ctx, Self.Left, Field.Name, Field.FDocPos);
 
       LeftVar := Self.Left.CompileLValue(Dest);
       if (LeftVar.Reference) then
@@ -12054,6 +12131,8 @@ begin
   if Self.Expr <> nil then NewExpr := Self.Expr.Copy else NewExpr := nil;
   Result := XTree_VarDecl.Create(CopyIdentNodeList(Self.Variables), NewExpr, Self.VarType, Self.IsConst, FContext, FDocPos);
   (Result as XTree_VarDecl).IsTypeOf := Self.IsTypeOf;
+  (Result as XTree_VarDecl).Visibility := Self.Visibility;
+  (Result as XTree_VarDecl).UnitWide := Self.UnitWide;
 
   if (Self.VarType <> nil) and (Self.VarType.TypeOfExpr <> nil) then
   begin

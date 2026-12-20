@@ -77,6 +77,8 @@ type
 
     // -- Units ----------------------------------------------------------------
     function SectionIndex(): Int32;
+    // `public`, `protected` or `private` before a declaration
+    function ParseVisibility(out Vis: EFieldVisibility; const Before: TTokenKindSet): Boolean;
     function IsUnitHeader(): Boolean;
     function ParseUnit(): XTree_Node;
   public
@@ -262,24 +264,39 @@ end;
 //  unit Shapes
 //
 //  interface
-//    func Area(r: Double): Double
+//  func Area(r: Double): Double
 //
 //  implementation
-//    func Area(r: Double): Double
-//      Result := PI * Sqr(r)
+//  func Area(r: Double): Double
+//    Result := PI * Sqr(r)
 //
 //  initialization
-//    print 'Shapes loaded'
+//  print 'Shapes loaded'
 //
 //  finalization
-//    print 'Shapes done'
+//  print 'Shapes done'
 //
 //  A section word stands alone on its line, at the column of `unit`. Its
-//  declarations may be indented under it, as above, or start at that same
-//  column as in Pascal. Every section is optional; they come in this order.
+//  declarations start at that same column, as in Pascal (the usual style),
+//  or may be indented under it. Every section is optional; they come in this order.
 //
 const
   UNIT_SECTIONS: array[0..3] of string = ('interface', 'implementation', 'initialization', 'finalization');
+
+function TParser.ParseVisibility(out Vis: EFieldVisibility; const Before: TTokenKindSet): Boolean;
+var S: string;
+begin
+  Result := False;
+  Vis := fvPublic;
+  if (Current.Token <> tkIDENT) or not (Peek(1).Token in Before) then Exit;
+  S := XprCase(Current.Value);
+  if S = 'public' then Vis := fvPublic
+  else if S = 'protected' then Vis := fvProtected
+  else if S = 'private' then Vis := fvPrivate
+  else Exit;
+  Next();
+  Result := True;
+end;
 
 // The section the current token opens, or -1.
 function TParser.SectionIndex(): Int32;
@@ -853,6 +870,8 @@ var
   ArgPass:     TPassArgsBy;
   RetType:     XType;
   wasCurlyRec, isLambda, isRef, isPacked: Boolean;
+  FieldVis: EFieldVisibility;
+  Visibilities: array of EFieldVisibility;
   TargetName,  callingConv: string;
   Expr:        XTree_Node;
   kwLine:      Int32;
@@ -980,6 +999,7 @@ begin
 
         Fields.Init([]);
         Types.Init([]);
+        Visibilities := nil;
 
         if wasCurlyRec or OnSameLine(kwLine) then
         begin
@@ -988,6 +1008,7 @@ begin
           // Do NOT SkipNewline here, that would walk onto the next declaration.
           while (Current.Token = tkIDENT) and (wasCurlyRec or OnSameLine(kwLine)) do
           begin
+            ParseVisibility(FieldVis, [tkIDENT]);
             Idents := ParseIdentList(True);
             Consume(tkCOLON);
             // SkipFinalSeparators=False: let us control when to eat the terminator
@@ -998,6 +1019,7 @@ begin
             begin
               Fields.Add(XTree_Identifier(Idents.Data[i]).Name);
               Types.Add(DType);
+              Insert(FieldVis, Visibilities, Length(Visibilities));
               Idents.Data[i].Free();
             end;
             if wasCurlyRec then SkipNewline;
@@ -1019,6 +1041,7 @@ begin
           begin
             SkipTokens(SEPARATORS);
             if Current.Token <> tkIDENT then break;
+            ParseVisibility(FieldVis, [tkIDENT]);
             Idents := ParseIdentList(True);
             Consume(tkCOLON);
             DType  := ParseAddType('', True, AllowUntyped);
@@ -1027,6 +1050,7 @@ begin
             begin
               Fields.Add(XTree_Identifier(Idents.Data[i]).Name);
               Types.Add(DType);
+              Insert(FieldVis, Visibilities, Length(Visibilities));
               Idents.Data[i].Free();
             end;
           end;
@@ -1037,6 +1061,12 @@ begin
 
         Result := XType_Record.Create(Fields, Types);
         XType_Record(Result).Aligned := not isPacked;
+        for i := 0 to High(Visibilities) do
+          if Visibilities[i] <> fvPublic then
+          begin
+            XType_Record(Result).FieldVisibility := Visibilities;
+            Break;
+          end;
         FContext.AddManagedType(Result);
       end;
 
@@ -1898,7 +1928,19 @@ var
   Annotation: XTree_ExprList;
   _pos:       TDocPos;
   tmpNode:    XTree_Node;
-  AddedMethod: Boolean;
+  AddedMethod, HasVis: Boolean;
+  FieldVis:   EFieldVisibility;
+
+  procedure SetFieldVisibility(Node: XTree_Node; Vis: EFieldVisibility);
+  var k: Int32;
+  begin
+    if Node is XTree_VarDecl then
+      XTree_VarDecl(Node).Visibility := Vis
+    else if Node is XTree_ExprList then
+      for k := 0 to High(XTree_ExprList(Node).List) do
+        SetFieldVisibility(XTree_ExprList(Node).List[k], Vis);
+  end;
+
 begin
   _pos     := DocPos;
   myIndent := ParentIndent;   // column of 'class' keyword
@@ -1943,6 +1985,11 @@ begin
     Annotation := ParseAnnotation();
     AddedMethod := False;
 
+    // `private var x: Int`: the word applies to that declaration alone
+    HasVis := ParseVisibility(FieldVis, [tkKW_VAR, tkKW_CONST, tkKW_FUNC, tkKW_PROPERTY, tkKW_CONSTRUCTOR]);
+    if HasVis and (Current.Token in [tkKW_FUNC, tkKW_PROPERTY, tkKW_CONSTRUCTOR]) then
+      RaiseException('`public`, `protected` and `private` apply to fields for now, not to methods');
+
     case Current.Token of
       tkKW_TYPE:
         begin
@@ -1953,7 +2000,11 @@ begin
             TypeDecls := TypeDecls + tmpNode;
         end;
       tkKW_VAR, tkKW_CONST:
-        Fields += ParseVardecl();
+        begin
+          tmpNode := ParseVardecl();
+          SetFieldVisibility(tmpNode, FieldVis);
+          Fields += tmpNode;
+        end;
       tkKW_FUNC, tkKW_PROPERTY, tkKW_CONSTRUCTOR:
       begin
         AddedMethod := True;

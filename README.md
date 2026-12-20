@@ -130,20 +130,21 @@ last imported unit first. Every section is optional.
 unit Shapes
 
 interface
-  func Area(r: Double): Double      // a header, its body is below
+func Area(r: Double): Double      // a header, its body is below
 
 implementation
-  var calls: Int                    // only Shapes sees this
-  func Area(r: Double): Double
-    ref calls
-    calls += 1
-    Result := PI * r * r
+var calls: Int                    // only Shapes sees this
+
+func Area(r: Double): Double
+  ref calls
+  calls += 1
+  Result := PI * r * r
 
 initialization
-  print 'Shapes loaded'
+print 'Shapes loaded'
 
 finalization
-  print 'Shapes done after ' + calls.ToStr() + ' calls'
+print 'Shapes done after ' + calls.ToStr() + ' calls'
 ```
 
 ```pascal
@@ -151,10 +152,31 @@ import 'shapes.xpr' as S
 print S::Area(2)
 ```
 
-The declarations may also start at the column of the section words, as in
-Pascal. Pascal units (`unit X; interface ... end.`) work the same way through
+Sections are written flat, as in Pascal; indenting the declarations under the
+section words is allowed too. Pascal units (`unit X; interface ... end.`) work the same way through
 `uses X`, which finds `X.xpr`, `X.pas` or `X.pp`, so Pascal and Express units
 can use each other.
+
+### Field visibility
+
+`public` (the default), `protected` and `private` go in front of the field they
+apply to. A private field is for the methods of its own type, a protected one
+also for those of descendant classes:
+
+```pascal
+type TAccount = class
+  var Owner: String
+  private var balance: Int
+  protected var limit: Int
+
+type TPoint = record
+  x, y: Int
+  private tag: Int
+```
+
+Pascal code uses its usual sections (`private`, `protected`, `public`,
+`published`, `strict private`, `strict protected`). As in Delphi, a field that
+is not `strict` is also open to the rest of the file that declares it.
 
 ### Extension methods
 

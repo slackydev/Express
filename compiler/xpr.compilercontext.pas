@@ -329,6 +329,7 @@ type
 
     // namespace
     function GetCurrentNamespace: string;
+    function InMethodOf(T: XType; Descendants: Boolean): Boolean;
     function DeclNamespace(const Name: string; IsRoutine: Boolean): string;
     function IsForeignPrivate(const Key: string): Boolean;
     function PrivateNote(const Name: string): string;
@@ -883,6 +884,35 @@ function TCompilerContext.PopCurrentMethod(): XType;
 begin
   Result := Self.FCurrentMethodStack.Pop();
   UnwindStack.Pop();
+end;
+
+(*
+  True inside a method (or a lambda in one) whose self is T, or with
+  Descendants also a class derived from T: who may use T's private and
+  protected fields.
+*)
+function TCompilerContext.InMethodOf(T: XType; Descendants: Boolean): Boolean;
+var
+  i: Int32;
+  M: XType_Method;
+  S: XType;
+begin
+  Result := False;
+  for i := FCurrentMethodStack.High downto 0 do
+  begin
+    if not (FCurrentMethodStack.Data[i] is XType_Method) then Continue;
+    M := XType_Method(FCurrentMethodStack.Data[i]);
+    if not (M.ClassMethod or M.TypeMethod) or (Length(M.Params) = 0) then Continue;
+    S := M.Params[0];
+    while S <> nil do
+    begin
+      if (S = T) or S.Equals(T) then Exit(True);
+      if Descendants and (S is XType_Class) then
+        S := XType_Class(S).Parent
+      else
+        S := nil;
+    end;
+  end;
 end;
 
 function TCompilerContext.GetCurrentMethod: XType;

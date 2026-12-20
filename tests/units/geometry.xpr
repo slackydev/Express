@@ -1,41 +1,42 @@
-// A unit with every section, the declarations indented under them.
+// A unit with every section, written flat as in Pascal: the declarations
+// start at the column of the section words.
 unit Geometry
 
 interface
-  type TVec = record
-    x, y: Double
+type TVec = record
+  x, y: Double
 
-  var Loaded: Int
+var Loaded: Int
 
-  // headers: the bodies are in the implementation
-  func Len(v: TVec): Double
-  func Calls(): Int
+// headers: the bodies are in the implementation
+func Len(v: TVec): Double
+func Calls(): Int
 
-  // a body in the interface sees the private names too
-  func Describe(): String
-    Result := 'Geometry ' + Version()
+// a body in the interface sees the private names too
+func Describe(): String
+  Result := 'Geometry ' + Version()
 
 implementation
-  var calls: Int
+var calls: Int
 
-  func Sq(x: Double): Double
-    Result := x * x
+func Sq(x: Double): Double
+  Result := x * x
 
-  func Version(): String
-    Result := 'v1'
+func Version(): String
+  Result := 'v1'
 
-  func Len(v: TVec): Double
-    ref calls
-    calls += 1
-    Result := Sqrt(Sq(v.x) + Sq(v.y))
+func Len(v: TVec): Double
+  ref calls
+  calls += 1
+  Result := Sqrt(Sq(v.x) + Sq(v.y))
 
-  func Calls(): Int
-    ref calls
-    Result := calls
+func Calls(): Int
+  ref calls
+  Result := calls
 
 initialization
-  Loaded += 1
-  print 'Geometry: initialization'
+Loaded += 1
+print 'Geometry: initialization'
 
 finalization
-  print 'Geometry: finalization, Len called ' + calls.ToStr() + ' times'
+print 'Geometry: finalization, Len called ' + calls.ToStr() + ' times'

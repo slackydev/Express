@@ -137,6 +137,8 @@ type
 
     // -- helpers -----------------------------------------------------------
     function IsVisibility: Boolean;
+    // consumes a visibility section word (`strict private`, ...)
+    procedure ParseVisibilitySection(var Vis: EFieldVisibility; var IsStrict: Boolean);
     // Skip a method stub in a class body (header only, no begin..end)
     procedure SkipMethodStub(const ClsName: string = '');
     // Collect one modifier token name; returns '' when no modifier found
@@ -823,6 +825,24 @@ end;
 // -----------------------------------------------------------------------------
 //  Helpers
 // -----------------------------------------------------------------------------
+
+procedure TPascalParser.ParseVisibilitySection(var Vis: EFieldVisibility; var IsStrict: Boolean);
+var S: string;
+begin
+  IsStrict := False;
+  S := XprCase(Current.Value);
+  if S = 'strict' then
+  begin
+    IsStrict := True;
+    Next();
+    S := XprCase(Current.Value);
+    if not ((S = 'private') or (S = 'protected')) then Exit;
+  end;
+  if S = 'private' then Vis := fvPrivate
+  else if S = 'protected' then Vis := fvProtected
+  else Vis := fvPublic; // public, published
+  Next();
+end;
 
 function TPascalParser.IsVisibility: Boolean;
 var S: string;
@@ -1788,7 +1808,13 @@ var
   Fields: XStringList; Types: XTypeList;
   Idents: TStringArray; FieldType: XType; i: Integer;
   ConstName: string; ConstType: XType; ConstExpr: XTree_Node; Doc: TDocPos;
+  CurVis: EFieldVisibility; CurStrict, AnyHidden, UnitWide: Boolean;
+  Vis: array of EFieldVisibility;
+  RecDoc: string;
 begin
+  CurVis := fvPublic; CurStrict := False; AnyHidden := False; UnitWide := False;
+  Vis := nil;
+  RecDoc := DocPos.Document;
   Fields.Init([]);
   Types.Init([]);
   if Parent <> nil then
@@ -1809,8 +1835,8 @@ begin
       Break;
     end;
 
-    // Visibility sections inside records (rare but FPC allows them)
-    if IsVisibility then begin Next(); Continue; end;
+    // Visibility sections inside records (advanced records)
+    if IsVisibility then begin ParseVisibilitySection(CurVis, CurStrict); Continue; end;
 
     // const X [: T] = value;  - a constant of the record type, not a field
     if Current.Token = tkKW_CONST then
@@ -1846,12 +1872,24 @@ begin
     begin
       Fields.Add(Idents[i]);
       Types.Add(FieldType);
+      while Length(Vis) < Fields.Size - 1 do Insert(fvPublic, Vis, Length(Vis));
+      Insert(CurVis, Vis, Length(Vis));
+      if (CurVis <> fvPublic) then
+      begin
+        AnyHidden := True;
+        if not CurStrict then UnitWide := True;
+      end;
     end;
     NextIf(tkSEMI);
   end;
 
   Result := XType_Record.Create(Fields, Types);
   Result.Aligned := not isPacked;
+  if AnyHidden then
+  begin
+    Result.FieldVisibility := Vis;
+    if UnitWide then Result.UnitDoc := RecDoc;
+  end;
   FContext.AddManagedType(Result);
 end;
 
@@ -1883,8 +1921,13 @@ var
   TypeParams: TStringArray;
   SavePos, P, depth: Int32;
   S: string;
+  CurVis: EFieldVisibility;
+  CurStrict: Boolean;
+  FieldDecl: XTree_VarDecl;
 begin
   Doc := DocPos;
+  CurVis := fvPublic;
+  CurStrict := False;
   Consume(tkKW_CLASS);
 
   // Optional parent: class(TParent)
@@ -1934,8 +1977,8 @@ begin
   // -- class body ------------------------------------------------------------
   while not (Current.Token in [tkKW_END, tkUNKNOWN]) do
   begin
-    // Visibility keywords (private / public / protected / published / strict)
-    if IsVisibility then begin Next(); Continue; end;
+    // Visibility sections (private / public / protected / published / strict)
+    if IsVisibility then begin ParseVisibilitySection(CurVis, CurStrict); Continue; end;
 
     // 'class var' / 'class procedure' / 'class function'
     if Current.Token = tkKW_CLASS then
@@ -2049,7 +2092,10 @@ begin
       begin
         Next(); // consume ':'
         FieldType := ParseTypeDefinition();
-        Fields += XTree_VarDecl.Create(IdentList, nil, FieldType, False, FContext, Doc);
+        FieldDecl := XTree_VarDecl.Create(IdentList, nil, FieldType, False, FContext, Doc);
+        FieldDecl.Visibility := CurVis;
+        FieldDecl.UnitWide   := not CurStrict;
+        Fields += FieldDecl;
         NextIf(tkSEMI);
       end else
       begin

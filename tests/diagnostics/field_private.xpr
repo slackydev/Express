@@ -1,0 +1,3 @@
+// a private field is for the methods of its own type
+import 'tests/test_visibility.xpr' as V
+print V::va.balance

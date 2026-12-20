@@ -1,0 +1,54 @@
+// public, protected and private fields: what their own methods may do.
+// (Use from outside is a compile error: tests/diagnostics/field_*.)
+func vis_check(cond: Bool; lbl: string)
+  if cond then
+    print 'passed: ' + lbl
+  else
+    print 'FAIL: ' + lbl
+    raise Exception('test_visibility failed: ' + lbl)
+
+type TVisAccount = class
+  var Owner: String
+  private var balance: Int
+  protected var limit: Int
+
+  constructor Create(AOwner: String)
+    self.Owner   := AOwner
+    self.balance := 10
+    self.limit   := 3
+
+  func Deposit(x: Int)
+    self.balance += x
+
+  func Balance(): Int
+    Result := self.balance
+
+  func Same(other: TVisAccount): Bool
+    // another object of the same class: also its own methods
+    Result := other.balance = self.balance
+
+type TVisSaver = class(TVisAccount)
+  func Limit(): Int
+    Result := self.limit
+
+type TVisRec = record
+  x: Int
+  private tag: Int
+
+func TVisRec.SetTag(t: Int)
+  self.tag := t
+
+func TVisRec.Tag(): Int
+  Result := self.tag
+
+var va := new TVisAccount('ann')
+va.Deposit(5)
+vis_check(va.Balance() = 15, 'private field through its methods')
+vis_check(va.Same(va), 'private field of another object of the class')
+vis_check(va.Owner = 'ann', 'public field')
+vis_check((new TVisSaver('bob')).Limit() = 3, 'protected field in a descendant')
+
+var vr: TVisRec
+vr.x := 1
+vr.SetTag(7)
+vis_check(vr.Tag() = 7, 'private record field through its methods')

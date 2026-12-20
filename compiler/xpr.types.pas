@@ -250,6 +250,11 @@ type
 
   TVMTList = specialize TArrayList<TVirtualMethodTable>;
 
+  // Who may use a field: anyone, the declaring type and its descendants, or
+  // the declaring type alone. A field declared in Pascal is also visible to
+  // the rest of its file (TFieldInfo.UnitDoc), unless it was `strict`, as in Delphi.
+  EFieldVisibility = (fvPublic, fvProtected, fvPrivate);
+
   // The script classes a runtime error is raised as (see system/exception.xpr).
   // Each has a template object in a global of the name below, which the
   // interpreter learns of from bcSET_ERRHANDLER.
