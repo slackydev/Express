@@ -2520,8 +2520,8 @@ begin
     ctx.RaiseExceptionFmt('Static arrays of managed items (strings, dynamic arrays, classes) are not supported yet: `%s`',
       [Self.VarType.ToString()], FDocPos);
 
-  // Static arrays live inline on the 4MB VM stack (globals included), so a
-  // huge one would overflow it. Refuse clearly until heap-backed storage exists.
+  // Static arrays live inline on the VM stack (16MB, globals included; 2MB in
+  // a thread), so a huge one would overflow it. Refuse clearly until heap-backed storage exists.
   if (Self.VarType is XType_StaticArray) and (Self.VarType.Size() > MAX_STATIC_VAR_SIZE) then
     ctx.RaiseExceptionFmt('Static array `%s` is too large (%d bytes, limit %d); use a dynamic array',
       [Self.VarType.ToString(), Self.VarType.Size(), MAX_STATIC_VAR_SIZE], FDocPos);

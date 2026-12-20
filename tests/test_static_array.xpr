@@ -118,8 +118,24 @@ func test_static_intrinsics()
   sa_check(a.ToStr() = '[4, 1, 3, 2]', '5.6 ToStr')
   sa_check(sa_local_loop() = 14850, '5.7 a local array in a loop')
 
+var sa_thread_res: array of Int
+func sa_thread_work(id: Int)
+  ref sa_thread_res
+  var big: array[131072] of Int   // 1MB, the largest allowed: must fit a thread stack
+  for (var i := 0; i < 131072; i += 1) do big[i] := i
+  sa_thread_res[id] := big[131071] + id
+
+func test_static_stack()
+  ref sa_thread_res
+  sa_thread_res.SetLen(4)
+  var ts: array of Int
+  for (var i := 0; i < 4; i += 1) do ts.Append(ThreadSpawn(sa_thread_work, i))
+  while (ts.Len() > 0) do ThreadJoin(ts.Pop())
+  sa_check(sa_thread_res.ToStr() = '[131071, 131072, 131073, 131074]', '6.1 a 1MB static array in a thread')
+
 test_static_layout()
 test_static_values()
 test_static_bounds()
 test_static_nested()
 test_static_intrinsics()
+test_static_stack()
