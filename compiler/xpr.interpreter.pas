@@ -184,6 +184,7 @@ type
     procedure HandlePrint(pc: PBytecodeInstruction);
     procedure RaiseStackOverflow();
     procedure PushTryFrame(pc: PBytecodeInstruction);
+    function EnterCall(pc: PBytecodeInstruction; var BC: TBytecode): PBytecodeInstruction;
     procedure RaiseNotImplemented(pc: PBytecodeInstruction);
     function IsA(const ClassVMTs: TVMTList; CurrentID, TargetID: Int32): Boolean; inline;
     procedure DynCastOpcode(const ClassVMTs: TVMTList; const pc: PBytecodeInstruction);
@@ -1648,6 +1649,54 @@ begin
     TryStack.Push(Pointer(pc^.args[0].Data.Addr), StackPtr, BasePtr, 0, CallStack.Top);
 end;
 
+{ bcCALL: does what INVOKE, NEWFRAME and the callee's POP/POPH prologue would
+  do, without the ArgStack. Operand 0 is the function, operands 1..k the
+  values the PUSHes would have pushed, in push order; the callee's pops take
+  them last first. Returns the callee's last prologue instruction, so the
+  main loop's Inc(pc) lands on the first instruction of its body. }
+function TInterpreter.EnterCall(pc: PBytecodeInstruction; var BC: TBytecode): PBytecodeInstruction;
+var
+  Entry: PtrInt;
+  p: PBytecodeInstruction;
+  Frame: PByte;
+  Src: Pointer;
+  FrameSize: SizeInt;
+  i, k: Int32;
+begin
+  Entry := PPtrInt(MEMBASE_0)^;
+  p := @BC.Code.Data[Entry + 1]; // bcNEWFRAME
+  FrameSize := p^.Args[0].Data.Addr;
+
+  if PtrUInt(StackPtr - @Data[0]) + PtrUInt(FrameSize) + SizeOf(Pointer) > PtrUInt(Length(Data)) then
+    RaiseStackOverflow();
+
+  Frame := StackPtr;
+  FillByte(Frame^, FrameSize + SizeOf(Pointer), 0);
+
+  k := pc^.nArgs - 1;
+  for i := k downto 1 do
+  begin
+    Inc(p);
+    Src := MemBases[pc^.Args[i].Pos] + pc^.Args[i].Data.Addr;
+    if p^.Code = bcPOPH then
+      PPointer(Frame + p^.Args[0].Data.Addr)^ := Src
+    else
+      case p^.Args[0].Data.Addr of
+        8: PInt64(Frame + p^.Args[1].Data.Addr)^ := PInt64(Src)^;
+        4: PInt32(Frame + p^.Args[1].Data.Addr)^ := PInt32(Src)^;
+        1: PInt8 (Frame + p^.Args[1].Data.Addr)^ := PInt8(Src)^;
+        else Move(Src^, (Frame + p^.Args[1].Data.Addr)^, p^.Args[0].Data.Addr);
+      end;
+  end;
+
+  Inc(RecursionDepth);
+  CallStack.Push(pc, StackPtr, BasePtr, PtrUInt(Entry));
+  BasePtr  := Frame;
+  StackPtr := Frame + FrameSize;
+  MemBases[mpLocal] := Frame;
+  Result := p;
+end;
+
 procedure TInterpreter.RaiseStackOverflow();
 begin
   raise RuntimeError.CreateFmt('Stack overflow (recursion depth %d, stack size %d KB)',
@@ -2441,6 +2490,9 @@ begin
           CallStack.Push(pc, StackPtr, BasePtr, PtrUInt(left));
           pc := @BC.Code.Data[PtrUInt(left)];
         end;
+
+      bcCALL:
+        pc := Self.EnterCall(pc, BC);
 
       bcINVOKEX:
         CallExternal(Pointer(pc^.Args[0].Data.Addr), pc^.Args[1].Data.u16, pc^.Args[2].Data.i8 <> 0);

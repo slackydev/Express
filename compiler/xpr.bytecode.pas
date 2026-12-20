@@ -51,6 +51,7 @@ type
 
     bcPRINT,
     bcINVOKE, bcINVOKEX, bcINVOKE_VIRTUAL,
+    bcCALL, // fused PUSH.. INVOKE NEWFRAME POP..: [func, pushed operands in push order]
     bcFFICALL, bcFFICALL_DYN,
     bcRET,
     bcRET_RAISE,
