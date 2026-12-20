@@ -1433,8 +1433,13 @@ begin
       if Current.Token = tkKW_ON then
       begin
         Next(); // consume `on`
-        CurrentHandler.VarName       := ParseNSIdent(True).Value;
-        Consume(tkCOLON);
+        // `on E: EType do`, or `on EType do` when the handler needs no name
+        if Peek(1).Token = tkCOLON then
+        begin
+          CurrentHandler.VarName := ParseNSIdent(True).Value;
+          Consume(tkCOLON);
+        end else
+          CurrentHandler.VarName := '!_e';
         CurrentHandler.ExceptionType := ParseAddType();
         Consume(tkKW_DO); // enforce structure
         CurrentHandler.Body := ParseBlockAsExprList(myIndent);
@@ -2002,6 +2007,10 @@ var
 begin
   _pos := DocPos;
   Next(); // consume 'raise'
+
+  // bare `raise` re-raises the exception being handled
+  if (Current.Token in SEPARATORS + [tkUNKNOWN]) or (Current.DocPos.Line <> _pos.Line) then
+    Exit(XTree_Raise.Create(nil, FContext, _pos));
 
   if (Current.Token = tkIDENT) and (Peek(1).Token = tkLPARENTHESES) then
   begin

@@ -239,6 +239,10 @@ type
     // unwind and withstack
     UnwindStack: TUnwindList;
 
+    // The caught exception of each except handler being compiled, innermost
+    // last: what a bare `raise` re-raises.
+    HandlerExceptionVars: TXprVarList;
+
     // Per function being compiled (innermost last): where its returns emitted
     // the DecTry that closes the function's own try frame. If the function
     // turns out to need no cleanup handler, the frame and these are removed.
@@ -673,6 +677,7 @@ begin
   FSettingOverride.Init([]);
   LoopScopeStack.Init([]);
   UnwindStack.Init([]);
+  HandlerExceptionVars.Init([]);
   WithStack.Init([]);
   DelayedNodes :=[];
 
@@ -1527,6 +1532,7 @@ begin
   ClassTyp.ClassID := Self.Intermediate.ClassVMTs.Size();
 
   Result := TVirtualMethodTable.Create(ClassTyp.ClassID, ParentID);
+  if ClassTyp.Name <> '' then Result.Name := ClassTyp.Name else Result.Name := Name;
 
   // not needed
   if ClassTyp.Parent <> nil then

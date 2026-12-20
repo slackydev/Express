@@ -1566,7 +1566,9 @@ function CompileAST(astnode: XTree_Node; writeTree: Boolean = False; doFree: Boo
 var
   i, tryFinallyPatch: Int32;
   managed: TXprVarList;
-  FreeLast: array[0..1] of TXprVar;
+  FreeLast: array[ENativeErrorKind] of TXprVar;
+  nek: ENativeErrorKind;
+  IsTemplate: Boolean;
 begin
   if writeTree then
   begin
@@ -1588,22 +1590,25 @@ begin
   // Finalize globals explicitly - EmitFinalizeVar skips globals by default,
   // so we call it with ForceGlobal=True here at program exit.
 
-  // Late releases:
-  FreeLast[0] := astnode.ctx.TryGetVar('__G_RangeExceptionTemplate');
-  FreeLast[1] := astnode.ctx.TryGetVar('__G_NativeExceptionTemplate');
+  // Late releases: the runtime error templates go last
+  for nek := Low(ENativeErrorKind) to High(ENativeErrorKind) do
+    FreeLast[nek] := astnode.ctx.TryGetVar(NATIVE_ERROR_TEMPLATES[nek]);
 
   managed := astnode.ctx.GetGlobalManagedDeclarations();
   for i := managed.High downto 0 do
   begin
     // Pass by exception handlers for now
-    if (FreeLast[0] = managed.Data[i]) or (FreeLast[1] = managed.Data[i]) then
+    IsTemplate := False;
+    for nek := Low(ENativeErrorKind) to High(ENativeErrorKind) do
+      if FreeLast[nek] = managed.Data[i] then IsTemplate := True;
+    if IsTemplate then
       continue;
 
     astnode.ctx.EmitFinalizeVar(managed.Data[i], True);
   end;
   // Free Exception handlers
-  if FreeLast[1] <> NullVar then astnode.ctx.EmitFinalizeVar(FreeLast[1], True);
-  if FreeLast[0] <> NullVar then astnode.ctx.EmitFinalizeVar(FreeLast[0], True);
+  for nek := High(ENativeErrorKind) downto Low(ENativeErrorKind) do
+    if FreeLast[nek] <> NullVar then astnode.ctx.EmitFinalizeVar(FreeLast[nek], True);
 
 
   // Emit final program RET directly. XTree_Return would call GetManagedDeclarations
@@ -2501,6 +2506,7 @@ var
   tmpRes: TXprVar;
   CreatedIndices: array of Int32;
   stub: XTree_VarStub;
+  nek: ENativeErrorKind;
 begin
   if (VarType <> nil) and ((Self.VarType.BaseType = xtUnknown) or (IsTypeOf)) then
   begin
@@ -2562,9 +2568,10 @@ begin
         FSettings := ctx.CurrentSetting(Self.FSettings);
         Compile(NullResVar, Flags);
 
-        // Magic variable, store the error handler in the Interpreter!
-        if Self.Variables.Data[i].Name = '__G_NativeExceptionTemplate' then
-          Self.Emit(GetInstr(icSET_ERRHANDLER, [ctx.Variables.Data[varidx], Immediate(0)]), FDocPos);
+        // Magic variables: the templates runtime errors are raised from
+        for nek := Low(ENativeErrorKind) to High(ENativeErrorKind) do
+          if Self.Variables.Data[i].Name = NATIVE_ERROR_TEMPLATES[nek] then
+            Self.Emit(GetInstr(icSET_ERRHANDLER, [ctx.Variables.Data[varidx], Immediate(Ord(nek))]), FDocPos);
       finally
         stub.Free();
         Free();
@@ -3268,6 +3275,14 @@ begin
     if not (typ is XType_Class) then
       ctx.RaiseExceptionFmt('Parent `%s` is not a class type.', [ParentName], FDocPos);
     ParentType := typ as XType_Class;
+  end;
+
+  // A class without a parent descends from TObject, as in Pascal.
+  if (ParentType = nil) and (XprCase(ClassDeclName) <> 'tobject') then
+  begin
+    typ := ctx.GetType('tobject');
+    if typ is XType_Class then
+      ParentType := typ as XType_Class;
   end;
 
   FieldNames.Init([]);
@@ -8411,6 +8426,20 @@ var
   hwm, i: Int32;
   V: TXprVar;
 begin
+  // Bare `raise`: re-raise the exception the innermost except handler caught.
+  if ExceptionObject = nil then
+  begin
+    if ctx.HandlerExceptionVars.Size = 0 then
+      ctx.RaiseException('A bare `raise` re-raises the current exception, so it is only allowed inside an except handler', FDocPos);
+    with XTree_Raise.Create(XTree_VarStub.Create(ctx.HandlerExceptionVars.Data[ctx.HandlerExceptionVars.High], ctx, FDocPos), ctx, FDocPos) do
+    try
+      Compile(NullResVar, Flags);
+    finally
+      Free();
+    end;
+    Exit(NullResVar);
+  end;
+
   ExType := ExceptionObject.ResType();
 
   if ExType = nil then
@@ -8464,7 +8493,8 @@ end;
 
 function XTree_Raise.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 begin
-  ExceptionObject.DelayedCompile(Dest, Flags);
+  if ExceptionObject <> nil then
+    ExceptionObject.DelayedCompile(Dest, Flags);
   Result := NullResVar;
 end;
 
@@ -8586,9 +8616,12 @@ begin
     FDocPos
   );
 
+  // a bare `raise` in a handler (or the default else) re-raises this one
+  ctx.HandlerExceptionVars.Add(ExceptionTempVar);
   try
     HandlerChainAST.Compile(NullResVar, Flags);
   finally
+    ctx.HandlerExceptionVars.Pop();
     HandlerChainAST.Free;
 
     // Free the locally-created else body if we built it ourselves
@@ -12055,7 +12088,10 @@ end;
 { XTree_Raise }
 function XTree_Raise.Copy(): XTree_Node;
 begin
-  Result := XTree_Raise.Create(Self.ExceptionObject.Copy, FContext, FDocPos);
+  if Self.ExceptionObject <> nil then
+    Result := XTree_Raise.Create(Self.ExceptionObject.Copy, FContext, FDocPos)
+  else
+    Result := XTree_Raise.Create(nil, FContext, FDocPos);
   Result.FSettings := Self.FSettings;
 end;
 

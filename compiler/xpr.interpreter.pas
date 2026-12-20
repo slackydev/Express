@@ -47,6 +47,12 @@ type
   // stop, running finally blocks and cleanups but no except handlers.
   EXprHalt = class(Exception);
 
+  // Errors the VM raises itself, so they reach the script as the right class
+  EXprInvalidCast    = class(RuntimeError);  // EInvalidCast
+  EXprNilCall        = class(RuntimeError);  // EAccessViolation
+  EXprAbstractCall   = class(RuntimeError);  // EAbstractError
+  EXprStackOverflow  = class(RuntimeError);  // EStackOverflow
+
 type
   TByteArray = array of Byte;
   PByteArray = ^TByteArray;
@@ -124,7 +130,10 @@ type
     CallStack: TCallStack;
     TryStack: TCallStack;
 
-    NativeException, CurrentException: Pointer;
+    // The template object each kind of runtime error is raised from (borrowed
+    // pointers to globals of system/exception.xpr), and the exception in flight.
+    NativeTemplates: array[ENativeErrorKind] of Pointer;
+    CurrentException: Pointer;
 
     RunCode: Byte;
     // A host soft stop seen by Run. Run resets RunCode on each re-entry so
@@ -188,7 +197,7 @@ type
 
     // error handling
     function BuildStackTraceString(const BC: TBytecode): string;
-    procedure TranslateNativeException(const FpcException: Exception; ToExceptionClass: Pointer);
+    procedure TranslateNativeException(const FpcException: Exception);
     procedure RaiseFromTemplate(Template: Pointer; const Message: string);
     procedure ReleaseException(var Obj: Pointer);
     function GetCurrentExceptionString(): string;
@@ -580,7 +589,7 @@ begin
   // A thread starts with no exception of its own. Sharing the spawner's
   // took no reference, so either side could free it under the other.
   CurrentException := nil;
-  NativeException  := MainInterp.NativeException;
+  NativeTemplates  := MainInterp.NativeTemplates;
 
   IsThread       := True;
 
@@ -803,8 +812,9 @@ begin
   end else
   begin
     // Failure: The cast is invalid. Raise a runtime error.
-    raise RuntimeError.Create(
-      Format('Invalid class cast: Cannot cast an object of type ID %d to type ID %d.', [ActualClassID, TargetClassID])
+    raise EXprInvalidCast.Create(
+      Format('Invalid class cast: cannot cast an object of class %s to %s',
+        [ClassVMTs.Data[ActualClassID].Name, ClassVMTs.Data[TargetClassID].Name])
     );
   end;
 end;
@@ -817,7 +827,7 @@ begin
 
   // Safety check: calling a method on a nil object.
   if SelfPtr = nil then
-    raise RuntimeError.Create('Access violation: method call on a nil object');
+    raise EXprNilCall.Create('Access violation: method call on a nil object');
 
   VMTIndex := SizeInt(((SelfPtr-SizeOf(Pointer)*3))^);
   if (VMTIndex < 0) or (VMTIndex > ClassVMTs.High()) then
@@ -825,7 +835,7 @@ begin
 
   Result := ClassVMTs.Data[VMTIndex].Methods[MethodIndex];
   if Result = -1 then
-    raise RuntimeError.Create('Abstract method called or invalid VMT');
+    raise EXprAbstractCall.Create('Abstract method called or invalid VMT');
 end;
 
 
@@ -1020,9 +1030,36 @@ begin
   end;
 end;
 
-procedure TInterpreter.TranslateNativeException(const FpcException: Exception; ToExceptionClass: Pointer);
+(*
+  A native error (an FPC exception from the VM, the JIT or a native routine)
+  becomes a script exception of the matching class: EDivByZero,
+  EAccessViolation, ... (all ENativeError), or ERangeError. A kind whose
+  template is not declared falls back to ENativeError.
+*)
+procedure TInterpreter.TranslateNativeException(const FpcException: Exception);
+var
+  Kind: ENativeErrorKind;
+  Template: Pointer;
 begin
-  RaiseFromTemplate(ToExceptionClass, FpcException.Message);
+  if FpcException is EDivByZero then                 Kind := nekDivByZero
+  else if FpcException is EAccessViolation then      Kind := nekAccessViolation
+  else if FpcException is EXprNilCall then           Kind := nekAccessViolation
+  else if FpcException is EInvalidCast then          Kind := nekInvalidCast
+  else if FpcException is EXprInvalidCast then       Kind := nekInvalidCast
+  else if FpcException is EIntOverflow then          Kind := nekIntOverflow
+  else if FpcException is EStackOverflow then        Kind := nekStackOverflow
+  else if FpcException is EXprStackOverflow then     Kind := nekStackOverflow
+  else if FpcException is EOutOfMemory then          Kind := nekOutOfMemory
+  else if FpcException is EConvertError then         Kind := nekConvert
+  else if FpcException is EAbstractError then        Kind := nekAbstract
+  else if FpcException is EXprAbstractCall then      Kind := nekAbstract
+  else if FpcException is ERangeError then           Kind := nekRange
+  else                                               Kind := nekGeneric;
+
+  Template := Self.NativeTemplates[Kind];
+  if Template = nil then
+    Template := Self.NativeTemplates[nekGeneric];
+  RaiseFromTemplate(Template, FpcException.Message);
 end;
 
 (*
@@ -1555,7 +1592,7 @@ begin
   if ResetExceptions then
   begin
     Self.CurrentException := nil;
-    Self.NativeException  := nil;
+    FillChar(Self.NativeTemplates, SizeOf(Self.NativeTemplates), 0);
   end;
 
   // Run loop with exception catch wrappers
@@ -1585,7 +1622,7 @@ begin
         // returns), so this is always a native error. CurrentException may
         // still hold the exception of an enclosing except-block; replace it,
         // otherwise e.g. `1 div 0` inside a handler re-raises the old one.
-        TranslateNativeException(E, Self.NativeException);
+        TranslateNativeException(E);
 
         if UnhandledException() then
         begin
@@ -1624,8 +1661,8 @@ begin
     // -------------------------------------------------
     // Any leftover exception? release
     // This feels a little bit risky
-    // NativeException is a borrowed pointer to the global template (no ref held).
-    Self.NativeException := nil;
+    // NativeTemplates are borrowed pointers to the global templates (no ref held).
+    FillChar(Self.NativeTemplates, SizeOf(Self.NativeTemplates), 0);
 
     if (Self.CurrentException <> nil) then
       Self.ReleaseException(Self.CurrentException);
@@ -1759,7 +1796,7 @@ end;
 
 procedure TInterpreter.RaiseStackOverflow();
 begin
-  raise RuntimeError.CreateFmt('Stack overflow (recursion depth %d, stack size %d KB)',
+  raise EXprStackOverflow.CreateFmt('Stack overflow (recursion depth %d, stack size %d KB)',
     [Self.RecursionDepth + 1, Length(Data) div 1024]);
 end;
 
@@ -1807,7 +1844,7 @@ end;
 // the calls it made have no interpreter frames, so no depth is known.
 procedure TInterpreter.RaiseJitStackOverflow();
 begin
-  raise RuntimeError.CreateFmt('Stack overflow in JIT compiled calls (stack size %d KB)',
+  raise EXprStackOverflow.CreateFmt('Stack overflow in JIT compiled calls (stack size %d KB)',
     [Length(Data) div 1024]);
 end;
 
@@ -2455,7 +2492,9 @@ begin
         FillByte(Pointer(MEMBASE_0)^, pc^.Args[1].Data.Addr, pc^.Args[2].Data.u8);
 
       // --- THIS SHOULD ONLY HAPPEN AT GLOBAL SCOPE - Leaving it as MEMBASE_0 just in case.
-      bcSET_ERRHANDLER: Self.NativeException := PPointer(MEMBASE_0)^;
+      bcSET_ERRHANDLER:
+        if pc^.Args[1].Data.Addr <= Ord(High(ENativeErrorKind)) then
+          Self.NativeTemplates[ENativeErrorKind(pc^.Args[1].Data.Addr)] := PPointer(MEMBASE_0)^;
 
       bcBCHK:
         if Self.BoundsCheck(pc) = 1 then

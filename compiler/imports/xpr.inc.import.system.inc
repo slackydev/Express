@@ -49,6 +49,27 @@ begin
   SetLength(UnicodeString(Params^[0]^), SizeInt(Params^[1]^));
 end;
 
+// The runtime class name of an object (TObject.ClassName): the header
+// before the fields holds the index of its class table, which carries the name.
+procedure _ClassNameOf(const Params: PParamArray; const Result: Pointer); cdecl;
+var
+  Obj, Interp, BC: Pointer;
+  ID: SizeInt;
+begin
+  Obj := PPointer(Params^[0])^;
+  XprGetCurrentContext(Interp, BC);
+  if (Obj = nil) or (BC = nil) then
+  begin
+    PAnsiString(Result)^ := '';
+    Exit;
+  end;
+  ID := PSizeInt(Obj - 3*SizeOf(SizeInt))^;
+  if (ID < 0) or (ID > PBytecode(BC)^.ClassVMTs.High) then
+    PAnsiString(Result)^ := ''
+  else
+    PAnsiString(Result)^ := PBytecode(BC)^.ClassVMTs.Data[ID].Name;
+end;
+
 procedure _AnsiRefcount(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
   PSizeInt(Result)^ := StringRefCount(AnsiString(Params^[0]^));
