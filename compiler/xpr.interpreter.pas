@@ -78,6 +78,10 @@ type
     FrameBase: PByte;
     StackPtr: PByte;
     FunctionHeaderPC: PtrUInt;
+    // Try frames only: CallStack.Top when the frame was pushed (-2: unknown).
+    // A function with nothing to clean up has no try frame, so the handler
+    // that catches must cut the call stack back to this depth itself.
+    CallTop: Int32;
   end;
 
   // Maintain a stack of all frames, used for calls and for try
@@ -88,7 +92,7 @@ type
     Capacity: Int32;
 
     procedure Init(ACapacity: Int32 = 64);
-    procedure Push(ReturnAddr: Pointer; StackPtr, FrameBase: PByte; FuncHeaderPC: PtrUInt); inline;
+    procedure Push(ReturnAddr: Pointer; StackPtr, FrameBase: PByte; FuncHeaderPC: PtrUInt; ACallTop: Int32 = -2); inline;
     function Pop: TCallFrame; inline;
     function Peek: TCallFrame; inline;
   end;
@@ -173,9 +177,9 @@ type
     procedure HandleMOV(pc: PBytecodeInstruction);
     procedure HandleSTORE(pc: PBytecodeInstruction);
     procedure HandleBinary(pc: PBytecodeInstruction);
-    function IsA(ClassVMTs: TVMTList; CurrentID, TargetID: Int32): Boolean; inline;
-    procedure DynCastOpcode(ClassVMTs: TVMTList; const pc: PBytecodeInstruction);
-    function GetVirtualMethod(ClassVMTs: TVMTList; SelfPtr: Pointer; MethodIndex: Int32): PtrInt;
+    function IsA(const ClassVMTs: TVMTList; CurrentID, TargetID: Int32): Boolean; inline;
+    procedure DynCastOpcode(const ClassVMTs: TVMTList; const pc: PBytecodeInstruction);
+    function GetVirtualMethod(const ClassVMTs: TVMTList; SelfPtr: Pointer; MethodIndex: Int32): PtrInt;
 
     { Increment the reference count for a managed value.
       Unified implementation via FPC's dynarray function, which works
@@ -450,7 +454,7 @@ begin
   Top := -1;
 end;
 
-procedure TCallStack.Push(ReturnAddr: Pointer; StackPtr, FrameBase: PByte; FuncHeaderPC: PtrUInt);
+procedure TCallStack.Push(ReturnAddr: Pointer; StackPtr, FrameBase: PByte; FuncHeaderPC: PtrUInt; ACallTop: Int32 = -2);
 begin
   Inc(Top);
   if Top >= Capacity then
@@ -462,6 +466,7 @@ begin
   Frames[Top].StackPtr         := StackPtr;
   Frames[Top].FrameBase        := FrameBase;
   Frames[Top].FunctionHeaderPC := FuncHeaderPC;
+  Frames[Top].CallTop          := ACallTop;
 end;
 
 function TCallStack.Pop: TCallFrame;
@@ -716,7 +721,7 @@ end;
 // Dynamic class casting and VMT lookups for method resolution
 // =============================================================================
 
-function TInterpreter.IsA(ClassVMTs: TVMTList; CurrentID, TargetID: Int32): Boolean;
+function TInterpreter.IsA(const ClassVMTs: TVMTList; CurrentID, TargetID: Int32): Boolean;
 begin
   // This loop walks up the inheritance chain using the ParentID from the VMT.
   while CurrentID <> -1 do // -1 indicates no parent (base class)
@@ -727,7 +732,7 @@ begin
   Result := False;
 end;
 
-procedure TInterpreter.DynCastOpcode(ClassVMTs: TVMTList; const pc: PBytecodeInstruction);
+procedure TInterpreter.DynCastOpcode(const ClassVMTs: TVMTList; const pc: PBytecodeInstruction);
 var
   DestAddr: PtrInt;
   SourcePtr: Pointer;
@@ -760,7 +765,7 @@ begin
   end;
 end;
 
-function TInterpreter.GetVirtualMethod(ClassVMTs: TVMTList; SelfPtr: Pointer; MethodIndex: Int32): PtrInt;
+function TInterpreter.GetVirtualMethod(const ClassVMTs: TVMTList; SelfPtr: Pointer; MethodIndex: Int32): PtrInt;
 var
   VMTIndex: Int32;
 begin
@@ -1401,6 +1406,8 @@ var
   ExceptionStack: specialize TArrayList<Int32>;
 
   function UnhandledException(): Boolean;
+  var
+    i: Int32;
   begin
     Result := False;
     if TryStack.Top < 0 then
@@ -1449,6 +1456,21 @@ var
         end;
         TryFrame := TryStack.Pop();
       end;
+    end;
+
+    // Drop the frames of calls that had no try frame of their own (nothing
+    // to clean up), keeping their call sites for the error trace.
+    if (TryFrame.CallTop >= -1) and (TryFrame.CallTop < CallStack.Top) then
+    begin
+      for i := CallStack.Top downto TryFrame.CallTop + 1 do
+        if CallStack.Frames[i].ReturnAddress <> nil then
+        begin
+          ExceptionStack.Insert((PtrUInt(CallStack.Frames[i].ReturnAddress) - PtrUInt(@BC.Code.Data[0])) div SizeOf(TBytecodeInstruction), 0);
+          if ExceptionStack.Size > 12 then
+            ExceptionStack.Pop();
+        end;
+      Dec(RecursionDepth, CallStack.Top - TryFrame.CallTop);
+      CallStack.Top := TryFrame.CallTop;
     end;
 
     StackPtr := TryFrame.StackPtr;
@@ -2297,9 +2319,9 @@ begin
       // a finally handler is pushed with FuncHeaderPC = 1 (see XTree_TryFinally)
       bcIncTry:
         if pc^.nArgs > 1 then
-          TryStack.Push(Pointer(pc^.args[0].Data.Addr), StackPtr, BasePtr, PtrUInt(pc^.args[1].Data.Arg))
+          TryStack.Push(Pointer(pc^.args[0].Data.Addr), StackPtr, BasePtr, PtrUInt(pc^.args[1].Data.Arg), CallStack.Top)
         else
-          TryStack.Push(Pointer(pc^.args[0].Data.Addr), StackPtr, BasePtr, 0);
+          TryStack.Push(Pointer(pc^.args[0].Data.Addr), StackPtr, BasePtr, 0, CallStack.Top);
       bcDecTry: TryStack.Pop();
 
       bcINCLOCK: Self.IncRef(PPointer(MEMBASE_0)^, pc^.Args[0].BaseType);
