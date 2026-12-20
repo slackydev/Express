@@ -1,5 +1,41 @@
+// The bcNEWFRAME of the function a call through the global at DataLoc runs,
+// or -1 when no function is known there.
+function NativeCalleeFrame(const BC: TBytecode; DataLoc: PtrInt): Int32;
+var f: Int32;
+begin
+  Result := -1;
+  for f := 0 to High(BC.FunctionTable) do
+    if PtrInt(BC.FunctionTable[f].DataLocation) = DataLoc then
+    begin
+      Result := BC.FunctionTable[f].CodeLocation + 1;
+      Break;
+    end;
+  if (Result < 0) or (Result > BC.Code.High) or (BC.Code.Data[Result].Code <> bcNEWFRAME) then
+    Result := -1;
+end;
+
+const
+  NATIVE_CALL_ZERO_INLINE = 128; // bytes zeroed with plain stores, above it rep stosq
+  NATIVE_CALL_CODE        = 512; // upper bound of a native call's code, beyond the 100 per op
+  NATIVE_ENTRY_STUB       = 19;  // bytes of the stack switch a block with calls starts with
+
+// Does the native body at this bcNEWFRAME make native calls, so that its
+// code starts with the stack switch (see EmitJITBlock)?
+function NativeBodyHasCalls(const BC: TBytecode; NewFrame: Int32): Boolean;
+var m: Int32;
+begin
+  m := NewFrame + 1;
+  while (m <= BC.Code.High) and not (BC.Code.Data[m].Code in [bcRET_RAISE, bcNEWFRAME]) do
+  begin
+    if BC.Code.Data[m].Code = bcCALL then Exit(True);
+    Inc(m);
+  end;
+  Result := False;
+end;
+
 function TInterpreter.EmitJITBlock(CodeList: PBytecodeInstruction; Count: Int32;
-                                var TotalSize: SizeInt; Settings:PCompilerSettings; CanJMP: Boolean = False): Pointer;
+                                var TotalSize: SizeInt; Settings:PCompilerSettings; CanJMP: Boolean = False;
+                                FrameSize: SizeInt = -1; NativeBC: PBytecode = nil): Pointer;
 type
   TPatch = record PatchLocation: PInt32; TargetBCIndex: Int32; end;
   TPatchList = array of TPatch;
@@ -52,6 +88,7 @@ var
   ptr_arg, val_arg      : TOperand;
   val_type, dest_type   : EExpressBaseType;
   SuccessLabel: PByte;
+  hasCalls    : Boolean;
   align       : PtrUInt;          // loop header alignment
   LoopHeaders : array of Boolean; // which BC indices are back-edge targets
 
@@ -101,6 +138,163 @@ var
     end;
   end;
 
+  // Leave the block with JIT_STACK_OVERFLOW unless the condition holds.
+  procedure EmitOverflowUnless(OkCond: EJccCondition);
+  var okLoc, bailLoc: PInt32;
+  begin
+    okLoc := Emitter.Jcc_Rel32(OkCond);
+    Emitter.MOV_Reg_Imm64(rax, JIT_STACK_OVERFLOW);
+    bailLoc := Emitter.JMP_Rel32;
+    AddPatch(BailoutPatches, bailLoc, Count);
+    okLoc^ := PtrInt(Emitter.CurrentPosition) - PtrInt(okLoc) - 4;
+  end;
+
+  // A bcCALL to a body compiled by CompileNativeBodies, made natively: the
+  // callee's frame is placed where StackPtr is (right after this frame in a
+  // native body, FrameSize >= 0; JitCtx.StackTop in a trace), set up as
+  // EnterCall does, and its code is called through its bcNEWFRAME's code
+  // pointer, so that a body can call itself. Nothing is pushed on the
+  // CallStack: the callee cannot bail out (see CompileNativeBodies), it
+  // either returns or reports an overflow, which is passed up to the
+  // interpreter (bcJIT / EnterCall raise it).
+  //   rdx = the callee's frame throughout, rax = JitCtx, rcx = scratch
+  function EmitNativeCall(): Boolean;
+  var
+    nf, p, k, a, size: Int32;
+    callee: PBytecodeInstruction;
+    calleeSize, o, dst, total: SizeInt;
+    src: TOperand;
+    v: Int64;
+    loc: PInt32;
+  begin
+    Result := False;
+    if (NativeBC = nil) or (bc.Args[0].Pos <> mpGlobal) then Exit;
+    nf := NativeCalleeFrame(NativeBC^, bc.Args[0].Data.Addr);
+    if nf < 0 then Exit;
+    callee     := @NativeBC^.Code.Data[nf];
+    calleeSize := callee^.Args[0].Data.Addr;
+    total      := calleeSize + SizeOf(Pointer);
+    k          := bc.nArgs - 1;
+
+    // everything to memory: the arguments are read from there, and the
+    // callee writes its result through a pointer into this frame
+    GPRAlloc.RestoreVIPs;
+    GPRAlloc.SpillAll;
+    XMMAlloc.SpillAllDirty;
+
+    Emitter.MOV_Reg_JitCtx(rax);
+    if FrameSize >= 0 then
+    begin
+      Emitter.MOV_Reg_Reg(rdx, rbx);
+      Emitter.ADD_Reg_Imm32(rdx, FrameSize);
+    end else
+      Emitter.MOV_Reg_Mem_i64(rdx, rax, 16);  // JitCtx.StackTop
+
+    // VM stack: the callee frame must fit, as EnterCall checks
+    Emitter.MOV_Reg_Reg(rcx, rdx);
+    Emitter.ADD_Reg_Imm32(rcx, total);
+    Emitter.CMP_Reg_Mem_i64(rcx, rax, 0);    // JitCtx.StackEnd
+    EmitOverflowUnless(jbe);
+    // native stack
+    Emitter.CMP_Reg_Mem_i64(rsp, rax, 8);    // JitCtx.NativeLimit
+    EmitOverflowUnless(jae);
+
+    // zero the callee frame (and the slot after it, as EnterCall does)
+    Emitter.XOR_Reg_Reg(rax, rax);
+    o := 0;
+    if total > NATIVE_CALL_ZERO_INLINE then
+    begin
+      // rep stosq: rdi = frame, rcx = qwords, rax = 0 (rdi is reloaded below)
+      Emitter.MOV_Reg_Reg(rdi, rdx);
+      Emitter.MOV_Reg_Imm32(rcx, total div 8);
+      Emitter.WriteBytes([$F3, $48, $AB]);
+      o := (total div 8) * 8;
+    end;
+    while o + 8 <= total do
+    begin
+      Emitter.MOV_Mem_Reg_i64(rdx, o, rax);
+      Inc(o, 8);
+    end;
+    if o + 4 <= total then begin Emitter.MOV_Mem_Reg_i32(rdx, o, rax); Inc(o, 4); end;
+    if o + 2 <= total then begin Emitter.MOV_Mem_Reg_i16(rdx, o, rax); Inc(o, 2); end;
+    if o + 1 <= total then Emitter.MOV_Mem_Reg_i8(rdx, o, rax);
+
+    // arguments into the callee's POP/POPH slots, last operand first
+    p := nf;
+    for a := k downto 1 do
+    begin
+      Inc(p);
+      src := bc.Args[a];
+      if NativeBC^.Code.Data[p].Code = bcPOPH then
+      begin
+        dst := NativeBC^.Code.Data[p].Args[0].Data.Addr;
+        if src.Pos = mpLocal then
+        begin
+          Emitter.MOV_Reg_Reg(rcx, rbx);
+          Emitter.ADD_Reg_Imm32(rcx, src.Data.Addr);
+        end else
+          Emitter.MOV_Reg_Imm64(rcx, Int64(PtrInt(MemBases[mpConst] + src.Data.Addr)));
+        Emitter.MOV_Mem_Reg_i64(rdx, dst, rcx);
+      end else
+      begin
+        size := NativeBC^.Code.Data[p].Args[0].Data.Addr;
+        dst  := NativeBC^.Code.Data[p].Args[1].Data.Addr;
+        if src.Pos = mpLocal then
+          case size of
+            8: Emitter.MOV_Reg_Mem_i64(rcx, rbx, src.Data.Addr);
+            4: Emitter.MOV_Reg_Mem_i32(rcx, rbx, src.Data.Addr);
+            2: Emitter.MOVZX_Reg_Mem_i16(rcx, rbx, src.Data.Addr);
+            1: Emitter.MOVZX_Reg_Mem_i8(rcx, rbx, src.Data.Addr);
+          end
+        else
+        begin
+          case size of
+            8: v := PInt64(MemBases[mpConst] + src.Data.Addr)^;
+            4: v := PUInt32(MemBases[mpConst] + src.Data.Addr)^;
+            2: v := PUInt16(MemBases[mpConst] + src.Data.Addr)^;
+            else v := PUInt8(MemBases[mpConst] + src.Data.Addr)^;
+          end;
+          Emitter.MOV_Reg_Imm64(rcx, v);
+        end;
+        case size of
+          8: Emitter.MOV_Mem_Reg_i64(rdx, dst, rcx);
+          4: Emitter.MOV_Mem_Reg_i32(rdx, dst, rcx);
+          2: Emitter.MOV_Mem_Reg_i16(rdx, dst, rcx);
+          1: Emitter.MOV_Mem_Reg_i8 (rdx, dst, rcx);
+        end;
+      end;
+    end;
+
+    // call: (callee frame, JitCtx)
+    {$IFDEF WINDOWS}
+    Emitter.MOV_Reg_Reg(rcx, rdx);
+    Emitter.MOV_Reg_JitCtx(rdx);
+    {$ELSE}
+    Emitter.MOV_Reg_Reg(rdi, rdx);
+    Emitter.MOV_Reg_JitCtx(rsi);
+    {$ENDIF}
+    Emitter.MOV_Reg_Imm64(rax, Int64(PtrInt(@callee^.Args[1].Data.Addr)));
+    if NativeBodyHasCalls(NativeBC^, nf) then
+    begin
+      // already on the JIT stack: go past the callee's stack switch
+      Emitter.MOV_Reg_Mem_i64(rax, rax, 0);
+      Emitter.ADD_Reg_Imm32(rax, NATIVE_ENTRY_STUB);
+      Emitter.WriteBytes([$FF, $D0]);           // call rax
+    end else
+      Emitter.CALL_RegAddr(rax);
+
+    // returned (0, or the index of the RET it left at), or overflowed
+    Emitter.TEST_Reg_Reg(rax, rax);
+    loc := Emitter.Jcc_Rel32(js);
+    AddPatch(BailoutPatches, loc, Count);
+
+    // the callee wrote into this frame (its result), and rsi/rdi were used
+    // for the call: reload what the registers are expected to hold
+    GPRAlloc.InvalidateAllIncludingVIP;
+    XMMAlloc.InvalidateAllIncludingVIP;
+    Result := True;
+  end;
+
 begin
   // A bail-out resumes the interpreter at the failing instruction. The first
   // instruction of a trace is overwritten by bcJIT, so resuming there would
@@ -110,7 +304,13 @@ begin
        bcMOD, bcMOD_i32, bcMOD_u32, bcMOD_i64, bcMOD_u64]) then
     Exit(nil);
 
-  ExecMem := AllocateExecutableMemory(Count * 100 + 256);
+  // a native call's code depends on its arguments, not on the callee's
+  // frame size (see NATIVE_CALL_ZERO_INLINE): bounded by NATIVE_CALL_CODE
+  j := 0;
+  for i := 0 to Count-1 do
+    if (CodeList+i)^.Code = bcCALL then Inc(j);
+  ExecMem := AllocateExecutableMemory(Count * 100 + 256 + j * NATIVE_CALL_CODE);
+  hasCalls := j > 0;
   if ExecMem = nil then Exit(nil);
 
   SpillLocations.Init([]);
@@ -124,7 +324,11 @@ begin
         SpillLocations.Add((i+j) + bc.Args[0].Data.Addr + 1)
       else
         SpillLocations.Add(i);
-    end;
+    end
+    // any other jump (a break, say): its target is entered with nothing in
+    // the registers, like the targets above
+    else if bc.Code = bcRELJMP then
+      SpillLocations.Add(i + bc.Args[0].Data.i32 + 1);
   end;
 
   Emitter.Init(ExecMem, MemBases[mpConst]);
@@ -147,6 +351,24 @@ begin
         LoopHeaders[j] := True;
     end;
   // ==========================================================
+
+  // A block that makes native calls runs on the interpreter's JIT stack
+  // (TInterpreter.PrepareJitContext): it is entered from the interpreter
+  // through this switch, and from other native code just past it.
+  if hasCalls then
+  begin
+    {$IFDEF WINDOWS}
+    Emitter.WriteBytes([$48, $8B, $42, $18]);   // mov rax, [rdx+24]  JitCtx.AltStackTop
+    {$ELSE}
+    Emitter.WriteBytes([$48, $8B, $46, $18]);   // mov rax, [rsi+24]  JitCtx.AltStackTop
+    {$ENDIF}
+    Emitter.WriteBytes([$48, $89, $60, $F0]);   // mov [rax-16], rsp
+    Emitter.WriteBytes([$48, $8D, $60, $F0]);   // lea rsp, [rax-16]
+    Emitter.WriteBytes([$E8, $02, 0, 0, 0]);    // call body (past the next two)
+    Emitter.WriteBytes([$5C]);                  // pop rsp: back on the caller's stack
+    Emitter.WriteBytes([$C3]);                  // ret
+    Assert(Emitter.CurrentPosition - ExecMem = NATIVE_ENTRY_STUB);
+  end;
 
   Emitter.Preamble;
 
@@ -204,6 +426,14 @@ begin
       Emitter.MOV_Reg_Imm32(rax, i + 1);
       loc := Emitter.JMP_Rel32;
       AddPatch(BailoutPatches, loc, Count);
+    end
+    else if code = bcCALL then
+    begin
+      if not EmitNativeCall() then
+      begin
+        FreeExecutableMemory(ExecMem, 0);
+        Exit(nil);
+      end;
     end
     else if CanJMP and ((code = bcRELJMP) or (code = bcJZ) or (code = bcJNZ)) then begin
       case code of
@@ -1003,5 +1233,7 @@ begin
 
   TotalSize := Emitter.CurrentPosition - ExecMem;
   SetMemoryExecutable(ExecMem, TotalSize);
+  if hasCalls then
+    Self.JitHasCalls := True;
   Result := ExecMem;
 end;

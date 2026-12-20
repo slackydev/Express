@@ -71,6 +71,9 @@ type
     // Control
     procedure Preamble;
     procedure Epilogue;
+    procedure MOV_Reg_JitCtx(Reg: EReg);
+    procedure CALL_RegAddr(AddrReg: EReg);
+    procedure CMP_Reg_Mem_i64(Reg, BaseReg: EReg; Offset: Int32);
     procedure PreserveGPR;
     procedure RecoverGPR;
     procedure EmitRex(Reg, RM: EReg; W, Is8Bit: Boolean);
@@ -290,6 +293,16 @@ const
   MAP_ANONYMOUS = $1000;
   MAP_FAILED    = Pointer(-1);
 
+  // Where the Preamble keeps the JIT context (the block's second argument),
+  // relative to rsp inside the block: the skipped first push.
+  {$IFDEF WINDOWS}
+  JIT_CTX_SLOT = 64 + 48;
+  {$ELSE}
+  JIT_CTX_SLOT = 48;
+  {$ENDIF}
+  // Returned by a block when a native call in it overflowed a stack.
+  JIT_STACK_OVERFLOW = -1;
+
 function BaseJITType(BaseType: EExpressBaseType): EExpressBaseType;
 function AllocateExecutableMemory(Size: SizeInt): Pointer;
 function SetMemoryExecutable(Address: Pointer; Size: SizeInt): Boolean;
@@ -416,7 +429,13 @@ end;
 // this conservative..
 procedure TJitEmitter.Preamble;
 begin
-  WriteBytes([$50,$51,$52,$53,$55,$56,$57]);  // Push 7 regs (56 bytes) rax, rcx, rdx, rbx, rbp, rsi, rdi
+  // The first slot is the one the epilogue skips: it holds the second
+  // argument (the interpreter's JitCtx) for native calls, at JIT_CTX_SLOT.
+  {$IFDEF WINDOWS}
+  WriteBytes([$52,$51,$52,$53,$55,$56,$57]);  // Push 7 regs (56 bytes) ctx(rdx), rcx, rdx, rbx, rbp, rsi, rdi
+  {$ELSE}
+  WriteBytes([$56,$51,$52,$53,$55,$56,$57]);  // Push 7 regs (56 bytes) ctx(rsi), rcx, rdx, rbx, rbp, rsi, rdi
+  {$ENDIF}
   {$IFDEF WINDOWS}
   WriteBytes([$48, $83, $EC, $40]);           // sub rsp, 64 (32 for XMM + 32 shadow)
   WriteBytes([$0F, $29, $74, $24, $20]);      // movaps [rsp+32], xmm6
@@ -425,6 +444,26 @@ begin
   {$ELSE}
   WriteBytes([$48, $89, $FB]);                // mov rbx, rdi
   {$ENDIF}
+end;
+
+// mov Reg, [rsp + JIT_CTX_SLOT]
+procedure TJitEmitter.MOV_Reg_JitCtx(Reg: EReg);
+begin
+  WriteBytes([$48, $8B, $84 + (Ord(Reg) shl 3), $24]); // rsp base needs a SIB byte
+  WriteBytes([Byte(JIT_CTX_SLOT), 0, 0, 0]);
+end;
+
+// call qword [AddrReg]  (AddrReg is not rsp or rbp)
+procedure TJitEmitter.CALL_RegAddr(AddrReg: EReg);
+begin
+  WriteBytes([$FF, $10 + Ord(AddrReg)]);
+end;
+
+// cmp Reg, qword [BaseReg + Offset]  (BaseReg is not rsp)
+procedure TJitEmitter.CMP_Reg_Mem_i64(Reg, BaseReg: EReg; Offset: Int32);
+begin
+  WriteBytes([$48, $3B]);
+  EmitMem(Reg, BaseReg, Offset);
 end;
 
 // This mirrors the current Preamble

@@ -778,7 +778,10 @@ begin
   {$IFNDEF xpr_NoFFIJIT} {$IFNDEF xpr_NoX64_FFI}
   // check if the JIT tagged this function!
   instr := @GCurrentBC^.Code.Data[FuncEntry + 1]; // land on bcNEWFRAME
-  if (instr^.Code = bcNEWFRAME) and (instr^.Args[1].Pos = mpImm) then
+  // a body that calls other JIT bodies natively places their frames after
+  // its own, on the VM stack: it needs a frame there, not the trampoline's
+  if (instr^.Code = bcNEWFRAME) and (instr^.Args[1].Pos = mpImm) and
+     (instr^.Args[3].Pos <> mpImm) then
   begin
     // only route to JIT-FFI if the ABI is simple primitives/pointers
     if IsSafeForJitFFI(TypeInfo) then
@@ -1008,6 +1011,16 @@ begin
 
   instr := @BC.Code.Data[pc];
 
+  // A body that calls other JIT bodies natively places their frames right
+  // after its own, so it must run on the VM stack, not on the binder's
+  // native frame: leave it to the interpreter binder (bcNEWFRAME.Args[3]).
+  final := instr;
+  while (PtrUInt(final) > PtrUInt(@BC.Code.Data[0])) and ((final-1)^.Code in [bcPOP, bcPOPH]) do
+    Dec(final);
+  if (PtrUInt(final) > PtrUInt(@BC.Code.Data[0])) and ((final-1)^.Code = bcNEWFRAME) and
+     ((final-1)^.Args[3].Pos = mpImm) then
+    Exit;
+
   // function bodies are generally packed in IncTry .. DecTry
   if instr^.Code = bcIncTry then Inc(instr);
 
@@ -1091,7 +1104,7 @@ begin
     //   rbx = Frame; the body reads args from [rbx + ArgOffset[i]] and writes
     //   the result through the pointer at [rbx + RetOffset], which is Ret.
     JitFunc := TJitMethod(Data^.JitBodyPtr);
-    BailOut := JitFunc(Frame);
+    BailOut := JitFunc(Frame, nil); // no native calls in here, see TryLinkJITBody
 
     // a RET inside the trace exits it as a bail-out onto that bcRET: the
     // body has returned and the result is written
