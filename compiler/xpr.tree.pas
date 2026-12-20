@@ -6279,6 +6279,12 @@ begin
   if not((func.VarType is XType_Method) or (func.VarType is XType_Lambda)) then
     ctx.RaiseException('Cannot invoke an identifier that is not a function', FDocPos);
 
+  // A `ref` parameter or a function's own `Result` holds the address of the
+  // closure or function pointer, not the value: load it before the call, or
+  // PUSH_CLOSURE and INVOKE read the pointer slot as if it were the value.
+  if Func.Reference then
+    Func := Func.IfRefDeref(ctx);
+
 
   if (func.VarType is XType_Lambda) and (XType(FuncType) is XType_Lambda) then
     FuncType := XType_Lambda(XType(FuncType)).FieldType('method') as XType_Method;
@@ -9281,7 +9287,7 @@ end;
 *)
 function XTree_Assign.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
-  LeftVar, RightVar: TXprVar;
+  LeftVar, RightVar, TempVar: TXprVar;
   OldLeftValueVar: TXprVar;
   Instr: EIntermediate;
   StartBlockID: Int32;
@@ -9891,16 +9897,39 @@ begin
     RightVar := Right.Compile(NullResVar, Flags).IfRefDeref(ctx);
     LeftVar  := Left.CompileLValue(NullResVar);
 
-    // Build the zero-capture lambda struct directly into LeftVar
-    // 1. Zero fill the whole struct
-    Self.Emit(GetInstr(icFILL, [LeftVar,
-      Immediate(LeftVar.VarType.Size()), Immediate(0)]), FDocPos);
+    if not LeftVar.Reference then
+    begin
+      // Build the zero-capture lambda struct directly into LeftVar
+      // 1. Zero fill the whole struct
+      Self.Emit(GetInstr(icFILL, [LeftVar,
+        Immediate(LeftVar.VarType.Size()), Immediate(0)]), FDocPos);
 
-    // 2. Copy the function address into the method field (offset 0)
+      // 2. Copy the function address into the method field (offset 0)
+      RightVar.MemPos := mpGlobal;
+      Self.Emit(GetInstr(icCOPY_GLOBAL, [LeftVar, RightVar]), FDocPos);
+
+      // 3. size field = 0, args = nil
+      Exit(NullResVar);
+    end;
+
+    // LeftVar holds an address (a `ref` parameter, or `Result`): build the
+    // struct in a temp, then store it through the pointer as a record.
+    TempVar := ctx.GetTempVar(LeftVar.VarType);
+    Self.Emit(GetInstr(icFILL, [TempVar,
+      Immediate(TempVar.VarType.Size()), Immediate(0)]), FDocPos);
     RightVar.MemPos := mpGlobal;
-    Self.Emit(GetInstr(icCOPY_GLOBAL, [LeftVar, RightVar]), FDocPos);
+    Self.Emit(GetInstr(icCOPY_GLOBAL, [TempVar, RightVar]), FDocPos);
 
-    // 3. size field = 0, args = nil
+    with XTree_Assign.Create(op_Asgn,
+           XTree_VarStub.Create(LeftVar, ctx, Left.FDocPos),
+           XTree_VarStub.Create(TempVar, ctx, Right.FDocPos),
+           ctx, FDocPos) do
+    try
+      FSettings := ctx.CurrentSetting(Self.FSettings);
+      Compile(NullResVar, Flags);
+    finally
+      Free;
+    end;
     Exit(NullResVar);
   end;
 
@@ -11608,6 +11637,9 @@ var
           // meaning methods are marked `IsGlobal := True`.
           // Intercept them and extract their hidden closure parameters so callers
           // correctly inherits and passes them!
+          // A local variable that holds one (`var f := nested_fn`) is also a
+          // plain local of the enclosing frame: capture the variable itself
+          // as well, or the callee reads it from the wrong frame.
           if (found.VarType is XType_Method) and XType_Method(found.VarType).IsNested then
           begin
             TM := XType_Method(found.VarType);
@@ -11615,6 +11647,9 @@ var
               for j := TM.RealParamcount to High(TM.Params) do
                 if not Declared.Contains(XprCase(TM.ParamNames[j])) then
                   Captured.Include(XprCase(TM.ParamNames[j]));
+            if (not found.IsGlobal) and
+               (not (found.MemPos in [mpUnknown, mpHeap, mpConst, mpGlobal])) then
+              Captured.Include(cased);
           end
           else if (not found.IsGlobal) and
                   (not (found.MemPos in [mpUnknown, mpHeap, mpConst, mpGlobal])) and

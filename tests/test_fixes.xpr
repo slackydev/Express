@@ -148,6 +148,60 @@ func test_generic_defaults()
   fx_check(FxScale(2, 10) = 20, '6.2 inferred, all args')
   fx_check(FxScale(2.5) = 7.5, '6.3 inferred, default used')
 
+// ── 7. A lambda captures a local variable that holds a nested function ──
+type TFxIntFn = lambda(Int): Int
+
+func FxApply(f: TFxIntFn; x: Int): Int
+  Result := f(x)
+
+func test_lambda_captures_local_fn()
+  var k := 7
+  func fx_sq(x: Int): Int
+    return x*x + k
+  var s := fx_sq
+  fx_check(s(4) = 23, '7.1 local var holding a nested function')
+  fx_check(FxApply(lambda(x:Int):Int => s(x) * x, 10) = 1070, '7.2 lambda calls it through the captured var')
+
+// ── 8. JIT: a branch that leaves the block keeps the variables it set ──
+type TFxGrow = class
+  var Items: array of Int32
+  var Count: Int32
+  constructor Create()
+    self.Count := 0
+  func Grow(n: Int32)
+    self.Items.SetLen(n)
+  @opt('jit:max')
+  func Add(item: Int32)
+    var n := self.Count + 1
+    if(n = 0) then n := 4
+    self.Grow(n)
+    self.Items[self.Count] := item
+    self.Count += 1
+
+func test_jit_branch_exit_spill()
+  var g := new TFxGrow()
+  for(var i:=0; i<20; i+=1) do
+    g.Add(i)
+  fx_check((g.Count = 20) and (g.Items.Len() = 20) and (g.Items[19] = 19), '8.1 variable set before an exiting jz survives')
+
+// ── 9. Calling a lambda held by a ref parameter or by Result ──
+func fx_sq9(x: Int): Int
+  return x*x
+
+func FxCallRef(ref f: TFxIntFn): Int
+  Result := f(2)
+
+func FxMakeFn(): TFxIntFn
+  Result := fx_sq9
+  fx_check(Result(3) = 9, '9.1 Result(3) inside the function')
+
+func test_lambda_by_ref()
+  var k := 3
+  var g: TFxIntFn := lambda(x: Int): Int => x * k
+  fx_check(FxCallRef(g) = 6, '9.2 call through a ref parameter')
+  var h := FxMakeFn()
+  fx_check(h(4) = 16, '9.3 returned function lambda')
+
 test_literal_cow()
 test_literal_cow_jit()
 test_record_eq()
@@ -155,3 +209,6 @@ test_in()
 test_small_int_bitops()
 test_jit_div_zero()
 test_generic_defaults()
+test_lambda_captures_local_fn()
+test_jit_branch_exit_spill()
+test_lambda_by_ref()
