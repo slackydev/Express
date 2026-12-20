@@ -1,0 +1,14 @@
+True
+True
+False
+False
+--- stderr
+tests/diagnostics/always_compare.xpr:2:9: hint: Comparison is always true: a `UInt8` holds 0..255
+  2 | print b < 300
+    |         ^
+tests/diagnostics/always_compare.xpr:3:9: hint: Comparison is always true: a `UInt8` holds 0..255
+  3 | print b >= 0
+    |         ^~
+tests/diagnostics/always_compare.xpr:4:9: hint: Comparison is always false: a `UInt8` holds 0..255
+  4 | print b = 256
+    |         ^

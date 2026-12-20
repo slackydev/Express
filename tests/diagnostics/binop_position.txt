@@ -1,0 +1,4 @@
+EXC: ExpressError: tests/diagnostics/binop_position.xpr:2:12: error: Operation `+` is not compatible with (`Int64`, `String`)
+  2 | print a[1] + "s"
+    |            ^
+--- stderr

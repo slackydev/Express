@@ -1,0 +1,5 @@
+False
+--- stderr
+tests/diagnostics/mixed_sign.xpr:3:11: hint: Mixing signed `Int32` and unsigned `UInt32` in `<`: the signed side is treated as unsigned, so negative values become large. Cast one side to make it explicit
+  3 | print neg < one
+    |           ^

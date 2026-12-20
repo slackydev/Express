@@ -1,0 +1,4 @@
+EXC: SyntaxError: tests/diagnostics/unterminated_string.xpr:1:7: error: Unterminated string literal: no closing " before the end of the file
+  1 | print "abc
+    |       ^~~~
+--- stderr

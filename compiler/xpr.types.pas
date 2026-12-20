@@ -61,6 +61,7 @@ type
     JITPenalty: Int32;    // usercontrol over JIT allocator
     Assertions: Boolean;
     NoHints: Boolean;     // {$hints off}: suppress compiler hints
+    NoWarnings: Boolean;  // {$warnings off}: suppress compiler warnings
   end;
   PCompilerSettings = ^TCompilerSettings;
 

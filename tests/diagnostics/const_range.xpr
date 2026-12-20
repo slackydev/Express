@@ -1,0 +1,6 @@
+var b: UInt8 := 300
+var c: Int8
+c := -200
+var d: UInt32 := -1
+var e: Int8 := -128
+print b, c, d, e

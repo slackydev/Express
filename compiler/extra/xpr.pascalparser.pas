@@ -756,10 +756,25 @@ begin
 end;
 
 procedure TPascalParser.Consume(Token: ETokenKind);
+var
+  P: TDocPos;
+  j: Int32;
 begin
   if Current.Token <> Token then
-    FContext.RaiseExceptionFmt('Expected `%s` but found `%s`',
-      [TokenToString(Token), Current.ToString], DocPos);
+  begin
+    // a token missing at the end of a line (most often `;`) is reported
+    // just after the last token of that line, not at the next line's start
+    P := DocPos;
+    j := FPos - 1;
+    while (j >= 0) and (FTokenizer.Tokens[j].Token in [tkNEWLINE, tkDIRECTIVE]) do Dec(j);
+    if (j >= 0) and ((Current.Token = tkUNKNOWN) or (Current.DocPos.Line > FTokenizer.Tokens[j].DocPos.Line)) then
+    begin
+      P := FTokenizer.Tokens[j].DocPos;
+      Inc(P.Column, FTokenizer.Tokens[j].TextLength);
+    end;
+    FContext.RaiseExceptionFmt(eSyntaxError, 'Expected %s but found %s',
+      [TokenDescr(Token), Current.Describe], P);
+  end;
   Next();
 end;
 
@@ -4004,12 +4019,12 @@ begin
             FContext.RaiseExceptionFmt('Unsupported compound assignment operator: %s',
               [OperatorToStr(CurrentOP)], DocPos);
           if CurrentOP = op_AsgnADD then
-            Left := XTree_AddAssign.Create(Left, Right, FContext, DocPos)
+            Left := XTree_AddAssign.Create(Left, Right, FContext, Doc)
           else
             Left := XTree_Assign.Create(
               op_Asgn, Left,
-              XTree_BinaryOp.Create(binOp, Left, Right, FContext, DocPos),
-              FContext, DocPos);
+              XTree_BinaryOp.Create(binOp, Left, Right, FContext, Doc),
+              FContext, Doc);
         end
     else
       if (op.Token = tkIN) and (Right is XTree_RangeList) then

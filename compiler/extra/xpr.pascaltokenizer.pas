@@ -442,7 +442,7 @@ begin
               while True do
               begin
                 if Result.Current = #0 then
-                  raise Exception.Create('Unterminated string literal at line ' + IntToStr(startLine));
+                  Result.Error('Unterminated string literal: no closing '' before the end of the file', startLine);
                 if Result.Current = '''' then
                 begin
                   if Result.Peek(1) = '''' then
@@ -469,7 +469,7 @@ begin
                 while Result.Current in ['0'..'9'] do Inc(Result.Pos);
               P := StrToIntDef(Copy(Result.Data, startPos, Result.Pos - startPos), -1);
               if (P < 0) or (P > 255) then
-                raise Exception.Create('Invalid character literal at line ' + IntToStr(Result.DocPos.Line));
+                Result.Error('Invalid character literal: `#` needs a number from 0 to 255');
               litStr += Chr(P);
             end;
           end;
@@ -499,8 +499,7 @@ begin
 
       #0: Break;
     else
-      raise Exception.Create(
-        'Invalid symbol "' + c + '" at line ' + IntToStr(Result.DocPos.Line));
+      Result.Error('Invalid symbol `' + c + '`');
     end;
   end;
 
