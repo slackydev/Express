@@ -1665,7 +1665,7 @@ var
   Frame: PByte;
   Src: Pointer;
   FrameSize: SizeInt;
-  i, k: Int32;
+  i, k, r: Int32;
 begin
   Entry := PPtrInt(MEMBASE_0)^;
   p := @BC.Code.Data[Entry + 1]; // bcNEWFRAME
@@ -1691,6 +1691,26 @@ begin
         1: PInt8 (Frame + p^.Args[1].Data.Addr)^ := PInt8(Src)^;
         else Move(Src^, (Frame + p^.Args[1].Data.Addr)^, p^.Args[0].Data.Addr);
       end;
+  end;
+
+  // Whole body JIT compiled (bcNEWFRAME tagged, the body is one bcJIT
+  // right after the pops): run it natively in the new frame. A return needs
+  // no call frame at all; StackPtr and BasePtr never moved. The trace exits
+  // as 0 (fell through onto the final RET) or as a bail-out onto a bcRET.
+  if (BC.Code.Data[Entry + 1].Args[1].Pos = mpImm) and ((p+1)^.Code = bcJIT) then
+  begin
+    r := TJitMethod((p+1)^.Args[4].Data.Addr)(Frame);
+    if (r = 0) or ((p + r)^.Code = bcRET) then
+      Exit(pc);
+
+    // bailed out mid-body: set the call up as usual and let the
+    // interpreter run the failing instruction (as bcJIT does)
+    Inc(RecursionDepth);
+    CallStack.Push(pc, StackPtr, BasePtr, PtrUInt(Entry));
+    BasePtr  := Frame;
+    StackPtr := Frame + FrameSize;
+    MemBases[mpLocal] := Frame;
+    Exit(p + r - 1);
   end;
 
   Inc(RecursionDepth);

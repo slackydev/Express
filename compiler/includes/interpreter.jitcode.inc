@@ -112,10 +112,11 @@ begin
   Result := Result and not((Arg.Code in [bcPOW, bcMOD]) and (Arg.Args[2].BaseType in XprFloatTypes));
   Result := Result and not(Arg.Code in [bcPOW_f32, bcPOW_f64, bcMOD_f32, bcMOD_f64]);
 
-  // branching
+  // branching; a RET inside a trace exits the block (see EmitJITBlock), so
+  // a function with early returns can still be one whole-body trace
   if AllowJumps then
     Result := Result or (Arg.Code = bcJZ) or (Arg.Code = bcJNZ)
-                     or (Arg.Code = bcRELJMP);
+                     or (Arg.Code = bcRELJMP) or (Arg.Code = bcRET);
 end;
 
 //----------------------------------------------------------------------------
@@ -436,13 +437,20 @@ begin
           // ===================================================================
           isWholeBody := True;
 
-          // 1. Check forwards: Must be bcDecTry followed by bcRET
+          // 1. Check forwards: Must be bcDecTry followed by bcRET, or the
+          //    trace ends in its own RET right before the function's
+          //    exception exit (nothing of the body is left outside it)
           searchIdx := trace_start + trace_len;
           if (searchIdx <= BC.Code.High) and (BC.Code.Data[searchIdx].Code = bcDecTry) then
             Inc(searchIdx);
 
           if (searchIdx > BC.Code.High) or (BC.Code.Data[searchIdx].Code <> bcRET) then
             isWholeBody := False;
+
+          if (not isWholeBody) and (trace_start + trace_len <= BC.Code.High) and
+             (BC.Code.Data[trace_start + trace_len - 1].Code = bcRET) and
+             (BC.Code.Data[trace_start + trace_len].Code = bcRET_RAISE) then
+            isWholeBody := True;
 
           // 2. Check backwards: Must be bcIncTry, preceded by POPs, preceded by bcNEWFRAME
           if isWholeBody then

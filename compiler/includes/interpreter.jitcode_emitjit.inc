@@ -192,7 +192,20 @@ begin
     code     := bc.Code;
     arg_type := BaseJITType(bc.Args[0].BaseType);
 
-    if CanJMP and ((code = bcRELJMP) or (code = bcJZ) or (code = bcJNZ)) then begin
+    if CanJMP and (code = bcRET) then
+    begin
+      // A return inside the trace leaves the block like a bail-out, at this
+      // instruction: the interpreter then runs the RET itself. Callers that
+      // enter a whole-body trace directly (bcCALL, the FFI JIT binder) see
+      // the bail lands on a bcRET and treat it as the function returning.
+      GPRAlloc.RestoreVIPs;
+      GPRAlloc.SpillAll;
+      XMMAlloc.SpillAllDirty;
+      Emitter.MOV_Reg_Imm32(rax, i + 1);
+      loc := Emitter.JMP_Rel32;
+      AddPatch(BailoutPatches, loc, Count);
+    end
+    else if CanJMP and ((code = bcRELJMP) or (code = bcJZ) or (code = bcJNZ)) then begin
       case code of
         bcJZ: begin
           GPRAlloc.RestoreVIPs;
