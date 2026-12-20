@@ -278,6 +278,7 @@ type
     procedure InvalidateAll;
     procedure InvalidateAllIncludingVIP;
     procedure RestoreVIPs;
+    procedure ForgetLocalRange(Offset, Size: Int64);
     procedure ClearSlot(Reg: EReg);
     procedure ForceEvict(Reg: EReg);
     function  MaskOf(Reg: EReg): Byte; inline;

@@ -471,6 +471,50 @@ begin
       loc := Emitter.JMP_Rel32;
       AddPatch(BailoutPatches, loc, Count);
     end
+    else if (code = bcDREF) and (bc.Args[0].Pos = mpLocal) and
+            not (BaseJITType(bc.Args[0].BaseType) in [xtInt8..xtInt64, xtUInt8..xtUInt64, xtSingle, xtDouble]) then
+    begin
+      // a record (or other plain block) copied into a local: Move in the
+      // interpreter, a few loads and stores here
+      GPRAlloc.SpillAll;
+      XMMAlloc.SpillAllDirty;
+      ptr_arg := bc.Args[1];
+      ptr_arg.BaseType := xtInt64;
+      gA := GPRAlloc.GetReg(ptr_arg);
+      gB := GPRAlloc.GetScratch(GPRAlloc.MaskOf(gA));
+      j := 0;
+      while j + 8 <= bc.Args[2].Data.Addr do
+      begin
+        Emitter.MOV_Reg_Mem_i64(gB, gA, j);
+        Emitter.MOV_Mem_Reg_i64(rbx, bc.Args[0].Data.Addr + j, gB);
+        Inc(j, 8);
+      end;
+      if j + 4 <= bc.Args[2].Data.Addr then
+      begin
+        Emitter.MOV_Reg_Mem_i32(gB, gA, j);
+        Emitter.MOV_Mem_Reg_i32(rbx, bc.Args[0].Data.Addr + j, gB);
+        Inc(j, 4);
+      end;
+      if j + 2 <= bc.Args[2].Data.Addr then
+      begin
+        Emitter.MOVZX_Reg_Mem_i16(gB, gA, j);
+        Emitter.MOV_Mem_Reg_i16(rbx, bc.Args[0].Data.Addr + j, gB);
+        Inc(j, 2);
+      end;
+      if j + 1 <= bc.Args[2].Data.Addr then
+      begin
+        Emitter.MOVZX_Reg_Mem_i8(gB, gA, j);
+        Emitter.MOV_Mem_Reg_i8(rbx, bc.Args[0].Data.Addr + j, gB);
+      end;
+      GPRAlloc.ClearSlot(gB);
+      GPRAlloc.ForgetLocalRange(bc.Args[0].Data.Addr, bc.Args[2].Data.Addr);
+      for j := 0 to (bc.Args[2].Data.Addr - 1) div 4 do
+        if XMMAlloc.FindReg(bc.Args[0].Data.Addr + j * 4, reg1) then
+        begin
+          XMMAlloc.InvalidateAllIncludingVIP;
+          Break;
+        end;
+    end
     else if code = bcCALL then
     begin
       if not EmitNativeCall() then
