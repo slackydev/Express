@@ -27,6 +27,13 @@ uses
   xpr.Types;
 
 function TokenizePascal(filename, script: string): TTokenizer;
+// the defines every Pascal file starts with: EXPRESS, LAPE and the platform's
+function PascalPlatformDefines(): TStringArray;
+
+var
+  // where {$I file} looks after the including file's folder and the current
+  // folder (FPC's -Fi)
+  PascalIncludePaths: TStringArray;
 
 implementation
 
@@ -42,6 +49,7 @@ begin
   PascalKeywordMap.Add('div',    tkDIV);
   PascalKeywordMap.Add('in',     tkIN);
   PascalKeywordMap.Add('is',     tkKW_IS);
+  PascalKeywordMap.Add('as',     tkKW_AS);
   PascalKeywordMap.Add('mod',    tkMOD);
   PascalKeywordMap.Add('not',    tkNOT);
   PascalKeywordMap.Add('or',     tkOR);
@@ -74,8 +82,6 @@ begin
   PascalKeywordMap.Add('of',        tkKW_OF);
   PascalKeywordMap.Add('on',        tkKW_ON);
   PascalKeywordMap.Add('operator',  tkKW_OPERATOR);
-  PascalKeywordMap.Add('overload',  tkKW_OVERLOAD);
-  PascalKeywordMap.Add('override',  tkKW_OVERRIDE);
   PascalKeywordMap.Add('packed',    tkKW_PACKED);
   PascalKeywordMap.Add('procedure', tkKW_FUNC);
   PascalKeywordMap.Add('program',   tkKW_PROGRAM);
@@ -90,6 +96,8 @@ begin
   PascalKeywordMap.Add('type',      tkKW_TYPE);
   PascalKeywordMap.Add('until',     tkKW_UNTIL);
   PascalKeywordMap.Add('var',       tkKW_VAR);
+  PascalKeywordMap.Add('threadvar', tkKW_VAR);     // one thread's globals: plain globals here
+  PascalKeywordMap.Add('resourcestring', tkKW_CONST);
   PascalKeywordMap.Add('while',     tkKW_WHILE);
   PascalKeywordMap.Add('with',      tkKW_WITH);
 
@@ -111,24 +119,191 @@ begin
   for i:=0 to High(Right) do Result[Length(Left)+i] := Right[i];
 end;
 
-function TokenizePascal(filename, script: string): TTokenizer;
 type
   TMacroDef = record
     Name, Value: string;
   end;
+  TMacroDefs = array of TMacroDef;
+
+const
+  MAX_INCLUDE_DEPTH = 32;
+
+function TokenizePascalWith(filename, script: string; var Defines: TStringArray;
+  var Macros: TMacroDefs; var Included: TStringArray; Depth: Int32): TTokenizer; forward;
+
+// The file {$I Name} names: next to the including file, then as given, then
+// in PascalIncludePaths; '' when there is none. Without an extension .inc,
+// .pp and .pas are tried too, as FPC does.
+function ResolveInclude(const Name, FromFile: string): string;
+var
+  Dirs, Names: TStringArray;
+  i, j: Int32;
+begin
+  Result := '';
+  Dirs := [ExtractFilePath(FromFile), ''] + PascalIncludePaths;
+  Names := [Name];
+  if ExtractFileExt(Name) = '' then
+    Names := Names + [Name + '.inc', Name + '.pp', Name + '.pas'];
+  for i := 0 to High(Dirs) do
+    for j := 0 to High(Names) do
+    begin
+      if (Dirs[i] <> '') and not ((Names[j][1] in ['/', '\']) or ((Length(Names[j]) > 1) and (Names[j][2] = ':'))) then
+        Result := IncludeTrailingPathDelimiter(Dirs[i]) + Names[j]
+      else
+        Result := Names[j];
+      if FileExists(Result) then
+        Exit(ExpandFileName(Result));
+    end;
+  Result := '';
+end;
+
+function PascalPlatformDefines(): TStringArray;
+begin
+  Result := ['EXPRESS', 'LAPE'];                                            // We are express, and speak Lape
+  {$IFDEF AARCH32}  Result := Result + ['ARM32', 'AARCH32']; {$ENDIF}      // ARM-32
+  {$IFDEF AARCH64}  Result := Result + ['ARM64', 'AARCH64']; {$ENDIF}      // ARM-64
+  {$IFDEF CPU386}   Result := Result + ['CPU386']; {$ENDIF}                // x86
+  {$IFDEF CPUX64}   Result := Result + ['CPUX64']; {$ENDIF}                // x86-64
+  {$IFDEF CPUX86_64}Result := Result + ['CPUX86_64', 'CPUAMD64']; {$ENDIF}  // x86-64, FPC's names
+  {$IFDEF CPUI386}  Result := Result + ['CPUI386']; {$ENDIF}               // x86, FPC's name
+  {$IFDEF CPU64}    Result := Result + ['CPU64'];  {$ENDIF}                // 64bit (generic)
+  {$IFDEF CPU32}    Result := Result + ['CPU32'];  {$ENDIF}                // 32bit (generic)
+  {$IFDEF MSWINDOWS}Result := Result + ['MSWINDOWS', 'WINDOWS']; {$ENDIF}  // OS windows
+  {$IFDEF UNIX}     Result := Result + ['UNIX']; {$ENDIF}                  // OS generic unix
+  {$IFDEF LINUX}    Result := Result + ['LINUX']; {$ENDIF}                 // Linux
+  {$IFDEF DARWIN}   Result := Result + ['DARWIN', 'MACOS']; {$ENDIF}       // MACOS
+end;
+
+function TokenizePascal(filename, script: string): TTokenizer;
+var
+  Defines, Included: TStringArray;
+  Macros: TMacroDefs;
+begin
+  Defines := PascalPlatformDefines();
+  SetLength(Macros, 1);
+  Macros[0].Name  := 'SIMBACOMMIT';
+  Macros[0].Value := '''f79e177''';
+  Included := nil;
+  Result := TokenizePascalWith(filename, script, Defines, Macros, Included, 0);
+end;
+
+{ Evaluates a {$IF} made of defined(X), not, and, or, parentheses, true and
+  false only. False when the expression holds anything else (the parser then
+  decides it). }
+function EvalDefinedExprWith(const Expr: string; const Defines: TStringArray; out Value: Boolean): Boolean;
+var
+  P: Int32;
+  Ok: Boolean;
+
+  function Word_: string;
+  var S: Int32;
+  begin
+    while (P <= Length(Expr)) and (Expr[P] in [' ', #9, #10, #13]) do Inc(P);
+    S := P;
+    if (P <= Length(Expr)) and (Expr[P] in ['(', ')']) then
+    begin
+      Inc(P);
+      Exit(Expr[S]);
+    end;
+    while (P <= Length(Expr)) and (Expr[P] in ['a'..'z', 'A'..'Z', '0'..'9', '_']) do Inc(P);
+    Result := LowerCase(Copy(Expr, S, P - S));
+    if (Result = '') and (P <= Length(Expr)) then
+    begin
+      Ok := False; // an operator or literal this does not decide
+      Inc(P);
+    end;
+  end;
+
+  function PeekWord: string;
+  var Save: Int32;
+  begin
+    Save := P;
+    Result := Word_();
+    P := Save;
+  end;
+
+  function Defined_(const Name: string): Boolean;
+  var i: Int32;
+  begin
+    Result := False;
+    for i := 0 to High(Defines) do
+      if XprCase(Defines[i]) = XprCase(Name) then Exit(True);
+  end;
+
+  function ParseOr: Boolean; forward;
+
+  function ParseAtom: Boolean;
+  var W: string;
+  begin
+    Result := False;
+    W := Word_();
+    if W = 'not' then Exit(not ParseAtom());
+    if W = '(' then
+    begin
+      Result := ParseOr();
+      if Word_() <> ')' then Ok := False;
+      Exit;
+    end;
+    if W = 'true' then Exit(True);
+    if W = 'false' then Exit(False);
+    if W = 'defined' then
+    begin
+      if Word_() <> '(' then begin Ok := False; Exit; end;
+      W := Word_();
+      Result := Defined_(W);
+      if Word_() <> ')' then Ok := False;
+      Exit;
+    end;
+    Ok := False;
+  end;
+
+  function ParseAnd: Boolean;
+  begin
+    Result := ParseAtom();
+    while Ok and (PeekWord() = 'and') do
+    begin
+      Word_();
+      Result := ParseAtom() and Result;
+    end;
+  end;
+
+  function ParseOr: Boolean;
+  begin
+    Result := ParseAnd();
+    while Ok and (PeekWord() = 'or') do
+    begin
+      Word_();
+      Result := ParseAnd() or Result;
+    end;
+  end;
+
+begin
+  P := 1;
+  Ok := True;
+  Value := ParseOr();
+  while (P <= Length(Expr)) and (Expr[P] in [' ', #9, #10, #13]) do Inc(P);
+  Result := Ok and (P > Length(Expr));
+end;
+
+function TokenizePascalWith(filename, script: string; var Defines: TStringArray;
+  var Macros: TMacroDefs; var Included: TStringArray; Depth: Int32): TTokenizer;
 var
   c: Char;
   litStr: string;
   startPos, startLine, P, P2: Int32;
   identStr, dir, arg: string;
   tok: ETokenKind;
-  Defines: TStringArray;
-  Macros: array of TMacroDef;
   IfdefDepth, SkipDepth: Int32;
   // levels opened by {$IF}/{$IFDECL}: the parser decides them, so their
   // {$ELSE}/{$ENDIF} are passed on as directive tokens
   Deferred: array of Boolean;
   MacName, MacVal: string;
+  IncPath: string;
+  Taken: array of Boolean;
+  Cond: Boolean;
+  Sub: TTokenizer;
+  Seen: Boolean;
+  SL: TStringList;
 
   function IsDefined(const Name: string): Boolean;
   var i: Int32;
@@ -136,6 +311,11 @@ var
     Result := False;
     for i := 0 to High(Defines) do
       if XprCase(Defines[i]) = XprCase(Name) then Exit(True);
+  end;
+
+  function EvalDefinedExpr(const Expr: string; out Value: Boolean): Boolean;
+  begin
+    Result := EvalDefinedExprWith(Expr, Defines, Value);
   end;
 
   procedure DefineMacro(const AName, AValue: string);
@@ -173,19 +353,6 @@ begin
 
   if PascalKeywordMap = nil then InitPascalKeywords();
 
-  // -- Pre-processor Default Directives ---------------------------------------
-  Defines := ['EXPRESS', 'LAPE'];                                            // We are express, and speak Lape
-  {$IFDEF AARCH32}  Defines := Defines + ['ARM32', 'AARCH32']; {$ENDIF}      // ARM-32
-  {$IFDEF AARCH64}  Defines := Defines + ['ARM64', 'AARCH64']; {$ENDIF}      // ARM-64
-  {$IFDEF CPU386}   Defines := Defines + ['CPU386']; {$ENDIF}                // x86
-  {$IFDEF CPUX64}   Defines := Defines + ['CPUX64']; {$ENDIF}                // x86-64
-  {$IFDEF CPU64}    Defines := Defines + ['CPU64'];  {$ENDIF}                // 64bit (generic)
-  {$IFDEF CPU32}    Defines := Defines + ['CPU32'];  {$ENDIF}                // 32bit (generic)
-  {$IFDEF MSWINDOWS}Defines := Defines + ['MSWINDOWS', 'WINDOWS']; {$ENDIF}  // OS windows
-  {$IFDEF UNIX}     Defines := Defines + ['UNIX']; {$ENDIF}                  // OS generic unix
-  {$IFDEF LINUX}    Defines := Defines + ['LINUX']; {$ENDIF}                 // Linux
-  {$IFDEF DARWIN}   Defines := Defines + ['DARWIN', 'MACOS']; {$ENDIF}       // MACOS
-  DefineMacro('SIMBACOMMIT','''f79e177''');
 
   IfdefDepth := 0;
   SkipDepth  := 0;
@@ -230,7 +397,32 @@ begin
           arg := '';
         end;
 
-        if (dir = 'if') or (dir = 'ifdecl') or (dir = 'ifndecl') or (dir = 'ifopt') then
+        // {$IF} of defined(), not, and, or alone: decided here, like {$IFDEF},
+        // so the {$DEFINE}s in its branches only count when taken
+        if (dir = 'if') and EvalDefinedExpr(arg, Cond) then
+        begin
+          Inc(IfdefDepth);
+          SetLength(Deferred, IfdefDepth + 1);
+          SetLength(Taken, IfdefDepth + 1);
+          Deferred[IfdefDepth] := False;
+          Taken[IfdefDepth] := Cond or (SkipDepth <> 0);
+          if (SkipDepth = 0) and not Cond then SkipDepth := IfdefDepth;
+          Continue;
+        end
+        else if (dir = 'elseif') and (IfdefDepth > 0) and (IfdefDepth < Length(Deferred)) and
+                not Deferred[IfdefDepth] then
+        begin
+          if SkipDepth = 0 then
+            SkipDepth := IfdefDepth
+          else if (SkipDepth = IfdefDepth) and not Taken[IfdefDepth] and
+                  EvalDefinedExpr(arg, Cond) and Cond then
+          begin
+            SkipDepth := 0;
+            Taken[IfdefDepth] := True;
+          end;
+          Continue;
+        end
+        else if (dir = 'if') or (dir = 'ifdecl') or (dir = 'ifndecl') or (dir = 'ifopt') then
         begin
           Inc(IfdefDepth);
           SetLength(Deferred, IfdefDepth + 1);
@@ -254,6 +446,8 @@ begin
           Inc(IfdefDepth);
           SetLength(Deferred, IfdefDepth + 1);
           Deferred[IfdefDepth] := False;
+          SetLength(Taken, IfdefDepth + 1);
+          Taken[IfdefDepth] := IsDefined(arg) or (SkipDepth <> 0);
           if (SkipDepth = 0) and not IsDefined(arg) then SkipDepth := IfdefDepth;
           Continue;
         end
@@ -262,18 +456,21 @@ begin
           Inc(IfdefDepth);
           SetLength(Deferred, IfdefDepth + 1);
           Deferred[IfdefDepth] := False;
+          SetLength(Taken, IfdefDepth + 1);
+          Taken[IfdefDepth] := (not IsDefined(arg)) or (SkipDepth <> 0);
           if (SkipDepth = 0) and IsDefined(arg) then SkipDepth := IfdefDepth;
           Continue;
         end
         else if dir = 'else' then
         begin
-          // If we were skipping because of THIS level, start executing.
-          if SkipDepth = IfdefDepth then SkipDepth := 0
+          // If we were skipping because of THIS level and no branch was taken, start executing.
+          if (SkipDepth = IfdefDepth) and not ((IfdefDepth < Length(Taken)) and Taken[IfdefDepth]) then
+            SkipDepth := 0
           // If we were executing, we now need to skip.
           else if SkipDepth = 0 then SkipDepth := IfdefDepth;
           Continue;
         end
-        else if dir = 'endif' then
+        else if (dir = 'endif') or (dir = 'ifend') then
         begin
           if SkipDepth = IfdefDepth then SkipDepth := 0;
           if IfdefDepth > 0 then Dec(IfdefDepth);
@@ -335,7 +532,45 @@ begin
           Continue;
         end;
 
-        // Regular compiler directives (e.g. {$I file.pas} or {$rangechecks on})
+        // {$I file}: the file's tokens take the directive's place, read with
+        // the defines and macros as they stand here; {$I %DATE%} and a file
+        // that is not found stay a directive
+        if (SkipDepth = 0) and ((dir = 'i') or (dir = 'include') or (dir = 'include_once')) and
+           (arg <> '') and (arg[1] <> '%') and (Depth < MAX_INCLUDE_DEPTH) then
+        begin
+          if (Length(arg) >= 2) and (arg[1] in ['''', '"']) and (arg[Length(arg)] = arg[1]) then
+            arg := Copy(arg, 2, Length(arg) - 2);
+          IncPath := ResolveInclude(arg, filename);
+          // an Express file stays a directive: it is imported in its own language
+          if LowerCase(ExtractFileExt(IncPath)) = '.xpr' then IncPath := '';
+          if IncPath <> '' then
+          begin
+            Seen := False;
+            for P := 0 to High(Included) do
+              if Included[P] = IncPath then Seen := True;
+            if not Seen then Included := Included + [IncPath];
+            if (dir <> 'include_once') or not Seen then
+            begin
+              SL := TStringList.Create();
+              try
+                SL.LoadFromFile(IncPath);
+                Sub := TokenizePascalWith(IncPath, SL.Text, Defines, Macros, Included, Depth + 1);
+              finally
+                SL.Free();
+              end;
+              for P := 0 to Sub.FArrHigh - 2 do // all but the closing tkUNKNOWN
+              begin
+                if Result.FArrHigh >= Length(Result.Tokens) then
+                  SetLength(Result.Tokens, 2 * Length(Result.Tokens) + 1);
+                Result.Tokens[Result.FArrHigh] := Sub.Tokens[P];
+                Inc(Result.FArrHigh);
+              end;
+            end;
+            Continue;
+          end;
+        end;
+
+        // Regular compiler directives (e.g. {$rangechecks on})
         if SkipDepth = 0 then
           Result.Append(tkDIRECTIVE, identStr);
         Continue;
