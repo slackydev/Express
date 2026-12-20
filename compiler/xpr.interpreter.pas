@@ -29,7 +29,10 @@ uses
   xpr.Errors;
 
 const
-  STACK_SIZE = 4 * 1024 * 1024;  // 4MB static stack
+  // STACK_SIZE (16MB, main stack: globals and every frame) comes from xpr.BytecodeEmitter.
+  // A thread gets a stack of its own for its frames; globals stay on the main one.
+  // 2MB fits the largest static array a frame may hold (1MB) with room to spare.
+  THREAD_STACK_SIZE = 2 * 1024 * 1024;
   MAX_RECURSION_DEPTH = 10000;   // Recursion depth limit
 
 // VM Execution States (RunCode)
@@ -124,7 +127,7 @@ type
     IsThread: Boolean;
 
     // the stack
-    Data: TByteArray;      // static stack is a tad faster, but limited to 2-4MB max
+    Data: TByteArray;      // the VM stack: STACK_SIZE, or THREAD_STACK_SIZE in a thread
     BasePtr: PByte;        // Base pointer for stack
     StackPtr: PByte;       // Pointer to current stack position
     GlobalTop: PByte;      // end of the globals: host calls never start their frame below it
@@ -143,7 +146,7 @@ type
     procedure SetProgramCounter(pc: Int32);
 
     constructor New(Emitter: TBytecodeEmitter; StartPos: PtrUInt; Opt:EOptimizerFlags);
-    constructor NewForThread(MainInterp: TInterpreter; EntryPC: Int32; BCSize: Int32; ThreadStackSize: SizeInt = 64 * 1024);
+    constructor NewForThread(MainInterp: TInterpreter; EntryPC: Int32; BCSize: Int32; ThreadStackSize: SizeInt = THREAD_STACK_SIZE);
 
     procedure Free(var BC: TBytecode);
 
@@ -517,9 +520,9 @@ begin
   GlobalBase := @Data[0];
 end;
 
-constructor TInterpreter.NewForThread(MainInterp: TInterpreter; EntryPC: Int32; BCSize: Int32; ThreadStackSize: SizeInt = 64 * 1024);
+constructor TInterpreter.NewForThread(MainInterp: TInterpreter; EntryPC: Int32; BCSize: Int32; ThreadStackSize: SizeInt = THREAD_STACK_SIZE);
 begin
-  // Fresh small stack
+  // Fresh stack for the thread's own frames
   SetLength(Data, ThreadStackSize);
   //FillByte(Data[0], ThreadStackSize, 0);
 
@@ -575,7 +578,8 @@ end;
 procedure TInterpreter.StackInit(Stack: TStackArray; StackPos: SizeInt);
 begin
   SetLength(Data, STACK_SIZE);
-  Move(stack[0], data[0], Min(STACK_SIZE, Length(Stack)));
+  if Length(Stack) > 0 then
+    Move(Stack[0], Data[0], Min(STACK_SIZE, Length(Stack)));
 
   BasePtr  := @Data[0];
   StackPtr := @Data[0] + StackPos;

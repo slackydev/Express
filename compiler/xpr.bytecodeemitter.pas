@@ -31,7 +31,7 @@ uses
   xpr.Dictionary;
 
 const
-  STACK_SIZE = 4 * 1024 * 1024; // 4MB stacksize
+  STACK_SIZE = 16 * 1024 * 1024; // 16MB VM stack: globals and every frame
 
   // How large can a inline function be?
   INLINE_MAX_FRAME_SZ = 256+128;
@@ -104,7 +104,8 @@ begin
   Self.Intermediate  := IC;
   Self.UsedStackSize := IC.StackPosArr[0];
   Self.Bytecode.Init();
-  SetLength(Self.Stack, STACK_SIZE);
+  // Only the globals: the interpreter allocates the full STACK_SIZE itself.
+  SetLength(Self.Stack, Self.UsedStackSize);
 
   Self.Bytecode.FunctionTable := Self.Intermediate.FunctionTable;
   Self.Bytecode.StringTable   := Self.Intermediate.StringTable;
