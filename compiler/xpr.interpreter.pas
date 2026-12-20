@@ -1713,6 +1713,8 @@ begin
   begin
     Inc(p);
     Src := MemBases[pc^.Args[i].Pos] + pc^.Args[i].Data.Addr;
+    if pc^.RefArgs and (1 shl i) <> 0 then
+      Src := PPointer(Src)^; // pushed with PUSHREF: the operand holds the pointer
     if p^.Code = bcPOPH then
       PPointer(Frame + p^.Args[0].Data.Addr)^ := Src
     else

@@ -1,3 +1,31 @@
+// A divisor the hardware divide cannot trap on: a constant other than 0 and
+// -1 (Low div -1 overflows). Those need no guard (see EmitDivGuard).
+function IsSafeDivisor(const Op: TOperand; ConstBase: PByte): Boolean;
+var v: Int64;
+begin
+  if (Op.Pos <> mpConst) or (ConstBase = nil) then Exit(False);
+  case BaseJITType(Op.BaseType) of
+    xtInt8,  xtUInt8:  v := PInt8 (ConstBase + Op.Data.Addr)^;
+    xtInt16, xtUInt16: v := PInt16(ConstBase + Op.Data.Addr)^;
+    xtInt32, xtUInt32: v := PInt32(ConstBase + Op.Data.Addr)^;
+    xtInt64, xtUInt64: v := PInt64(ConstBase + Op.Data.Addr)^;
+    else Exit(False);
+  end;
+  Result := (v <> 0) and (v <> -1);
+end;
+
+// Can the JIT code of this instruction bail out to the interpreter?
+function JitCanBail(const Instr: TBytecodeInstruction; ConstBase: PByte): Boolean;
+begin
+  case Instr.Code of
+    bcBCHK, bcUNIQUE_LIT: Result := True;
+    bcDIV, bcDIV_i32, bcDIV_u32, bcDIV_i64, bcDIV_u64,
+    bcMOD, bcMOD_i32, bcMOD_u32, bcMOD_i64, bcMOD_u64:
+      Result := not IsSafeDivisor(Instr.Args[1], ConstBase);
+    else Result := False;
+  end;
+end;
+
 // The bcNEWFRAME of the function a call through the global at DataLoc runs,
 // or -1 when no function is known there.
 function NativeCalleeFrame(const BC: TBytecode; DataLoc: PtrInt): Int32;
@@ -225,7 +253,25 @@ var
     begin
       Inc(p);
       src := bc.Args[a];
-      if NativeBC^.Code.Data[p].Code = bcPOPH then
+      if bc.RefArgs and (1 shl a) <> 0 then
+      begin
+        // pushed with PUSHREF: the local holds the pointer to the argument
+        Emitter.MOV_Reg_Mem_i64(rcx, rbx, src.Data.Addr);
+        if NativeBC^.Code.Data[p].Code = bcPOPH then
+          Emitter.MOV_Mem_Reg_i64(rdx, NativeBC^.Code.Data[p].Args[0].Data.Addr, rcx)
+        else
+        begin
+          size := NativeBC^.Code.Data[p].Args[0].Data.Addr;
+          dst  := NativeBC^.Code.Data[p].Args[1].Data.Addr;
+          case size of
+            8: begin Emitter.MOV_Reg_Mem_i64(rcx, rcx, 0);   Emitter.MOV_Mem_Reg_i64(rdx, dst, rcx); end;
+            4: begin Emitter.MOV_Reg_Mem_i32(rcx, rcx, 0);   Emitter.MOV_Mem_Reg_i32(rdx, dst, rcx); end;
+            2: begin Emitter.MOVZX_Reg_Mem_i16(rcx, rcx, 0); Emitter.MOV_Mem_Reg_i16(rdx, dst, rcx); end;
+            1: begin Emitter.MOVZX_Reg_Mem_i8(rcx, rcx, 0);  Emitter.MOV_Mem_Reg_i8 (rdx, dst, rcx); end;
+          end;
+        end;
+      end
+      else if NativeBC^.Code.Data[p].Code = bcPOPH then
       begin
         dst := NativeBC^.Code.Data[p].Args[0].Data.Addr;
         if src.Pos = mpLocal then
@@ -299,9 +345,7 @@ begin
   // A bail-out resumes the interpreter at the failing instruction. The first
   // instruction of a trace is overwritten by bcJIT, so resuming there would
   // re-enter this block forever: leave such a trace to the interpreter.
-  if (Count > 0) and (CodeList^.Code in [bcBCHK, bcUNIQUE_LIT,
-       bcDIV, bcDIV_i32, bcDIV_u32, bcDIV_i64, bcDIV_u64,
-       bcMOD, bcMOD_i32, bcMOD_u32, bcMOD_i64, bcMOD_u64]) then
+  if (Count > 0) and JitCanBail(CodeList^, MemBases[mpConst]) then
     Exit(nil);
 
   // a native call's code depends on its arguments, not on the callee's
@@ -615,7 +659,8 @@ begin
 
           Emitter.Load_Int_Operand(bc.Args[0], rax);
           Emitter.Load_Int_Operand(bc.Args[1], rcx);
-          EmitDivGuard(IsUnsigned(arg_type));
+          if not IsSafeDivisor(bc.Args[1], MemBases[mpConst]) then
+            EmitDivGuard(IsUnsigned(arg_type));
           if IsUnsigned(arg_type) then begin
             Emitter.XOR_Reg_Reg(rdx, rdx);
             Emitter.DIV_Reg(rcx);
@@ -635,7 +680,8 @@ begin
 
           Emitter.Load_Int_Operand(bc.Args[0], rax);
           Emitter.Load_Int_Operand(bc.Args[1], rcx);
-          EmitDivGuard(IsUnsigned(arg_type));
+          if not IsSafeDivisor(bc.Args[1], MemBases[mpConst]) then
+            EmitDivGuard(IsUnsigned(arg_type));
           if IsUnsigned(arg_type) then begin
             Emitter.XOR_Reg_Reg(rdx, rdx);
             Emitter.DIV_Reg(rcx);

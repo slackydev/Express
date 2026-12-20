@@ -203,6 +203,10 @@ type
     Args: array[0..4] of TOperand;
     Code: EBytecode;
     nArgs: Byte;
+    // bcCALL only: bit i set when Args[i] holds a pointer to the argument
+    // (it was pushed with PUSHREF: a ref parameter passed on), not the
+    // argument itself. Sits in the record's padding: still 56 bytes.
+    RefArgs: Byte;
   end;
   PBytecodeInstruction = ^TBytecodeInstruction;
 
