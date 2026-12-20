@@ -3,6 +3,17 @@
 const
   MIN_JIT_OPCODE_COUNT = 2;
 
+// A native body's code is done: the passes skip it, to its RET_RAISE
+// (see CompileNativeBodies).
+function NativeBodyEnd(const Instr: TBytecodeInstruction): Int32; inline;
+begin
+  if (Instr.Code = bcNEWFRAME) and (Instr.Args[2].Pos = mpImm) then
+    Result := Instr.Args[2].Data.Addr
+  else
+    Result := -1;
+end;
+
+
 // Deallocates memory created by EmitCodeBlock.
 // Should be called on each opcode of bcSUPER and bcHOTLOOP.
 procedure TInterpreter.FreeCodeBlock(CodePtr: Pointer; TotalSize: SizeInt);
@@ -305,6 +316,12 @@ begin
   i := 0;
   while i <= BC.Code.High do
   begin
+    if NativeBodyEnd(BC.Code.Data[i]) >= 0 then
+    begin
+      i := NativeBodyEnd(BC.Code.Data[i]);
+      Continue;
+    end;
+
     if CanJITSuper(BC.Code.Data[i]) and (BC.Settings.Data[i].JIT in [1, 2, 3]) then
     begin
       n := i;
@@ -344,6 +361,238 @@ begin
   end;
 end;
 
+//----------------------------------------------------------------------------
+// Native bodies: functions whose whole body is one JIT block that cannot
+// bail out, so it can be run from other JIT code as a plain native call
+// (see EmitJITBlock, bcCALL), with no interpreter frame. Such a body:
+//   - is NEWFRAME, POP/POPHs (at most 4, to locals), then the body, which
+//     ends in a RET right before the function's RET_RAISE (no try frame)
+//   - has only ops the JIT compiles, at JIT level 2 or 3, none of which can
+//     bail out (range checks, integer division, literal copies), and jumps
+//     that stay inside it
+//   - calls (bcCALL) only other native bodies, through a function global
+//     the script never assigns or takes the address of
+// The calls make this a fixpoint: a body is dropped when a body it calls is.
+//
+// The body's bcNEWFRAME is tagged as in a whole-body trace (Args[1] holds
+// the code, which is also the cell native calls go through), and also
+//   Args[2] (mpImm): the index of the RET_RAISE, where the other passes
+//                    resume scanning
+//   Args[3] (mpImm): set when the body makes native calls itself. Those
+//                    place the callee frames after its own, so it must run
+//                    on the VM stack (the FFI binders check this).
+//----------------------------------------------------------------------------
+procedure TInterpreter.CompileNativeBodies(var BC: TBytecode);
+type
+  TNativeBody = record
+    NewFrame, Start, Stop: Int32;
+    FrameSize: SizeInt;
+    Live, HasCalls: Boolean;
+    Code: Pointer;
+  end;
+var
+  Bodies: array of TNativeBody;
+  Escaped: array of PtrInt;  // global locations used other than as a callee
+  InFunction: array of Boolean;
+  f, i, j, n, p, nf, b: Int32;
+  instr: PBytecodeInstruction;
+  ok, changed, failed: Boolean;
+  total: SizeInt;
+
+  function BodyAt(NewFrame: Int32): Int32;
+  var m: Int32;
+  begin
+    for m := 0 to High(Bodies) do
+      if Bodies[m].NewFrame = NewFrame then Exit(m);
+    Result := -1;
+  end;
+
+  function IsEscaped(Loc: PtrInt): Boolean;
+  var m: Int32;
+  begin
+    for m := 0 to High(Escaped) do
+      if Abs(Escaped[m] - Loc) < SizeOf(Pointer) then Exit(True);
+    Result := False;
+  end;
+
+  procedure Escape(Loc: PtrInt);
+  begin
+    SetLength(Escaped, Length(Escaped) + 1);
+    Escaped[High(Escaped)] := Loc;
+  end;
+
+  // the body a bcCALL runs natively, or -1
+  function CallTarget(const call: TBytecodeInstruction): Int32;
+  var cf, cp, a: Int32;
+  begin
+    Result := -1;
+    if (call.Args[0].Pos <> mpGlobal) or IsEscaped(call.Args[0].Data.Addr) then Exit;
+    cf := NativeCalleeFrame(BC, call.Args[0].Data.Addr);
+    if cf < 0 then Exit;
+    // the global must hold that function now, as it will from here on
+    if PPtrInt(MemBases[mpGlobal] + call.Args[0].Data.Addr)^ <> cf - 1 then Exit;
+    cp := BodyAt(cf);
+    if (cp < 0) or not Bodies[cp].Live then Exit;
+    if Bodies[cp].Start - cf - 1 <> call.nArgs - 1 then Exit;
+    for a := 1 to call.nArgs - 1 do
+      if not (call.Args[a].Pos in [mpLocal, mpConst]) then Exit;
+    Result := cp;
+  end;
+
+  function JumpStaysIn(idx, Start, Stop: Int32): Boolean;
+  var t: Int32;
+  begin
+    case BC.Code.Data[idx].Code of
+      bcJZ, bcJNZ: t := idx + BC.Code.Data[idx].Args[1].Data.i32 + 1;
+      bcRELJMP:    t := idx + BC.Code.Data[idx].Args[0].Data.i32 + 1;
+      else Exit(True);
+    end;
+    Result := (t >= Start) and (t < Stop);
+  end;
+
+begin
+  Bodies := nil;
+  Escaped := nil;
+  NativeCallOK := nil;
+  if (MemBases[mpGlobal] = nil) or (Length(BC.FunctionTable) = 0) then Exit;
+
+  // 1. candidates, by shape
+  SetLength(InFunction, BC.Code.Size);
+  for f := 0 to High(BC.FunctionTable) do
+  begin
+    nf := BC.FunctionTable[f].CodeLocation + 1;
+    if (nf > BC.Code.High) or (BC.Code.Data[nf].Code <> bcNEWFRAME) then Continue;
+    if BodyAt(nf) >= 0 then Continue;
+
+    p := nf + 1;
+    ok := True;
+    while ok and (p <= BC.Code.High) and (BC.Code.Data[p].Code in [bcPOP, bcPOPH]) do
+    begin
+      instr := @BC.Code.Data[p];
+      if instr^.Code = bcPOP then
+        ok := (instr^.Args[1].Pos = mpLocal) and (instr^.Args[0].Data.Addr in [1, 2, 4, 8])
+      else
+        ok := instr^.Args[0].Pos = mpLocal;
+      Inc(p);
+    end;
+    if (not ok) or (p - nf - 1 > 4) then Continue;
+
+    // the body runs to the function's RET_RAISE
+    i := p;
+    while (i <= BC.Code.High) and not (BC.Code.Data[i].Code in [bcRET_RAISE, bcNEWFRAME]) do
+      Inc(i);
+    if (i > BC.Code.High) or (BC.Code.Data[i].Code <> bcRET_RAISE) then Continue;
+    for j := nf to i do InFunction[j] := True;
+    if (i - p < MIN_JIT_OPCODE_COUNT) or (BC.Code.Data[i - 1].Code <> bcRET) then Continue;
+
+    for j := p to i - 1 do
+    begin
+      instr := @BC.Code.Data[j];
+      if not (BC.Settings.Data[j].JIT in [2, 3]) then ok := False
+      else if instr^.Code = bcCALL then ok := True
+      else ok := CanJIT_x86_64(instr^, True) and not (instr^.Code in [bcBCHK, bcUNIQUE_LIT,
+                 bcDIV, bcDIV_i32, bcDIV_u32, bcDIV_i64, bcDIV_u64,
+                 bcMOD, bcMOD_i32, bcMOD_u32, bcMOD_i64, bcMOD_u64])
+                 and JumpStaysIn(j, p, i);
+      if not ok then Break;
+    end;
+    if not ok then Continue;
+
+    SetLength(Bodies, Length(Bodies) + 1);
+    with Bodies[High(Bodies)] do
+    begin
+      NewFrame  := nf;
+      Start     := p;
+      Stop      := i;
+      FrameSize := BC.Code.Data[nf].Args[0].Data.Addr;
+      Live      := True;
+      HasCalls  := False;
+      Code      := nil;
+    end;
+  end;
+  if Length(Bodies) = 0 then Exit;
+
+  // 2. globals a call may not trust: any use but as a callee, in function
+  //    code as mpGlobal, at the top level (where globals are locals) as both
+  for i := 0 to BC.Code.High do
+  begin
+    instr := @BC.Code.Data[i];
+    for j := 0 to instr^.nArgs - 1 do
+      if (instr^.Args[j].Pos = mpGlobal) or ((instr^.Args[j].Pos = mpLocal) and not InFunction[i]) then
+        if not ((j = 0) and (instr^.Args[j].Pos = mpGlobal) and (instr^.Code in [bcCALL, bcINVOKE])) then
+          Escape(instr^.Args[j].Data.Addr);
+  end;
+
+  // 3. fixpoint over the calls, compile, and again if a body did not compile
+  repeat
+    repeat
+      changed := False;
+      for b := 0 to High(Bodies) do
+        if Bodies[b].Live then
+          for j := Bodies[b].Start to Bodies[b].Stop - 1 do
+            if (BC.Code.Data[j].Code = bcCALL) and (CallTarget(BC.Code.Data[j]) < 0) then
+            begin
+              Bodies[b].Live := False;
+              changed := True;
+              Break;
+            end;
+    until not changed;
+
+    failed := False;
+    for b := 0 to High(Bodies) do
+      if Bodies[b].Live then
+      begin
+        n := Bodies[b].Stop - Bodies[b].Start;
+        Bodies[b].Code := EmitJITBlock(@BC.Code.Data[Bodies[b].Start], n, total,
+                                       @BC.Settings.Data[Bodies[b].Start], True,
+                                       Bodies[b].FrameSize, @BC);
+        if Bodies[b].Code = nil then
+        begin
+          {$IFDEF VERBOSE}WriteLn('INFO (JIT x64): native body ', Bodies[b].Start, '..', Bodies[b].Stop-1, ' did not compile');{$ENDIF}
+          Bodies[b].Live := False;
+          failed := True;
+        end;
+      end;
+
+    if failed then
+      for b := 0 to High(Bodies) do
+        if Bodies[b].Code <> nil then
+        begin
+          FreeExecutableMemory(Bodies[b].Code, 0);
+          Bodies[b].Code := nil;
+        end;
+  until not failed;
+
+  // 4. the calls traces may make natively too (see x86_64_Compile)
+  SetLength(NativeCallOK, BC.Code.Size);
+  for i := 0 to BC.Code.High do
+    NativeCallOK[i] := (BC.Code.Data[i].Code = bcCALL) and (BC.Settings.Data[i].JIT in [2, 3]) and
+                       (CallTarget(BC.Code.Data[i]) >= 0);
+
+  // 5. tag them (the code they call through is only filled in here)
+  for b := 0 to High(Bodies) do
+    if Bodies[b].Live then
+    begin
+      for j := Bodies[b].Start to Bodies[b].Stop - 1 do
+        if BC.Code.Data[j].Code = bcCALL then
+          Bodies[b].HasCalls := True;
+
+      {$IFDEF VERBOSE}WriteLn('SUCCESS (JIT x64): native body ', Bodies[b].Start, '..', Bodies[b].Stop-1);{$ENDIF}
+      instr := @BC.Code.Data[Bodies[b].Start];
+      instr^.Code              := bcJIT;
+      instr^.Args[4].Data.Addr := NativeInt(Bodies[b].Code);
+      instr^.nArgs             := Bodies[b].Stop - Bodies[b].Start;
+
+      instr := @BC.Code.Data[Bodies[b].NewFrame];
+      instr^.Args[1].Data.Addr := NativeInt(Bodies[b].Code);
+      instr^.Args[1].Pos       := mpImm;
+      instr^.Args[2].Data.Addr := Bodies[b].Stop;
+      instr^.Args[2].Pos       := mpImm;
+      if Bodies[b].HasCalls then
+        instr^.Args[3].Pos := mpImm;
+    end;
+end;
+
 procedure TInterpreter.x86_64_Compile(var BC: TBytecode; AllowJumps: Boolean);
 var
   i, trace_start, targetIdx, trace_len, k: Integer;
@@ -355,12 +604,36 @@ var
 var
   searchIdx, newFrameIdx: Int32;
   isWholeBody: Boolean;
+
+  // a bcCALL to a native body joins a trace as a native call
+  function CanTrace(idx: Int32; Jumps: Boolean): Boolean;
+  begin
+    Result := CanJIT_x86_64(BC.Code.Data[idx], Jumps) or
+              ((BC.Code.Data[idx].Code = bcCALL) and (idx < Length(NativeCallOK)) and NativeCallOK[idx]);
+  end;
+
+  function TraceHasCalls(): Boolean;
+  var m: Int32;
+  begin
+    for m := trace_start to trace_start + trace_len - 1 do
+      if BC.Code.Data[m].Code = bcCALL then Exit(True);
+    Result := False;
+  end;
 begin
+  if AllowJumps then
+    CompileNativeBodies(BC);
+
   i := 0;
 
   while i <= BC.Code.High do
   begin
-    if CanJIT_x86_64(BC.Code.Data[i], False) and
+    if NativeBodyEnd(BC.Code.Data[i]) >= 0 then
+    begin
+      i := NativeBodyEnd(BC.Code.Data[i]);
+      Continue;
+    end;
+
+    if CanTrace(i, False) and
        (BC.Settings.Data[i].JIT in [2, 3]) and (BC.Code.Data[i].Code <> bcBCHK) then
     begin
 
@@ -370,7 +643,7 @@ begin
 
       // Find the end of the trace
       while (i <= BC.Code.High) and
-            CanJIT_x86_64(BC.Code.Data[i], AllowJumps) and
+            CanTrace(i, AllowJumps) and
             (BC.Settings.Data[i].JIT in [2, 3]) do
       begin
         current_instr := BC.Code.Data[i];
@@ -418,7 +691,7 @@ begin
       // Compile the trace
       if trace_len >= MIN_JIT_OPCODE_COUNT then
       begin
-        execMem := EmitJITBlock(@BC.Code.Data[trace_start], trace_len, totalSize, @BC.Settings.Data[trace_start], True);
+        execMem := EmitJITBlock(@BC.Code.Data[trace_start], trace_len, totalSize, @BC.Settings.Data[trace_start], True, -1, @BC);
 
         if execMem <> nil then
         begin
@@ -468,6 +741,9 @@ begin
               newFrameIdx := searchIdx;
               BC.Code.Data[newFrameIdx].Args[1].Data.Addr := NativeInt(execMem);
               BC.Code.Data[newFrameIdx].Args[1].Pos       := mpImm; // Tag it as valid
+              // native calls place their frames on the VM stack (see CompileNativeBodies)
+              if TraceHasCalls() then
+                BC.Code.Data[newFrameIdx].Args[3].Pos := mpImm;
             end;
           end;
           // =================================================================
@@ -484,4 +760,8 @@ begin
     else
       Inc(i);
   end;
+
+  // the linear pass is the last to need it
+  if not AllowJumps then
+    NativeCallOK := nil;
 end;

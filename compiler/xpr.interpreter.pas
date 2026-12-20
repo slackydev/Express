@@ -102,7 +102,21 @@ type
 
   // Superinstructions, and the x64 jit.
   TSuperMethod = procedure();
-  TJitMethod   = function(BasePtr: Pointer): Int32;
+  // A JIT block runs on BasePtr. It returns 0 when it falls through, i+1
+  // when it leaves at trace index i (a bail-out, or a RET), and a negative
+  // value when a native call inside it overflowed a stack (JIT_STACK_OVERFLOW).
+  // Ctx is the interpreter's JitCtx: only native calls read it.
+  TJitMethod   = function(BasePtr: Pointer; Ctx: Pointer): Int32;
+
+  // What native calls between JIT bodies use. The layout is read by the
+  // generated code (see EmitJITBlock, EmitNativeCall and its entry stub).
+  TJitContext = record
+    StackEnd: PByte;        // end of the VM stack (Data)
+    NativeLimit: PtrUInt;   // lowest rsp a native call may run at
+    StackTop: PByte;        // StackPtr when the block was entered: where a
+                            // call from a trace places the callee's frame
+    AltStackTop: PByte;     // the native stack blocks that make calls run on
+  end;
 
   TInterpreter = record
     MemBases: array[EMemPos] of PByte;
@@ -120,6 +134,10 @@ type
     UnhandledError: Boolean; // set by RunSafe when a script error went unhandled
     RecursionDepth: Int32;
     ProgramStart: PtrUInt;
+    JitCtx: TJitContext;
+    JitHasCalls: Boolean;   // some JIT block makes native calls: they need JitAltStack
+    JitAltStack: Pointer;
+    NativeCallOK: array of Boolean; // bcCALLs a trace may make natively, while the JIT is built
 
     // Tracking
     ProgramRawLocation, ProgramBase: Pointer;
@@ -157,7 +175,9 @@ type
     procedure FreeCodeBlock(CodePtr: Pointer; TotalSize: SizeInt);
     procedure FreeJIT(var BC: TBytecode);
     function EmitCodeBlock(CodeList: PBytecodeInstruction; Translation: TTranslateArray; Count: Int32; var TotalSize: SizeInt): Pointer;
-    function EmitJITBlock(CodeList: PBytecodeInstruction; Count: Int32; var TotalSize: SizeInt; Settings:PCompilerSettings; CanJMP:Boolean=False): Pointer;
+    function EmitJITBlock(CodeList: PBytecodeInstruction; Count: Int32; var TotalSize: SizeInt; Settings:PCompilerSettings; CanJMP:Boolean=False;
+                          FrameSize: SizeInt = -1; NativeBC: PBytecode = nil): Pointer;
+    procedure CompileNativeBodies(var BC: TBytecode);
     procedure GenerateSuperInstructions(var BC: TBytecode; Translation: TTranslateArray);
     procedure x86_64_Compile(var BC: TBytecode; AllowJumps: Boolean);
     {$ENDIF}
@@ -186,6 +206,9 @@ type
     procedure HandleStringOp(pc: PBytecodeInstruction; var BC: TBytecode);
     procedure HandlePrint(pc: PBytecodeInstruction);
     procedure RaiseStackOverflow();
+    procedure RaiseJitStackOverflow();
+    procedure PrepareJitContext();
+    procedure FreeJitStack();
     procedure PushTryFrame(pc: PBytecodeInstruction);
     function EnterCall(pc: PBytecodeInstruction; var BC: TBytecode): PBytecodeInstruction;
     procedure RaiseNotImplemented(pc: PBytecodeInstruction);
@@ -419,6 +442,7 @@ begin
   for i := 0 to High(TD^.Held) do
     XprReleaseManaged(TD^.Held[i].P, TD^.Held[i].BaseType, xtUnknown);
   SetLength(TD^.Held, 0);
+  TD^.Interp^.FreeJitStack();
   SetLength(TD^.Interp^.Data,             0);  // thread stack
   SetLength(TD^.Interp^.CallStack.Frames, 0);  // call stack
   SetLength(TD^.Interp^.TryStack.Frames,  0);  // try stack
@@ -514,6 +538,9 @@ begin
 
   RecursionDepth := 0;
   ProgramStart   := StartPos;
+  FillByte(JitCtx, SizeOf(JitCtx), 0);
+  JitHasCalls := False;
+  JitAltStack := nil;
 
   IsThread := False;
 
@@ -539,6 +566,9 @@ begin
 
   RecursionDepth := 0;
   RunCode := VM_EXCEPTION;
+  FillByte(JitCtx, SizeOf(JitCtx), 0); // set by the thread's own first Run
+  JitHasCalls := MainInterp.JitHasCalls;
+  JitAltStack := nil;                  // a stack of its own, made on first Run
 
   ProgramStart := EntryPC;
   ProgramBase  := MainInterp.ProgramBase;
@@ -569,6 +599,7 @@ begin
   {$IFNDEF xpr_DisableJIT}
   Self.FreeJIT(BC);
   {$ENDIF}
+  Self.FreeJitStack();
 end;
 
 {$IFNDEF xpr_DisableJIT}
@@ -1699,9 +1730,12 @@ begin
   // as 0 (fell through onto the final RET) or as a bail-out onto a bcRET.
   if (BC.Code.Data[Entry + 1].Args[1].Pos = mpImm) and ((p+1)^.Code = bcJIT) then
   begin
-    r := TJitMethod((p+1)^.Args[4].Data.Addr)(Frame);
-    if (r = 0) or ((p + r)^.Code = bcRET) then
+    JitCtx.StackTop := Frame + FrameSize;
+    r := TJitMethod((p+1)^.Args[4].Data.Addr)(Frame, @JitCtx);
+    if (r = 0) or ((r > 0) and ((p + r)^.Code = bcRET)) then
       Exit(pc);
+    if r < 0 then
+      RaiseJitStackOverflow();
 
     // bailed out mid-body: set the call up as usual and let the
     // interpreter run the failing instruction (as bcJIT does)
@@ -1725,6 +1759,54 @@ procedure TInterpreter.RaiseStackOverflow();
 begin
   raise RuntimeError.CreateFmt('Stack overflow (recursion depth %d, stack size %d KB)',
     [Self.RecursionDepth + 1, Length(Data) div 1024]);
+end;
+
+// What native calls between JIT bodies need (see TJitContext). A block
+// that makes native calls switches to a stack of its own when it is entered
+// (the thread's stack may be far smaller than the VM's: native calls must
+// not run out before the VM stack does). That stack is made once per
+// interpreter, so each thread has its own, and only once a block needs it.
+const
+  {$IFDEF WINDOWS}
+  JIT_ALT_STACK_FACTOR = 4;   // a native frame is 128 bytes, a VM frame 32 or more
+  {$ELSE}
+  JIT_ALT_STACK_FACTOR = 2;   // a native frame is 64 bytes
+  {$ENDIF}
+  JIT_ALT_STACK_MARGIN = 64 * 1024; // left at the bottom, for signal handlers
+
+procedure TInterpreter.PrepareJitContext();
+var Size: SizeInt;
+begin
+  JitCtx.StackEnd := @Data[0] + Length(Data);
+  {$IF DEFINED(CPUX86_64) and not DEFINED(xpr_DisableJIT)}
+  if JitHasCalls and (JitAltStack = nil) then
+  begin
+    Size := Length(Data) * JIT_ALT_STACK_FACTOR + JIT_ALT_STACK_MARGIN;
+    JitAltStack := AllocateExecutableMemory(Size); // read/write, pages made on use
+    if JitAltStack = nil then
+      raise RuntimeError.Create('Out of memory for the JIT stack');
+    JitCtx.AltStackTop := PByte((PtrUInt(JitAltStack) + PtrUInt(Size) - 64) and not PtrUInt(15));
+    JitCtx.NativeLimit := PtrUInt(JitAltStack) + JIT_ALT_STACK_MARGIN;
+  end;
+  {$ENDIF}
+end;
+
+procedure TInterpreter.FreeJitStack();
+begin
+  {$IF DEFINED(CPUX86_64) and not DEFINED(xpr_DisableJIT)}
+  if JitAltStack <> nil then
+    FreeExecutableMemory(JitAltStack, 0);
+  {$ENDIF}
+  JitAltStack := nil;
+  FillByte(JitCtx, SizeOf(JitCtx), 0);
+end;
+
+// A native call between JIT bodies ran out of stack (see EmitNativeCall):
+// the calls it made have no interpreter frames, so no depth is known.
+procedure TInterpreter.RaiseJitStackOverflow();
+begin
+  raise RuntimeError.CreateFmt('Stack overflow in JIT compiled calls (stack size %d KB)',
+    [Length(Data) div 1024]);
 end;
 
 procedure TInterpreter.RaiseNotImplemented(pc: PBytecodeInstruction);
@@ -1774,6 +1856,7 @@ begin
     WriteLn('JIT compilation successful');
     {$ENDIF}
   end;
+  Self.PrepareJitContext();
   {$ENDIF}
 
   // Set up the PC and start blasting
@@ -2314,9 +2397,12 @@ begin
       // =======================================================================
       bcJIT:
         begin
-          PtrInt(Left) := TJITMethod(pc^.Args[4].Data.Addr)(BasePtr);
+          JitCtx.StackTop := StackPtr;
+          PtrInt(Left) := TJITMethod(pc^.Args[4].Data.Addr)(BasePtr, @JitCtx);
           if PtrInt(Left) = 0 then
             Inc(pc, pc^.nArgs-1)
+          else if PtrInt(Left) < 0 then
+            Self.RaiseJitStackOverflow()
           else
           begin
             Inc(pc, PtrInt(Left) - 1); // Increment towards failure point
