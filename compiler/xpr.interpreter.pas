@@ -177,6 +177,14 @@ type
     procedure HandleMOV(pc: PBytecodeInstruction);
     procedure HandleSTORE(pc: PBytecodeInstruction);
     procedure HandleBinary(pc: PBytecodeInstruction);
+    // Kept out of Run so FPC can hold pc in a register there (see Run).
+    // The string ops and raises need managed temporaries, which would give
+    // Run an implicit try/finally (a setjmp frame on every entry).
+    procedure HandleStringOp(pc: PBytecodeInstruction; var BC: TBytecode);
+    procedure HandlePrint(pc: PBytecodeInstruction);
+    procedure RaiseStackOverflow();
+    procedure PushTryFrame(pc: PBytecodeInstruction);
+    procedure RaiseNotImplemented(pc: PBytecodeInstruction);
     function IsA(const ClassVMTs: TVMTList; CurrentID, TargetID: Int32): Boolean; inline;
     procedure DynCastOpcode(const ClassVMTs: TVMTList; const pc: PBytecodeInstruction);
     function GetVirtualMethod(const ClassVMTs: TVMTList; SelfPtr: Pointer; MethodIndex: Int32): PtrInt;
@@ -1608,9 +1616,55 @@ end;
    under decent branch predictors, no indirection, solving the dest reliably
    first so a location to write to exists. I suppose.
    ========================================================================== *)
+procedure TInterpreter.HandleStringOp(pc: PBytecodeInstruction; var BC: TBytecode);
+begin
+  case pc^.Code of
+    bcLOAD_STR:  PAnsiString(MEMBASE_0)^    := BC.StringTable[pc^.Args[1].Data.Addr];
+    bcLOAD_USTR: PUnicodeString(MEMBASE_0)^ := UTF8Decode(BC.StringTable[pc^.Args[1].Data.Addr]);
+    bcADD_STR:   PAnsiString(MEMBASE_2)^    := PAnsiString(MEMBASE_0)^ + PAnsiString(MEMBASE_1)^;
+    bcADD_USTR:  PUnicodeString(MEMBASE_2)^ := PUnicodeString(MEMBASE_0)^ + PUnicodeString(MEMBASE_1)^;
+    bcCh2Str:    PAnsiString(MEMBASE_0)^    := PAnsiChar(MEMBASE_1)^;
+    bcCh2UStr:   PUnicodeString(MEMBASE_0)^ := PUnicodeChar(MEMBASE_1)^;
+  end;
+end;
+
+procedure TInterpreter.HandlePrint(pc: PBytecodeInstruction);
+begin
+  if pc^.Args[1].Data.Addr <> 0 then
+    WriteLn(PAnsiString(MEMBASE_0)^)
+  else
+    WriteLn;
+end;
+
+// Not inlined into Run on purpose: inlining TryStack.Push there (twice, one
+// per branch) is enough to make FPC keep pc and Self in memory for the whole
+// of Run, costing ~25% on every interpreted op.
+procedure TInterpreter.PushTryFrame(pc: PBytecodeInstruction);
+begin
+  // a finally handler is pushed with FuncHeaderPC = 1 (see XTree_TryFinally)
+  if pc^.nArgs > 1 then
+    TryStack.Push(Pointer(pc^.args[0].Data.Addr), StackPtr, BasePtr, PtrUInt(pc^.args[1].Data.Arg), CallStack.Top)
+  else
+    TryStack.Push(Pointer(pc^.args[0].Data.Addr), StackPtr, BasePtr, 0, CallStack.Top);
+end;
+
+procedure TInterpreter.RaiseStackOverflow();
+begin
+  raise RuntimeError.CreateFmt('Stack overflow (recursion depth %d, stack size %d KB)',
+    [Self.RecursionDepth + 1, Length(Data) div 1024]);
+end;
+
+procedure TInterpreter.RaiseNotImplemented(pc: PBytecodeInstruction);
+begin
+  raise RuntimeError.Create('Not implemented @ - ' + GetEnumName(TypeInfo(EBytecode), Ord(pc^.code)));
+end;
+
 procedure TInterpreter.Run(var BC: TBytecode);
 var
   {WARNING: DONT ADD MORE GPR LOCAL VARIABLES}
+  {         pc is kept in a register only while Run stays simple enough:}
+  {         check the disassembly after adding inlined calls or anything}
+  {         needing managed temporaries (strings, raise with a message).}
   {         FPC'S OPTIMIZER STRUGGLES}
   {         NOT EVEN A RETURN VALUE}
   pc: PBytecodeInstruction;
@@ -2316,12 +2370,7 @@ begin
 
       // try-except looses track of exactly what BC triggered exception
       // TODO XXX
-      // a finally handler is pushed with FuncHeaderPC = 1 (see XTree_TryFinally)
-      bcIncTry:
-        if pc^.nArgs > 1 then
-          TryStack.Push(Pointer(pc^.args[0].Data.Addr), StackPtr, BasePtr, PtrUInt(pc^.args[1].Data.Arg), CallStack.Top)
-        else
-          TryStack.Push(Pointer(pc^.args[0].Data.Addr), StackPtr, BasePtr, 0, CallStack.Top);
+      bcIncTry: Self.PushTryFrame(pc);
       bcDecTry: TryStack.Pop();
 
       bcINCLOCK: Self.IncRef(PPointer(MEMBASE_0)^, pc^.Args[0].BaseType);
@@ -2344,23 +2393,8 @@ begin
         );
 
       // --- String operations
-      bcLOAD_STR:
-        PAnsiString(MEMBASE_0)^    := BC.StringTable[pc^.Args[1].Data.Addr];
-
-      bcLOAD_USTR:
-        PUnicodeString(MEMBASE_0)^ := UTF8Decode(BC.StringTable[pc^.Args[1].Data.Addr]);
-
-      bcADD_STR:
-        PAnsiString(MEMBASE_2)^ := PAnsiString(MEMBASE_0)^ + PAnsiString(MEMBASE_1)^;
-
-      bcADD_USTR:
-        PUnicodeString(MEMBASE_2)^ := PUnicodeString(MEMBASE_0)^ + PUnicodeString(MEMBASE_1)^;
-
-      bcCh2Str:
-        PAnsiString(MEMBASE_0)^ := PAnsiChar(MEMBASE_1)^;
-
-      bcCh2UStr:
-        PUnicodeString(MEMBASE_0)^ := PUnicodeChar(MEMBASE_1)^;
+      bcLOAD_STR, bcLOAD_USTR, bcADD_STR, bcADD_USTR, bcCh2Str, bcCh2UStr:
+        HandleStringOp(pc, BC);
 
       bcPUSH:         ArgStack.Push(MEMBASE_0);
       bcPUSHREF:      ArgStack.Push(Pointer(PPointer(MEMBASE_0)^));
@@ -2391,8 +2425,7 @@ begin
               frame := CallStack.Pop;
               Dec(RecursionDepth);
             end;
-            raise RuntimeError.CreateFmt('Stack overflow (recursion depth %d, stack size %d KB)',
-              [Self.RecursionDepth + 1, Length(Data) div 1024]);
+            RaiseStackOverflow();
           end;
 
           FillByte(StackPtr^, pc^.Args[0].Data.Addr+SizeOf(Pointer), 0);
@@ -2491,10 +2524,7 @@ begin
 
       //
       bcPRINT:
-        if pc^.Args[1].Data.Addr <> 0 then
-          WriteLn(PAnsiString(MEMBASE_0)^)
-        else
-          WriteLn;
+        HandlePrint(pc);
 
 
       // --- THE END
@@ -2502,7 +2532,7 @@ begin
         (* nothing *);
 
       else
-        raise RuntimeError.Create('Not implemented @ - ' + GetEnumName(TypeInfo(EBytecode), Ord(pc^.code)));
+        RaiseNotImplemented(pc);
     end;
 
     Inc(pc);
