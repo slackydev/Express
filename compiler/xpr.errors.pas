@@ -23,11 +23,14 @@ unit xpr.Errors;
 interface
 
 uses
-  SysUtils, xpr.Types, xpr.Tokenizer;
+  SysUtils, Math, xpr.Types, xpr.Tokenizer;
 
 type
   ExpressError = class(Exception)
     DocPos: TDocPos;
+    // the message alone, without position or source excerpt: for hosts and
+    // editors that show the position themselves
+    Detail: string;
     constructor Create(Msg: string; ADocPos: TDocPos); overload;
   end;
   SyntaxError     = class(ExpressError);
@@ -36,9 +39,22 @@ type
   UnknownError    = class(ExpressError);
 
   EExceptionType = (eGeneralError, eUnknownError, eSyntaxError, eRuntimeError);
+
+  // Hints and warnings: compiling goes on. A host can take them through
+  // TCompilerContext.OnDiagnostic; without one they go to stderr.
+  EDiagnosticKind = (dkHint, dkWarning);
+  TDiagnostic = record
+    Kind: EDiagnosticKind;
+    Msg: string;
+    DocPos: TDocPos;
+    // `file:line:col: hint: msg`
+    function ToString: string;
+  end;
+  TDiagnosticArray = array of TDiagnostic;
+  TDiagnosticEvent = procedure(const Diag: TDiagnostic) of object;
   
 resourcestring
-  eExpectedButFound      = 'Expected `%s` but found `%s`';
+  eExpectedButFound      = 'Expected %s but found %s';
   eExpected              = 'Expected `%s`';
   eExpectedVar           = 'Expected variable';
   eInvalidExpression     = 'Invalid expression';
@@ -58,6 +74,12 @@ resourcestring
 
 
 function AtPos(Pos: TDocPos): string;
+function DocPosStr(Pos: TDocPos): string;
+function SourceLine(const Text: string; Line: Int32): string;
+function SourceSnippet(const LineText: string; Line, Column: Int32): string;
+function SuggestName(const Name: string; const Candidates: array of string): string;
+function DidYouMean(const Name: string; const Candidates: array of string): string;
+procedure RaiseSourceError(Msg: string; DocPos: TDocPos; const SourceText: string);
 procedure RaiseException(Msg:string);
 procedure RaiseException(Msg:string; DocPos: TDocPos);
 procedure RaiseExceptionFmt(Msg:string; Args: array of const; DocPos: TDocPos);
@@ -66,9 +88,17 @@ procedure RaiseExceptionFmt(Typ:EExceptionType; Msg:string; Args: array of const
 
 implementation
 
+function TDiagnostic.ToString: string;
+const
+  KindStr: array[EDiagnosticKind] of string = ('hint', 'warning');
+begin
+  Result := DocPosStr(DocPos) + ': ' + KindStr[Kind] + ': ' + Msg;
+end;
+
 constructor ExpressError.Create(Msg:string; ADocPos: TDocPos); overload;
 begin
   DocPos := ADocPos;
+  Detail := Msg;
   inherited Create(Msg);
 end;
   
@@ -90,38 +120,197 @@ begin
 end;
 {$ENDIF}
 
-function AtPos(Pos: TDocPos): string;
+function RelativeDocument(const Doc: string): string;
 var
-  fullPath, cwd, relPath: string;
+  cwd: string;
 begin
-  Result := 'Error: ';
+  cwd := IncludeTrailingPathDelimiter(GetCurrentDir);
+  if Doc.StartsWith(cwd) then
+    Result := Copy(Doc, Length(cwd) + 1, MaxInt)
+  else
+    Result := Doc;
+end;
+
+// `file:line:col`, the column counted from 1 as editors do (TDocPos keeps it
+// from 0). Without a position only the file is given.
+function DocPosStr(Pos: TDocPos): string;
+begin
+  Result := RelativeDocument(Pos.Document);
   if not isNoDocPos(Pos) then
+    Result += ':' + IntToStr(Pos.Line) + ':' + IntToStr(Pos.Column + 1);
+end;
+
+// The prefix of every compiler error: `file:line:col: error: `, the form
+// compilers such as GCC and FPC use, so editors can jump to it.
+function AtPos(Pos: TDocPos): string;
+begin
+  if isNoDocPos(Pos) and ((Pos.Document = '') or (Pos.Document = NoDocPos.Document)) then
+    Result := 'error: '
+  else
+    Result := DocPosStr(Pos) + ': error: ';
+end;
+
+// Line `Line` (from 1) of Text, any of CRLF, LF and CR ending it
+function SourceLine(const Text: string; Line: Int32): string;
+var
+  i, n, start: Int32;
+begin
+  Result := '';
+  if Line < 1 then Exit;
+  n := 1;
+  i := 1;
+  while (n < Line) and (i <= Length(Text)) do
   begin
-    cwd := IncludeTrailingPathDelimiter(GetCurrentDir);
-    fullPath := Pos.Document;
+    if Text[i] = #13 then
+    begin
+      if (i < Length(Text)) and (Text[i+1] = #10) then Inc(i);
+      Inc(n);
+    end else if Text[i] = #10 then
+      Inc(n);
+    Inc(i);
+  end;
+  if n < Line then Exit;
+  start := i;
+  while (i <= Length(Text)) and not (Text[i] in [#10, #13, #0]) do Inc(i);
+  Result := Copy(Text, start, i - start);
+end;
 
-    // remove cwd prefix if present
-    if fullPath.StartsWith(cwd) then
-      relPath := Copy(fullPath, Length(cwd) + 1, MaxInt)
-    else
-      relPath := fullPath;
-
-    Result += relPath + ':' + IntToStr(Pos.Line) + ':' +
-              IntToStr(Pos.Column) + LineEnding;
-  end else
-    if Pos.Document <> '' then
+// How many characters the token at LineText[Column+1] spans, for the caret
+function TokenWidth(const LineText: string; Column: Int32): Int32;
+const
+  OpChars = ['=', '<', '>', '*', '/', '+', '-', '.', ':', '&', '|', '!'];
+var
+  i: Int32;
+  q: Char;
+begin
+  i := Column + 1;
+  if (i < 1) or (i > Length(LineText)) then Exit(1);
+  // a negative number: `-200`
+  if (LineText[i] = '-') and (i < Length(LineText)) and (LineText[i+1] in ['0'..'9']) then
+    Exit(1 + TokenWidth(LineText, Column + 1));
+  case LineText[i] of
+    'a'..'z', 'A'..'Z', '_', '0'..'9', '$', '#':
       begin
-      cwd := IncludeTrailingPathDelimiter(GetCurrentDir);
-      fullPath := Pos.Document;
+        Inc(i);
+        while (i <= Length(LineText)) and (LineText[i] in ['a'..'z', 'A'..'Z', '_', '0'..'9']) do Inc(i);
+        // a float such as 1.5
+        if (LineText[Column+1] in ['0'..'9']) and (i < Length(LineText)) and
+           (LineText[i] = '.') and (LineText[i+1] in ['0'..'9']) then
+        begin
+          Inc(i);
+          while (i <= Length(LineText)) and (LineText[i] in ['0'..'9', 'e', 'E']) do Inc(i);
+        end;
+      end;
+    '''', '"':
+      begin
+        q := LineText[i];
+        Inc(i);
+        while (i <= Length(LineText)) and (LineText[i] <> q) do Inc(i);
+        if i <= Length(LineText) then Inc(i);
+      end;
+    else
+      begin
+        Inc(i);
+        if LineText[i-1] in OpChars then
+          while (i <= Length(LineText)) and (i - (Column + 1) < 3) and (LineText[i] in OpChars) do Inc(i);
+      end;
+  end;
+  Result := i - (Column + 1);
+  if Result < 1 then Result := 1;
+end;
 
-      // remove cwd prefix if present
-      if fullPath.StartsWith(cwd) then
-        relPath := Copy(fullPath, Length(cwd) + 1, MaxInt)
-      else
-        relPath := fullPath;
+// The source line with a caret under the token at Column (from 0):
+//     2 | print cuont
+//       |       ^~~~~
+function SourceSnippet(const LineText: string; Line, Column: Int32): string;
+var
+  gutter, pad: string;
+  i, w: Int32;
+begin
+  Result := '';
+  if (Line < 1) or (Column < 0) then Exit;
+  gutter := IntToStr(Line);
+  Result := '  ' + gutter + ' | ' + LineText + LineEnding;
+  pad := '';
+  // keep tabs, so the caret lines up however wide the reader shows a tab
+  for i := 1 to Column do
+    if (i <= Length(LineText)) and (LineText[i] = #9) then pad += #9 else pad += ' ';
+  w := TokenWidth(LineText, Column);
+  Result += '  ' + StringOfChar(' ', Length(gutter)) + ' | ' + pad + '^' + StringOfChar('~', w - 1);
+end;
 
-      Result += relPath + LineEnding;
+function EditDistance(const A, B: string): Int32;
+var
+  d: array of array of Int32;
+  i, j, c: Int32;
+begin
+  SetLength(d, Length(A) + 1, Length(B) + 1);
+  for i := 0 to Length(A) do d[i][0] := i;
+  for j := 0 to Length(B) do d[0][j] := j;
+  for i := 1 to Length(A) do
+    for j := 1 to Length(B) do
+    begin
+      if A[i] = B[j] then c := 0 else c := 1;
+      d[i][j] := Min(Min(d[i-1][j] + 1, d[i][j-1] + 1), d[i-1][j-1] + c);
+      // a swap of two neighbours counts as one edit
+      if (i > 1) and (j > 1) and (A[i] = B[j-1]) and (A[i-1] = B[j]) then
+        d[i][j] := Min(d[i][j], d[i-2][j-2] + 1);
     end;
+  Result := d[Length(A)][Length(B)];
+end;
+
+// The candidate closest to Name, ignoring case, or '' when none is close enough
+// to be a likely typo: one edit for short names, about a third of a longer one.
+function SuggestName(const Name: string; const Candidates: array of string): string;
+var
+  i, d, best, limit: Int32;
+  lname, cand: string;
+begin
+  Result := '';
+  if Length(Name) <= 2 then Exit;
+  lname := LowerCase(Name);
+  limit := Length(Name) div 3;
+  if limit < 1 then limit := 1;
+  best := limit + 1;
+  for i := 0 to High(Candidates) do
+  begin
+    cand := Candidates[i];
+    // compiler-made names are not something to suggest
+    if (cand = '') or (cand[1] in ['!', '_', '@', '$', '#']) or
+       (Pos('$', cand) > 0) or (Pos('::', cand) > 0) or (Pos('!', cand) > 0) then Continue;
+    if Abs(Length(cand) - Length(Name)) > limit then Continue;
+    if LowerCase(cand) = lname then Continue;
+    d := EditDistance(lname, LowerCase(cand));
+    if d < best then
+    begin
+      best := d;
+      Result := cand;
+    end;
+  end;
+end;
+
+// `; did you mean `count`?` or '', to append to an error message
+function DidYouMean(const Name: string; const Candidates: array of string): string;
+var
+  s: string;
+begin
+  s := SuggestName(Name, Candidates);
+  if s = '' then Result := ''
+  else Result := '; did you mean `' + s + '`?';
+end;
+
+// An error in source text that no compiler context holds yet, such as one the
+// tokenizer finds: raised as a SyntaxError with the source line under it.
+procedure RaiseSourceError(Msg: string; DocPos: TDocPos; const SourceText: string);
+var
+  E: ExpressError;
+  snip: string;
+begin
+  snip := SourceSnippet(SourceLine(SourceText, DocPos.Line), DocPos.Line, DocPos.Column);
+  if snip <> '' then snip := LineEnding + snip;
+  E := SyntaxError.Create(AtPos(DocPos) + Msg + snip, DocPos);
+  E.Detail := Msg;
+  raise E at get_caller_addr(get_frame);
 end;
 
 procedure RaiseException(Msg:string);

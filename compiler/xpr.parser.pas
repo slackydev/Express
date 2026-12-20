@@ -77,6 +77,10 @@ type
 
     procedure RaiseException(msg: string);
     procedure RaiseExceptionFmt(msg: string; fmt: array of const);
+    // `Expected <What> but found <token at FoundIdx>`. When that token starts
+    // a later line, what was missing belonged at the end of the line before:
+    // the error points there, just after the last token.
+    procedure RaiseExpected(const What: string; FoundIdx: Int32);
 
     function DocPos: TDocPos;     {$ifdef xinline}inline;{$endif}
     function Current: TToken;     {$ifdef xinline}inline;{$endif}
@@ -248,12 +252,7 @@ end;
 
 procedure TParser.RaiseExceptionFmt(msg: string; fmt: array of const);
 begin
-  try
-    FContext.RaiseExceptionFmt(eSyntaxError, msg, fmt, DocPos);
-  except
-    on e: SyntaxError do
-      raise SyntaxError.Create(e.Message) at get_caller_addr(get_frame);
-  end;
+  FContext.RaiseExceptionFmt(eSyntaxError, msg, fmt, DocPos);
 end;
 
 function TParser.DocPos: TDocPos;
@@ -331,10 +330,29 @@ begin
   if Result then Inc(FPos, Increment);
 end;
 
+procedure TParser.RaiseExpected(const What: string; FoundIdx: Int32);
+var
+  P: TDocPos;
+  Found: TToken;
+  j: Int32;
+begin
+  if FoundIdx > High(FTokenizer.Tokens) then FoundIdx := High(FTokenizer.Tokens);
+  Found := FTokenizer.Tokens[FoundIdx];
+  P := Found.DocPos;
+  j := FoundIdx - 1;
+  while (j >= 0) and (FTokenizer.Tokens[j].Token = tkNEWLINE) do Dec(j);
+  if (j >= 0) and ((Found.Token = tkUNKNOWN) or (Found.DocPos.Line > FTokenizer.Tokens[j].DocPos.Line)) then
+  begin
+    P := FTokenizer.Tokens[j].DocPos;
+    Inc(P.Column, FTokenizer.Tokens[j].TextLength);
+  end;
+  FContext.RaiseExceptionFmt(eSyntaxError, eExpectedButFound, [What, Found.Describe], P);
+end;
+
 procedure TParser.Expect(Token: ETokenKind);
 begin
   if Token <> Current.Token then
-    RaiseExceptionFmt(eExpectedButFound, [TokenToString(Token), Current.ToString]);
+    RaiseExpected(TokenDescr(Token), FPos);
 end;
 
 procedure TParser.ExpectAny(Tokens: array of ETokenKind);
@@ -348,15 +366,17 @@ begin
   if IsInsesitive then SkipNewline();
   Result := Next(IncOrder, Increment);
   if Token <> Result.Token then
-    RaiseExceptionFmt(eExpectedButFound, [TokenToString(Token), Result.ToString]);
+  begin
+    if IncOrder = PostInc then RaiseExpected(TokenDescr(Token), FPos - Increment)
+    else RaiseExpected(TokenDescr(Token), FPos);
+  end;
 end;
 
 procedure TParser.ConsumeSeparator();
 begin
   if FTokenizer.Tokens[FPos].Token = tkUNKNOWN then Exit;
   if not (FTokenizer.Tokens[FPos].Token in SEPARATORS) then
-    RaiseExceptionFmt(eExpectedButFound,
-      ['semicolon or newline', TokenToString(FTokenizer.Tokens[FPos].Token)])
+    RaiseExpected('`;` or a new line', FPos)
   else
     Next();
 end;
@@ -478,7 +498,7 @@ begin
        not (Current.Token in SEPARATORS + EndSym + [tkUNKNOWN]) and
        not (FTokenizer.Tokens[FPos-1].Token in SEPARATORS) and
        (Current.DocPos.Line = FTokenizer.Tokens[FPos-1].DocPos.Line) then
-      RaiseExceptionFmt(eExpectedButFound, ['semicolon or newline', Current.ToString]);
+      RaiseExpected('`;` or a new line', FPos);
 
     SkipTokens(SEPARATORS);
 
@@ -625,8 +645,7 @@ begin
   Consume(tkKW_IMPORT);
 
   if Current.Token <> tkSTRING then
-    RaiseExceptionFmt(eExpectedButFound,
-      ['a string literal for the unit path', Current.ToString]);
+    RaiseExpected('a string literal for the unit path', FPos);
 
   UnitPath := Current.Value;
   Next();
@@ -848,7 +867,7 @@ begin
         end;
 
         if Fields.Size = 0 then
-          RaiseExceptionFmt(eExpectedButFound, ['field variables', '`end of record`']);
+          RaiseExceptionFmt(eExpectedButFound, ['field variables', 'the end of the record']);
 
         Result := XType_Record.Create(Fields, Types);
         XType_Record(Result).Aligned := not isPacked;
@@ -929,7 +948,7 @@ begin
       end;
 
   else
-    RaiseExceptionFmt(eExpectedButFound, ['type declaration', Current.Value]);
+    RaiseExpected('a type', FPos);
   end;
 
   if Name <> '' then
@@ -2444,14 +2463,16 @@ var
   Right: XTree_Node;
   op:    TToken;
 
-  function Merge(OP: EOperator; Left, Right: XTree_Node): XTree_Node;
+  function Merge(OP: EOperator; Left, Right: XTree_Node; OpPos: TDocPos): XTree_Node;
   var
     exprList: XNodeArray;
     i:        Int32;
     binOp:    EOperator;
   begin
+    // every node made here sits at its operator, not at the token after the
+    // right operand where the parser now is
     if OP = op_Dot then
-      Result := XTree_Field.Create(Left, Right, FContext, DocPos)
+      Result := XTree_Field.Create(Left, Right, FContext, OpPos)
     else if OP in CompoundOps then
     begin
       binOp := CompoundToBinaryOp(OP);
@@ -2459,25 +2480,25 @@ var
         RaiseExceptionFmt('Unsupported compound assignment operator: %s',
           [OperatorToStr(OP)]);
       if OP = op_AsgnADD then
-        Result := XTree_AddAssign.Create(Left, Right, FContext, DocPos)
+        Result := XTree_AddAssign.Create(Left, Right, FContext, OpPos)
       else
         Result := XTree_Assign.Create(
           op_Asgn, Left,
-          XTree_BinaryOp.Create(binOp, Left, Right, FContext, DocPos),
-          FContext, DocPos);
+          XTree_BinaryOp.Create(binOp, Left, Right, FContext, OpPos),
+          FContext, OpPos);
     end
     else if OP = op_Asgn then
-      Result := XTree_Assign.Create(op, Left, Right, FContext, DocPos)
+      Result := XTree_Assign.Create(op, Left, Right, FContext, OpPos)
     else if (OP = op_AS) and (Right is XTree_Identifier) then
-      Result := XTree_DynCast.Create(Left, Right, FContext, DocPos)
+      Result := XTree_DynCast.Create(Left, Right, FContext, OpPos)
     else if (OP = op_IS) and (Right is XTree_Identifier) then
-      Result := XTree_TypeIs.Create(Left, Right, FContext, DocPos)
+      Result := XTree_TypeIs.Create(Left, Right, FContext, OpPos)
     else if (OP = op_ISNOT) and (Right is XTree_Identifier) then
       Result := XTree_UnaryOp.Create(
-        op_not, XTree_TypeIs.Create(Left, Right, FContext, DocPos),
-        FContext, DocPos)
+        op_not, XTree_TypeIs.Create(Left, Right, FContext, OpPos),
+        FContext, OpPos)
     else
-      Result := XTree_BinaryOp.Create(op, Left, Right, FContext, DocPos);
+      Result := XTree_BinaryOp.Create(op, Left, Right, FContext, OpPos);
   end;
 
 var
@@ -2517,7 +2538,7 @@ begin
       Consume(tkLPARENTHESES);
       Result := XTree_Invoke.Create(
         XTree_Field(Left).Right,
-        ParseExpressionList(True, True), FContext, Left.FDocPos);
+        ParseExpressionList(True, True), FContext, XTree_Field(Left).Right.FDocPos);
       XTree_Invoke(Result).SelfExpr := XTree_Field(Left).Left;
       Consume(tkRPARENTHESES);
       XTree_Invoke(Result).ExplicitTypeParams := ExplicitTypeParams;
@@ -2558,7 +2579,7 @@ begin
           if NextIf(tkCOMMA) then
             Exprs += ParseExpressionList(True);
 
-          Result := XTree_Index.Create(Left, Exprs, FContext, DocPos);
+          Result := XTree_Index.Create(Left, Exprs, FContext, op.DocPos);
           Consume(tkRSQUARE);
           Left := Result;
         end;
@@ -2574,7 +2595,7 @@ begin
         // so the object side goes through PushArgsToStack's temp-spill path
         Result := XTree_Invoke.Create(
           XTree_Field(Left).Right,            // method name identifier
-          ParseExpressionList(True, True), FContext, Left.FDocPos);
+          ParseExpressionList(True, True), FContext, XTree_Field(Left).Right.FDocPos);
         XTree_Invoke(Result).SelfExpr := XTree_Field(Left).Left;  // the object
       end
       else
@@ -2631,7 +2652,7 @@ begin
         XTree_BinaryOp.Create(op_IN, Left, Right, FContext, op.DocPos),
         FContext, op.DocPos)
     else
-      Left := Merge(AsOperator(op.Token), Left, Right);
+      Left := Merge(AsOperator(op.Token), Left, Right, op.DocPos);
   end;
 
   Result := Left;

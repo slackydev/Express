@@ -1,0 +1,4 @@
+EXC: SyntaxError: tests/diagnostics/unexpected_token.xpr:1:12: error: Expected `;` or a new line but found `@`
+  1 | var x := 1 @ 2
+    |            ^
+--- stderr

@@ -1,0 +1,4 @@
+EXC: SyntaxError: tests/diagnostics/missing_paren.xpr:1:16: error: Expected `)` but found `print`
+  1 | var x := (1 + 2
+    |                ^
+--- stderr

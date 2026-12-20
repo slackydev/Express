@@ -1,0 +1,3 @@
+var neg: Int32 = -1
+var one: UInt32 = 1
+print neg < one

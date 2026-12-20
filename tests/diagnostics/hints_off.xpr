@@ -1,0 +1,4 @@
+{$hints off}
+{$warnings off}
+var b: UInt8 := 300
+print b < 300

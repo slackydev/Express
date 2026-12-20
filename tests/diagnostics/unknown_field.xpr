@@ -1,0 +1,4 @@
+type TPoint = record
+  x, y: Int
+var p: TPoint
+p.yy := 1

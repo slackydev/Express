@@ -1,0 +1,3 @@
+func Compute(a: Int): Int
+  return a
+print Compte(1)

@@ -1,0 +1,4 @@
+EXC: ExpressError: tests/diagnostics/no_method.xpr:2:3: error: `Int64` has no method `Foo`
+  2 | x.Foo()
+    |   ^~~
+--- stderr

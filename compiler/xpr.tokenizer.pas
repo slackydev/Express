@@ -124,6 +124,10 @@ type
     Value: string;
     DocPos: TDocPos;
     function ToString: string;
+    // for error messages: `identifier `foo``, `end of line`, `)`
+    function Describe: string;
+    // how many characters of source the token spans
+    function TextLength: Int32;
   end;
   TTokenArray = array of TToken;
   
@@ -151,6 +155,7 @@ type
     procedure AppendInc(token: ETokenKind; value:string=''; n:Int32=1); inline;
     procedure Extend(t:TTokenizer); inline;
     procedure AddToken(cases:array of string; token: ETokenKind);
+    procedure Error(Msg: string; Line: Int32 = -1);
     procedure AddIdent(); inline;
     procedure AddHexNumber(); inline;
     procedure AddNumber(); inline;
@@ -178,6 +183,8 @@ const
 function Tokenize(filename, script: string): TTokenizer;
 function Token(AToken: ETokenKind; AValue:string=''): TToken; inline;
 function TokenToString(x: ETokenKind): string;
+// what a token kind looks like in source, for error messages: `)`, `an identifier`
+function TokenDescr(x: ETokenKind): string;
 
 operator = (L,R:TToken): Boolean; inline;
 operator = (L:TToken; R:ETokenKind): Boolean; inline;
@@ -349,7 +356,7 @@ var __StringInternRef: TStringRefDict;
 implementation
 
 uses
-  xpr.Utils, xpr.Types;
+  xpr.Utils, xpr.Types, xpr.Errors;
 
 
 function InternString(const S: string): string;
@@ -368,7 +375,8 @@ end;
 
 function TDocPos.ToString(): string;
 begin
-  Result := Format('%s-->%d:%d', [self.document, self.line, self.column]);
+  // the column is kept from 0 and shown from 1, as editors count it
+  Result := Format('%s:%d:%d', [self.document, self.line, self.column + 1]);
 end;
 
 function isNoDocPos(Pos: TDocPos): Boolean;
@@ -456,6 +464,17 @@ begin
 end;
 
 
+// A positioned SyntaxError at the token being read, with its source line.
+// Line overrides the line, for tokens that span lines (strings, comments).
+procedure TTokenizer.Error(Msg: string; Line: Int32 = -1);
+var
+  P: TDocPos;
+begin
+  P := DocPos;
+  if Line > 0 then P.Line := Line;
+  RaiseSourceError(Msg, P, data);
+end;
+
 procedure TTokenizer.AddToken(cases: array of string; token: ETokenKind);
 var i:Int32;
 begin
@@ -466,7 +485,7 @@ begin
       Inc(pos, Length(cases[i]));
       Exit;
     end;
-  raise Exception.Create('Undefined symbol');
+  Error('Undefined symbol');
 end;
 
 
@@ -514,7 +533,7 @@ begin
   end;
 
   if (pos - i) = 1 then
-    raise Exception.Create('Invalid hexadecimal number: "$" at line ' + IntToStr(DocPos.Line));
+    Error('Invalid hexadecimal number: `$` needs hex digits after it');
 
   // Append as a standard INTEGER token. The parser will handle the conversion from hex.
   // Prepend the '$' to the value so the parser knows it's a hex literal.
@@ -574,19 +593,19 @@ begin
     Inc(pos);
     while self.Current in ['0'..'9', 'a'..'f', 'A'..'F'] do Inc(pos);
     if pos = i + 2 then
-      raise Exception.Create('Invalid hexadecimal character literal "#$" at line ' + IntToStr(DocPos.Line));
+      Error('Invalid character literal: `#$` needs hex digits after it');
     numStr := '$' + Copy(data, i + 2, pos - i - 2);
   end else
   begin
     while self.Current in ['0'..'9'] do Inc(pos);
     if pos = i + 1 then
-      raise Exception.Create('Invalid character literal "#" at line ' + IntToStr(DocPos.Line));
+      Error('Invalid character literal: `#` needs a number after it');
     numStr := Copy(data, i + 1, pos - i - 1);
   end;
 
   val := StrToInt64Def(numStr, -1);
   if (val < 0) or (val > 255) then
-    raise Exception.Create('Character literal out of range (0..255) at line ' + IntToStr(DocPos.Line));
+    Error('Character literal #' + numStr + ' is out of range (0..255)');
 
   self.Append(tkCHAR, Chr(val));
 end;
@@ -602,7 +621,7 @@ begin
   Inc(pos);
   while (Current <> data[i]) and (Current <> #0) do Next_CheckNewline;
   if Current = #0 then
-    raise Exception.Create('Unterminated string literal at line ' + IntToStr(startLine));
+    Error('Unterminated string literal: no closing ' + data[i] + ' before the end of the file', startLine);
   str := Copy(data, i+1, pos-i-1);
   Self.Append(tkSTRING, str);
   Inc(pos);
@@ -640,7 +659,7 @@ begin
     end;
 
     if CommentDepth > 0 then
-      raise Exception.Create('Unterminated comment "{" at line ' + IntToStr(startLine));
+      Error('Unterminated comment: `{` has no closing `}`', startLine);
 
     Exit;
   end;
@@ -672,7 +691,7 @@ begin
     end;
 
     if CommentDepth > 0 then
-      raise Exception.Create('Unterminated comment "(*" at line ' + IntToStr(startLine));
+      Error('Unterminated comment: `(*` has no closing `*)`', startLine);
 
     Exit;
   end;
@@ -702,7 +721,7 @@ begin
     Inc(pos) // Consume the final '}'
   else
     // This is a syntax error: unclosed directive
-    raise Exception.Create('Missing closing compiler directorve `}` symbol');
+    Error('Unterminated compiler directive: `{$` has no closing `}`');
 
   // Add the directive as a single, special token.
   Self.Append(tkDIRECTIVE, Trim(DirectiveText));
@@ -742,7 +761,7 @@ begin
 
             continue;
           end else
-            raise Exception.Create('Invalid symbol "\" at line '+ IntToStr(DocPos.Line));
+            Error('Invalid symbol `\`: a backslash only continues a line when it ends one');
         end;
 
       #13, #10:
@@ -796,7 +815,7 @@ begin
       '!':if Test('!=') then
             self.AppendInc(tkNE, data[pos]+data[pos+1], 2)
           else
-            raise Exception.Create('Invalid symbol "'+data[pos]+'" at line '+ IntToStr(DocPos.Line));
+            Error('Invalid symbol `'+data[pos]+'`');
         //else
         //  self.AppendInc(tkINV, data[pos], 1);
       '=':
@@ -873,7 +892,7 @@ begin
       #0:
         break;
       else
-        raise Exception.Create('Invalid symbol "'+data[pos]+'" at line '+ IntToStr(DocPos.Line));
+        Error('Invalid symbol `'+data[pos]+'`');
     end;
   end;
   
@@ -891,6 +910,49 @@ end;
 function TokenToString(x: ETokenKind): string;
 begin
   WriteStr(Result, x);
+end;
+
+function TokenDescr(x: ETokenKind): string;
+begin
+  case x of
+    tkUNKNOWN:   Result := 'end of file';
+    tkNEWLINE:   Result := 'end of line';
+    tkIDENT:     Result := 'an identifier';
+    tkCHAR:      Result := 'a character';
+    tkBOOL:      Result := 'a boolean';
+    tkINTEGER:   Result := 'an integer';
+    tkFLOAT:     Result := 'a number';
+    tkSTRING:    Result := 'a string';
+    tkDIRECTIVE: Result := 'a compiler directive';
+    tkUMINUS:    Result := '`-`';
+    else
+      Result := '`' + TokenString[x] + '`';
+  end;
+end;
+
+function TToken.Describe: string;
+begin
+  case Token of
+    tkUNKNOWN, tkNEWLINE: Result := TokenDescr(Token);
+    tkIDENT:   Result := 'identifier `' + Value + '`';
+    tkSTRING:  Result := 'string ''' + Value + '''';
+    tkCHAR:    Result := 'a character';
+    tkINTEGER, tkFLOAT: Result := 'number `' + Value + '`';
+    tkDIRECTIVE: Result := 'directive `{$' + Value + '}`';
+    else
+      if Value <> '' then Result := '`' + Value + '`'
+      else Result := TokenDescr(Token);
+  end;
+end;
+
+function TToken.TextLength: Int32;
+begin
+  case Token of
+    tkSTRING: Result := Length(Value) + 2;
+    tkCHAR:   Result := 1;
+    tkNEWLINE, tkUNKNOWN: Result := 0;
+    else      Result := Length(Value);
+  end;
 end;
 
 function Token(AToken: ETokenKind; AValue: string=''): TToken;

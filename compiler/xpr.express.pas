@@ -405,6 +405,7 @@ begin
   if FContextUsed then RenewContext;
   FContextUsed := True;
   FContext.MainFileContents := ACode;
+  FContext.MainFileName := ASourceName;
   FBinder.ApplyValueVars;
   EnsureSystemImported;
 

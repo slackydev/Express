@@ -94,6 +94,7 @@ type
   TXprVarList = specialize TArrayList<TXprVar>;
   TVarList    = specialize TArrayList<TNamedVar>;
   TStringToObject = specialize TDictionary<string, XType>;
+  TNameSpelling = specialize TDictionary<string, string>;
   TXprTypeList = specialize TArrayList<XType>;
 
   { XTree_Node }
@@ -118,6 +119,12 @@ type
     function DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags=[]): TXprVar; virtual;
     procedure SetResTypeHint(AHintType: XType); virtual;
     function Copy(): XTree_Node; virtual;
+
+    // a hint or warning at this node, unless its own settings turn them off
+    procedure Hint(Msg: string); overload;
+    procedure Hint(Msg: string; ADocPos: TDocPos); overload;
+    procedure Warning(Msg: string); overload;
+    procedure Warning(Msg: string; ADocPos: TDocPos); overload;
 
     property ctx: TCompilerContext read FContext write FContext;
   end;
@@ -190,6 +197,14 @@ type
   TCompilerContext = class(TObject)
   public
     MainFileContents: string;
+    MainFileName: string;
+
+    // hints and warnings so far, and where they go as they come
+    Diagnostics: TDiagnosticArray;
+    OnDiagnostic: TDiagnosticEvent;
+    FSourceCacheName, FSourceCacheText: string;
+    // names are looked up lower case: how each was written, for suggestions
+    NameSpelling: TNameSpelling;
 
     FSettings: TCompilerSettings;
     FResolvingTypes: array of XType; // types ResolveToFinalType is inside, for recursive types
@@ -399,7 +414,18 @@ type
     procedure AssertType(T: XType; Docpos: TDocPos);
 
     // Extending exceptions
+    function GetSourceText(const Document: string): string;
     function GetLineString(DocPos: TDocPos): string;
+    function MakeError(Typ: EExceptionType; Msg: string; DocPos: TDocPos): ExpressError;
+    function VisibleNames(): TStringArray;
+    function VisibleTypeNames(): TStringArray;
+
+    // Hints and warnings: reported once per position, compiling goes on
+    procedure AddDiagnostic(Kind: EDiagnosticKind; Msg: string; DocPos: TDocPos);
+    procedure Hint(Msg: string; DocPos: TDocPos);
+    procedure Warning(Msg: string; DocPos: TDocPos);
+    procedure NoteSpelling(const Name: string);
+    function Spelled(const Key: string): string;
     procedure RaiseException(Msg:string);
     procedure RaiseException(Msg:string; DocPos: TDocPos);
     procedure RaiseExceptionFmt(Msg:string; Args: array of const; DocPos: TDocPos);
@@ -638,6 +664,7 @@ begin
   DelayedNodes :=[];
 
   ManagedNodes := TNodeMemManagement.Create(@HashPointer);
+  NameSpelling := TNameSpelling.Create(@HashStr);
   ManagedTypes := TTypeMemManagement.Create(@HashPointer);
 
   StringConstMap := TStringToIntDict.Create(@HashStr); // Create the map
@@ -668,6 +695,7 @@ var
 begin
   DecScope();
   GenericMap.Free;
+  NameSpelling.Free;
   GenericTypeMap.Free;
   TypeIntrinsics.Free;
   StringConstMap.Free;
@@ -1257,7 +1285,7 @@ begin
   // NoDocPos = No raise, we have no where to raise this..
   // so this seems like a logical natural way to avoid error
   if (Pos.Column <> -1) then
-    RaiseExceptionFmt(eUndefinedIdentifier,[Name], Pos);
+    RaiseException(Format(eUndefinedIdentifier, [Name]) + DidYouMean(Name, VisibleNames()), Pos);
 end;
 
 function TCompilerContext.TryGetVar(Name: string): TXprVar;
@@ -1389,7 +1417,7 @@ function TCompilerContext.GetType(Name: string; Pos:TDocPos): XType;
 begin
   Result := Self.GetType(XprCase(Name));
   if Result = nil then
-    RaiseExceptionFmt(eUndefinedType,[Name], Pos);
+    RaiseException(Format(eUndefinedType, [Name]) + DidYouMean(Name, VisibleTypeNames()), Pos);
 end;
 
 function TCompilerContext.GetType(BaseType: EExpressBaseType): XType;
@@ -1509,6 +1537,7 @@ begin
   end else
     targetScope := Scope;
 
+  NoteSpelling(Name);
   TypeDecl[targetScope][XprCase(Name)] := Typ;
 
   if Manage then
@@ -1692,6 +1721,7 @@ begin
   Assert(VarType <> nil);
   Result := TXprVar.Create(VarType);
   Result.Reference := False;
+  NoteSpelling(Name);
   Index := Self.RegVar(XprCase(Name), Result, DocPos);
 end;
 
@@ -1710,6 +1740,7 @@ begin
     SyncStackPosMax(GLOBAL_SCOPE, oldScope);
 
   scope    := GLOBAL_SCOPE;
+  NoteSpelling(Name);
   Result   := Self.RegVar(XprCase(Name), Value, DocPos);
   scope    := oldScope;
 
@@ -1722,6 +1753,7 @@ end;
 
 function TCompilerContext.RegMethod(Name: string; var Value: TXprVar; DocPos: TDocPos): Int32;
 begin
+  NoteSpelling(Name);
   Result := Self.RegVar(XprCase(Name), Value, DocPos, True);
 end;
 
@@ -2916,8 +2948,9 @@ const
       // Identical signature: last registration wins (user override existing methods).
       // This is intentional - not a true ambiguity, but we should hint!
       // not for the compiler's own generated code, which the user cannot change
-      if (not FSettings.NoHints) and (DocPos.Document <> '__internal__') then
-        WriteLn(Format('Hint: ('+ DocPos.ToString + ') Ambiguous call to `%s`.', [Name]));
+      // `Collect` is the compiler's own call, made once per managed type
+      if XprCase(Name) <> 'collect' then
+        Self.Hint(Format('Ambiguous call to `%s`: more than one overload has this exact signature, the one declared last is used', [Name]), DocPos);
     end;
 
     Result := BestCandidate;
@@ -3130,70 +3163,179 @@ end;
 
 // ----------------------------------------------------------------------------
 //
+function TCompilerContext.GetSourceText(const Document: string): string;
+begin
+  if (Document = '__main__') or (Document = '__system__') or
+     ((MainFileName <> '') and (Document = MainFileName)) then
+    Exit(Self.MainFileContents);
+  if (Document = '') or (Document = '__internal__') or (Document = '__interp__') then
+    Exit('');
+
+  // hints can come many to a file: read it once
+  if Document = FSourceCacheName then
+    Exit(FSourceCacheText);
+  try
+    Result := LoadFileContents(Document);
+  except
+    Result := '';
+  end;
+  FSourceCacheName := Document;
+  FSourceCacheText := Result;
+end;
+
+// The line DocPos points into, with a caret under the token
 function TCompilerContext.GetLineString(DocPos: TDocPos): string;
+begin
+  Result := '';
+  if isNoDocPos(DocPos) or (DocPos.Line < 1) then Exit;
+  Result := SourceSnippet(SourceLine(GetSourceText(DocPos.Document), DocPos.Line),
+                          DocPos.Line, DocPos.Column);
+end;
+
+// `file:line:col: error: Msg`, then the source line with a caret
+function TCompilerContext.MakeError(Typ: EExceptionType; Msg: string; DocPos: TDocPos): ExpressError;
 var
-  ErrorFile: string;
-  lines: TStringArray;
+  Text, Snip, Head, Notes: string;
   i: Int32;
 begin
-  ErrorFile := '';
-
-  case DocPos.Document of
-    '__main__':        ErrorFile := Self.MainFileContents;
-    '__internal__':    ErrorFile := Self.MainFileContents;
-    '__system__':      ErrorFile := Self.MainFileContents;
-    else
-      try
-        ErrorFile := LoadFileContents(DocPos.Document);
-      except
-        ErrorFile := '';
-      end;
-  end;
-
-  lines := StrExplode(ErrorFile, LineEnding);
-
-  if (DocPos.Line-1 < Length(lines)) and (DocPos.Line >= 1) then
+  // a message of several lines: the first is the error, the rest are notes
+  // that go under the source excerpt
+  Notes := '';
+  i := Pos(LineEnding, Msg);
+  if i > 0 then
   begin
-    Result := '|  '+ lines[DocPos.Line-1] + LineEnding;
-    Result += '|  ';
-    for i:=0 to DocPos.Column-1 do
-      Result += ' ';
-    Result += '^^^';
+    Notes := Copy(Msg, i, MaxInt);
+    Head := Copy(Msg, 1, i - 1);
+  end else
+    Head := Msg;
+  Snip := GetLineString(DocPos);
+  Text := AtPos(DocPos) + Head;
+  if Snip <> '' then Text += LineEnding + Snip;
+  Text += Notes;
+  case Typ of
+    eRuntimeError: Result := RuntimeError.Create(Text, DocPos);
+    eSyntaxError:  Result := SyntaxError.Create(Text, DocPos);
+    eUnknownError: Result := UnknownError.Create(Text, DocPos);
+    else           Result := ExpressError.Create(Text, DocPos);
   end;
+  Result.Detail := Msg;
+end;
+
+procedure TCompilerContext.NoteSpelling(const Name: string);
+var
+  Key: string;
+begin
+  Key := XprCase(Name);
+  if (Key <> Name) and not NameSpelling.Contains(Key) then
+    NameSpelling.Add(Key, Name);
+end;
+
+function TCompilerContext.Spelled(const Key: string): string;
+begin
+  Result := NameSpelling.GetDef(Key, Key);
+end;
+
+// Every variable and function name in sight, for "did you mean" suggestions
+function TCompilerContext.VisibleNames(): TStringArray;
+var
+  i, b, k: Int32;
+begin
+  Result := nil;
+  for i := Self.Scope downto GLOBAL_SCOPE do
+  begin
+    if (i < 0) or (i > High(VarDecl)) or (VarDecl[i] = nil) then Continue;
+    for b := 0 to High(VarDecl[i].Items) do
+      for k := 0 to High(VarDecl[i].Items[b]) do
+        begin
+          SetLength(Result, Length(Result) + 1);
+          Result[High(Result)] := Spelled(VarDecl[i].Items[b][k].key);
+        end;
+  end;
+end;
+
+function TCompilerContext.VisibleTypeNames(): TStringArray;
+var
+  i, b, k: Int32;
+begin
+  Result := nil;
+  for i := Self.Scope downto GLOBAL_SCOPE do
+  begin
+    if (i < 0) or (i > High(TypeDecl)) or (TypeDecl[i] = nil) then Continue;
+    for b := 0 to High(TypeDecl[i].Items) do
+      for k := 0 to High(TypeDecl[i].Items[b]) do
+        begin
+          SetLength(Result, Length(Result) + 1);
+          Result[High(Result)] := Spelled(TypeDecl[i].Items[b][k].key);
+        end;
+  end;
+end;
+
+procedure TCompilerContext.AddDiagnostic(Kind: EDiagnosticKind; Msg: string; DocPos: TDocPos);
+var
+  i: Int32;
+  D: TDiagnostic;
+  Snip: string;
+begin
+  // nothing to point the user at in the compiler's own generated code
+  if (DocPos.Document = '__internal__') or isNoDocPos(DocPos) then Exit;
+
+  // a node compiled twice (generics, inlining, delayed bodies) says it once
+  for i := 0 to High(Diagnostics) do
+    if (Diagnostics[i].Kind = Kind) and (Diagnostics[i].Msg = Msg) and
+       (Diagnostics[i].DocPos.Line = DocPos.Line) and
+       (Diagnostics[i].DocPos.Column = DocPos.Column) and
+       (Diagnostics[i].DocPos.Document = DocPos.Document) then Exit;
+
+  D.Kind := Kind;
+  D.Msg := Msg;
+  D.DocPos := DocPos;
+  SetLength(Diagnostics, Length(Diagnostics) + 1);
+  Diagnostics[High(Diagnostics)] := D;
+
+  if Assigned(OnDiagnostic) then
+    OnDiagnostic(D)
+  else
+  begin
+    // stderr: a hint must not end up in the program's own output
+    WriteLn(StdErr, D.ToString());
+    Snip := GetLineString(DocPos);
+    if Snip <> '' then WriteLn(StdErr, Snip);
+  end;
+end;
+
+procedure TCompilerContext.Hint(Msg: string; DocPos: TDocPos);
+begin
+  if not FSettings.NoHints then AddDiagnostic(dkHint, Msg, DocPos);
+end;
+
+procedure TCompilerContext.Warning(Msg: string; DocPos: TDocPos);
+begin
+  if not FSettings.NoWarnings then AddDiagnostic(dkWarning, Msg, DocPos);
 end;
 
 procedure TCompilerContext.RaiseException(Msg:string);
-var
-  E: ExpressError;
 begin
-  E := ExpressError.Create(AtPos(CurrentDocPos()) + Msg+LineEnding+GetLineString(CurrentDocPos()), CurrentDocPos());
-  raise e at get_caller_addr(get_frame);
+  raise MakeError(eGeneralError, Msg, CurrentDocPos()) at get_caller_addr(get_frame);
 end;
 
 procedure TCompilerContext.RaiseException(Msg:string; DocPos: TDocPos);
-var
-  E: ExpressError;
 begin
-  E := ExpressError.Create(AtPos(DocPos) + Msg+LineEnding+GetLineString(DocPos), DocPos);
-  raise e at get_caller_addr(get_frame);
+  raise MakeError(eGeneralError, Msg, DocPos) at get_caller_addr(get_frame);
 end;
 
 procedure TCompilerContext.RaiseExceptionFmt(Msg:string; Args: array of const; DocPos: TDocPos);
-var
-  E: ExpressError;
 begin
-  E := ExpressError.Create(AtPos(DocPos) + Format(Msg, Args) + LineEnding + GetLineString(DocPos), DocPos);
-  raise e at get_caller_addr(get_frame);
+  raise MakeError(eGeneralError, Format(Msg, Args), DocPos) at get_caller_addr(get_frame);
 end;
 
 procedure TCompilerContext.RaiseException(Typ:EExceptionType; Msg:string; DocPos: TDocPos);
 begin
-  xpr.Errors.RaiseException(Typ, Msg+LineEnding+GetLineString(DocPos), DocPos);
+  raise MakeError(Typ, Msg, DocPos) at get_caller_addr(get_frame);
 end;
 
 procedure TCompilerContext.RaiseExceptionFmt(Typ:EExceptionType; Msg:string; Args: array of const; DocPos: TDocPos);
 begin
-  xpr.Errors.RaiseException(Typ, Format(Msg, Args) + LineEnding + GetLineString(DocPos), DocPos);
+  raise MakeError(Typ, Format(Msg, Args), DocPos) at get_caller_addr(get_frame);
 end;
 
 // ----------------------------------------------------------------------------
@@ -3315,6 +3457,13 @@ begin
         'off','false': FSettings.NoHints := True;
       else
         RaiseException('Unknown hints setting', DocPos);
+      end;
+    'warnings':
+      case DirectiveValue of
+        'on', 'true':  FSettings.NoWarnings := False;
+        'off','false': FSettings.NoWarnings := True;
+      else
+        RaiseException('Unknown warnings setting', DocPos);
       end;
     'assertions', 'c':
       case DirectiveValue of
@@ -3464,6 +3613,28 @@ end;
 function XTree_Node.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags=[]): TXprVar;
 begin
   result := NullResVar;
+end;
+
+procedure XTree_Node.Hint(Msg: string);
+begin
+  Hint(Msg, FDocPos);
+end;
+
+procedure XTree_Node.Hint(Msg: string; ADocPos: TDocPos);
+begin
+  if (FContext <> nil) and not FSettings.NoHints and not FContext.FSettings.NoHints then
+    FContext.AddDiagnostic(dkHint, Msg, ADocPos);
+end;
+
+procedure XTree_Node.Warning(Msg: string);
+begin
+  Warning(Msg, FDocPos);
+end;
+
+procedure XTree_Node.Warning(Msg: string; ADocPos: TDocPos);
+begin
+  if (FContext <> nil) and not FSettings.NoWarnings and not FContext.FSettings.NoWarnings then
+    FContext.AddDiagnostic(dkWarning, Msg, ADocPos);
 end;
 
 procedure XTree_Node.SetResTypeHint(AHintType: XType);

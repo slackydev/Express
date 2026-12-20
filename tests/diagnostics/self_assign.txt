@@ -1,0 +1,5 @@
+1
+--- stderr
+tests/diagnostics/self_assign.xpr:2:3: hint: `x` is assigned to itself, which does nothing
+  2 | x := x
+    |   ^~

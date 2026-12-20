@@ -36,6 +36,7 @@ type
 
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
     function DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    procedure HintUnreachable(i: Int32);
 
     function Copy(): XTree_Node; override;
   end;
@@ -894,6 +895,7 @@ type
     function RedefineConstant(A,B: XTree_Node): Boolean;
     procedure NodeTypeHint(A,B: XTree_Node);
     procedure HintMixedSignedness(LeftType, RightType: XType);
+    procedure HintConstantCompare(LeftType, RightType: XType);
     function ResType(): XType; override;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
     function CompileLValue(Dest: TXprVar): TXprVar; override;
@@ -967,6 +969,241 @@ uses
   xpr.ffi,
   ffi,
   Math, Variants;
+
+function InStrArray(const S: string; const Arr: TStringArray): Boolean;
+var i: Int32;
+begin
+  for i := 0 to High(Arr) do
+    if Arr[i] = S then Exit(True);
+  Result := False;
+end;
+
+// -- constant range diagnostics -----------------------------------------------
+
+// The value of an integer literal, also a negated one: `300`, `-1`
+function ConstIntValue(N: XTree_Node; out V: Int64): Boolean;
+begin
+  Result := False;
+  if N is XTree_Int then
+  begin
+    V := XTree_Int(N).Value;
+    Exit(True);
+  end;
+  if (N is XTree_UnaryOp) and (XTree_UnaryOp(N).OP in [op_SUB, op_USUB]) and
+     (XTree_UnaryOp(N).Left is XTree_Int) and (XTree_Int(XTree_UnaryOp(N).Left).Value <> Low(Int64)) then
+  begin
+    V := -XTree_Int(XTree_UnaryOp(N).Left).Value;
+    Exit(True);
+  end;
+end;
+
+// The range of an integer type. UInt64 reaches past Int64: HasHi is False
+// for it, so only its low end is used.
+function IntTypeRange(T: EExpressBaseType; out Lo, Hi: Int64; out HasHi: Boolean): Boolean;
+begin
+  Result := T in XprIntTypes;
+  if not Result then Exit;
+  HasHi := True;
+  case T of
+    xtInt8:   begin Lo := Low(Int8);  Hi := High(Int8);  end;
+    xtInt16:  begin Lo := Low(Int16); Hi := High(Int16); end;
+    xtInt32:  begin Lo := Low(Int32); Hi := High(Int32); end;
+    xtInt64:  begin Lo := Low(Int64); Hi := High(Int64); end;
+    xtUInt8:  begin Lo := 0; Hi := High(UInt8);  end;
+    xtUInt16: begin Lo := 0; Hi := High(UInt16); end;
+    xtUInt32: begin Lo := 0; Hi := High(UInt32); end;
+    else      begin Lo := 0; Hi := High(Int64); HasHi := False; end;
+  end;
+end;
+
+// V as a variable of type T holds it, after the bits that do not fit are cut
+function WrapToType(V: Int64; T: EExpressBaseType): Int64;
+begin
+  case T of
+    xtInt8:   Result := Int8(V);
+    xtInt16:  Result := Int16(V);
+    xtInt32:  Result := Int32(V);
+    xtUInt8:  Result := UInt8(V);
+    xtUInt16: Result := UInt16(V);
+    xtUInt32: Result := UInt32(V);
+    else      Result := V;
+  end;
+end;
+
+// `var b: UInt8 := 300` keeps 44: say so where the constant is written
+procedure WarnConstantRange(Node: XTree_Node; Target: XType; Value: XTree_Node);
+var
+  V, Lo, Hi: Int64;
+  HasHi: Boolean;
+begin
+  if (Target = nil) or not ConstIntValue(Value, V) then Exit;
+  if not IntTypeRange(Target.BaseType, Lo, Hi, HasHi) then Exit;
+  if (V >= Lo) and ((not HasHi) or (V <= Hi)) then Exit;
+  if HasHi then
+    Node.Warning(Format('Constant %d is out of range for `%s` (%d..%d): it is stored as %d',
+      [V, Target.ToString(), Lo, Hi, WrapToType(V, Target.BaseType)]), Value.FDocPos)
+  else
+    Node.Warning(Format('Constant %d is out of range for `%s`, which cannot be negative: it is stored as %s',
+      [V, Target.ToString(), UIntToStr(UInt64(V))]), Value.FDocPos);
+end;
+
+
+// -- "no overload matches" messages -------------------------------------------
+
+// `name(Int64, ref String): Bool` for a candidate in an error message
+function SignatureStr(const Name: string; M: XType_Method): string;
+var
+  i, start: Int32;
+begin
+  start := 0;
+  if M.TypeMethod and (Length(M.Params) > 0) then start := 1;
+  Result := Name + '(';
+  for i := start to High(M.Params) do
+  begin
+    if (i < Length(M.Passing)) and (M.Passing[i] = pbRef) then Result += 'ref ';
+    if (i < Length(M.ParamNames)) and (M.ParamNames[i] <> '') then
+      Result += M.ParamNames[i] + ': ';
+    if M.Params[i] <> nil then Result += M.Params[i].ToString() else Result += '?';
+    if i < High(M.Params) then Result += '; ';
+  end;
+  Result += ')';
+  if M.ReturnType <> nil then Result += ': ' + M.ReturnType.ToString();
+end;
+
+function MethodOf(T: XType): XType_Method;
+begin
+  Result := nil;
+  if T is XType_Method then Result := XType_Method(T)
+  else if (T is XType_Lambda) and (XType_Lambda(T).FieldType('method') is XType_Method) then
+    Result := XType_Method(XType_Lambda(T).FieldType('method'));
+end;
+
+// Overloads of Name that a call could have meant: for `x.Name()` the type
+// methods of x's type, otherwise every function so named.
+function CallCandidates(ctx: TCompilerContext; const Name: string; SelfType: XType): TStringArray;
+var
+  list: TXprVarList;
+  i: Int32;
+  M: XType_Method;
+  sig: string;
+begin
+  Result := nil;
+  list := ctx.GetVarList(Name);
+  for i := 0 to list.High do
+  begin
+    M := MethodOf(list.Data[i].VarType);
+    if M = nil then Continue;
+    if SelfType <> nil then
+    begin
+      if not M.TypeMethod or (Length(M.Params) = 0) or (M.Params[0] = nil) then Continue;
+      if not (M.Params[0].Equals(SelfType) or M.Params[0].CanAssign(SelfType)) then Continue;
+    end;
+    sig := SignatureStr(Name, M);
+    // generic instances and re-registrations repeat a signature
+    if InStrArray(sig, Result) then Continue;
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := sig;
+  end;
+end;
+
+// Type methods of SelfType by name, for "did you mean" on `x.Nmae()`
+function MethodNamesOf(ctx: TCompilerContext; SelfType: XType): TStringArray;
+var
+  names: TStringArray;
+  i: Int32;
+begin
+  Result := nil;
+  names := ctx.VisibleNames();
+  for i := 0 to High(names) do
+    if Length(CallCandidates(ctx, names[i], SelfType)) > 0 then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := names[i];
+    end;
+end;
+
+// Field and method names of a record or class (its parents too), for "did
+// you mean" on `p.nmae`
+function MemberNamesOf(ctx: TCompilerContext; T: XType): TStringArray;
+var
+  i: Int32;
+  C: XType_Class;
+  meths: TStringArray;
+  procedure Add(const S: string);
+  begin
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := S;
+  end;
+begin
+  Result := nil;
+  if T is XType_Record then
+    for i := 0 to XType_Record(T).FieldNames.High do Add(XType_Record(T).FieldNames.Data[i]);
+  if T is XType_Class then
+  begin
+    C := XType_Class(T);
+    while C <> nil do
+    begin
+      for i := 0 to C.FieldNames.High do Add(C.FieldNames.Data[i]);
+      C := C.Parent;
+    end;
+  end;
+  meths := MethodNamesOf(ctx, T);
+  for i := 0 to High(meths) do Add(meths[i]);
+end;
+
+// The error for a call no overload of Name accepts. Its first line is the
+// error; the overloads there are follow it, one to a line.
+function NoMatchMessage(ctx: TCompilerContext; const Name: string; SelfType: XType; const Args: XNodeArray): string;
+const
+  MAX_SHOWN = 8;
+var
+  argStr: string;
+  cands: TStringArray;
+  i: Int32;
+begin
+  argStr := '';
+  for i := 0 to High(Args) do
+  begin
+    if i > 0 then argStr += ', ';
+    if Args[i] = nil then
+      argStr += '<default>'
+    else
+      try
+        if Args[i] is XTree_NamedArg then
+          argStr += XTree_NamedArg(Args[i]).ArgName + ': ' + XTree_NamedArg(Args[i]).Value.ResType().ToString()
+        else
+          argStr += Args[i].ResType().ToString();
+      except
+        argStr += '?';
+      end;
+  end;
+
+  cands := CallCandidates(ctx, Name, SelfType);
+  if Length(cands) = 0 then
+  begin
+    if SelfType <> nil then
+      Exit(Format('`%s` has no method `%s`', [SelfType.ToString(), Name]) +
+           DidYouMean(Name, MethodNamesOf(ctx, SelfType)));
+    Exit(Format('Function `%s` is not defined', [Name]) + DidYouMean(Name, ctx.VisibleNames()));
+  end;
+
+  if SelfType <> nil then
+    Result := Format('No overload of `%s.%s` takes (%s)', [SelfType.ToString(), Name, argStr])
+  else
+    Result := Format('No overload of `%s` takes (%s)', [Name, argStr]);
+
+  if Length(cands) = 1 then
+    Result += LineEnding + '  candidate: ' + cands[0]
+  else
+  begin
+    Result += LineEnding + '  candidates:';
+    for i := 0 to Min(High(cands), MAX_SHOWN - 1) do
+      Result += LineEnding + '    ' + cands[i];
+    if Length(cands) > MAX_SHOWN then
+      Result += LineEnding + Format('    ... and %d more', [Length(cands) - MAX_SHOWN]);
+  end;
+end;
+
 
 
 var
@@ -1238,6 +1475,36 @@ begin
   end;
 end;
 
+// A statement after `return`, `break`, `continue` or `raise` in the same
+// block never runs. Declarations after it are fine: they are not run anyway.
+procedure XTree_ExprList.HintUnreachable(i: Int32);
+var
+  j: Int32;
+  Stmt, Next: XTree_Node;
+  Word: string;
+begin
+  Stmt := Self.List[i];
+  if Stmt is XTree_Return then Word := 'return'
+  else if Stmt is XTree_Break then Word := 'break'
+  else if Stmt is XTree_Continue then Word := 'continue'
+  else if Stmt is XTree_Raise then Word := 'raise'
+  else Exit;
+
+  for j := i + 1 to High(Self.List) do
+  begin
+    Next := Self.List[j];
+    if (Next = nil) or (Next is XTree_Function) or (Next is XTree_Pass) or (Next is XTree_TypeDecl) or
+       (Next is XTree_ExprList) and (Length(XTree_ExprList(Next).List) = 0) then Continue;
+    // code a frontend made from the statement itself sits at its position
+    // (or before it): only what the user wrote later counts
+    if (Next.FDocPos.Document <> Stmt.FDocPos.Document) or
+       (Next.FDocPos.Line < Stmt.FDocPos.Line) or
+       ((Next.FDocPos.Line = Stmt.FDocPos.Line) and (Next.FDocPos.Column <= Stmt.FDocPos.Column)) then Exit;
+    Self.Hint(Format('Unreachable code: it comes after `%s`', [Word]), Next.FDocPos);
+    Exit;
+  end;
+end;
+
 function XTree_ExprList.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
   i, hwm,localVarWatermark: Int32;
@@ -1263,6 +1530,7 @@ begin
         hwm := ctx.TempHighWater();
 
         Self.List[i].Compile(NullResVar, Flags);
+        HintUnreachable(i);
 
         { After the statement: release any managed temps that were not claimed
           by an assignment. This covers:
@@ -1782,7 +2050,7 @@ begin
       Self.FResType := ctx.GetType(Self.Name);
     end
     else
-      ctx.RaiseExceptionFmt(eUndefinedIdentifier, [Self.Name], FDocPos);
+      ctx.RaiseException(Format(eUndefinedIdentifier, [Self.Name]) + DidYouMean(Self.Name, ctx.VisibleNames()), FDocPos);
   end;
   Result := inherited;
 end;
@@ -1814,12 +2082,12 @@ begin
   end
   else if (foundVar.IsGlobal and ctx.IsInsideFunction()) then
   begin
-    if (foundVar.VarType.BaseType <> xtMethod) and not Self.FSettings.NoHints then
+    if (foundVar.VarType.BaseType <> xtMethod) then
     begin
       // XXX we are moving away from this.. bit by bit.
       // Note: JIT doesnt have global support at the moment, none-local path is
       // recomended still.
-      WriteLn('[Hint] Use `ref '+Self.Name+'` to declare intent to use global variables at '+Self.FDocPos.ToString);
+      Self.Hint('Global `'+Self.Name+'` used inside a function: declare it with `ref '+Self.Name+'` to state the intent');
     end;
     (*
     // create a local reference of global
@@ -3557,7 +3825,7 @@ begin
     ctx.ResolveToFinalType(Self.RetType);
 
     if HasUnknownRet and (Self.RetType = nil) then
-      ctx.RaiseExceptionFmt(eUndefinedType, [RetName], Self.FDocPos);
+      ctx.RaiseException(Format(eUndefinedType, [RetName]) + DidYouMean(RetName, ctx.VisibleTypeNames()), Self.FDocPos);
 
     FResType := Self.RetType;
   end;
@@ -5280,7 +5548,8 @@ begin
       ctx.RaiseExceptionFmt('Cannot access fields on type `%s`', [Self.Left.ResType().ToString], Self.Left.FDocPos);
 
     if FResType = nil then
-      ctx.RaiseExceptionFmt('Unrecognized field or property `%s` on type `%s`', [FunctionName, Self.Left.ResType().ToString()], Self.Right.FDocPos);
+      ctx.RaiseException(Format('Unrecognized field or property `%s` on type `%s`', [FunctionName, Self.Left.ResType().ToString()]) +
+        DidYouMean(FunctionName, MemberNamesOf(ctx, Self.Left.ResType())), Self.Right.FDocPos);
   end
   else if Self.Right is XTree_Invoke then
   begin
@@ -5921,9 +6190,13 @@ begin
       end;
 
       if Method is XTree_Identifier then
-        ctx.RaiseException('Cant resolve function: '+XTree_Identifier(Method).Name +' -> '+ErrorArgs, FDocPos)
-      else
-        ctx.RaiseException('Cant resolve function: ??', FDocPos);
+      begin
+        if SelfExpr <> nil then
+          ctx.RaiseException(NoMatchMessage(ctx, XTree_Identifier(Method).Name, SelfExpr.ResType(), Args), FDocPos)
+        else
+          ctx.RaiseException(NoMatchMessage(ctx, XTree_Identifier(Method).Name, nil, Args), FDocPos);
+      end else
+        ctx.RaiseException('Cannot resolve the function to call (' + ErrorArgs + ')', FDocPos);
     end;
   end;
   Result := inherited;
@@ -6263,14 +6536,10 @@ begin
 
   if Func = NullResVar then
   begin
-    err_str := Format('Function not matched `%s`', [XTree_Identifier(Method).name]);
-    if High(Self.Args) >= 0 then
-      err_str += ' for arguments: ';
-    for i:=0 to High(Self.Args) do
-    begin
-      err_str += Self.Args[i].ResType().ToString();
-      if i <> High(Self.Args) then err_str += ', ';
-    end;
+    if SelfExpr <> nil then
+      err_str := NoMatchMessage(ctx, XTree_Identifier(Method).Name, SelfExpr.ResType(), Self.Args)
+    else
+      err_str := NoMatchMessage(ctx, XTree_Identifier(Method).Name, nil, Self.Args);
 
     ctx.RaiseException(err_str, FDocPos);
   end;
@@ -8786,6 +9055,7 @@ end;
 function XTree_BinaryOp.ResType(): XType;
 var
   leftType, rightType: XType;
+  divisor: Int64;
 
   function TryBinaryOverload(OP: EOperator; const Left, Right: XType): XType;
   var
@@ -8872,9 +9142,16 @@ begin
     end;
 
     if FResType = nil then
-      ctx.RaiseExceptionFmt(eNotCompatible3, [OperatorToStr(OP), leftType.ToString(), rightType.ToString()], Right.FDocPos);
+      ctx.RaiseExceptionFmt(eNotCompatible3, [OperatorToStr(OP), leftType.ToString(), rightType.ToString()], FDocPos);
 
     HintMixedSignedness(leftType, rightType);
+    HintConstantCompare(leftType, rightType);
+
+    // an integer division by a literal 0 always raises when it runs. Only a
+    // warning: a test can mean it, to see the exception.
+    if (OP in [op_DIV, op_MOD]) and (leftType.BaseType in XprIntTypes) and
+       ConstIntValue(Right, divisor) and (divisor = 0) then
+      Self.Warning('Division by zero: the divisor is the constant 0, so this raises when it runs');
   end;
   Result := FResType; // Should return FResType not inherited
 end;
@@ -8883,6 +9160,54 @@ end;
 // compared and computed as unsigned, so -1 < UInt32(1) is False. This stays
 // legal, but it is rarely what was meant, so say so. A literal is left out:
 // it takes the type of the other side.
+// `b < 300` with b a UInt8, `u >= 0` with u unsigned: the constant lies
+// outside what the other side can hold, so the answer never changes.
+procedure XTree_BinaryOp.HintConstantCompare(LeftType, RightType: XType);
+var
+  C, Lo, Hi: Int64;
+  HasHi, Always, Never: Boolean;
+  CmpOp: EOperator;
+  VarType: XType;
+begin
+  if not (OP in [op_EQ, op_NEQ, op_LT, op_LTE, op_GT, op_GTE]) then Exit;
+
+  CmpOp := OP;
+  if ConstIntValue(Right, C) and not (Left is XTree_Const) then
+    VarType := LeftType
+  else if ConstIntValue(Left, C) and not (Right is XTree_Const) then
+  begin
+    // `300 > b` reads as `b < 300`
+    VarType := RightType;
+    case OP of
+      op_LT:  CmpOp := op_GT;
+      op_LTE: CmpOp := op_GTE;
+      op_GT:  CmpOp := op_LT;
+      op_GTE: CmpOp := op_LTE;
+    end;
+  end else
+    Exit;
+  if (VarType = nil) or not IntTypeRange(VarType.BaseType, Lo, Hi, HasHi) then Exit;
+
+  Always := False;
+  Never  := False;
+  case CmpOp of
+    op_LT:  begin Always := HasHi and (Hi < C);  Never := Lo >= C; end;
+    op_LTE: begin Always := HasHi and (Hi <= C); Never := Lo > C;  end;
+    op_GT:  begin Always := Lo > C;  Never := HasHi and (Hi <= C); end;
+    op_GTE: begin Always := Lo >= C; Never := HasHi and (Hi < C);  end;
+    op_EQ:  Never  := (C < Lo) or (HasHi and (C > Hi));
+    op_NEQ: Always := (C < Lo) or (HasHi and (C > Hi));
+  end;
+  if not (Always or Never) then Exit;
+
+  if HasHi then
+    Self.Hint(Format('Comparison is always %s: a `%s` holds %d..%d',
+      [BoolToStr(Always, 'true', 'false'), VarType.ToString(), Lo, Hi]))
+  else
+    Self.Hint(Format('Comparison is always %s: a `%s` is never negative',
+      [BoolToStr(Always, 'true', 'false'), VarType.ToString()]));
+end;
+
 procedure XTree_BinaryOp.HintMixedSignedness(LeftType, RightType: XType);
 var
   sgn, uns: XType;
@@ -8900,9 +9225,8 @@ begin
   // a wider signed side holds every value of the unsigned one: no surprise
   if XprTypeSize[sgn.BaseType] > XprTypeSize[uns.BaseType] then Exit;
 
-  if Self.FSettings.NoHints then Exit;
-  WriteLn(Format('[Hint] Mixing signed `%s` and unsigned `%s` in `%s`: the signed side is treated as unsigned, so negative values become large. Cast one side to make it explicit at %s',
-    [sgn.ToString(), uns.ToString(), OperatorToStr(OP), Self.FDocPos.ToString]));
+  Self.Hint(Format('Mixing signed `%s` and unsigned `%s` in `%s`: the signed side is treated as unsigned, so negative values become large. Cast one side to make it explicit',
+    [sgn.ToString(), uns.ToString(), OperatorToStr(OP)]));
 end;
 
 
@@ -9772,6 +10096,16 @@ begin
   // try to make the constant the same type as the value we are assigning to.
   if (Right is XTree_Const) and (Left.ResType() <> nil) and (Right.ResType() <> nil) and (Left.ResType() <> Right.ResType()) then
     XTree_Const(Right).SetExpectedType(Left.ResType.BaseType);
+
+  if not (Left is XTree_Destructure) then
+    WarnConstantRange(Self, Left.ResType(), Right);
+
+  // `x := x`
+  if (OP = op_Asgn) and (Left is XTree_Identifier) and (Right is XTree_Identifier) and
+     (XprCase(XTree_Identifier(Left).Name) = XprCase(XTree_Identifier(Right).Name)) and
+     // `return Result` is lowered to `Result := Result`
+     (XprCase(XTree_Identifier(Left).Name) <> 'result') then
+    Self.Hint(Format('`%s` is assigned to itself, which does nothing', [XTree_Identifier(Left).Name]));
 
   // --- Solve cases that can exit early ---
   // ---------------------------------------

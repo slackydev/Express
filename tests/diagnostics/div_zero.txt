@@ -1,0 +1,5 @@
+raised
+--- stderr
+tests/diagnostics/div_zero.xpr:3:11: warning: Division by zero: the divisor is the constant 0, so this raises when it runs
+  3 |   print x div 0
+    |           ^~~
