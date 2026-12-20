@@ -1019,6 +1019,19 @@ begin
   // This is only valid if the trace cover the whole body.
   if (pc + instr^.nArgs) > BC.Code.High then Exit;
 
+  // a trace that ends in the function's own RET, right before its
+  // exception exit, covers the whole body too (its returns exit the block
+  // as bail-outs onto a bcRET, see JitDirectBinder)
+  if (instr = @BC.Code.Data[pc]) and
+     (BC.Code.Data[pc + instr^.nArgs - 1].Code = bcRET) and
+     (BC.Code.Data[pc + instr^.nArgs].Code = bcRET_RAISE) then
+  begin
+    Data^.JitBodyPtr  := Pointer(instr^.Args[4].Data.Addr);
+    Data^.JitPC       := (PtrUInt(instr) - PtrUInt(@BC.Code.Data[0])) div SizeOf(TBytecodeInstruction);
+    Data^.IsJITDirect := Data^.JitBodyPtr <> nil;
+    Exit(Data^.IsJITDirect);
+  end;
+
   // interpter always adds a late Inc(pc), so we have to +1
   final := @BC.Code.Data[pc + instr^.nArgs];
   Inc(final);
@@ -1079,6 +1092,11 @@ begin
     //   the result through the pointer at [rbx + RetOffset], which is Ret.
     JitFunc := TJitMethod(Data^.JitBodyPtr);
     BailOut := JitFunc(Frame);
+
+    // a RET inside the trace exits it as a bail-out onto that bcRET: the
+    // body has returned and the result is written
+    if (BailOut <> 0) and (Data^.BC^.Code.Data[Data^.JitPC + BailOut - 1].Code = bcRET) then
+      BailOut := 0;
 
     // Non-zero = the JIT bailed out (e.g. a range check failed): finish the
     // body in the interpreter from the failing instruction, as bcJIT does,
