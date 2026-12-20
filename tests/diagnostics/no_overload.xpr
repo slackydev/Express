@@ -1,0 +1,3 @@
+func foo(a: Int): Int
+  return a
+print foo(1, 2)

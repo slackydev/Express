@@ -1,0 +1,7 @@
+func f(): Int
+  return 1
+  print 2
+while true do
+  break
+  print 3
+print f()

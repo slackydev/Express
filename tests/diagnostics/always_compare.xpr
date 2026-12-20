@@ -1,0 +1,5 @@
+var b: UInt8 := 250
+print b < 300
+print b >= 0
+print b = 256
+print b < 100

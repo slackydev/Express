@@ -1,0 +1,8 @@
+1
+--- stderr
+tests/diagnostics/unreachable.xpr:6:3: hint: Unreachable code: it comes after `break`
+  6 |   print 3
+    |   ^~~~~
+tests/diagnostics/unreachable.xpr:3:3: hint: Unreachable code: it comes after `return`
+  3 |   print 2
+    |   ^~~~~

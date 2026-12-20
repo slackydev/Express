@@ -1,0 +1,5 @@
+var x := 10
+try
+  print x div 0
+except
+  print "raised"
