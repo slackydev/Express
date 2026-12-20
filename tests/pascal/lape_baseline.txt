@@ -166,7 +166,7 @@ PASS Record_TypeInheritance
 EXC ScopedEnumSet EXC: ExpressError: Error: /tmp/lc/corpus/ScopedEnumSet.pas:4:20 A set holds ordinals (integers, chars, booleans, enums) 
 SKIP StringHelpers
 EXC Syntax_DirectiveHints EXC: ExpressError: Error: /tmp/lc/corpus/Syntax_DirectiveHints.pas:6:16 Expected `tkEQ` but found `tkSEMI(";")` 
-EXC System_ArrayEquals EXC: ExpressError: Error: /tmp/lc/corpus/System_ArrayEquals.pas:91:24 Cannot pass `array of array of Int64` as `array of record(x: Int32; y: Int32)` (argument 2
+EXC System_ArrayEquals EXC: ExpressError: Error: /tmp/lc/corpus/System_ArrayEquals.pas:91:12 Cannot assign `Int64` to `record(x: Int32; y: Int32)` 
 PASS System_Assert 
 RUNERR System_Break === Fatal RuntimeError ==================== Assertion failure: 'Breaking double' 
 RUNERR System_Continue === Fatal RuntimeError ==================== Assertion failure: 'i < 20' 
@@ -188,6 +188,7 @@ RUNERR System_SortWeighted === Fatal RuntimeError ==================== Assertion
 EXC System_Swap EXC: ExpressError: Error: /tmp/lc/corpus/System_Swap.pas:5:19 Invalid type definition at `(` 
 PASS System_Unique 
 SKIP System_Write
+PASS X_add_assign_append 
 PASS X_array_helpers 
 PASS X_bare_exit 
 PASS X_char_to_string_decl 
