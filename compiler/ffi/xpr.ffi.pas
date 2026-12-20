@@ -661,7 +661,7 @@ begin
     Interp^.TryStack.Top := -1;
     Interp^.CallStack.Push(nil, Interp^.StackPtr, Frame, Data^.FuncEntry);
     if TryHandler >= 0 then
-      Interp^.TryStack.Push(Pointer(TryHandler), Interp^.StackPtr, Frame, 0);
+      Interp^.TryStack.Push(Pointer(TryHandler), Interp^.StackPtr, Frame, 0, Interp^.CallStack.Top);
 
     Interp^.ProgramStart    := StartPC;
     Interp^.IsThread        := True; // RunSafe starts at ProgramStart

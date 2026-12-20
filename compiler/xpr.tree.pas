@@ -3286,7 +3286,7 @@ end;
 function XTree_Return.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
   managed: TXprVarList;
-  i, hwm: Int32;
+  i, n, hwm: Int32;
   PoppedItems: array of TUnwindInfo;
   TopItem: TUnwindInfo;
 begin
@@ -3345,7 +3345,15 @@ begin
   end;
 
   if ctx.IsInsideFunction() or (cfFunctionBody in Flags) then
-    Self.Emit(GetInstr(icDecTry, []), FDocPos);
+  begin
+    i := Self.Emit(GetInstr(icDecTry, []), FDocPos);
+    if Length(ctx.FunctionDecTrys) > 0 then
+    begin
+      n := Length(ctx.FunctionDecTrys[High(ctx.FunctionDecTrys)]);
+      SetLength(ctx.FunctionDecTrys[High(ctx.FunctionDecTrys)], n + 1);
+      ctx.FunctionDecTrys[High(ctx.FunctionDecTrys)][n] := i;
+    end;
+  end;
 
   Self.Emit(GetInstr(icRET, []), FDocPos);
 end;
@@ -3918,7 +3926,7 @@ var
   CreationCTX: TMiniContext;
   SelfClass: XType_Class;
   tmpVar: TXprVar;
-  tryExceptPatch: SizeInt;
+  tryExceptPatch, handlerStart, decTryIdx: SizeInt;
 
   // FFI state
   isNative: Boolean;
@@ -3973,6 +3981,7 @@ var
 begin
   {$IFDEF DEBUGGING_TREE}WriteLn('Delayed @ ', Self.ClassName(), ', Name: ', name);{$ENDIF}
   if FullyCompiled then Exit(NullResVar);
+  tryExceptPatch := -1;
 
   Self.PushCompilerSetting();
 
@@ -4054,6 +4063,7 @@ begin
     end;
 
     tryExceptPatch := Self.Emit(GetInstr(icIncTry, [NullVar]), Self.FDocPos);
+    SetLength(ctx.FunctionDecTrys, Length(ctx.FunctionDecTrys) + 1);
 
     if ProgramBlock = nil then
       RaiseException('Found declared function without a body', Self.FDocPos);
@@ -4070,12 +4080,31 @@ begin
 
     // Exception entry - try frame already popped by VM when jumping here
     ctx.PatchArg(tryExceptPatch, ia1, ctx.CodeSize());
+    handlerStart := ctx.CodeSize();
     if not (cfNoCollect in Flags) then
       ctx.EmitFinalizeScope(Flags);
+
+    // Nothing to clean up: the function needs no try frame of its own. An
+    // exception then unwinds straight to the caller's handler, which cuts
+    // the call stack back to the depth its IncTry recorded. This saves an
+    // IncTry and a DecTry on every call.
+    if ctx.CodeSize() = handlerStart then
+    begin
+      ctx.Intermediate.Code.Data[tryExceptPatch].Code  := icERROR;
+      ctx.Intermediate.Code.Data[tryExceptPatch].nArgs := 0;
+      for i := 0 to High(ctx.FunctionDecTrys[High(ctx.FunctionDecTrys)]) do
+      begin
+        decTryIdx := ctx.FunctionDecTrys[High(ctx.FunctionDecTrys)][i];
+        ctx.Intermediate.Code.Data[decTryIdx].Code  := icERROR;
+        ctx.Intermediate.Code.Data[decTryIdx].nArgs := 0;
+      end;
+    end;
     Self.Emit(GetInstr(icRET_RAISE, []), Self.FDocPos);
 
     ctx.PatchArg(allocFrame, ia1, ctx.FrameSize());
   finally
+    if (tryExceptPatch >= 0) and (Length(ctx.FunctionDecTrys) > 0) then
+      SetLength(ctx.FunctionDecTrys, Length(ctx.FunctionDecTrys) - 1);
     ctx.DecScope();
     ctx.SetMiniContext(CreationCTX);
     CreationCTX.Free();

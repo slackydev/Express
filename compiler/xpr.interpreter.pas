@@ -78,6 +78,10 @@ type
     FrameBase: PByte;
     StackPtr: PByte;
     FunctionHeaderPC: PtrUInt;
+    // Try frames only: CallStack.Top when the frame was pushed (-2: unknown).
+    // A function with nothing to clean up has no try frame, so the handler
+    // that catches must cut the call stack back to this depth itself.
+    CallTop: Int32;
   end;
 
   // Maintain a stack of all frames, used for calls and for try
@@ -88,7 +92,7 @@ type
     Capacity: Int32;
 
     procedure Init(ACapacity: Int32 = 64);
-    procedure Push(ReturnAddr: Pointer; StackPtr, FrameBase: PByte; FuncHeaderPC: PtrUInt); inline;
+    procedure Push(ReturnAddr: Pointer; StackPtr, FrameBase: PByte; FuncHeaderPC: PtrUInt; ACallTop: Int32 = -2); inline;
     function Pop: TCallFrame; inline;
     function Peek: TCallFrame; inline;
   end;
@@ -173,9 +177,18 @@ type
     procedure HandleMOV(pc: PBytecodeInstruction);
     procedure HandleSTORE(pc: PBytecodeInstruction);
     procedure HandleBinary(pc: PBytecodeInstruction);
-    function IsA(ClassVMTs: TVMTList; CurrentID, TargetID: Int32): Boolean; inline;
-    procedure DynCastOpcode(ClassVMTs: TVMTList; const pc: PBytecodeInstruction);
-    function GetVirtualMethod(ClassVMTs: TVMTList; SelfPtr: Pointer; MethodIndex: Int32): PtrInt;
+    // Kept out of Run so FPC can hold pc in a register there (see Run).
+    // The string ops and raises need managed temporaries, which would give
+    // Run an implicit try/finally (a setjmp frame on every entry).
+    procedure HandleStringOp(pc: PBytecodeInstruction; var BC: TBytecode);
+    procedure HandlePrint(pc: PBytecodeInstruction);
+    procedure RaiseStackOverflow();
+    procedure PushTryFrame(pc: PBytecodeInstruction);
+    function EnterCall(pc: PBytecodeInstruction; var BC: TBytecode): PBytecodeInstruction;
+    procedure RaiseNotImplemented(pc: PBytecodeInstruction);
+    function IsA(const ClassVMTs: TVMTList; CurrentID, TargetID: Int32): Boolean; inline;
+    procedure DynCastOpcode(const ClassVMTs: TVMTList; const pc: PBytecodeInstruction);
+    function GetVirtualMethod(const ClassVMTs: TVMTList; SelfPtr: Pointer; MethodIndex: Int32): PtrInt;
 
     { Increment the reference count for a managed value.
       Unified implementation via FPC's dynarray function, which works
@@ -450,7 +463,7 @@ begin
   Top := -1;
 end;
 
-procedure TCallStack.Push(ReturnAddr: Pointer; StackPtr, FrameBase: PByte; FuncHeaderPC: PtrUInt);
+procedure TCallStack.Push(ReturnAddr: Pointer; StackPtr, FrameBase: PByte; FuncHeaderPC: PtrUInt; ACallTop: Int32 = -2);
 begin
   Inc(Top);
   if Top >= Capacity then
@@ -462,6 +475,7 @@ begin
   Frames[Top].StackPtr         := StackPtr;
   Frames[Top].FrameBase        := FrameBase;
   Frames[Top].FunctionHeaderPC := FuncHeaderPC;
+  Frames[Top].CallTop          := ACallTop;
 end;
 
 function TCallStack.Pop: TCallFrame;
@@ -716,7 +730,7 @@ end;
 // Dynamic class casting and VMT lookups for method resolution
 // =============================================================================
 
-function TInterpreter.IsA(ClassVMTs: TVMTList; CurrentID, TargetID: Int32): Boolean;
+function TInterpreter.IsA(const ClassVMTs: TVMTList; CurrentID, TargetID: Int32): Boolean;
 begin
   // This loop walks up the inheritance chain using the ParentID from the VMT.
   while CurrentID <> -1 do // -1 indicates no parent (base class)
@@ -727,7 +741,7 @@ begin
   Result := False;
 end;
 
-procedure TInterpreter.DynCastOpcode(ClassVMTs: TVMTList; const pc: PBytecodeInstruction);
+procedure TInterpreter.DynCastOpcode(const ClassVMTs: TVMTList; const pc: PBytecodeInstruction);
 var
   DestAddr: PtrInt;
   SourcePtr: Pointer;
@@ -760,7 +774,7 @@ begin
   end;
 end;
 
-function TInterpreter.GetVirtualMethod(ClassVMTs: TVMTList; SelfPtr: Pointer; MethodIndex: Int32): PtrInt;
+function TInterpreter.GetVirtualMethod(const ClassVMTs: TVMTList; SelfPtr: Pointer; MethodIndex: Int32): PtrInt;
 var
   VMTIndex: Int32;
 begin
@@ -1401,6 +1415,8 @@ var
   ExceptionStack: specialize TArrayList<Int32>;
 
   function UnhandledException(): Boolean;
+  var
+    i: Int32;
   begin
     Result := False;
     if TryStack.Top < 0 then
@@ -1449,6 +1465,21 @@ var
         end;
         TryFrame := TryStack.Pop();
       end;
+    end;
+
+    // Drop the frames of calls that had no try frame of their own (nothing
+    // to clean up), keeping their call sites for the error trace.
+    if (TryFrame.CallTop >= -1) and (TryFrame.CallTop < CallStack.Top) then
+    begin
+      for i := CallStack.Top downto TryFrame.CallTop + 1 do
+        if CallStack.Frames[i].ReturnAddress <> nil then
+        begin
+          ExceptionStack.Insert((PtrUInt(CallStack.Frames[i].ReturnAddress) - PtrUInt(@BC.Code.Data[0])) div SizeOf(TBytecodeInstruction), 0);
+          if ExceptionStack.Size > 12 then
+            ExceptionStack.Pop();
+        end;
+      Dec(RecursionDepth, CallStack.Top - TryFrame.CallTop);
+      CallStack.Top := TryFrame.CallTop;
     end;
 
     StackPtr := TryFrame.StackPtr;
@@ -1586,9 +1617,103 @@ end;
    under decent branch predictors, no indirection, solving the dest reliably
    first so a location to write to exists. I suppose.
    ========================================================================== *)
+procedure TInterpreter.HandleStringOp(pc: PBytecodeInstruction; var BC: TBytecode);
+begin
+  case pc^.Code of
+    bcLOAD_STR:  PAnsiString(MEMBASE_0)^    := BC.StringTable[pc^.Args[1].Data.Addr];
+    bcLOAD_USTR: PUnicodeString(MEMBASE_0)^ := UTF8Decode(BC.StringTable[pc^.Args[1].Data.Addr]);
+    bcADD_STR:   PAnsiString(MEMBASE_2)^    := PAnsiString(MEMBASE_0)^ + PAnsiString(MEMBASE_1)^;
+    bcADD_USTR:  PUnicodeString(MEMBASE_2)^ := PUnicodeString(MEMBASE_0)^ + PUnicodeString(MEMBASE_1)^;
+    bcCh2Str:    PAnsiString(MEMBASE_0)^    := PAnsiChar(MEMBASE_1)^;
+    bcCh2UStr:   PUnicodeString(MEMBASE_0)^ := PUnicodeChar(MEMBASE_1)^;
+  end;
+end;
+
+procedure TInterpreter.HandlePrint(pc: PBytecodeInstruction);
+begin
+  if pc^.Args[1].Data.Addr <> 0 then
+    WriteLn(PAnsiString(MEMBASE_0)^)
+  else
+    WriteLn;
+end;
+
+// Not inlined into Run on purpose: inlining TryStack.Push there (twice, one
+// per branch) is enough to make FPC keep pc and Self in memory for the whole
+// of Run, costing ~25% on every interpreted op.
+procedure TInterpreter.PushTryFrame(pc: PBytecodeInstruction);
+begin
+  // a finally handler is pushed with FuncHeaderPC = 1 (see XTree_TryFinally)
+  if pc^.nArgs > 1 then
+    TryStack.Push(Pointer(pc^.args[0].Data.Addr), StackPtr, BasePtr, PtrUInt(pc^.args[1].Data.Arg), CallStack.Top)
+  else
+    TryStack.Push(Pointer(pc^.args[0].Data.Addr), StackPtr, BasePtr, 0, CallStack.Top);
+end;
+
+{ bcCALL: does what INVOKE, NEWFRAME and the callee's POP/POPH prologue would
+  do, without the ArgStack. Operand 0 is the function, operands 1..k the
+  values the PUSHes would have pushed, in push order; the callee's pops take
+  them last first. Returns the callee's last prologue instruction, so the
+  main loop's Inc(pc) lands on the first instruction of its body. }
+function TInterpreter.EnterCall(pc: PBytecodeInstruction; var BC: TBytecode): PBytecodeInstruction;
+var
+  Entry: PtrInt;
+  p: PBytecodeInstruction;
+  Frame: PByte;
+  Src: Pointer;
+  FrameSize: SizeInt;
+  i, k: Int32;
+begin
+  Entry := PPtrInt(MEMBASE_0)^;
+  p := @BC.Code.Data[Entry + 1]; // bcNEWFRAME
+  FrameSize := p^.Args[0].Data.Addr;
+
+  if PtrUInt(StackPtr - @Data[0]) + PtrUInt(FrameSize) + SizeOf(Pointer) > PtrUInt(Length(Data)) then
+    RaiseStackOverflow();
+
+  Frame := StackPtr;
+  FillByte(Frame^, FrameSize + SizeOf(Pointer), 0);
+
+  k := pc^.nArgs - 1;
+  for i := k downto 1 do
+  begin
+    Inc(p);
+    Src := MemBases[pc^.Args[i].Pos] + pc^.Args[i].Data.Addr;
+    if p^.Code = bcPOPH then
+      PPointer(Frame + p^.Args[0].Data.Addr)^ := Src
+    else
+      case p^.Args[0].Data.Addr of
+        8: PInt64(Frame + p^.Args[1].Data.Addr)^ := PInt64(Src)^;
+        4: PInt32(Frame + p^.Args[1].Data.Addr)^ := PInt32(Src)^;
+        1: PInt8 (Frame + p^.Args[1].Data.Addr)^ := PInt8(Src)^;
+        else Move(Src^, (Frame + p^.Args[1].Data.Addr)^, p^.Args[0].Data.Addr);
+      end;
+  end;
+
+  Inc(RecursionDepth);
+  CallStack.Push(pc, StackPtr, BasePtr, PtrUInt(Entry));
+  BasePtr  := Frame;
+  StackPtr := Frame + FrameSize;
+  MemBases[mpLocal] := Frame;
+  Result := p;
+end;
+
+procedure TInterpreter.RaiseStackOverflow();
+begin
+  raise RuntimeError.CreateFmt('Stack overflow (recursion depth %d, stack size %d KB)',
+    [Self.RecursionDepth + 1, Length(Data) div 1024]);
+end;
+
+procedure TInterpreter.RaiseNotImplemented(pc: PBytecodeInstruction);
+begin
+  raise RuntimeError.Create('Not implemented @ - ' + GetEnumName(TypeInfo(EBytecode), Ord(pc^.code)));
+end;
+
 procedure TInterpreter.Run(var BC: TBytecode);
 var
   {WARNING: DONT ADD MORE GPR LOCAL VARIABLES}
+  {         pc is kept in a register only while Run stays simple enough:}
+  {         check the disassembly after adding inlined calls or anything}
+  {         needing managed temporaries (strings, raise with a message).}
   {         FPC'S OPTIMIZER STRUGGLES}
   {         NOT EVEN A RETURN VALUE}
   pc: PBytecodeInstruction;
@@ -2294,12 +2419,7 @@ begin
 
       // try-except looses track of exactly what BC triggered exception
       // TODO XXX
-      // a finally handler is pushed with FuncHeaderPC = 1 (see XTree_TryFinally)
-      bcIncTry:
-        if pc^.nArgs > 1 then
-          TryStack.Push(Pointer(pc^.args[0].Data.Addr), StackPtr, BasePtr, PtrUInt(pc^.args[1].Data.Arg))
-        else
-          TryStack.Push(Pointer(pc^.args[0].Data.Addr), StackPtr, BasePtr, 0);
+      bcIncTry: Self.PushTryFrame(pc);
       bcDecTry: TryStack.Pop();
 
       bcINCLOCK: Self.IncRef(PPointer(MEMBASE_0)^, pc^.Args[0].BaseType);
@@ -2322,23 +2442,8 @@ begin
         );
 
       // --- String operations
-      bcLOAD_STR:
-        PAnsiString(MEMBASE_0)^    := BC.StringTable[pc^.Args[1].Data.Addr];
-
-      bcLOAD_USTR:
-        PUnicodeString(MEMBASE_0)^ := UTF8Decode(BC.StringTable[pc^.Args[1].Data.Addr]);
-
-      bcADD_STR:
-        PAnsiString(MEMBASE_2)^ := PAnsiString(MEMBASE_0)^ + PAnsiString(MEMBASE_1)^;
-
-      bcADD_USTR:
-        PUnicodeString(MEMBASE_2)^ := PUnicodeString(MEMBASE_0)^ + PUnicodeString(MEMBASE_1)^;
-
-      bcCh2Str:
-        PAnsiString(MEMBASE_0)^ := PAnsiChar(MEMBASE_1)^;
-
-      bcCh2UStr:
-        PUnicodeString(MEMBASE_0)^ := PUnicodeChar(MEMBASE_1)^;
+      bcLOAD_STR, bcLOAD_USTR, bcADD_STR, bcADD_USTR, bcCh2Str, bcCh2UStr:
+        HandleStringOp(pc, BC);
 
       bcPUSH:         ArgStack.Push(MEMBASE_0);
       bcPUSHREF:      ArgStack.Push(Pointer(PPointer(MEMBASE_0)^));
@@ -2369,8 +2474,7 @@ begin
               frame := CallStack.Pop;
               Dec(RecursionDepth);
             end;
-            raise RuntimeError.CreateFmt('Stack overflow (recursion depth %d, stack size %d KB)',
-              [Self.RecursionDepth + 1, Length(Data) div 1024]);
+            RaiseStackOverflow();
           end;
 
           FillByte(StackPtr^, pc^.Args[0].Data.Addr+SizeOf(Pointer), 0);
@@ -2386,6 +2490,9 @@ begin
           CallStack.Push(pc, StackPtr, BasePtr, PtrUInt(left));
           pc := @BC.Code.Data[PtrUInt(left)];
         end;
+
+      bcCALL:
+        pc := Self.EnterCall(pc, BC);
 
       bcINVOKEX:
         CallExternal(Pointer(pc^.Args[0].Data.Addr), pc^.Args[1].Data.u16, pc^.Args[2].Data.i8 <> 0);
@@ -2469,10 +2576,7 @@ begin
 
       //
       bcPRINT:
-        if pc^.Args[1].Data.Addr <> 0 then
-          WriteLn(PAnsiString(MEMBASE_0)^)
-        else
-          WriteLn;
+        HandlePrint(pc);
 
 
       // --- THE END
@@ -2480,7 +2584,7 @@ begin
         (* nothing *);
 
       else
-        raise RuntimeError.Create('Not implemented @ - ' + GetEnumName(TypeInfo(EBytecode), Ord(pc^.code)));
+        RaiseNotImplemented(pc);
     end;
 
     Inc(pc);

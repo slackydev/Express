@@ -223,6 +223,11 @@ type
 
     // unwind and withstack
     UnwindStack: TUnwindList;
+
+    // Per function being compiled (innermost last): where its returns emitted
+    // the DecTry that closes the function's own try frame. If the function
+    // turns out to need no cleanup handler, the frame and these are removed.
+    FunctionDecTrys: array of array of SizeInt;
     WithStack: TWithStack;
 
     // needed for break/continue finalization

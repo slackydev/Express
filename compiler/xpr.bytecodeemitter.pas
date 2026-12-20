@@ -81,6 +81,7 @@ type
     function IsBasicInstruction(i: Int32): Boolean;
 
     procedure Fuse();
+    procedure FuseCalls();
     procedure Sweep();
     procedure UpdateJumpsAtIR(InsertAt, Offset: Int32);
     procedure ConstantFold();
@@ -267,6 +268,7 @@ begin
   end;
 
   Fuse();
+  FuseCalls();
   Sweep();
 
   // --- PHASE 3: VMT AND FUNCTION POPULATION ---
@@ -919,6 +921,126 @@ begin
       Bytecode.Code.Data[i+1].Code := bcERROR;
       Inc(removals);
     end;
+  end;
+end;
+
+(*
+  Folds a static call into one bcCALL:
+
+    PUSH a0 .. PUSH an   (other code may sit between them)
+    INVOKE f             ->  CALL f, a0 .. an
+
+  The callee starts `NOOP; NEWFRAME; POP/POPH × k`. Its pops copy the pushed
+  values into fixed slots of the new frame, so bcCALL can write them there
+  itself and enter the callee after its prologue, skipping the ArgStack and
+  2+k dispatches. The callee is unchanged: every other caller (virtual calls,
+  closures, threads, host calls, FFI callbacks) still enters through the
+  prologue.
+
+  Only plain code may sit between the pushes and the INVOKE (no jumps, no
+  jump targets, nothing else that uses the ArgStack), so the k pushes nearest
+  the INVOKE are exactly this call's arguments.
+*)
+procedure TBytecodeEmitter.FuseCalls();
+const
+  MAX_CALL_ARGS = 4;   // operand slots 1..4
+  MAX_SPAN      = 64;  // instructions searched back for the pushes
+  BARRIERS = [bcPUSHREF, bcPUSH_FP, bcPUSH_CLOSURE, bcPOP, bcRPOP, bcPOPH,
+              bcINVOKE, bcINVOKEX, bcINVOKE_VIRTUAL, bcCALL, bcNEWFRAME,
+              bcRET, bcRET_RAISE, bcJMP, bcRELJMP, bcJZ, bcJNZ, bcJNIL,
+              bcIncTry, bcDecTry, bcRAISE, bcSPAWN, bcFFICALL, bcFFICALL_DYN,
+              bcCREATE_CALLBACK, bcJIT, bcSUPER];
+var
+  i, j, f, k, n, entry, first: Int32;
+  IsTarget: array of Boolean;
+  Pushes: array[0..MAX_CALL_ARGS-1] of Int32;
+  Code: ^TBytecodeInstruction;
+  ok: Boolean;
+
+  procedure Mark(t: Int32);
+  begin
+    if (t >= 0) and (t < Length(IsTarget)) then IsTarget[t] := True;
+  end;
+
+  // the callee's pop count, or -1 if its prologue is not the expected one
+  function CalleePops(DataLoc: PtrInt; out Entry: Int32): Int32;
+  var f, p: Int32;
+  begin
+    Result := -1;
+    Entry := -1;
+    for f := 0 to High(Bytecode.FunctionTable) do
+      if PtrInt(Bytecode.FunctionTable[f].DataLocation) = DataLoc then
+      begin
+        Entry := Bytecode.FunctionTable[f].CodeLocation;
+        Break;
+      end;
+    if (Entry < 0) or (Entry + 1 > Bytecode.Code.High) then Exit;
+    if Bytecode.Code.Data[Entry + 1].Code <> bcNEWFRAME then Exit;
+
+    Result := 0;
+    p := Entry + 2;
+    while (p <= Bytecode.Code.High) and (Bytecode.Code.Data[p].Code in [bcPOP, bcPOPH]) do
+    begin
+      if (Bytecode.Code.Data[p].Code = bcPOP)  and (Bytecode.Code.Data[p].Args[1].Pos <> mpLocal) then Exit(-1);
+      if (Bytecode.Code.Data[p].Code = bcPOPH) and (Bytecode.Code.Data[p].Args[0].Pos <> mpLocal) then Exit(-1);
+      Inc(Result);
+      Inc(p);
+    end;
+  end;
+
+begin
+  if Bytecode.Code.Size = 0 then Exit;
+
+  // Execution resumes at a jump's target or the one after it (absolute
+  // jumps and try handlers differ), so treat both as entry points.
+  SetLength(IsTarget, Bytecode.Code.Size + 1);
+  for i := 0 to JumpZones.High do
+  begin
+    Mark(JumpZones.Data[i].JmpTo);
+    Mark(JumpZones.Data[i].JmpTo + 1);
+  end;
+
+  for i := 0 to Bytecode.Code.High do
+  begin
+    Code := @Bytecode.Code.Data[i];
+    if (Code^.Code <> bcINVOKE) or (Code^.Args[0].Pos <> mpGlobal) then Continue;
+
+    k := CalleePops(Code^.Args[0].Data.Addr, entry);
+    // k = 0: INVOKE + NEWFRAME inline in Run are cheaper than the call to
+    // EnterCall, so there is nothing to gain
+    if (k < 1) or (k > MAX_CALL_ARGS) then Continue;
+
+    // collect the k nearest pushes, nearest = last pushed
+    ok := not IsTarget[i];
+    n := 0;
+    first := i;
+    j := i - 1;
+    while ok and (n < k) do
+    begin
+      if (j < 0) or (i - j > MAX_SPAN) then begin ok := False; Break; end;
+      if Bytecode.Code.Data[j].Code in BARRIERS then begin ok := False; Break; end;
+      if Bytecode.Code.Data[j].Code = bcPUSH then
+      begin
+        Pushes[k - 1 - n] := j;
+        Inc(n);
+        first := j;
+      end;
+      Dec(j);
+    end;
+    if not ok then Continue;
+
+    // no way into the middle of the sequence
+    for j := first + 1 to i do
+      if IsTarget[j] then begin ok := False; Break; end;
+    if not ok then Continue;
+
+    Code^.Code := bcCALL;
+    for f := 0 to k - 1 do
+    begin
+      Code^.Args[1 + f] := Bytecode.Code.Data[Pushes[f]].Args[0];
+      Bytecode.Code.Data[Pushes[f]].Code := bcERROR;
+    end;
+    Code^.nArgs := 1 + k;
   end;
 end;
 
