@@ -38,18 +38,27 @@ PER_FILE = {
     ],
 }
 
+# a Pascal string literal; in a .pas file only these are rewritten, so a
+# comment such as {j = j - k ; } stays a comment
+STRING = re.compile(r"'(?:[^']|'')*'")
+
 def plain(m):
     return "(" + re.sub(r"(^|, )" + FIELD, r"\1", m.group(1)) + ")"
+
+def records(text):
+    while True:
+        nxt = RECORD.sub(plain, text)
+        if nxt == text:
+            return text
+        text = nxt
 
 for path in sys.argv[1:]:
     with open(path, encoding="latin-1") as f:
         text = f.read()
-    new = text
-    while True:
-        nxt = RECORD.sub(plain, new)
-        if nxt == new:
-            break
-        new = nxt
+    if path.endswith(".pas"):
+        new = STRING.sub(lambda m: records(m.group(0)), text)
+    else:
+        new = records(text)
     for old, rep in PER_FILE.get(path.replace("\\", "/").rsplit("/", 1)[-1], []):
         new = new.replace(old, rep)
     if new != text:
