@@ -1,0 +1,129 @@
+{$assertions on}
+// Releasing objects through their fields. An array shared with a variable
+// shows whether an object let go of it: its count is back to 1 when it did.
+
+// ── 1. A class whose only field is of its own type: right size, no crash ──
+type TRelLink = class
+  var next: TRelLink
+
+func test_rel_self_only()
+  var a := new TRelLink()
+  var b := new TRelLink()
+  a.next := b
+  a.next := nil
+  Assert(a.next = nil, '1.1 cleared')
+  a.next := b
+  Assert(a.next = b, '1.2 set again')
+
+test_rel_self_only()
+
+// ── 2. Fields around a self-typed one are released, at the right offsets ──
+type TRelNode = class
+  var before: array of Int
+  var next: TRelNode
+  var kids: array of TRelNode
+  var after: array of Int
+  var name: String
+
+func RelChain(data: array of Int; n: Int)
+  var head: TRelNode
+  for(var i := 0; i < n; i += 1) do
+    var t := new TRelNode()
+    t.before := data
+    t.after  := data
+    t.name   := 'node ' + i.ToStr()
+    t.next   := head
+    head := t
+  var top := new TRelNode()
+  top.kids += head
+
+func test_rel_self_fields()
+  var data: array of Int := [1,2,3]
+  RelChain(data, 10)
+  Assert(data._refcnt() = 1, '2.1 chain released')
+  Assert(data[2] = 3, '2.2 data intact')
+
+test_rel_self_fields()
+
+// ── 3. A field typed as a class declared later ──
+type TRelEarly = class
+  var other: TRelLate
+  var data: array of Int
+type TRelLate = class
+  var data: array of Int
+
+func RelUseLate(data: array of Int)
+  var e := new TRelEarly()
+  e.other := new TRelLate()
+  e.data := data
+  e.other.data := data
+
+func test_rel_later_class()
+  var data: array of Int := [4,5]
+  RelUseLate(data)
+  Assert(data._refcnt() = 1, '3.1 released')
+
+test_rel_later_class()
+
+// ── 4. Arrays of records and nested arrays in a field ──
+type TRelItem = record
+  id: Int
+  data: array of Int
+type TRelOwner = class
+  var items: array of TRelItem
+  var grid: array of array of array of Int
+
+// released through another object's field: by the runtime, not by script code
+type TRelOuter = class
+  var inner: TRelOwner
+
+func RelUseItems(data: array of Int)
+  var o := new TRelOuter()
+  o.inner := new TRelOwner()
+  o.inner.items.SetLen(3)
+  o.inner.items[1].data := data
+  o.inner.items[2].data := data
+  o.inner.grid.SetLen(2)
+  o.inner.grid[1].SetLen(2)
+  o.inner.grid[1][1] := data
+
+func test_rel_array_items()
+  var data: array of Int := [6,7]
+  RelUseItems(data)
+  Assert(data._refcnt() = 1, '4.1 released')
+
+test_rel_array_items()
+
+// ── 5. A store releases the old value once ──
+// The first such store compiles the class's release code, so the class is
+// used nowhere else before it.
+type TRelOnce = class
+  var data: array of Int
+
+func test_rel_store_once()
+  var data: array of Int := [8,9]
+  var slots: array of TRelOnce
+  slots.SetLen(1)
+  var keep: TRelOnce
+  for(var i := 0; i < 50; i += 1) do
+    slots[0] := new TRelOnce()
+    if i > 0 then Assert(data._refcnt() = 2, '5.0 keep still holds the old one')
+    slots[0].data := data
+    keep := slots[0]
+    Assert(data._refcnt() = 2, '5.1 one owner at a time')
+  slots[0] := nil
+  Assert(keep.data[1] = 9, '5.2 still held by keep')
+  keep := nil
+  Assert(data._refcnt() = 1, '5.3 released')
+
+test_rel_store_once()
+
+// ── 6. A long chain does not overflow the stack ──
+func test_rel_long_chain()
+  var data: array of Int := [1]
+  RelChain(data, 200000)
+  Assert(data._refcnt() = 1, '6.1 released')
+
+test_rel_long_chain()
+
+print 'class release OK'
