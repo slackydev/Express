@@ -3446,6 +3446,7 @@ var
   changed: Boolean;
   oldRec: XType_Record;
   oldM: XType_Method;
+  lo, hi: Int64;
 begin
   if PseudoType = nil then Exit;
   // PNode = ^TNode where TNode holds a PNode: stop where the walk came back round
@@ -3456,6 +3457,28 @@ begin
   try
   if PseudoType is XType_StaticArray then
   begin
+    // array[TEnum] whose enum the parser could not see: its bounds now
+    if XType_StaticArray(PseudoType).IndexTypeName <> '' then
+    begin
+      inner := Self.GetType(XType_StaticArray(PseudoType).IndexTypeName);
+      if inner is XType_Enum then
+      begin
+        lo := High(Int64); hi := Low(Int64);
+        for i := 0 to High(XType_Enum(inner).MemberValues) do
+        begin
+          if XType_Enum(inner).MemberValues[i] < lo then lo := XType_Enum(inner).MemberValues[i];
+          if XType_Enum(inner).MemberValues[i] > hi then hi := XType_Enum(inner).MemberValues[i];
+        end;
+        if hi >= lo then
+        begin
+          XType_StaticArray(PseudoType).Lo := lo;
+          XType_StaticArray(PseudoType).Count := hi - lo + 1;
+          XType_StaticArray(PseudoType).IndexTypeName := '';
+        end;
+      end
+      else if inner <> nil then
+        RaiseExceptionFmt('Static array index type `%s` is not supported', [inner.ToString()], NoDocPos);
+    end;
     inner := XType_StaticArray(PseudoType).ItemType;
     Self.ResolveToFinalType(inner);
     if inner <> XType_StaticArray(PseudoType).ItemType then
@@ -3532,6 +3555,10 @@ begin
           begin
             PseudoType := XType_Record.Create(oldRec.FieldNames, newFT);
             XType_Record(PseudoType).Aligned := oldRec.Aligned;
+            // the variant parts and visibility go with the fields
+            XType_Record(PseudoType).FieldArm := System.Copy(oldRec.FieldArm);
+            XType_Record(PseudoType).FieldVisibility := System.Copy(oldRec.FieldVisibility);
+            XType_Record(PseudoType).UnitDoc := oldRec.UnitDoc;
           end;
           PseudoType.Name := oldRec.Name;
           Self.AddManagedType(PseudoType);

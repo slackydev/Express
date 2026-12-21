@@ -19,13 +19,30 @@ the first character for Express as for FPC (FPC ignores the switch there, it is
 its default). The stand-in units do the same.
 
 Status: 25 of 25 units compile, each through a program that uses it (so
-xpr.express pulls in the whole compiler). Compiling is not running: nothing
-here runs the compiled compiler yet. Known gaps in the stand-ins: no untyped
+xpr.express pulls in the whole compiler), and the compiled compiler runs:
+
+    RUN=1 ./cprobe tests/selfhost/hello.pas    # TExpress compiles and runs `print 1 + 2`: 3
+    RUN=1 ./cprobe tests/selfhost/hello3.pas   # a few more scripts (ints, strings, floats, vars)
+
+A run takes about 8 seconds, most of it compiling the compiler. `DUMP=1` on
+cprobe prints the intermediate code of what it compiled.
+
+Limits of the self-compiled Express (as a test, not for use):
+* no low JIT (`xpr_DisableJIT` under `EXPRESS`), so it interprets only;
+* Pascal classes are never freed by the count reaching zero, only by hand (as
+  in FPC); a leak where FPC code relies on `.Free`;
+* native routines (IntToStr, ...) are the running Express's own functions
+  called through a procedure pointer, which works for the ones tried;
+* `uses xpr.Dictionary` first: with `xpr.Express` first the tokenizer's
+  dictionary is set up with a bad hash function (a uses-order bug, not fixed).
+
+Known gaps in the stand-ins: no untyped
 `var Buffer` parameters (TMemoryStream and the serial routines take a Char),
 FileOpen/FileSeek always fail, GetFPCHeapStatus reads zero, StrToFloat of bad
 text gives 0, BeginThread runs on ThreadSpawn and the Interlocked routines
 are not atomic. `uses Foo` in Pascal finds `Foo.pas` before `Foo.xpr`, and
 `SysUtils.Now` where the unit has no `Now` is Express's own `Now`.
+TryStrToInt64 takes `$FF` and `0xFF` hex, as FPC's does.
 
 Source changes made so far, where a rewrite was simpler than the feature:
 * `xpr.dictionary.pas`: `xprHash(PByte(@k[1]), ...)`, as a typed `^Char` does
@@ -34,3 +51,8 @@ Source changes made so far, where a rewrite was simpler than the feature:
 * `xpr.pascalparser.pas`: `IndexArgs() + XTree_Node(..)` for `IndexArgs() + [..]`,
   as Express types an array literal of class items by its own item class.
 * `xpr.import.system.pas`: `DynLibs` in the implementation's uses, for LoadLibrary.
+* `xpr.interpreter.pas`: under `EXPRESS` the FPC refcount hooks
+  (`fpc_ansistr_incr_ref`, ...) are written in Pascal on the running Express's
+  own strings and arrays, as there is no FPC runtime to link them from.
+* `xpr.tree.pas` (CompileAST): `FreeLast` is a dynamic array indexed by
+  `Ord(kind)`: a static array of records holding objects is not supported.

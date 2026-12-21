@@ -189,74 +189,19 @@ begin
     begin
       ThisClass := TargetType as XType_Class;
 
-      // Guard: if the class pointer is nil, skip field-defaulting.
-      // This case arises when default() is called from a record's Default method
-      // on a class-typed field that was never assigned (stays nil).
-      // Without the guard, the field loop emits code that dereferences nil.
-      // FieldNames only holds a class's own fields; inherited ones live on
-      // the parents. Walk the chain, otherwise e.g. ERangeError never
-      // released the Message it inherits from Exception.
-      HasFields := False;
-      FieldClass := ThisClass;
-      while FieldClass <> nil do
+      // default(obj) releases this one reference: Collect drops the count and
+      // frees the object (finalizing its fields) only when it was the last
+      // one. Resetting the fields here instead wiped objects that are still
+      // shared, e.g. one taken out of an array that was disposed.
       begin
-        if FieldClass.FieldNames.Size > 0 then HasFields := True;
-        FieldClass := FieldClass.Parent;
-      end;
-
-      // a class whose fields lead back to itself (a linked node) is expanded
-      // once: deeper down the object is only set to nil
-      for i := 0 to High(GDefaultClasses) do
-        if GDefaultClasses[i] = ThisClass then HasFields := False;
-
-      if HasFields then
-      begin
-        SetLength(GDefaultClasses, Length(GDefaultClasses) + 1);
-        GDefaultClasses[High(GDefaultClasses)] := ThisClass;
+        RecursiveDefaultCall := XTree_Invoke.Create(
+          XTree_Identifier.Create('Collect', savedCtx, savedDocPos), [], savedCtx, savedDocPos);
+        RecursiveDefaultCall.SelfExpr := TargetArgNode;
         try
-        // Compile the target once to read the class pointer value
-        ClassPtrVar := TargetArgNode.Compile(NullResVar, Flags);
-        ClassPtrVar := ClassPtrVar.IfRefDeref(ctx);
-
-        // nil check: if class pointer = 0, jump past field loop
-        BoolTemp   := ctx.GetTempVar(ctx.GetType(xtBool));
-        ctx.Emit(GetInstr(icNEQ, [ClassPtrVar, ctx.RegConst(0), BoolTemp]),
-                 ctx.CurrentDocPos(), ctx.FSettings);
-        skipFields := ctx.Emit(GetInstr(icJZ, [BoolTemp, NullVar]),
-                                   ctx.CurrentDocPos(), ctx.FSettings);
-
-        FieldClass := ThisClass;
-        while FieldClass <> nil do
-        begin
-          for i := 0 to FieldClass.FieldNames.High do
-          begin
-            FieldIdent := XTree_Identifier.Create(FieldClass.FieldNames.Data[i], savedCtx, savedDocPos);
-            FieldNode  := XTree_Field.Create(TargetArgNode, FieldIdent, savedCtx, savedDocPos);
-            RecursiveDefaultCall := XTree_Default.Create(
-              nil, [FieldNode], savedCtx, savedDocPos
-            );
-            try
-              Inc(GInternalFieldAccess); // default() resets private fields too
-            try
-              Inc(GInternalFieldAccess); // default() resets private fields too
-              try
-                RecursiveDefaultCall.Compile(NullResVar, Flags);
-              finally
-                Dec(GInternalFieldAccess);
-              end;
-            finally
-              Dec(GInternalFieldAccess);
-            end;
-            finally
-              RecursiveDefaultCall.Free;
-            end;
-          end;
-          FieldClass := FieldClass.Parent;
-        end;
-
-        ctx.PatchJump(skipFields);
+          RecursiveDefaultCall.Compile(NullResVar, Flags);
         finally
-          SetLength(GDefaultClasses, Length(GDefaultClasses) - 1);
+          RecursiveDefaultCall.SelfExpr := nil;
+          RecursiveDefaultCall.Free;
         end;
       end;
 

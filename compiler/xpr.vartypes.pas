@@ -109,6 +109,9 @@ type
     ItemType: XType;
     Lo, Count: Int64;
     FDynType: XType;
+    // array[TEnum] of a TEnum the Pascal parser did not know yet: Lo and
+    // Count are filled in from it by ResolveToFinalType
+    IndexTypeName: string;
     constructor Create(AItemType: XType; ALo, ACount: Int64); reintroduce; virtual;
     function Hi: Int64;
     function Size: SizeInt; override;
@@ -239,6 +242,10 @@ type
     FieldTypes: XTypeList;
     FieldInfo:  XFieldInfoList;
     IsForwardShell: Boolean;
+    // a class declared in Pascal source: like FPC, it lives until it is freed
+    // by hand. Releasing the last reference does not free it (a leak, never a
+    // too early free where Pascal code keeps a reference the counts miss)
+    ManualFree: Boolean;
 
     constructor Create(AParent: XType_Class; AFieldNames: XStringList; AFieldTypes: XTypeList;AFieldInfo: XFieldInfoList); reintroduce; virtual;
     destructor Destroy; override;

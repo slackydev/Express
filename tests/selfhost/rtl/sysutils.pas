@@ -175,6 +175,27 @@ begin
   if (S[1] = '-') or (S[1] = '+') then Inc(i);
   if i > Length(S) then Exit;
   v := 0;
+  // $FF and 0x/0X hex, as FPC's Val takes them (the tokenizer passes $7F000001)
+  if (S[i] = '$') or ((S[i] = '0') and (i < Length(S)) and ((S[i+1] = 'x') or (S[i+1] = 'X'))) then
+  begin
+    if S[i] = '$' then Inc(i) else Inc(i, 2);
+    if i > Length(S) then Exit;
+    while i <= Length(S) do
+    begin
+      case S[i] of
+        '0'..'9': d := Ord(S[i]) - 48;
+        'a'..'f': d := Ord(S[i]) - 87;
+        'A'..'F': d := Ord(S[i]) - 55;
+      else
+        Exit;
+      end;
+      if v shr 60 <> 0 then Exit;
+      v := (v shl 4) or UInt64(d);
+      Inc(i);
+    end;
+    if neg then Value := -Int64(v) else Value := Int64(v);
+    Exit(True);
+  end;
   while i <= Length(S) do
   begin
     if (S[i] < '0') or (S[i] > '9') then Exit;

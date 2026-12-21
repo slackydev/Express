@@ -20,6 +20,7 @@ begin
     try
       Script.CompileFile(ParamStr(i));
       WriteLn('COMPILE-OK ', ParamStr(i));
+      if GetEnvironmentVariable('DUMP') <> '' then WriteLn(Script.Context.Intermediate.ToString());
       if GetEnvironmentVariable('RUN') = '1' then Script.Run();
     except
       on E: Exception do begin WriteLn('COMPILE-EXC ', ParamStr(i), ' :: ', E.ClassName, ': ', E.Message); if GetEnvironmentVariable('BT')='1' then DumpExceptionBackTrace(Output); end;

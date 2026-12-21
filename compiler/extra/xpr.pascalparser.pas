@@ -44,6 +44,7 @@ type
     Lo, Hi: XTree_Node;   // Int64-valued expressions
     LoIsZero: Boolean;    // index needs no shift
     OrdIndex: Boolean;    // index is an enum (or other ordinal) and is cast to Int64
+    IndexName: string;    // array[TEnum] of a type not known yet: resolved when compiled
   end;
   TStaticDims = array of TStaticDim;
 
@@ -4610,7 +4611,7 @@ var
   MinV, MaxV: Int64;
   RawLo, RawHi: XNodeArray;
   Los, His: array of Int64;
-  Real: Boolean;
+  Real, HasNamedIndex: Boolean;
 begin
   Doc := DocPos;
   Consume(tkLSQUARE);
@@ -4619,6 +4620,7 @@ begin
   repeat
     D.LoIsZero := False;
     D.OrdIndex := False;
+    D.IndexName := '';
     if (Current.Token = tkIDENT) and (Peek(1).Token in [tkRSQUARE, tkCOMMA]) then
     begin
       // index type: an enum or a small ordinal type
@@ -4644,7 +4646,10 @@ begin
       end else if Named = nil then
       begin
         // a type not known here (from another unit): bounds Low(T)..High(T),
-        // found when compiled, so the array is lowered to a dynamic one
+        // found when compiled. With a plain item type it stays a static
+        // array whose bounds the compiler fills in (IndexTypeName), else it
+        // is lowered to a dynamic one
+        D.IndexName := Current.Value;
         Lo := XTree_Invoke.Create(XTree_Identifier.Create('Low', FContext, Doc),
                 [XTree_Identifier.Create(Current.Value, FContext, Doc)], FContext, Doc);
         Hi := XTree_Invoke.Create(XTree_Identifier.Create('High', FContext, Doc),
@@ -4691,13 +4696,27 @@ begin
 
   // a real static array, when everything about it is known
   Named := ResolveParseType(Elem);
-  if (Length(ElemDims) = 0) and (Named <> nil) and (Named.BaseType <> xtUnknown) and
+  // array[TEnumOfAnotherUnit] of PByte: neither is known here, both are
+  // when it compiles. The item type is taken on trust (a managed one is
+  // refused then, as for any static array)
+  HasNamedIndex := False;
+  for k := 0 to High(Dims) do
+    if Dims[k].IndexName <> '' then HasNamedIndex := True;
+  if HasNamedIndex and (Length(ElemDims) = 0) and (Elem <> nil) and
+     ((Named = nil) or (Named.BaseType = xtUnknown)) then
+    Named := Elem;
+  if (Length(ElemDims) = 0) and (Named <> nil) and
+     ((Named.BaseType <> xtUnknown) or HasNamedIndex) and
      not Named.IsManagedType(FContext) then
   begin
     SetLength(Los, Length(Dims)); SetLength(His, Length(Dims));
     Real := True;
     for k := 0 to High(Dims) do
-      if not (TryConstInt(RawLo[k], Los[k]) and TryConstInt(RawHi[k], His[k])) or (His[k] < Los[k]) then
+      if Dims[k].IndexName <> '' then
+      begin
+        Los[k] := 0; His[k] := 0;
+      end
+      else if not (TryConstInt(RawLo[k], Los[k]) and TryConstInt(RawHi[k], His[k])) or (His[k] < Los[k]) then
         Real := False;
     if Real then
     begin
@@ -4705,6 +4724,7 @@ begin
       for k := High(Dims) downto 0 do
       begin
         T := XType_StaticArray.Create(T, Los[k], His[k] - Los[k] + 1);
+        XType_StaticArray(T).IndexTypeName := Dims[k].IndexName;
         FContext.AddManagedType(T);
       end;
       Exit(T);
@@ -4898,7 +4918,11 @@ begin
         Step := XTree_BinaryOp.Create(op_MUL, Step,
                   XTree_Invoke.Create(XTree_Identifier.Create('SizeOf', FContext, Doc),
                     [XTree_UnaryOp.Create(op_DEREF, LValue.Copy(), FContext, Doc)], FContext, Doc),
-                  FContext, Doc);
+                  FContext, Doc)
+      else if (PType = nil) or (PType.BaseType = xtUnknown) then
+        // not known here (a type of another unit): decided when it compiles
+        Step := XTree_BinaryOp.Create(op_MUL, Step,
+                  XTree_PtrStep.Create(LValue.Copy(), FContext, Doc), FContext, Doc);
       StepOp := op_ADD;
       if not IsInc then StepOp := op_SUB;
       Exit(XTree_Assign.Create(op_Asgn, LValue,
@@ -5106,9 +5130,11 @@ begin
           if (FSelfType <> '') and (FStaticSelf = '') and (Current.Token <> tkLPARENTHESES) and
              InStrList(XprCase(FSelfType + '.' + S), FTypeProps) then
             Exit(XTree_Field.Create(XTree_Identifier.Create('Self', FContext, Doc), Result, FContext, Doc));
-          // a method of the same type, called bare: it shadows a free routine (Inc())
+          // a method of the same type, called bare: it shadows a free routine (Inc()).
+          // Inside a with the subject may have one of that name too: there
+          // the with stack decides when it compiles (the subject, then Self)
           if (FSelfType <> '') and (FStaticSelf = '') and (Current.Token <> tkASGN) and
-             IsTypeMethod(FSelfType, S) then
+             IsTypeMethod(FSelfType, S) and (Length(FWithTypes) = 0) then
           begin
             // bare and without parentheses it may be a call (Current, Peek)
             if (Current.Token <> tkLPARENTHESES) and not FNoAutoCall then
