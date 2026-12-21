@@ -22,6 +22,65 @@ begin
   XprFinalizeObject(Pointer(Params^[0]^));
 end;
 
+// SetLen of an array whose items need no disposal and no assign (no
+// managed items): __array_setlength (system/internals.xpr) for that case,
+// done natively. It was the most run code in the self-host, interpreted.
+// (p: Pointer; NewLen, ElSize: Int): Pointer
+procedure _ArraySetLengthRaw(const Params: PParamArray; const Result: Pointer); cdecl;
+const
+  HeaderSize = 2 * SizeOf(SizeInt);
+var
+  p, NewP: PByte;
+  NewLen, ElSize, OldLen, CopyLen, NewSz: SizeInt;
+  q: Pointer;
+begin
+  p      := PByte(Params^[0]^);
+  NewLen := SizeInt(Params^[1]^);
+  ElSize := SizeInt(Params^[2]^);
+  if NewLen < 0 then NewLen := 0;
+
+  if p = nil then
+  begin
+    if NewLen = 0 then begin PPointer(Result)^ := nil; Exit; end;
+    p := AllocMem(NewLen * ElSize + HeaderSize);
+    PSizeInt(p)[0] := 1;
+    PSizeInt(p)[1] := NewLen - 1;
+    PPointer(Result)^ := p + HeaderSize;
+    Exit;
+  end;
+
+  OldLen := PSizeInt(p)[-1] + 1;
+  p := p - HeaderSize;
+
+  // not owned (a constant, or a static array seen as an array), or shared:
+  // a new array gets a copy, an owner's reference is let go of
+  if (PSizeInt(p)^ < 0) or (PSizeInt(p)^ > 1) then
+  begin
+    if PSizeInt(p)^ > 1 then
+      {$IFDEF CPU64}InterlockedDecrement64(PSizeInt(p)^){$ELSE}InterlockedDecrement(PSizeInt(p)^){$ENDIF};
+    if NewLen = 0 then begin PPointer(Result)^ := nil; Exit; end;
+    NewP := AllocMem(NewLen * ElSize + HeaderSize);
+    PSizeInt(NewP)[0] := 1;
+    PSizeInt(NewP)[1] := NewLen - 1;
+    CopyLen := OldLen;
+    if NewLen < CopyLen then CopyLen := NewLen;
+    if CopyLen > 0 then Move((p + HeaderSize)^, (NewP + HeaderSize)^, CopyLen * ElSize);
+    PPointer(Result)^ := NewP + HeaderSize;
+    Exit;
+  end;
+
+  // the last owner: in place
+  if NewLen = OldLen then begin PPointer(Result)^ := p + HeaderSize; Exit; end;
+  if NewLen = 0 then begin FreeMem(p); PPointer(Result)^ := nil; Exit; end;
+  q := p; NewSz := NewLen * ElSize + HeaderSize;
+  q := ReAllocMem(q, NewSz);
+  p := q;
+  PSizeInt(p)[0] := 1;
+  PSizeInt(p)[1] := NewLen - 1;
+  if NewLen > OldLen then FillByte((p + HeaderSize + OldLen * ElSize)^, (NewLen - OldLen) * ElSize, 0);
+  PPointer(Result)^ := p + HeaderSize;
+end;
+
 procedure _AtomicDecRef(const Params: PParamArray); cdecl;
 var p: PSizeInt;
 begin
