@@ -1368,7 +1368,7 @@ function TCompilerContext.Emit(Opcode: TInstruction; Pos: TDocPos; Setting: TCom
 begin
   if Opcode.Code = icNOOP then RaiseException('Tried to emit `NO_OPCODE`', Pos);
 
-  if (Opcode.Code in [icJMP..icJBREAK]) or (Opcode.Code in [icJZ,icJNZ]) then
+  if (Opcode.Code in [icJMP..icJBREAK]) or (Opcode.Code in [icJZ,icJNZ,icJTABLE]) then
     Inc(Self.BasicBlockID);
 
   Self.FSettings := Setting;

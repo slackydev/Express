@@ -50,3 +50,6 @@ import 'tests/test_units.xpr'
 
 print 'Running test_visibility:'
 import 'tests/test_visibility.xpr'
+
+print 'Running test_switch:'
+import 'tests/test_switch.xpr'

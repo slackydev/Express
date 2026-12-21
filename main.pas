@@ -24,6 +24,9 @@ const
   TrackMemoryAllocCount = True;
 
 var
+  // extra unit search paths given on the command line (-u <dir>)
+  SearchPaths: array of string;
+
   MemTracking: record
     Enabled: Boolean;
     Count: Int64;
@@ -45,6 +48,25 @@ begin
   Result := MemTracking.DefaultMemManager.GetMem(Size);
 end;
 
+var
+  ScriptArg: string = '';
+  PascalMode: Boolean = False;
+
+function ScriptFile(const Default: string): string;
+begin
+  if ScriptArg <> '' then Result := ScriptArg else Result := Default;
+end;
+
+procedure AddSearchPaths(Script: TExpress);
+var i: Int32;
+begin
+  for i := 0 to High(SearchPaths) do
+    Script.Context.LibrarySearchPaths.Add(SearchPaths[i]);
+  // last, the folder of this executable: system/ is found from anywhere
+  // when the host sits in the repository root
+  Script.Context.LibrarySearchPaths.Add(ExtractFilePath(ExpandFileName(ParamStr(0))));
+end;
+
 procedure RunScript(const AFileName: string);
 var
   Script: TExpress;
@@ -57,6 +79,7 @@ begin
   WriteLn('Program use so far: ', (GetFPCHeapStatus().CurrHeapUsed - StartHeapUsed) div 1024,' KB');
 
   Script := TExpress.Create;
+  AddSearchPaths(Script);
 
   // --- COMPILATION ---
   WriteFancy('Compiling...');
@@ -117,11 +140,12 @@ var
   Script: TExpress;
 begin
   Script := TExpress.Create;
+  AddSearchPaths(Script);
 
   Writeln('[Executing]');
   try
     try
-      Script.RunFile('tests/pascal-test.pas');
+      Script.RunFile(ScriptFile('tests/pascal-test.pas'));
     except on E:Exception do
       WriteLn(E.Message);
     end;
@@ -134,22 +158,84 @@ begin
 end;
 
 procedure RunTests();
-var
-  fileName:string;
 begin
   WriteFancy('Express Host ' + {$I %Date%} + ' ' + {$I %Time%});
   WriteFancy('-----------------------------------');
 
-  fileName := 'tests/run_tests.xpr';
-
-  if ParamCount > 0 then
-    fileName := ParamStr(1);
-
-  RunScript(fileName);
+  RunScript(ScriptFile('tests/run_tests.xpr'));
 
   WriteFancy('');
   WriteFancy('Press enter to exit...');
   ReadLn;
+end;
+
+procedure AddSearchPathList(const List: string);
+var Dir: string;
+begin
+  // several at once: -u "lib;units" (':' between them works too on Unix)
+  for Dir in List.Split([';' {$IFDEF UNIX}, ':'{$ENDIF}]) do
+    if Dir <> '' then
+    begin
+      SetLength(SearchPaths, Length(SearchPaths) + 1);
+      SearchPaths[High(SearchPaths)] := ExpandFileName(Dir);
+    end;
+end;
+
+procedure Usage();
+begin
+  WriteLn('usage: main [options] [script]');
+  WriteLn('  -u <dir>, -u<dir>, -Fu<dir>, --unit-path=<dir>');
+  WriteLn('             also look for imported units / `uses` units in <dir>;');
+  WriteLn('             repeat it, or give several separated by ''', PathSeparator, '''');
+  WriteLn('  -p         run as the Pascal test (default script tests/pascal-test.pas)');
+  WriteLn('  -h         this text');
+  WriteLn('With no script, tests/run_tests.xpr runs.');
+end;
+
+// [options] [script]: options may come before or after the script
+function ParseCommandLine(): Boolean;
+var
+  i: Int32;
+  Arg: string;
+begin
+  Result := True;
+  i := 1;
+  while i <= ParamCount() do
+  begin
+    Arg := ParamStr(i);
+    if (Arg = '-u') or (Arg = '--unit-path') then
+    begin
+      Inc(i);
+      if i > ParamCount() then
+      begin
+        WriteLn('missing directory after ', Arg);
+        Exit(False);
+      end;
+      AddSearchPathList(ParamStr(i));
+    end
+    else if Arg.StartsWith('--unit-path=') then
+      AddSearchPathList(Copy(Arg, Length('--unit-path=') + 1, MaxInt))
+    else if Arg.StartsWith('-Fu') then
+      AddSearchPathList(Copy(Arg, 4, MaxInt))
+    else if Arg.StartsWith('-u') then
+      AddSearchPathList(Copy(Arg, 3, MaxInt))
+    else if Arg = '-p' then
+      PascalMode := True
+    else if (Arg = '-h') or (Arg = '--help') then
+    begin
+      Usage();
+      Exit(False);
+    end
+    else if (Length(Arg) > 1) and (Arg[1] = '-') then
+    begin
+      WriteLn('unknown option ', Arg);
+      Usage();
+      Exit(False);
+    end
+    else
+      ScriptArg := Arg;
+    Inc(i);
+  end;
 end;
 
 (*
@@ -222,7 +308,13 @@ begin
 
   //RunFunction();
 
-  if (ParamCount() > 0) and (ParamStr(1) = '-p') then
+  if not ParseCommandLine() then
+  begin
+    ExitCode := 1;
+    Exit;
+  end;
+
+  if PascalMode then
     RunPascalScript()
   else
     RunTests();

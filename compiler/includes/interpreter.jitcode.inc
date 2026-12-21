@@ -130,6 +130,13 @@ begin
   if AllowJumps then
     Result := Result or (Arg.Code = bcJZ) or (Arg.Code = bcJNZ)
                      or (Arg.Code = bcRELJMP) or (Arg.Code = bcRET);
+
+  // a case jump table (an indirect jump), its low end and slot count must
+  // fit an imm32
+  if AllowJumps and (Arg.Code in [bcJTABLE, bcJTABLE32]) then
+    Result := (Arg.Args[0].Pos in [mpLocal, mpConst]) and
+              (Arg.Args[1].Data.Arg > Low(Int32)) and (Arg.Args[1].Data.Arg < High(Int32)) and
+              (Arg.Args[2].Data.Arg > 0) and (Arg.Args[2].Data.Arg < High(Int32));
 end;
 
 //----------------------------------------------------------------------------
@@ -603,6 +610,7 @@ var
   loopDepth, totalSize: SizeInt;
   execMem: Pointer;
   ValidRelJmpLocations: specialize TArrayList<PtrUInt>;
+  CaseJumps: specialize TArrayList<Int32>;
   current_instr: TBytecodeInstruction;
   found: Boolean;
 var
@@ -623,7 +631,41 @@ var
       if BC.Code.Data[m].Code = bcCALL then Exit(True);
     Result := False;
   end;
+
+  // the RELJMPs of the jump table at idx: its slots, and at each slot's
+  // target the jump right before it that leaves the previous body for the
+  // end (or past it)
+  procedure AddCaseJumps(idx: Int32);
+  var m, last, t, maxT: Int32;
+  begin
+    last := idx + 1 + BC.Code.Data[idx].Args[2].Data.Arg;
+    if last > BC.Code.High then Exit;
+    maxT := -1;
+    for m := idx + 1 to last do
+    begin
+      if BC.Code.Data[m].Code <> bcRELJMP then Exit;
+      CaseJumps.Add(m);
+      t := m + BC.Code.Data[m].Args[0].Data.i32 + 1;
+      if t > maxT then maxT := t;
+    end;
+    for m := idx + 1 to last do
+    begin
+      t := m + BC.Code.Data[m].Args[0].Data.i32 + 1;
+      if (t - 1 > last) and (t - 1 <= BC.Code.High) and (BC.Code.Data[t - 1].Code = bcRELJMP) and
+         (t - 1 + BC.Code.Data[t - 1].Args[0].Data.i32 + 1 >= maxT) then
+        CaseJumps.Add(t - 1);
+    end;
+  end;
+
+  function IsCaseJump(idx: Int32): Boolean;
+  var m: Int32;
+  begin
+    for m := 0 to CaseJumps.High do
+      if CaseJumps.Data[m] = idx then Exit(True);
+    Result := False;
+  end;
 begin
+  CaseJumps.Init([]);
   if AllowJumps then
     CompileNativeBodies(BC);
 
@@ -668,7 +710,17 @@ begin
             Inc(loopDepth);
         end;
 
+        // A case jump table: its slots, and the jumps that end its bodies,
+        // join the trace without counting as loop edges
+        if current_instr.Code in [bcJTABLE, bcJTABLE32] then
+          AddCaseJumps(i);
+
         // 2. RELJMP — only continue the trace if we expected it
+        if (current_instr.Code = bcRELJMP) and IsCaseJump(i) then
+        begin
+          Inc(i);
+          Continue;
+        end;
         if current_instr.Code = bcRELJMP then
         begin
           found := False;

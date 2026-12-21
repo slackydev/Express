@@ -4011,23 +4011,17 @@ end;
 
 { case expr of labels: stmt; ... [else|otherwise stmts] end
 
-  Labels may be values or ranges (lo..hi). Without ranges this is a plain
-  XTree_Case. With ranges it is lowered to a temporary holding the subject
-  and an if-chain of equality / range tests, so XTree_Case stays as it is. }
+  Labels may be values or ranges (lo..hi): a range is an XTree_InRanges with
+  no subject, which XTree_Case reads as a range label (and puts in its jump
+  table, when the labels are constant). }
 function TPascalParser.ParseCase(): XTree_Node;
 var
-  Expr, Lbl, Hi, Cond, Sub, SubjectRef: XTree_Node;
+  Expr, Lbl, Hi: XTree_Node;
   Branches:      specialize TArrayList<TCaseBranch>;
   ElseBody:      XTree_Node;
   Cur:           TCaseBranch;
   Doc:           TDocPos;
   ElseNodes:     XNodeArray;
-  HasRanges:     Boolean;
-  LabelHi:       array of array of XTree_Node;
-  Conds, Bodies: XNodeArray;
-  TmpName:       string;
-  i, j:          Int32;
-  Lowered:       XTree_ExprList;
 begin
   Doc := DocPos;
   Consume(tkKW_CASE);
@@ -4035,26 +4029,21 @@ begin
   Consume(tkKW_OF);
   Branches.Init([]);
   ElseBody := nil;
-  HasRanges := False;
-  LabelHi := nil;
 
   while not (Current.Token in [tkKW_END, tkKW_ELSE, tkUNKNOWN]) and
         not ((Current.Token = tkIDENT) and (XprCase(Current.Value) = 'otherwise')) do
   begin
     if Current.Token = tkSEMI then begin Next(); Continue; end;
     Cur.Labels.Init([]);
-    SetLength(LabelHi, Length(LabelHi) + 1);
     repeat
       Lbl := ParseExpression();
       Hi := nil;
       if NextIf(tkDOTDOT) then
       begin
         Hi := ParseExpression();
-        HasRanges := True;
+        Lbl := XTree_InRanges.Create(nil, [Lbl], [Hi], FContext, Lbl.FDocPos);
       end;
       Cur.Labels.Add(Lbl);
-      SetLength(LabelHi[High(LabelHi)], Length(LabelHi[High(LabelHi)]) + 1);
-      LabelHi[High(LabelHi)][High(LabelHi[High(LabelHi)])] := Hi;
     until not NextIf(tkCOMMA);
     Consume(tkCOLON);
     Cur.Body := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
@@ -4075,42 +4064,7 @@ begin
   end else
     Consume(tkKW_END);
 
-  if not HasRanges then
-    Exit(XTree_Case.Create(Expr, Branches.RawOfManaged(), ElseBody, FContext, Doc));
-
-  // Lower: var !caseN := Expr; if (!caseN = a) or ((!caseN >= lo) and (!caseN <= hi)) then ...
-  Inc(FTempCounter);
-  TmpName := '!case' + IntToStr(FTempCounter);
-  Lowered := XTree_ExprList.Create(FContext, Doc);
-  Lowered.List += XTree_VarDecl.Create(TmpName, Expr, nil, False, FContext, Doc);
-
-  SetLength(Conds,  Branches.Size);
-  SetLength(Bodies, Branches.Size);
-  for i := 0 to Branches.High do
-  begin
-    Cond := nil;
-    for j := 0 to Branches.Data[i].Labels.High do
-    begin
-      SubjectRef := XTree_Identifier.Create(TmpName, FContext, Doc);
-      if LabelHi[i][j] = nil then
-        Sub := XTree_BinaryOp.Create(op_EQ, SubjectRef, Branches.Data[i].Labels.Data[j], FContext, Doc)
-      else
-        Sub := XTree_BinaryOp.Create(op_AND,
-          XTree_BinaryOp.Create(op_GTE, SubjectRef, Branches.Data[i].Labels.Data[j], FContext, Doc),
-          XTree_BinaryOp.Create(op_LTE, XTree_Identifier.Create(TmpName, FContext, Doc), LabelHi[i][j], FContext, Doc),
-          FContext, Doc);
-      if Cond = nil then Cond := Sub
-      else Cond := XTree_BinaryOp.Create(op_OR, Cond, Sub, FContext, Doc);
-    end;
-    Conds[i]  := Cond;
-    Bodies[i] := Branches.Data[i].Body;
-  end;
-
-  if ElseBody <> nil then
-    Lowered.List += XTree_If.Create(Conds, Bodies, XTree_ExprList(ElseBody), FContext, Doc)
-  else
-    Lowered.List += XTree_If.Create(Conds, Bodies, nil, FContext, Doc);
-  Result := Lowered;
+  Result := XTree_Case.Create(Expr, Branches.RawOfManaged(), ElseBody, FContext, Doc);
 end;
 
 { try..except [on E: EType do / catch-all]  →  XTree_Try

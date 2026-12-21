@@ -33,6 +33,9 @@ type
     bcJMP, bcRELJMP,
     bcJZ,  bcJNZ, bcJNIL,
 
+    // case dispatch: [subject, low, count], followed by count+1 RELJMPs
+    bcJTABLE, bcJTABLE32,
+
     // dynamic objects
     bcNEW,
     bcRELEASE,
