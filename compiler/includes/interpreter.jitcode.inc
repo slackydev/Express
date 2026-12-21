@@ -296,31 +296,28 @@ var
   i, k, n, h: Int32;
   total: SizeInt;
   execMem: Pointer;
-  boundries: array of Int32;
+  boundries: array of Boolean;
+
+  procedure AddBoundary(at: PtrInt);
+  begin
+    if (at >= 0) and (at < Length(boundries)) then boundries[at] := True;
+  end;
 
   function isBoundary(test: Int32): Boolean;
-  var m: Int32;
   begin
-    Result := False;
-    for m:=0 to High(boundries) do
-      if boundries[m] = test then
-        Exit(True);
+    Result := (test < Length(boundries)) and boundries[test];
   end;
 
 begin
   // IMPORTANT, PRECOMUTE ALL LANDINGSITES FOR EXISTING RELJMP
-  // STORE IT IN A LIST SO THAT WE NEVER CROSS A BASIC BLOCK
-  boundries := nil;
+  // MARK THEM SO THAT WE NEVER CROSS A BASIC BLOCK
+  SetLength(boundries, BC.Code.Size);
+  for i:=0 to High(boundries) do boundries[i] := False;
   for i:=0 to BC.Code.High do
     if BC.Code.Data[i].Code = bcRELJMP then
-    begin
-      SetLength(boundries, Length(boundries)+1);
-      boundries[High(boundries)] := i+BC.Code.Data[i].Args[0].Data.Arg;
-    end else if BC.Code.Data[i].Code in [bcJZ, bcJNZ] then
-    begin
-      SetLength(boundries, Length(boundries)+1);
-      boundries[High(boundries)] := i+BC.Code.Data[i].Args[1].Data.Arg;
-    end;
+      AddBoundary(i+BC.Code.Data[i].Args[0].Data.Arg)
+    else if BC.Code.Data[i].Code in [bcJZ, bcJNZ] then
+      AddBoundary(i+BC.Code.Data[i].Args[1].Data.Arg);
 
   i := 0;
   while i <= BC.Code.High do
@@ -662,11 +659,11 @@ var
   loopDepth, totalSize: SizeInt;
   execMem: Pointer;
   ValidRelJmpLocations: specialize TArrayList<PtrUInt>;
-  CaseJumps: specialize TArrayList<Int32>;
+  CaseJumps: array of Boolean;   // RELJMPs that belong to a jump table
   current_instr: TBytecodeInstruction;
   found: Boolean;
 var
-  searchIdx, newFrameIdx: Int32;
+  searchIdx, newFrameIdx, failAt: Int32;
   isWholeBody: Boolean;
 
   // a bcCALL to a native body joins a trace as a native call
@@ -696,7 +693,7 @@ var
     for m := idx + 1 to last do
     begin
       if BC.Code.Data[m].Code <> bcRELJMP then Exit;
-      CaseJumps.Add(m);
+      CaseJumps[m] := True;
       t := m + BC.Code.Data[m].Args[0].Data.i32 + 1;
       if t > maxT then maxT := t;
     end;
@@ -705,21 +702,17 @@ var
       t := m + BC.Code.Data[m].Args[0].Data.i32 + 1;
       if (t - 1 > last) and (t - 1 <= BC.Code.High) and (BC.Code.Data[t - 1].Code = bcRELJMP) and
          (t - 1 + BC.Code.Data[t - 1].Args[0].Data.i32 + 1 >= maxT) then
-        CaseJumps.Add(t - 1);
+        CaseJumps[t - 1] := True;
     end;
   end;
-
-  function IsCaseJump(idx: Int32): Boolean;
-  var m: Int32;
-  begin
-    for m := 0 to CaseJumps.High do
-      if CaseJumps.Data[m] = idx then Exit(True);
-    Result := False;
-  end;
 begin
-  CaseJumps.Init([]);
   if AllowJumps then
+  begin
+    BuildFunctionIndex(BC);
     CompileNativeBodies(BC);
+    SetLength(CaseJumps, BC.Code.Size);
+    for i := 0 to High(CaseJumps) do CaseJumps[i] := False;
+  end;
 
   i := 0;
 
@@ -758,7 +751,8 @@ begin
           ValidRelJmpLocations.Add(targetIdx);
 
           // Heuristic: detect a loop
-          if (targetIdx > 0) and (BC.Code.Data[targetIdx].Code = bcRELJMP) then
+          if (targetIdx > 0) and (targetIdx <= BC.Code.High) and (BC.Code.Data[targetIdx].Code = bcRELJMP) and
+             (BC.Code.Data[targetIdx].Args[0].Data.i32 < 0) then
             Inc(loopDepth);
         end;
 
@@ -767,8 +761,10 @@ begin
         if current_instr.Code in [bcJTABLE, bcJTABLE32] then
           AddCaseJumps(i);
 
-        // 2. RELJMP — only continue the trace if we expected it
-        if (current_instr.Code = bcRELJMP) and IsCaseJump(i) then
+        // 2. RELJMP — forward (an else, a break) it stays in the trace or
+        //    leaves it; back, only continue the trace if we expected it
+        if (current_instr.Code = bcRELJMP) and
+           (CaseJumps[i] or (current_instr.Args[0].Data.i32 >= 0)) then
         begin
           Inc(i);
           Continue;
@@ -780,7 +776,13 @@ begin
             if ValidRelJmpLocations.Data[k] = i then
             begin found := True; Break; end;
 
-          if not found then Break;
+          if not found then
+          begin
+            // a `continue`: back to a place inside the trace is fine too
+            if i + current_instr.Args[0].Data.i32 + 1 < trace_start then Break;
+            Inc(i);
+            Continue;
+          end;
           Dec(loopDepth);
 
           // Finished a complete loop — end the trace here to avoid
@@ -796,10 +798,16 @@ begin
       end;
 
       trace_len := i - trace_start;
-      // Compile the trace
+      // Compile the trace. What can't be compiled ends it: try again up to there
       if trace_len >= MIN_JIT_OPCODE_COUNT then
       begin
-        execMem := EmitJITBlock(@BC.Code.Data[trace_start], trace_len, totalSize, @BC.Settings.Data[trace_start], True, -1, @BC);
+        repeat
+          execMem := EmitJITBlock(@BC.Code.Data[trace_start], trace_len, totalSize, @BC.Settings.Data[trace_start], True, -1, @BC);
+          if execMem <> nil then Break;
+          failAt    := trace_start + JitFailAt;
+          trace_len := JitFailAt;
+        until trace_len < MIN_JIT_OPCODE_COUNT;
+        i := trace_start + trace_len;
 
         if execMem <> nil then
         begin
@@ -862,7 +870,7 @@ begin
           {$IFDEF VERBOSE}
           WriteLn('INFO (JIT x64): bailed on trace ', trace_start, '..', i-1);
           {$ENDIF}
-          i := trace_start + 1;
+          i := failAt + 1;
         end;
       end;
     end
@@ -872,5 +880,8 @@ begin
 
   // the linear pass is the last to need it
   if not AllowJumps then
+  begin
     NativeCallOK := nil;
+    FnIndex := nil;
+  end;
 end;

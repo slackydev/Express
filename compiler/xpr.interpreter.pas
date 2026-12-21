@@ -152,6 +152,8 @@ type
     JitHasCalls: Boolean;   // some JIT block makes native calls: they need JitAltStack
     JitAltStack: Pointer;
     NativeCallOK: array of Boolean; // bcCALLs a trace may make natively, while the JIT is built
+    FnIndex: array of Int32;        // the function table by DataLocation, while the JIT is built
+    JitFailAt: Int32;       // the instruction EmitJITBlock gave up on (from the block's start)
 
     // Tracking
     ProgramRawLocation, ProgramBase: Pointer;
@@ -191,6 +193,8 @@ type
     function EmitCodeBlock(CodeList: PBytecodeInstruction; Translation: TTranslateArray; Count: Int32; var TotalSize: SizeInt): Pointer;
     function EmitJITBlock(CodeList: PBytecodeInstruction; Count: Int32; var TotalSize: SizeInt; Settings:PCompilerSettings; CanJMP:Boolean=False;
                           FrameSize: SizeInt = -1; NativeBC: PBytecode = nil): Pointer;
+    procedure BuildFunctionIndex(const BC: TBytecode);
+    function NativeCalleeFrame(const BC: TBytecode; DataLoc: PtrInt): Int32;
     procedure CompileNativeBodies(var BC: TBytecode);
     procedure GenerateSuperInstructions(var BC: TBytecode; Translation: TTranslateArray);
     procedure x86_64_Compile(var BC: TBytecode; AllowJumps: Boolean);

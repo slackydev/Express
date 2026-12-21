@@ -26,18 +26,59 @@ begin
   end;
 end;
 
+// Orders the function table by DataLocation, for NativeCalleeFrame. Of
+// entries at the same location the first is found first.
+procedure TInterpreter.BuildFunctionIndex(const BC: TBytecode);
+var
+  i: Int32;
+
+  function Before(a, b: Int32): Boolean;
+  begin
+    if BC.FunctionTable[a].DataLocation <> BC.FunctionTable[b].DataLocation then
+      Result := BC.FunctionTable[a].DataLocation < BC.FunctionTable[b].DataLocation
+    else
+      Result := a < b;
+  end;
+
+  procedure QSort(L, R: Int32);
+  var a, b, piv, t: Int32;
+  begin
+    while L < R do
+    begin
+      a := L; b := R; piv := FnIndex[(L + R) div 2];
+      repeat
+        while Before(FnIndex[a], piv) do Inc(a);
+        while Before(piv, FnIndex[b]) do Dec(b);
+        if a <= b then
+        begin
+          t := FnIndex[a]; FnIndex[a] := FnIndex[b]; FnIndex[b] := t;
+          Inc(a); Dec(b);
+        end;
+      until a > b;
+      if b - L < R - a then begin QSort(L, b); L := a; end
+      else begin QSort(a, R); R := b; end;
+    end;
+  end;
+begin
+  SetLength(FnIndex, Length(BC.FunctionTable));
+  for i := 0 to High(FnIndex) do FnIndex[i] := i;
+  QSort(0, High(FnIndex));
+end;
+
 // The bcNEWFRAME of the function a call through the global at DataLoc runs,
-// or -1 when no function is known there.
-function NativeCalleeFrame(const BC: TBytecode; DataLoc: PtrInt): Int32;
-var f: Int32;
+// or -1 when no function is known there (see BuildFunctionIndex).
+function TInterpreter.NativeCalleeFrame(const BC: TBytecode; DataLoc: PtrInt): Int32;
+var lo, hi: Int32;
 begin
   Result := -1;
-  for f := 0 to High(BC.FunctionTable) do
-    if PtrInt(BC.FunctionTable[f].DataLocation) = DataLoc then
-    begin
-      Result := BC.FunctionTable[f].CodeLocation + 1;
-      Break;
-    end;
+  lo := 0; hi := Length(FnIndex);
+  while lo < hi do
+    if PtrInt(BC.FunctionTable[FnIndex[(lo + hi) div 2]].DataLocation) < DataLoc then
+      lo := (lo + hi) div 2 + 1
+    else
+      hi := (lo + hi) div 2;
+  if (lo < Length(FnIndex)) and (PtrInt(BC.FunctionTable[FnIndex[lo]].DataLocation) = DataLoc) then
+    Result := BC.FunctionTable[FnIndex[lo]].CodeLocation + 1;
   if (Result < 0) or (Result > BC.Code.High) or (BC.Code.Data[Result].Code <> bcNEWFRAME) then
     Result := -1;
 end;
@@ -52,6 +93,11 @@ const
 function NativeBodyHasCalls(const BC: TBytecode; NewFrame: Int32): Boolean;
 var m: Int32;
 begin
+  // compiled already: it is tagged so, and its first instruction, maybe the
+  // call itself, is a bcJIT now
+  if (BC.Code.Data[NewFrame].Args[1].Pos = mpImm) then
+    Exit(BC.Code.Data[NewFrame].Args[3].Pos = mpImm);
+
   m := NewFrame + 1;
   while (m <= BC.Code.High) and not (BC.Code.Data[m].Code in [bcRET_RAISE, bcNEWFRAME]) do
   begin
@@ -65,7 +111,7 @@ function TInterpreter.EmitJITBlock(CodeList: PBytecodeInstruction; Count: Int32;
                                 var TotalSize: SizeInt; Settings:PCompilerSettings; CanJMP: Boolean = False;
                                 FrameSize: SizeInt = -1; NativeBC: PBytecode = nil): Pointer;
 type
-  TPatch = record PatchLocation: PInt32; TargetBCIndex: Int32; end;
+  TPatch = record PatchLocation: PInt32; TargetBCIndex, AtBCIndex: Int32; end;
   TPatchList = array of TPatch;
   TLabelMap  = array of PByte;
 
@@ -87,19 +133,12 @@ type
           and (bc.Args[2].Data.Addr = bc.Args[1].Data.Addr);
   end;
 
-  procedure AddPatch(var Patches: TPatchList; loc: PInt32; target: Int32);
-  begin
-    SetLength(Patches, Length(Patches)+1);
-    Patches[High(Patches)].PatchLocation := loc;
-    Patches[High(Patches)].TargetBCIndex := target;
-  end;
-
 var
   ExecMem : PByte;
   Emitter : TJitEmitter;
   GPRAlloc: TGPRRegAllocator;
   XMMAlloc: TXMMRegisterAllocator;
-  SpillLocations: specialize TArrayList<PtrInt>;
+  SpillAt : array of Boolean;     // entered by a jump: nothing in the registers
   Patches, BailoutPatches: TPatchList;
   Labels  : TLabelMap;
   i, j, continue_count_i: Int32;
@@ -118,10 +157,19 @@ var
   SuccessLabel: PByte;
   hasCalls    : Boolean;
   CaseTables  : array of record Lea: PInt32; At: Int32; end; // jump tables to place
+  CaseTargets : array of PByte;
   tbl         : PByte;
   k, slot     : Int32;
   align       : PtrUInt;          // loop header alignment
   LoopHeaders : array of Boolean; // which BC indices are back-edge targets
+
+  procedure AddPatch(var Patches: TPatchList; loc: PInt32; target: Int32);
+  begin
+    SetLength(Patches, Length(Patches)+1);
+    Patches[High(Patches)].PatchLocation := loc;
+    Patches[High(Patches)].TargetBCIndex := target;
+    Patches[High(Patches)].AtBCIndex     := i;
+  end;
 
   // Hard to reason if this is OK - or if we can prove it.
   // False path has a ~20% penality in tough cases
@@ -355,7 +403,39 @@ var
     Result := True;
   end;
 
+  // room for the exits of JumpTarget
+  function ExitStubs(): Int32;
+  var m: Int32;
+  begin
+    Result := 0;
+    for m := 0 to Count - 1 do
+      if (CodeList+m)^.Code in [bcJZ, bcJNZ, bcRELJMP] then Inc(Result, 10);
+  end;
+
+  procedure MarkSpill(At: PtrInt);
+  begin
+    if (At >= 0) and (At <= Count) then SpillAt[At] := True;
+  end;
+
+  // Where a jump to Target lands: inside the block, its end, or past it (an
+  // `if` around something the JIT can't do). The last leaves the block like
+  // a bail-out: the interpreter goes on at Target.
+  function JumpTarget(Target: Int32): PByte;
+  begin
+    if Target < Count then
+      Result := Labels[Target]
+    else if Target = Count then
+      Result := SuccessLabel
+    else begin
+      Result := Emitter.CurrentPosition;
+      Emitter.MOV_Reg_Imm32(rax, Target + 1);
+      Emitter.JMP_Rel32^ := Int32(PtrInt(Labels[Count]) - PtrInt(Emitter.CurrentPosition));
+    end;
+  end;
+
 begin
+  JitFailAt := 0;
+
   // A bail-out resumes the interpreter at the failing instruction. The first
   // instruction of a trace is overwritten by bcJIT, so resuming there would
   // re-enter this block forever: leave such a trace to the interpreter.
@@ -367,27 +447,28 @@ begin
   j := 0;
   for i := 0 to Count-1 do
     if (CodeList+i)^.Code = bcCALL then Inc(j);
-  ExecMem := AllocateExecutableMemory(Count * 100 + 256 + j * NATIVE_CALL_CODE);
+  ExecMem := AllocateExecutableMemory(Count * 100 + 256 + ExitStubs() + j * NATIVE_CALL_CODE);
   CaseTables := nil;
   hasCalls := j > 0;
   if ExecMem = nil then Exit(nil);
 
-  SpillLocations.Init([]);
+  SetLength(SpillAt, Count + 1);
+  FillChar(SpillAt[0], Count + 1, 0);
   for i := 0 to Count-1 do begin
     bc := (CodeList+i)^;
     if bc.Code in [bcJZ, bcJNZ] then begin
       j := bc.Args[1].Data.i32;
-      SpillLocations.Add(i + j + 1);
+      MarkSpill(i + j + 1);
       bc := (CodeList + i + j)^;
       if bc.Code = bcRELJMP then
-        SpillLocations.Add((i+j) + bc.Args[0].Data.Addr + 1)
+        MarkSpill((i+j) + bc.Args[0].Data.Addr + 1)
       else
-        SpillLocations.Add(i);
+        MarkSpill(i);
     end
     // any other jump (a break, say): its target is entered with nothing in
     // the registers, like the targets above
     else if bc.Code = bcRELJMP then
-      SpillLocations.Add(i + bc.Args[0].Data.i32 + 1);
+      MarkSpill(i + bc.Args[0].Data.i32 + 1);
   end;
 
   Emitter.Init(ExecMem, MemBases[mpConst]);
@@ -447,12 +528,11 @@ begin
       continue;
     end;
 
-    for j := 0 to SpillLocations.High() do
-      if SpillLocations.Data[j] = i then begin
-        GPRAlloc.InvalidateAll;
-        XMMAlloc.InvalidateAll;
-        Break;
-      end;
+    if SpillAt[i] then
+    begin
+      GPRAlloc.InvalidateAll;
+      XMMAlloc.InvalidateAll;
+    end;
 
     // === loop boundary alignment ==============================
     // Align loop headers to 16 bytes so the first instruction
@@ -468,6 +548,7 @@ begin
     end;
     // ==========================================================
 
+    JitFailAt := i;
     Labels[i] := Emitter.CurrentPosition;
     bc       := (CodeList+i)^;
     code     := bc.Code;
@@ -1357,32 +1438,34 @@ begin
   // Case jump tables: each slot jumps straight to where its RELJMP goes
   for j := 0 to High(CaseTables) do
   begin
-    while (PtrUInt(Emitter.CurrentPosition) and 3) <> 0 do
-      Emitter.NOP;
-    tbl := Emitter.CurrentPosition;
-    CaseTables[j].Lea^ := Int32(PtrInt(tbl) - PtrInt(CaseTables[j].Lea) - 4);
+    // the targets first: an exit is code of its own (see JumpTarget)
     i := CaseTables[j].At;
+    SetLength(CaseTargets, Int32((CodeList+i)^.Args[2].Data.Arg));
     for k := 0 to Int32((CodeList+i)^.Args[2].Data.Arg) - 1 do
     begin
       slot := i + 1 + k;
       if (slot >= Count) or ((CodeList+slot)^.Code <> bcRELJMP) then
       begin
         FreeExecutableMemory(ExecMem, 0);
+        JitFailAt := i;
         Exit(nil);
       end;
       slot := slot + (CodeList+slot)^.Args[0].Data.i32 + 1;
-      if (slot < 0) or (slot > Count) then
+      if slot < 0 then
       begin
         FreeExecutableMemory(ExecMem, 0);
+        JitFailAt := i;
         Exit(nil);
       end;
-      if slot = Count then tgt := SuccessLabel
-      else tgt := Labels[slot];
-      if tgt = nil then
-      begin
-        FreeExecutableMemory(ExecMem, 0);
-        Exit(nil);
-      end;
+      CaseTargets[k] := JumpTarget(slot);
+    end;
+    while (PtrUInt(Emitter.CurrentPosition) and 3) <> 0 do
+      Emitter.NOP;
+    tbl := Emitter.CurrentPosition;
+    CaseTables[j].Lea^ := Int32(PtrInt(tbl) - PtrInt(CaseTables[j].Lea) - 4);
+    for k := 0 to High(CaseTargets) do
+    begin
+      tgt := CaseTargets[k];
       Emitter.WriteBytes([0, 0, 0, 0]);
       PInt32(Emitter.CurrentPosition - 4)^ := Int32(PtrInt(tgt) - PtrInt(tbl));
     end;
@@ -1391,14 +1474,12 @@ begin
   // Regular patches — use SuccessLabel when exiting the block
   for j := 0 to High(Patches) do begin
     patch := Patches[j];
-    if (patch.TargetBCIndex < 0) or (patch.TargetBCIndex > Count) then begin
+    if patch.TargetBCIndex < 0 then begin
       FreeExecutableMemory(ExecMem, 0);
+      JitFailAt := patch.AtBCIndex;
       Exit(nil);
     end;
-    if patch.TargetBCIndex = Count then
-      tgt := SuccessLabel          // ← exit path: needs SpillAll + xor
-    else
-      tgt := Labels[patch.TargetBCIndex];  // ← internal jump: direct
+    tgt  := JumpTarget(patch.TargetBCIndex);
     jend := PByte(patch.PatchLocation) + 4;
     rel  := PtrInt(tgt) - PtrInt(jend);
     patch.PatchLocation^ := Int32(rel);
