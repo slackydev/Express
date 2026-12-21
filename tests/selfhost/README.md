@@ -42,6 +42,12 @@ folder and `PascalIncludePaths`), then compile the program:
 A run takes about 8 seconds, most of it compiling the compiler. `DUMP=1` on
 cprobe prints the intermediate code of what it compiled.
 
+The running Express may compile it with its native JIT (`{$jit max}` at the
+top of hello.pas): the output is the same, as for `examples/pi.xpr`,
+`Shellsort.xpr` and `hemmingweight.xpr` given to CompileFile. Quicksort,
+expressions and collections stop, and dotprod prints its timings twice,
+with or without the JIT.
+
 Limits of the self-compiled Express (as a test, not for use):
 * FFI works (libffi loaded through LoadLibrary, its routines called through
   the running Express's FFI); C calling back into the compiled Express

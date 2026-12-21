@@ -863,7 +863,16 @@ procedure TJitEmitter.Load_Int_Operand(const arg: TOperand; Reg: EReg);
 var ConstVal: Int64;
 begin
   if arg.Pos = mpConst then begin
-    ConstVal := PInt64(ConstBase + arg.Data.Addr)^;
+    // a constant is stored at its own width: read it so, as a local is
+    case BaseJITType(arg.BaseType) of
+      xtInt8:   ConstVal := PInt8  (ConstBase + arg.Data.Addr)^;
+      xtInt16:  ConstVal := PInt16 (ConstBase + arg.Data.Addr)^;
+      xtInt32:  ConstVal := PInt32 (ConstBase + arg.Data.Addr)^;
+      xtUInt8:  ConstVal := PUInt8 (ConstBase + arg.Data.Addr)^;
+      xtUInt16: ConstVal := PUInt16(ConstBase + arg.Data.Addr)^;
+      xtUInt32: ConstVal := PUInt32(ConstBase + arg.Data.Addr)^;
+      else      ConstVal := PInt64 (ConstBase + arg.Data.Addr)^;
+    end;
     MOV_Reg_Imm64(Reg, ConstVal);
   end else if arg.Pos = mpLocal then begin
     case BaseJITType(arg.BaseType) of
