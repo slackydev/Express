@@ -1742,6 +1742,7 @@ begin
     astnode.DelayedCompile(NullResVar);
   end;
 
+  astnode.ctx.FinishClasses();
   Result := astnode.ctx.Intermediate;
 end;
 
@@ -3675,7 +3676,7 @@ end;
 function XTree_ClassDecl.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
   ParentType: XType_Class;
-  NewClassType: XType_Class;
+  NewClassType, Waiting: XType_Class;
   FieldNames: XStringList;
   FieldTypes: XTypeList;
   FieldInfo: XFieldInfoList;
@@ -3849,6 +3850,14 @@ begin
   NewClassType.ManualFree := FSettings.PascalInts or ((ParentType <> nil) and ParentType.ManualFree);
   ctx.ResolveToFinalType(XType(NewClassType));
   ctx.AddClass(ClassDeclName, NewClassType);
+  // now that the class exists: its fields typed as itself, and the fields of
+  // earlier classes that were waiting for it (their size is unknown until then)
+  for i := 0 to ctx.Intermediate.ClassVMTs.High do
+  begin
+    Waiting := ctx.Intermediate.ClassVMTs.Data[i].DeclType as XType_Class;
+    if (Waiting.FinalFieldCount = 0) and not Waiting.IsForwardShell then
+      ctx.ResolveToFinalType(XType(Waiting));
+  end;
 
   // an inner alias of the class itself (TSelfType = TDict<K,V>) could not
   // be resolved before the class existed: now it can
@@ -12092,6 +12101,10 @@ var
       // If LHS is a pointer (e.g., a[j].str), DEREF it to get the old string pointer.
       OldLeftValueVar := ctx.GetTempVar(LeftVar.VarType);
       OldLeftValueVar.IsTemporary := True; // this menas no collect, hmm.
+      // Released below, so the abandoned-temp cleanup must skip it. Marked here:
+      // compiling the release may add variables after it.
+      OldLeftValueVar.IsBorrowedRef := True;
+      ctx.Variables.Data[ctx.Variables.High].IsBorrowedRef := True;
       Self.Emit(GetInstr(icDREF, [OldLeftValueVar, LeftVar, Immediate(LeftVar.VarType.Size)]), FDocPos);
     end
     else
@@ -12114,16 +12127,7 @@ var
 
     // Release the OLD value of Left
     if (not (cfNoCollect in Flags)) then
-    begin
       ctx.EmitCollect(OldLeftValueVar);
-      // Prevent EmitAbandonedTempCleanup from double-collecting this slot.
-      // We just explicitly released it; mark it borrowed so cleanup skips it.
-      if LeftVar.Reference then
-      begin
-        OldLeftValueVar.IsBorrowedRef := True;
-        ctx.Variables.Data[ctx.Variables.High].IsBorrowedRef := True;
-      end;
-    end;
 
     // Perform the actual assignment (pointer copy)
     if LeftVar.Reference then
