@@ -2525,7 +2525,7 @@ begin
           JitCtx.StackTop := StackPtr;
           PtrInt(Left) := TJITMethod(pc^.Args[4].Data.Addr)(BasePtr, @JitCtx);
           if PtrInt(Left) = 0 then
-            Inc(pc, pc^.nArgs-1)
+            Inc(pc, pc^.Args[3].Data.Addr-1) // the trace's length
           else if PtrInt(Left) < 0 then
             Self.RaiseJitStackOverflow()
           else

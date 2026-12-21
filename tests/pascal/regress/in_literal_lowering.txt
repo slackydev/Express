@@ -1,0 +1,4 @@
+4 8 24
+char ok
+int ok
+arr ok

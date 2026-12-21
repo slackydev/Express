@@ -35,6 +35,7 @@ const
 
   // How large can a inline function be?
   INLINE_MAX_FRAME_SZ = 256+128;
+  INLINE_MAX_GROWTH = 1024;  // bytes a caller's frame may grow by inlined bodies
 
 type
   EOptimizerFlag = (optCmpFlag, optSpecializeExpr);
@@ -851,21 +852,32 @@ var
   i, removals, tableEnd: Int32;
 
   // FMA+DREF may only fuse when the address is consumed by the DREF alone.
-  // ManagedAssign reuses it a few instructions later for the STORE
-  // (DREF old value, Collect old, STORE new), so look ahead for any use.
+  // ManagedAssign reuses it later for the STORE (DREF old value, Collect
+  // old, STORE new), so look for any use up to the end of the function.
+  // A fixed window is not enough: what sits between can be an inlined
+  // body (arr[i] := nil, with the release of the old value inlined).
+  // A nested function's body is skipped over, not taken as the end.
   function AddrUsedLater(at: Int32): Boolean;
-  const
-    LOOKAHEAD = 8;
   var
-    k, a: Int32;
+    k, a, depth: Int32;
     Addr: TOperand;
   begin
     Addr := Bytecode.Code.Data[at].Args[3];
-    for k := at + 2 to Min(at + 1 + LOOKAHEAD, Bytecode.Code.High) do
+    depth := 0;
+    for k := at + 2 to Bytecode.Code.High do
+    begin
+      if Bytecode.Code.Data[k].Code = bcNEWFRAME then
+        Inc(depth)
+      else if Bytecode.Code.Data[k].Code = bcRET_RAISE then
+      begin
+        if depth = 0 then Exit(False);
+        Dec(depth);
+      end;
       for a := 0 to Bytecode.Code.Data[k].nArgs - 1 do
         if (Bytecode.Code.Data[k].Args[a].Pos = Addr.Pos) and
            (Bytecode.Code.Data[k].Args[a].Data.Addr = Addr.Data.Addr) then
           Exit(True);
+    end;
     Result := False;
   end;
 
@@ -1424,62 +1436,71 @@ var
   PushCount: Int32;
   PopIdx: array of Int32;
   PopCount: Int32;
-  RetJumps: specialize TArrayList<Int32>;
-  BodyLen, pi, target, reloff, funcIdx: Int32;
-  Zone: TJumpZone;
+  BodyLen, pi, target, funcIdx: Int32;
+  Sites: array of record CSI, PushStart, PushCount: Int32; Body: TInstructionList; end;
+  nSites, site, shift, OldSz, Extra: Int32;
+  ExtraFrame, NewPos: array of Int32;
+  ip: ^TInstruction;
+  NewCode: TInstructionList;
+  NewDocPos: TDocPosList;
+  NewSettings: TSettingsList;
 
-  // Setup for binary search
-  FunctionTableTop: Int32;
+  // Setup for binary search: FnOrder holds the function table's indices
+  // sorted by DataLocation. The table itself is not in that order once
+  // imported units and generic specializations are compiled, and cutting
+  // the search at the first entry out of order left nearly every callee
+  // unfound (5 of 4124 in the self-host), so nothing was inlined.
+  FnOrder: array of Int32;
   procedure SetFunctionTableTop();
-  var Prev, i: Int32;
+  var i, j, gap, t: Int32; key: PtrUInt;
   begin
-    FunctionTableTop := 0;
-    if High(Self.Intermediate.FunctionTable) = 0 then Exit;
-
-    // It should be safe to assume that users defined code has sequential steps for var locations
-    FunctionTableTop := High(Self.Intermediate.FunctionTable);
-    Prev := 0;
-    for i := 0 to High(Self.Intermediate.FunctionTable) do
+    SetLength(FnOrder, Length(Self.Intermediate.FunctionTable));
+    for i := 0 to High(FnOrder) do FnOrder[i] := i;
+    // shell sort by DataLocation (no nested routine: plain loops)
+    gap := 1;
+    while gap < Length(FnOrder) div 3 do gap := gap * 3 + 1;
+    while gap > 0 do
     begin
-      if Prev > Self.Intermediate.FunctionTable[i].DataLocation then
+      for i := gap to High(FnOrder) do
       begin
-        FunctionTableTop := i-1;
-        break;
+        t := FnOrder[i];
+        key := Self.Intermediate.FunctionTable[t].DataLocation;
+        j := i;
+        while (j >= gap) and (Self.Intermediate.FunctionTable[FnOrder[j - gap]].DataLocation > key) do
+        begin
+          FnOrder[j] := FnOrder[j - gap];
+          Dec(j, gap);
+        end;
+        FnOrder[j] := t;
       end;
-      Prev := Self.Intermediate.FunctionTable[i].DataLocation;
+      gap := gap div 3;
     end;
-    {$IFDEF VERBOSE}
-    WriteLn('Functiontable inline options: ', FunctionTableTop+1, ' - from: ', Length(Self.Intermediate.FunctionTable));
-    {$ENDIF}
   end;
 
-  // binary search  0..FuncTableTop
+  // binary search over FnOrder
   function FindFunc(VarAddr: Int32): Int32;
   var
-    LowIdx, HighIdx, MidIdx, k: Int32;
-    CurrentLoc: Int32;
+    LowIdx, HighIdx, MidIdx: Int32;
+    CurrentLoc: PtrUInt;
   begin
     Result := -1;
+    if VarAddr < 0 then Exit;
 
     LowIdx := 0;
-    HighIdx := FunctionTableTop;
+    HighIdx := High(FnOrder);
 
     while LowIdx <= HighIdx do
     begin
       MidIdx := LowIdx + (HighIdx - LowIdx) div 2;
-      CurrentLoc := Self.Intermediate.FunctionTable[MidIdx].DataLocation;
+      CurrentLoc := Self.Intermediate.FunctionTable[FnOrder[MidIdx]].DataLocation;
 
-      if CurrentLoc = VarAddr then
-        Exit(MidIdx)
-      else if CurrentLoc < VarAddr then
+      if CurrentLoc = PtrUInt(VarAddr) then
+        Exit(FnOrder[MidIdx])
+      else if CurrentLoc < PtrUInt(VarAddr) then
         LowIdx := MidIdx + 1
       else
         HighIdx := MidIdx - 1;
     end;
-
-    //for k := 0 to FunctionTableTop do
-    //  if Self.Intermediate.FunctionTable[k].DataLocation = VarAddr then
-    //    Exit(k);
   end;
 
   // Every function body is wrapped in one try (its cleanup handler). A second
@@ -1508,7 +1529,7 @@ var
     end;
   end;
 
-  function IsCandidate(const Instr: TInstruction): Boolean;
+  function IsCandidate(const Instr: TInstruction; CallAt: Int32): Boolean;
   var
     funcIdx, fl: Int32;
   begin
@@ -1521,7 +1542,10 @@ var
 
     fl := Self.Intermediate.FunctionTable[funcIdx].CodeLocation + 1;
     if fl >= Self.Intermediate.Code.Size then Exit;
-    if not Self.Intermediate.Settings.Data[fl].CanInline then Exit;
+    // explicit only: {$inline on} at the call allows it, @inline on the
+    // callee asks for it
+    if not Self.Intermediate.Settings.Data[CallAt].CanInline then Exit;
+    if not Self.Intermediate.Settings.Data[fl].InlineMarked then Exit;
     if Self.Intermediate.Code.Data[fl].Code <> icNEWFRAME then Exit;
     if HasUserTry(fl) then Exit;
     Result := Self.Intermediate.Code.Data[fl].Args[0].Arg <= INLINE_MAX_FRAME_SZ;
@@ -1585,11 +1609,21 @@ var
       end;
   end;
 
+  // The NEWFRAME of the function the code at From belongs to. A nested
+  // function's body sits inside its parent's code, ended by its RET_RAISE:
+  // walking back, a site after it must skip that whole body, or the
+  // nested function's frame grows while the parent's frame, which the
+  // inlined body's locals are laid out in, stays too small.
   function FindNF(From: Int32): Int32;
-  var k: Int32;
+  var k, depth: Int32;
   begin
+    depth := 0;
     for k := From downto 0 do
-      if Self.Intermediate.Code.Data[k].Code = icNEWFRAME then Exit(k);
+      case Self.Intermediate.Code.Data[k].Code of
+        icRET_RAISE: if k < From then Inc(depth);
+        icNEWFRAME:
+          if depth = 0 then Exit(k) else Dec(depth);
+      end;
     Result := -1;
   end;
 
@@ -1599,51 +1633,6 @@ var
     for k := 0 to Body.Size - 1 do
       if Body.Data[k].Code = icNEWFRAME then Exit(Body.Data[k].Args[0].Arg);
     Result := -1;
-  end;
-
-  procedure IRInsert(From, N: Int32);
-  var
-    NewCode:     TInstructionList;
-    NewDocPos:   TDocPosList;
-    NewSettings: TSettingsList;
-    Empty:       TInstruction;
-    EmptyDP:     TDocPos;
-    EmptyS:      TCompilerSettings;
-    k, OldSz:   Int32;
-  begin
-    OldSz := Self.Intermediate.Code.Size;
-    NewCode.Init([]);
-    NewDocPos.Init([]);
-    NewSettings.Init([]);
-
-    FillChar(Empty,   SizeOf(Empty),   0);
-    FillChar(EmptyDP, SizeOf(EmptyDP), 0);
-    FillChar(EmptyS,  SizeOf(EmptyS),  0);
-
-    for k := 0 to From - 1 do
-    begin
-      NewCode.Add(Self.Intermediate.Code.Data[k]);
-      NewDocPos.Add(Self.Intermediate.DocPos.Data[k]);
-      NewSettings.Add(Self.Intermediate.Settings.Data[k]);
-    end;
-
-    for k := 0 to N - 1 do
-    begin
-      NewCode.Add(Empty);
-      NewDocPos.Add(EmptyDP);
-      NewSettings.Add(EmptyS);
-    end;
-
-    for k := From to OldSz - 1 do
-    begin
-      NewCode.Add(Self.Intermediate.Code.Data[k]);
-      NewDocPos.Add(Self.Intermediate.DocPos.Data[k]);
-      NewSettings.Add(Self.Intermediate.Settings.Data[k]);
-    end;
-
-    Self.Intermediate.Code     := NewCode;
-    Self.Intermediate.DocPos   := NewDocPos;
-    Self.Intermediate.Settings := NewSettings;
   end;
 
   procedure SweepIntermediate();
@@ -1742,14 +1731,22 @@ var
   end;
 
 begin
-  CSI := 0;
   SetFunctionTableTop();
 
+  // Pass 1 reads the code as it came in and decides every call site to
+  // inline, with its cloned body. Pass 2 then rebuilds the code once with
+  // all bodies in place. Inserting one body at a time cost a copy of the
+  // whole program and a rebuild of every jump zone per call site, which
+  // was quadratic and never finished on the self-host (thousands of
+  // Length/High call sites).
+  SetLength(ExtraFrame, Self.Intermediate.Code.Size);
+  nSites := 0;
+  CSI := 0;
   while CSI < Self.Intermediate.Code.Size do
   begin
     CallInstr := Self.Intermediate.Code.Data[CSI];
 
-    if not IsCandidate(CallInstr) then
+    if not IsCandidate(CallInstr, CSI) then
     begin
       Inc(CSI);
       Continue;
@@ -1769,7 +1766,11 @@ begin
     CFrameSize := BodyNF(CBody);
     if CFrameSize < 0 then begin Inc(CSI); Continue; end;
 
-    CallerSTop := Self.Intermediate.Code.Data[CallerNFIdx].Args[0].Arg;
+    // each inlined body gets its own region past the caller's frame, and a
+    // caller grows by at most INLINE_MAX_GROWTH: a frame is zeroed on every
+    // call, so a large routine full of inlined bodies got slower, not faster
+    if ExtraFrame[CallerNFIdx] + CFrameSize > INLINE_MAX_GROWTH then begin Inc(CSI); Continue; end;
+    CallerSTop := Self.Intermediate.Code.Data[CallerNFIdx].Args[0].Arg + ExtraFrame[CallerNFIdx];
     LOffset    := CallerSTop;
 
     j := CSI - 1;
@@ -1854,7 +1855,6 @@ begin
       CBody.Data[PopIdx[k]] := Repl;
     end;
 
-    RetJumps.Init([]);
     for i := 0 to CBody.Size - 1 do
       if CBody.Data[i].Code = icRET then
       begin
@@ -1864,44 +1864,117 @@ begin
         CBody.Data[i].Args[0].Pos := mpImm;
         CBody.Data[i].Args[0].BaseType := xtUnknown;
         CBody.Data[i].nArgs       := 1;
-        RetJumps.Add(i);
       end;
 
     BodyLen := CBody.Size;
 
-    UpdateJumpsAtIR(CSI, BodyLen);
-    IRInsert(CSI, BodyLen);
-
+    // a return leaves the body for the instruction after it: the call
+    // slot, which pass 2 puts right after the body
     for i := 0 to BodyLen - 1 do
-    begin
-      Self.Intermediate.Code.Data[CSI + i] := CBody.Data[i];
-      Self.Intermediate.DocPos.Data[CSI + i]   := Self.Intermediate.DocPos.Data[CSI + BodyLen];
-      Self.Intermediate.Settings.Data[CSI + i] := Self.Intermediate.Settings.Data[CSI + BodyLen];
-    end;
+      if (CBody.Data[i].Code = icRELJMP) and (CBody.Data[i].Args[0].Arg = $7FFFFFFE) then
+        CBody.Data[i].Args[0].Arg := BodyLen - i - 1;
 
-    target := CSI + BodyLen;
-    for i := 0 to RetJumps.High do
-    begin
-      pi     := CSI + RetJumps.Data[i];
-      reloff := target - pi - 1;
-      Self.Intermediate.Code.Data[pi].Args[0].Arg := reloff;
-      Zone.JmpFrom := pi;
-      Zone.JmpTo   := target - 1;
-      Zone.Kind    := jkRelative;
-      JumpZones.Add(Zone);
-    end;
+    Inc(ExtraFrame[CallerNFIdx], CFrameSize);
 
-    for i := 0 to PushCount - 1 do
-      Self.Intermediate.Code.Data[j + i].Code := icERROR;
-    Self.Intermediate.Code.Data[CSI + BodyLen].Code := icERROR;
+    if nSites = Length(Sites) then SetLength(Sites, 2 * nSites + 16);
+    Sites[nSites].CSI       := CSI;
+    Sites[nSites].PushStart := j;
+    Sites[nSites].PushCount := PushCount;
+    Sites[nSites].Body      := CBody;
+    Inc(nSites);
 
-    Self.Intermediate.Code.Data[CallerNFIdx].Args[0].Arg := CallerSTop + CFrameSize;
-
-    Self.BuildJumpZones();
-
-    Inc(CSI, BodyLen);
+    Inc(CSI);
   end;
 
+  if nSites > 0 then
+  begin
+    OldSz := Self.Intermediate.Code.Size;
+    Extra := 0;
+    for k := 0 to nSites - 1 do Inc(Extra, Sites[k].Body.Size);
+
+    // NewPos[i]: where old instruction i lands; a body goes in before its call
+    SetLength(NewPos, OldSz + 1);
+    site := 0; shift := 0;
+    for i := 0 to OldSz - 1 do
+    begin
+      if (site < nSites) and (Sites[site].CSI = i) then
+      begin
+        Inc(shift, Sites[site].Body.Size);
+        Inc(site);
+      end;
+      NewPos[i] := i + shift;
+    end;
+    NewPos[OldSz] := OldSz + shift;
+
+    // jumps of the old code, to their new places
+    for i := 0 to OldSz - 1 do
+    begin
+      ip := @Self.Intermediate.Code.Data[i];
+      case ip^.Code of
+        icJMP, icIncTry:
+          if (ip^.Args[0].Arg >= 0) and (ip^.Args[0].Arg <= OldSz) then
+            ip^.Args[0].Arg := NewPos[ip^.Args[0].Arg];
+        icRELJMP, icJBREAK, icJCONT, icJFUNC:
+          begin
+            target := i + ip^.Args[0].Arg;
+            if (target >= 0) and (target <= OldSz) then
+              ip^.Args[0].Arg := NewPos[target] - NewPos[i];
+          end;
+        icJZ, icJNZ, icJNIL:
+          begin
+            target := i + ip^.Args[1].Arg;
+            if (target >= 0) and (target <= OldSz) then
+              ip^.Args[1].Arg := NewPos[target] - NewPos[i];
+          end;
+      end;
+    end;
+
+    for i := 0 to High(Self.Intermediate.FunctionTable) do
+    begin
+      CFunc := Self.Intermediate.FunctionTable[i];
+      if CFunc.CodeLocation < PtrUInt(OldSz) then
+        CFunc.CodeLocation := NewPos[CFunc.CodeLocation];
+      Self.Intermediate.FunctionTable[i] := CFunc;
+    end;
+
+    for i := 0 to OldSz - 1 do
+      if ExtraFrame[i] <> 0 then
+        Inc(Self.Intermediate.Code.Data[i].Args[0].Arg, ExtraFrame[i]);
+
+    // the pushes and the call itself are gone: the body took their place
+    for k := 0 to nSites - 1 do
+    begin
+      for i := 0 to Sites[k].PushCount - 1 do
+        Self.Intermediate.Code.Data[Sites[k].PushStart + i].Code := icERROR;
+      Self.Intermediate.Code.Data[Sites[k].CSI].Code := icERROR;
+    end;
+
+    NewCode.Init([]);
+    NewDocPos.Init([]);
+    NewSettings.Init([]);
+    site := 0;
+    for i := 0 to OldSz - 1 do
+    begin
+      if (site < nSites) and (Sites[site].CSI = i) then
+      begin
+        for k := 0 to Sites[site].Body.Size - 1 do
+        begin
+          NewCode.Add(Sites[site].Body.Data[k]);
+          NewDocPos.Add(Self.Intermediate.DocPos.Data[i]);
+          NewSettings.Add(Self.Intermediate.Settings.Data[i]);
+        end;
+        Inc(site);
+      end;
+      NewCode.Add(Self.Intermediate.Code.Data[i]);
+      NewDocPos.Add(Self.Intermediate.DocPos.Data[i]);
+      NewSettings.Add(Self.Intermediate.Settings.Data[i]);
+    end;
+
+    Self.Intermediate.Code     := NewCode;
+    Self.Intermediate.DocPos   := NewDocPos;
+    Self.Intermediate.Settings := NewSettings;
+    Self.BuildJumpZones();
+  end;
   SweepIntermediate();
 end;
 

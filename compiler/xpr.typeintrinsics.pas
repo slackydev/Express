@@ -1116,6 +1116,15 @@ begin
     end;
 
     Body.List += VarDecl(['raw'], FContext.GetType(xtPointer), SelfAsPtr());
+    // no managed items: nothing to dispose or assign, the native version
+    if not ItemType.IsManagedType(FContext) then
+      Body.List += Assign(
+        XTree_TypeCast.Create(FContext.GetType(xtPointer), SelfId(), FContext, FDocPos),
+        XTree_Invoke.Create(
+          Id('__array_setlength_raw'),
+          [Id('raw'), Id(ArgName), IntLiteral(ItemType.Size)],
+          FContext, FDocPos))
+    else
     Body.List += Assign(
       XTree_TypeCast.Create(
         FContext.GetType(xtPointer),
