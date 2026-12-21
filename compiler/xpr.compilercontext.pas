@@ -1714,6 +1714,7 @@ var
   IndexList: XIntList;
   i, Penalty: Int32;
   PrefixedName, NS, LName, LPrefixed, LPrivate: string;
+  PList: ^XIntList;
 
   procedure AddVarsFromIndexList(const IndexList: XIntList; IsGlobal: Boolean; CostDistance: Int32);
   var
@@ -1753,20 +1754,20 @@ begin
     Penalty := 0;
     if PrivateNamespace <> '' then
     begin
-      IndexList := Self.VarDecl[i].GetDef(LPrivate, NULL_INT_LIST);
-      AddVarsFromIndexList(IndexList, not IsInsideFunction(i), (Self.Scope - i));
+      PList := Self.VarDecl[i].GetRef(LPrivate);
+      if PList <> nil then AddVarsFromIndexList(PList^, not IsInsideFunction(i), (Self.Scope - i));
       Penalty := 1;
     end;
 
     if CurrentNamespace <> '' then
     begin
-      IndexList := Self.VarDecl[i].GetDef(LPrefixed, NULL_INT_LIST);
-      AddVarsFromIndexList(IndexList, not IsInsideFunction(i), Penalty + (Self.Scope - i));
+      PList := Self.VarDecl[i].GetRef(LPrefixed);
+      if PList <> nil then AddVarsFromIndexList(PList^, not IsInsideFunction(i), Penalty + (Self.Scope - i));
       Inc(Penalty);
     end;
 
-    IndexList := Self.VarDecl[i].GetDef(LName, NULL_INT_LIST);
-    AddVarsFromIndexList(IndexList, not IsInsideFunction(i), Penalty + (Self.Scope - i));
+    PList := Self.VarDecl[i].GetRef(LName);
+    if PList <> nil then AddVarsFromIndexList(PList^, not IsInsideFunction(i), Penalty + (Self.Scope - i));
   end;
 
   // then the used units, the last used first: a later unit's routine hides an
@@ -1775,10 +1776,10 @@ begin
   Inc(Penalty, Self.Scope + 1);
   for NS in UsedNamespacesLower() do
   begin
-    IndexList := Self.VarDecl[GLOBAL_SCOPE].GetDef(NS + LName, NULL_INT_LIST);
-    if IndexList.Data <> nil then
+    PList := Self.VarDecl[GLOBAL_SCOPE].GetRef(NS + LName);
+    if (PList <> nil) and (PList^.Data <> nil) then
     begin
-      AddVarsFromIndexList(IndexList, True, Penalty);
+      AddVarsFromIndexList(PList^, True, Penalty);
       Inc(Penalty);
     end;
   end;
