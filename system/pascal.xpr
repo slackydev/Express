@@ -384,3 +384,43 @@ func _BeginThreadRun(f: TThreadFunc; p: Pointer)
 
 func BeginThread(f: TThreadFunc; p: Pointer): TThreadID
   Result := ThreadSpawn(_BeginThreadRun, f, p)
+
+func CloseThread(h: TThreadID): UInt32
+  Result := ThreadClose(h)
+
+// FPC's Random(n): 0..n-1
+func Random(n: Int64): Int64
+  Result := RandInt(0, n - 1)
+
+func WaitForThreadTerminate(h: TThreadID; timeout: Int64): Int64
+  ThreadJoin(h)
+  Result := 0
+
+func SuspendThread(h: TThreadID): UInt32
+  Result := ThreadSuspend(h)
+
+func ResumeThread(h: TThreadID): UInt32
+  Result := ThreadResume(h)
+
+type PRTLCriticalSection = ^TRTLCriticalSection
+
+func GetMemoryManager(ref mm: TMemoryManager)
+  mm := GetMemoryManager()
+
+// GetMem(p, n): the procedure form
+func GetMem(ref p: Pointer; size: Int64)
+  p := GetMem(size)
+
+func Randomize()
+  RandSeed := Int32(GetTickCount() and $7FFFFFFF)
+
+// FPC's heap status: Express does not track it, so it reads as zero
+type TFPCHeapStatus = record
+  MaxHeapSize: UInt64
+  MaxHeapUsed: UInt64
+  CurrHeapSize: UInt64
+  CurrHeapUsed: UInt64
+  CurrHeapFree: UInt64
+
+func GetFPCHeapStatus(): TFPCHeapStatus
+  Result.CurrHeapUsed := 0

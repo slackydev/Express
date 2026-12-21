@@ -18,14 +18,19 @@ Strings: `compiler/header.inc` turns `{$zerobasedstrings off}` on, so `s[1]` is
 the first character for Express as for FPC (FPC ignores the switch there, it is
 its default). The stand-in units do the same.
 
-Status: 6 of 25 units compile: xpr.utils, xpr.dictionary, xpr.tokenizer,
-xpr.types, xpr.errors and ffi (25 of 25 parse; see `tests/pascal/parseprobe.lpr`).
-Compiling xpr.vartypes now gets through xpr.compilercontext, ffi,
-xpr.interpreter and xpr.intermediate into xpr.bytecodeemitter. The next
-blockers: a `Variant + Variant` that picks the array `+` once xpr.types is in
-scope (xpr.bytecodeemitter), `GetEvalRes` overloads (xpr.vartypes:316),
-`OutOfRangeError` (xpr.types:618) and `MAP_ANON` (JIT_x64).
+Status: 25 of 25 units compile, each through a program that uses it (so
+xpr.express pulls in the whole compiler). Compiling is not running: nothing
+here runs the compiled compiler yet. Known gaps in the stand-ins: no untyped
+`var Buffer` parameters (TMemoryStream and the serial routines take a Char),
+FileOpen/FileSeek always fail, GetFPCHeapStatus reads zero, StrToFloat of bad
+text gives 0, BeginThread runs on ThreadSpawn and the Interlocked routines
+are not atomic. `uses Foo` in Pascal finds `Foo.pas` before `Foo.xpr`, and
+`SysUtils.Now` where the unit has no `Now` is Express's own `Now`.
 
 Source changes made so far, where a rewrite was simpler than the feature:
 * `xpr.dictionary.pas`: `xprHash(PByte(@k[1]), ...)`, as a typed `^Char` does
   not pass for a `PByte` parameter.
+* `compiler/header.inc`: `xpr_DisableJIT` under `EXPRESS`: the low JIT is left out.
+* `xpr.pascalparser.pas`: `IndexArgs() + XTree_Node(..)` for `IndexArgs() + [..]`,
+  as Express types an array literal of class items by its own item class.
+* `xpr.import.system.pas`: `DynLibs` in the implementation's uses, for LoadLibrary.

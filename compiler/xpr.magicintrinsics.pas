@@ -83,6 +83,11 @@ uses
   xpr.ffi,
   ffi;
 
+var
+  // the classes default() is expanding the fields of, innermost last
+  GDefaultClasses: array of XType_Class;
+
+
 
 function XTree_Default.ResType(): XType;
 begin
@@ -199,8 +204,16 @@ begin
         FieldClass := FieldClass.Parent;
       end;
 
+      // a class whose fields lead back to itself (a linked node) is expanded
+      // once: deeper down the object is only set to nil
+      for i := 0 to High(GDefaultClasses) do
+        if GDefaultClasses[i] = ThisClass then HasFields := False;
+
       if HasFields then
       begin
+        SetLength(GDefaultClasses, Length(GDefaultClasses) + 1);
+        GDefaultClasses[High(GDefaultClasses)] := ThisClass;
+        try
         // Compile the target once to read the class pointer value
         ClassPtrVar := TargetArgNode.Compile(NullResVar, Flags);
         ClassPtrVar := ClassPtrVar.IfRefDeref(ctx);
@@ -242,6 +255,9 @@ begin
         end;
 
         ctx.PatchJump(skipFields);
+        finally
+          SetLength(GDefaultClasses, Length(GDefaultClasses) - 1);
+        end;
       end;
 
       // Write nil to Self WITHOUT calling Collect

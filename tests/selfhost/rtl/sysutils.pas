@@ -35,6 +35,9 @@ type
   PWideChar = ^UnicodeChar;
   PSizeUInt = ^SizeUInt;
   TPointerArray = array[0..134217726] of Pointer;
+  TSysCharSet = set of AnsiChar;
+  THandle = Int64;
+  TFloatFormat = (ffGeneral, ffExponent, ffFixed, ffNumber, ffCurrency);
   PPointerArray = ^TPointerArray;
   PNativeInt = ^NativeInt;
   PNativeUInt = ^NativeUInt;
@@ -57,7 +60,8 @@ type
 const
   varEmpty = 0; varNull = 1; varSmallint = 2; varInteger = 3; varSingle = 4;
   varDouble = 5; varBoolean = 11; varShortInt = 16; varByte = 17; varWord = 18;
-  varLongWord = 19; varInt64 = 20; varQWord = 21; varString = 256;
+  varLongWord = 19; varInt64 = 20; varQWord = 21; varUInt64 = 21; varString = 256;
+  varOleStr = 8; varUString = 258;
 
 operator := (x: Int64): Variant;
 operator := (x: Double): Variant;
@@ -87,6 +91,7 @@ function VarToStr(const V: Variant): string;
 
 var
   FormatSettings: TFormatSettings;
+  DefaultFormatSettings: TFormatSettings;
   Output: TextFile;
 
 type
@@ -98,6 +103,24 @@ function StringRefCount(const S: string): SizeInt;
 function Trim(const S: string): string;
 function SameText(const A, B: string): Boolean;
 function CompareStr(const A, B: string): Int32;
+function GetTickCount64: UInt64;
+function StringOfChar(C: Char; N: Int32): string;
+function FloatToStrF(Value: Double; Format: TFloatFormat; Precision, Digits: Int32; const FS: TFormatSettings): string;
+function FileOpen(const FileName: string; Mode: Int32): Int64;
+function FileSeek(Handle: Int64; Offset: Int64; Origin: Int32): Int64;
+procedure FileClose(Handle: Int64);
+
+const
+  fmOpenRead = 0;
+  fmOpenWrite = 1;
+  fmOpenReadWrite = 2;
+  fmShareDenyNone = $40;
+  fsFromBeginning = 0;
+  fsFromCurrent = 1;
+  fsFromEnd = 2;
+function IntToHex(Value: UInt64): string;
+procedure DecodeDate(D: Double; var Year, Month, Day: Word);
+procedure DecodeTime(D: Double; var Hour, Min, Sec, MSec: Word);
 function CompareText(const A, B: string): Int32;
 function BoolToStr(B: Boolean; UseBoolStrs: Boolean = False): string;
 function StringReplace(const S, OldPattern, NewPattern: string; Flags: TReplaceFlags): string;
@@ -413,6 +436,59 @@ begin
   while (a <= b) and (S[a] <= ' ') do Inc(a);
   while (b >= a) and (S[b] <= ' ') do Dec(b);
   Result := Copy(S, a, b - a + 1);
+end;
+
+procedure DecodeDate(D: Double; var Year, Month, Day: Word);
+var y, m, dd: Int64;
+begin
+  DecodeDate(D, y, m, dd);
+  Year := y; Month := m; Day := dd;
+end;
+
+procedure DecodeTime(D: Double; var Hour, Min, Sec, MSec: Word);
+var h, m, s, ms: Int64;
+begin
+  DecodeTime(D, h, m, s, ms);
+  Hour := h; Min := m; Sec := s; MSec := ms;
+end;
+
+function IntToHex(Value: UInt64): string;
+begin
+  Result := IntToHex(Int64(Value), 16);
+end;
+
+function StringOfChar(C: Char; N: Int32): string;
+var i: Int32;
+begin
+  Result := '';
+  for i := 1 to N do Result := Result + C;
+end;
+
+function FloatToStrF(Value: Double; Format: TFloatFormat; Precision, Digits: Int32; const FS: TFormatSettings): string;
+begin
+  // fixed point with Digits decimals; the other formats fall back to it
+  Result := FormatFloat('0.' + StringOfChar('0', Digits), Value);
+  if Digits = 0 then Result := FormatFloat('0', Value);
+end;
+
+// files go through Express's own ReadFile/WriteFile: no handles here
+function FileOpen(const FileName: string; Mode: Int32): Int64;
+begin
+  Result := -1;
+end;
+
+function FileSeek(Handle: Int64; Offset: Int64; Origin: Int32): Int64;
+begin
+  Result := -1;
+end;
+
+procedure FileClose(Handle: Int64);
+begin
+end;
+
+function GetTickCount64: UInt64;
+begin
+  Result := GetTickCount();
 end;
 
 function CompareStr(const A, B: string): Int32;

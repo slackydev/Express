@@ -13,7 +13,7 @@ for f in ${@:-$(find compiler -name "*.pas" | sort)}; do
   n=$((n+1))
   w=$WRAP/w_$(basename "$f" .pas).pas
   printf 'program w;\n{$zerobasedstrings off}\nuses %s;\nbegin\nend.\n' "$u" > "$w"
-  r=$(timeout 120 "$PROBE" "$w" 2>&1 | grep -E "^COMPILE" | head -1)
+  r=$(timeout 300 "$PROBE" "$w" 2>&1 | grep -E "^COMPILE" | head -1)
   case "$r" in
     COMPILE-OK*) ok=$((ok+1)); echo "OK   $f";;
     *) echo "FAIL $f :: ${r#*:: }" | cut -c1-240;;

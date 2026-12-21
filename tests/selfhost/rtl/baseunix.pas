@@ -8,6 +8,7 @@ type
     tv_sec, tv_usec: Int64;
   end;
   PTimeVal = ^TTimeVal;
+  PFDSet = Pointer;
   TTimeZone = record
     tz_minuteswest, tz_dsttime: Int32;
   end;

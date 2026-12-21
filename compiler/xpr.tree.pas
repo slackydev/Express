@@ -3576,7 +3576,10 @@ var
   SourceVar: TXprVar;
 begin
   RetypeUntypedDeref();
-  if (Self.ResType() is XType_Pointer) or (Self.ResType().BaseType in XprOrdinalTypes) then
+  if (Self.ResType() is XType_Pointer) or (Self.ResType().BaseType in XprOrdinalTypes) or
+     // Double(p^) := x, Double(i64) := x: the same memory seen as a float
+     ((Self.ResType().BaseType in XprFloatTypes) and (Expression.ResType() <> nil) and
+      (Expression.ResType().Size = Self.ResType().Size)) then
   begin
     SourceVar := Expression.CompileLValue(Dest);
     Result := SourceVar;
@@ -4888,7 +4891,7 @@ var
 
       ctx.ResolveToFinalType(Self.ArgTypes[i]);
       if Self.ArgTypes[i] = nil then
-        ctx.RaiseExceptionFmt('Undefined type "%s" at parameter %d', [argTypeName, i+1], Self.FDocPos);
+        ctx.RaiseExceptionFmt('Undefined type "%s" at parameter %d (%s)', [argTypeName, i+1, ArgNames[i]], Self.FDocPos);
     end;
   end;
 
@@ -14153,6 +14156,10 @@ begin
   // Params are declared within the function - never captures
   for i := 0 to High(Func.ArgNames) do
     Declared.Include(XprCase(Func.ArgNames[i]));
+  // a recursive call is to itself: it needs no captures of another routine
+  // of the same name (nested routines are registered globally)
+  if Func.Name <> '' then
+    Declared.Include(XprCase(Func.Name));
 
   // Built-ins always in scope inside a function body. A function nested in
   // a method has no self of its own: it captures the method's.

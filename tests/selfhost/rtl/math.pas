@@ -6,6 +6,7 @@ interface
 type
   TFPUException = (exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision);
   TFPUExceptionMask = set of TFPUException;
+  TRoundToRange = -37..37;
 
 // Express does not trap float errors: the mask is kept, nothing else
 function GetExceptionMask: TFPUExceptionMask;
@@ -20,7 +21,18 @@ function Min(A, B: Double): Double; overload;
 function Max(A, B: Int64): Int64; overload;
 function Max(A, B: Double): Double; overload;
 
+function RoundTo(const AValue: Double; const Digits: TRoundToRange): Double;
+
 implementation
+
+function RoundTo(const AValue: Double; const Digits: TRoundToRange): Double;
+var F: Double; i: Int32;
+begin
+  F := 1;
+  for i := 1 to Abs(Digits) do F := F * 10;
+  if Digits < 0 then Result := Round(AValue * F) / F
+  else Result := Round(AValue / F) * F;
+end;
 
 var
   FPUMask: TFPUExceptionMask;

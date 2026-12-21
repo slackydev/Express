@@ -3445,6 +3445,8 @@ var
     SetNames: TStringArray;
     SetTypes: XTypeArray;
     SetPass: TPassArgsBy;
+    Parts: TStringArray;
+    k: Int32;
   begin
     if ReadName <> '' then
     begin
@@ -3454,7 +3456,12 @@ var
         Inv.SelfExpr := SelfNode();
         Get := Inv;
       end else
-        Get := XTree_Field.Create(SelfNode(), XTree_Identifier.Create(ReadName, FContext, Doc), FContext, Doc);
+      begin
+        Parts := ReadName.Split(['.']);
+        Get := SelfNode();
+        for k := 0 to High(Parts) do
+          Get := XTree_Field.Create(Get, XTree_Identifier.Create(Parts[k], FContext, Doc), FContext, Doc);
+      end;
       Result += MakeRoutine(Name, IdxNames, IdxTypes, IdxPass, PropType,
         XTree_Assign.Create(op_Asgn, XTree_Identifier.Create('Result', FContext, Doc), Get, FContext, Doc));
     end;
@@ -3519,6 +3526,11 @@ begin
     if XprCase(Current.Value) = 'read' then
     begin
       Next(); ReadName := Current.Value; Next();
+      // read FEmitter.Bytecode: a field of a field
+      while (Current.Token = tkDOT) and (Peek(1).Token = tkIDENT) do
+      begin
+        Next(); ReadName += '.' + Current.Value; Next();
+      end;
     end
     else if XprCase(Current.Value) = 'write' then
     begin

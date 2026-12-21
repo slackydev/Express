@@ -1083,9 +1083,12 @@ begin
   if (ResolvedPath = '') and ((Ext = '') or not ((Ext = '.xpr') or (Ext = '.pas') or (Ext = '.pp') or (Ext = '.inc'))) then
     for i := 0 to High(UNIT_EXTENSIONS) do
     begin
-      ResolvedPath := ResolveUnitPath(UnitPath + UNIT_EXTENSIONS[i], ImportingFileDir, Self.LibrarySearchPaths);
+      // a Pascal `uses` looks for Pascal source first (serial.pas, not system/serial.xpr)
+      if UsesUnit then Ext := UNIT_EXTENSIONS[(i + 1) mod Length(UNIT_EXTENSIONS)]
+      else Ext := UNIT_EXTENSIONS[i];
+      ResolvedPath := ResolveUnitPath(UnitPath + Ext, ImportingFileDir, Self.LibrarySearchPaths);
       if ResolvedPath = '' then
-        ResolvedPath := ResolveUnitPath(LowerCase(UnitPath) + UNIT_EXTENSIONS[i], ImportingFileDir, Self.LibrarySearchPaths);
+        ResolvedPath := ResolveUnitPath(LowerCase(UnitPath) + Ext, ImportingFileDir, Self.LibrarySearchPaths);
       if ResolvedPath <> '' then Break;
     end;
   Self.LibrarySearchPaths.Pop();
@@ -1730,6 +1733,14 @@ begin
       AddVarsFromIndexList(IndexList, True, Penalty);
       Inc(Penalty);
     end;
+  end;
+
+  // SysUtils.Now (Pascal), where the unit has no Now: Express's own Now
+  if (Result.Size = 0) and (Pos('::', Name) > 0) and FSettings.PascalInts then
+  begin
+    i := Pos('::', Name);
+    IndexList := Self.VarDecl[GLOBAL_SCOPE].GetDef(XprCase(Copy(Name, i + 2, Length(Name))), NULL_INT_LIST);
+    AddVarsFromIndexList(IndexList, True, Penalty);
   end;
 end;
 
