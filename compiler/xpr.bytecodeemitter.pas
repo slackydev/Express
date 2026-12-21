@@ -190,6 +190,11 @@ begin
       icJNZ:             BCInstr.Code := bcJNZ;
       icJNIL:            BCInstr.Code := bcJNIL;
 
+      // case dispatch: a 32-bit subject is read as it is, others were widened
+      icJTABLE:
+        if IR.Args[0].BaseType = xtInt32 then BCInstr.Code := bcJTABLE32
+        else                                  BCInstr.Code := bcJTABLE;
+
       // static jump
       icJMP:             BCInstr.Code := bcJMP;
 
@@ -843,7 +848,7 @@ end;
 
 procedure TBytecodeEmitter.Fuse();
 var
-  i, removals: Int32;
+  i, removals, tableEnd: Int32;
 
   // FMA+DREF may only fuse when the address is consumed by the DREF alone.
   // ManagedAssign reuses it a few instructions later for the STORE
@@ -866,10 +871,19 @@ var
 
 begin
   removals := 0;
+  tableEnd := -1;
   if Bytecode.Code.Size < 3 then Exit;
 
   for i:=0 to Bytecode.Code.Size-3 do
   begin
+    // a jump table's entries are its slots, whatever they jump to: step over them
+    if i <= tableEnd then continue;
+    if Bytecode.Code.Data[i].Code in [bcJTABLE, bcJTABLE32] then
+    begin
+      tableEnd := i + Bytecode.Code.Data[i].Args[2].Data.Arg + 1;
+      continue;
+    end;
+
     // DEAD JUMP REMOVAL
     if (Bytecode.Code.Data[i].Code = bcRELJMP) and (Bytecode.Code.Data[i].Args[0].Data.Addr = 0) then
     begin
@@ -951,7 +965,7 @@ const
   MAX_SPAN      = 64;  // instructions searched back for the pushes
   BARRIERS = [bcPUSH_FP, bcPUSH_CLOSURE, bcPOP, bcRPOP, bcPOPH,
               bcINVOKE, bcINVOKEX, bcINVOKE_VIRTUAL, bcCALL, bcNEWFRAME,
-              bcRET, bcRET_RAISE, bcJMP, bcRELJMP, bcJZ, bcJNZ, bcJNIL,
+              bcRET, bcRET_RAISE, bcJMP, bcRELJMP, bcJZ, bcJNZ, bcJNIL, bcJTABLE, bcJTABLE32,
               bcIncTry, bcDecTry, bcRAISE, bcSPAWN, bcFFICALL, bcFFICALL_DYN,
               bcCREATE_CALLBACK, bcJIT, bcSUPER];
 var

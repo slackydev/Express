@@ -117,6 +117,9 @@ var
   val_type, dest_type   : EExpressBaseType;
   SuccessLabel: PByte;
   hasCalls    : Boolean;
+  CaseTables  : array of record Lea: PInt32; At: Int32; end; // jump tables to place
+  tbl         : PByte;
+  k, slot     : Int32;
   align       : PtrUInt;          // loop header alignment
   LoopHeaders : array of Boolean; // which BC indices are back-edge targets
 
@@ -354,6 +357,7 @@ begin
   for i := 0 to Count-1 do
     if (CodeList+i)^.Code = bcCALL then Inc(j);
   ExecMem := AllocateExecutableMemory(Count * 100 + 256 + j * NATIVE_CALL_CODE);
+  CaseTables := nil;
   hasCalls := j > 0;
   if ExecMem = nil then Exit(nil);
 
@@ -522,6 +526,40 @@ begin
         FreeExecutableMemory(ExecMem, 0);
         Exit(nil);
       end;
+    end
+    else if CanJMP and (code in [bcJTABLE, bcJTABLE32]) then
+    begin
+      // case dispatch: index := subject - low, unsigned; past the slots it
+      // takes the default slot. The table (after the code, see below) holds
+      // each slot's target as an offset from the table:
+      //   mov rax, subject; sub rax, low; cmp rax, count; jae default
+      //   lea rcx, [rip+table]; movsxd rax, [rcx+rax*4]; add rax, rcx; jmp rax
+      // rsi/rdi are VIPs: only rax, rcx, after everything is written back
+      GPRAlloc.RestoreVIPs;
+      GPRAlloc.SpillAll;
+      XMMAlloc.SpillAllDirty;
+      Emitter.Load_Int_Operand(bc.Args[0], rax);
+      if bc.Args[1].Data.Arg <> 0 then
+        Emitter.ADD_Reg_Imm32(rax, -Int32(bc.Args[1].Data.Arg));
+      Emitter.CMP_Reg_Imm32(rax, Int32(bc.Args[2].Data.Arg));
+      loc := Emitter.Jcc_Rel32(jae);
+      slot := i + 1 + Int32(bc.Args[2].Data.Arg);
+      if (slot >= Count) or ((CodeList+slot)^.Code <> bcRELJMP) then
+      begin
+        FreeExecutableMemory(ExecMem, 0);
+        Exit(nil);
+      end;
+      AddPatch(Patches, loc, slot + (CodeList+slot)^.Args[0].Data.i32 + 1);
+      Emitter.WriteBytes([$48, $8D, $0D]);              // lea rcx, [rip+disp32]
+      SetLength(CaseTables, Length(CaseTables) + 1);
+      CaseTables[High(CaseTables)].Lea := PInt32(Emitter.CurrentPosition);
+      CaseTables[High(CaseTables)].At  := i;
+      Emitter.WriteBytes([0, 0, 0, 0]);
+      Emitter.WriteBytes([$48, $63, $04, $81]);         // movsxd rax, dword [rcx+rax*4]
+      Emitter.ADD_Reg_Reg(rax, rcx);
+      Emitter.WriteBytes([$FF, $E0]);                   // jmp rax
+      GPRAlloc.ClearSlot(rax);
+      GPRAlloc.ClearSlot(rcx);
     end
     else if CanJMP and ((code = bcRELJMP) or (code = bcJZ) or (code = bcJNZ)) then begin
       case code of
@@ -1304,6 +1342,40 @@ begin
   end;
 
   Emitter.Epilogue;   // now safe: no pop rax, just add rsp, 8 + ret
+
+  // Case jump tables: each slot jumps straight to where its RELJMP goes
+  for j := 0 to High(CaseTables) do
+  begin
+    while (PtrUInt(Emitter.CurrentPosition) and 3) <> 0 do
+      Emitter.NOP;
+    tbl := Emitter.CurrentPosition;
+    CaseTables[j].Lea^ := Int32(PtrInt(tbl) - PtrInt(CaseTables[j].Lea) - 4);
+    i := CaseTables[j].At;
+    for k := 0 to Int32((CodeList+i)^.Args[2].Data.Arg) - 1 do
+    begin
+      slot := i + 1 + k;
+      if (slot >= Count) or ((CodeList+slot)^.Code <> bcRELJMP) then
+      begin
+        FreeExecutableMemory(ExecMem, 0);
+        Exit(nil);
+      end;
+      slot := slot + (CodeList+slot)^.Args[0].Data.i32 + 1;
+      if (slot < 0) or (slot > Count) then
+      begin
+        FreeExecutableMemory(ExecMem, 0);
+        Exit(nil);
+      end;
+      if slot = Count then tgt := SuccessLabel
+      else tgt := Labels[slot];
+      if tgt = nil then
+      begin
+        FreeExecutableMemory(ExecMem, 0);
+        Exit(nil);
+      end;
+      Emitter.WriteBytes([0, 0, 0, 0]);
+      PInt32(Emitter.CurrentPosition - 4)^ := Int32(PtrInt(tgt) - PtrInt(tbl));
+    end;
+  end;
 
   // Regular patches — use SuccessLabel when exiting the block
   for j := 0 to High(Patches) do begin

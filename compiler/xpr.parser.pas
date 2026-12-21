@@ -1251,6 +1251,7 @@ end;
 //  switch expr of
 //    case 1:   stmt
 //    case 2,3: stmt
+//    case 5..9: stmt
 //  else
 //    stmt
 function TParser.ParseSwitch(): XTree_Case;
@@ -1304,6 +1305,9 @@ begin
             lbl := ParseExpression(False, False);
             if lbl = nil then
               RaiseException('Expected case label expression');
+            // a range label: case 'a'..'z':
+            if NextIf(tkDOTDOT) then
+              lbl := XTree_InRanges.Create(nil, [lbl], [ParseExpression(False, False)], FContext, lbl.FDocPos);
             CurrentBranch.Labels.Add(lbl);
           until not NextIf(tkCOMMA);
 

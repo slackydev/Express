@@ -57,6 +57,8 @@ type
 
     // Conditional jumps
     icJZ, icJNZ, icJNIL,
+    // Jump table: [subject, low, count], followed by count+1 RELJMPs, see XTree_Case
+    icJTABLE,
     // try-except
     icRAISE,
     icGET_EXCEPTION,

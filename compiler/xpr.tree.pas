@@ -9009,15 +9009,51 @@ begin
   Result := offset + _AQUA_ + 'Case' + _WHITE_ + ' of (' + Expression.ToString() + ')';
 end;
 
+(*
+  A switch is compiled one of three ways:
+
+  * Jump table, when every label is an ordinal constant and they are dense
+    enough. One dispatch, whatever the number of cases:
+
+        JTABLE  subject, low, count
+        RELJMP  -> body for low          (count slots, one per value)
+        ...
+        RELJMP  -> body for low+count-1
+        RELJMP  -> else / end            (the default slot)
+        body 0;  RELJMP -> end
+        ...
+        else body
+      end:
+
+    A value without a case gets the default slot. The slots are plain
+    RELJMPs, so every pass that moves code relocates them as any jump; the
+    emitter only has to keep them in place (see Fuse).
+
+  * Binary search over the sorted label ranges, when they are constant but
+    sparse: about log2(n) compares instead of n.
+
+  * An if-chain, otherwise (strings, floats, labels that are not constant,
+    only a few cases), first matching case wins.
+
+  Labels are values or ranges (lo..hi, an XTree_InRanges with no Left).
+*)
 function XTree_Case.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 const
-  // Heuristics to decide when to use a jump table.
-  JUMP_TABLE_DENSITY_THRESHOLD = 0.1; // Use table if over 10% dense.
-  JUMP_TABLE_MIN_CASES = 4;           // Don't bother with a table for just a few cases.
-  JUMP_TABLE_MAX_CASES = 10000;       // huge tables is stupid
+  JUMP_TABLE_MIN_VALUES  = 4;    // fewer values: compares are as fast
+  JUMP_TABLE_MAX_SPAN    = 1024; // slots in one table
+  JUMP_TABLE_SPAN_FACTOR = 8;    // at most this many slots per label range
+  BSEARCH_MIN_RANGES     = 4;    // fewer ranges: the if-chain is as good
+  BSEARCH_LINEAR         = 3;    // ranges tested one by one at a leaf
+type
+  TCaseRange = record Lo, Hi: Int64; Branch: Int32; end;
 var
   SwitchVar: TXprVar;
-  IsOrdinal: Boolean;
+  Ranges: array of TCaseRange;
+
+  function Stub(V: TXprVar): XTree_Node;
+  begin
+    Result := XTree_VarStub.Create(V, ctx, FDocPos);
+  end;
 
   procedure CompileAsIf;
   var
@@ -9026,7 +9062,7 @@ var
     IfChainAST: XTree_If;
     i, j: Int32;
     Branch: TCaseBranch;
-    Condition, SubCondition: XTree_Node;
+    Lbl, Condition, SubCondition: XTree_Node;
   begin
     Conditions := nil;
     Bodys := nil;
@@ -9042,14 +9078,12 @@ var
       // Build the condition
       for j := 0 to Branch.Labels.High do
       begin
-        if High(Branch.Labels.Data) < j then
-          break;
-
-        SubCondition := XTree_BinaryOp.Create(op_EQ,
-          XTree_VarStub.Create(SwitchVar, ctx, FDocPos),
-          Branch.Labels.Data[j],
-          ctx, FDocPos
-        );
+        Lbl := Branch.Labels.Data[j];
+        if (Lbl is XTree_InRanges) and (XTree_InRanges(Lbl).Left = nil) then
+          SubCondition := XTree_InRanges.Create(Stub(SwitchVar),
+            XTree_InRanges(Lbl).Lo, XTree_InRanges(Lbl).Hi, ctx, FDocPos)
+        else
+          SubCondition := XTree_BinaryOp.Create(op_EQ, Stub(SwitchVar), Lbl, ctx, FDocPos);
         if Condition = nil then
           Condition := SubCondition
         else
@@ -9058,6 +9092,13 @@ var
 
       Conditions[i] := Condition;
       Bodys[i] := Branch.Body;
+    end;
+
+    if Length(Conditions) = 0 then
+    begin
+      if Self.ElseBody <> nil then
+        Self.ElseBody.Compile(NullResVar, Flags);
+      Exit;
     end;
 
     // simple with chained if..
@@ -9075,48 +9116,291 @@ var
     end;
   end;
 
-  procedure CompileAsTable;
+  // The value of an ordinal constant label. Anything else is compiled, and
+  // only accepted if that emitted no code and gave a constant.
+  function LabelValue(N: XTree_Node; out V: Int64): Boolean;
+  var
+    R: TXprVar;
+    Mark: Int32;
+    C: TConstant;
   begin
+    Result := False;
+    V := 0;
+    if N = nil then Exit;
+    if ConstIntValue(N, V) then Exit(True);
+    if N is XTree_Bool then begin V := Ord(XTree_Bool(N).Value); Exit(True); end;
+    if N is XTree_Char then begin V := Ord(XTree_Char(N).Value); Exit(True); end;
+    if (N is XTree_String) and (Length(XTree_String(N).StrValue) = 1) and
+       (SwitchVar.VarType.BaseType in XprCharTypes) then
+    begin
+      V := Ord(XTree_String(N).StrValue[1]);
+      Exit(True);
+    end;
+    if not ((N is XTree_Identifier) or (N is XTree_Field)) then Exit;
 
+    Mark := ctx.Intermediate.Code.Size;
+    R := N.Compile(NullResVar, Flags);
+    if ctx.Intermediate.Code.Size <> Mark then
+    begin
+      // not a constant after all: take back what it emitted
+      ctx.Intermediate.Code.FTop     := Mark - 1;
+      ctx.Intermediate.DocPos.FTop   := Mark - 1;
+      ctx.Intermediate.Settings.FTop := Mark - 1;
+      Exit;
+    end;
+    // a bare enum member (Pascal): a constant variable of the enum's type
+    // named after the member
+    if (R.MemPos <> mpConst) and (N is XTree_Identifier) and R.NonWriteable and
+       (R.VarType is XType_Enum) and XType_Enum(R.VarType).MemberValue(XTree_Identifier(N).Name, V) then
+      Exit(True);
+    if (R.MemPos <> mpConst) or (R.VarType = nil) or not (R.VarType.BaseType in XprOrdinalTypes) or
+       (R.Addr < 0) or (R.Addr >= ctx.Intermediate.Constants.Size) then Exit;
+
+    C := ctx.Intermediate.Constants.Data[R.Addr];
+    case C.typ of
+      xtBool:        V := Ord(C.val_b);
+      xtAnsiChar:    V := Ord(C.val_c);
+      xtUnicodeChar: V := Ord(C.val_uc);
+      xtInt8:        V := C.val_i8;
+      xtInt16:       V := C.val_i16;
+      xtInt32:       V := C.val_i32;
+      xtInt64:       V := C.val_i64;
+      xtUInt8:       V := C.val_u8;
+      xtUInt16:      V := C.val_u16;
+      xtUInt32:      V := C.val_u32;
+      xtUInt64:      if C.val_u64 > UInt64(High(Int64)) then Exit else V := Int64(C.val_u64);
+      else Exit;
+    end;
+    Result := True;
   end;
+
+  // Every label as a range of constants, sorted, adjacent ones of the same
+  // case merged. False when a label is not constant or two labels overlap
+  // (the if-chain then keeps first-match-wins).
+  function CollectRanges(): Boolean;
+  var
+    i, j, k, n: Int32;
+    Lbl: XTree_Node;
+    R, T: TCaseRange;
+  begin
+    Result := False;
+    Ranges := nil;
+    for i := 0 to High(Branches) do
+      for j := 0 to Branches[i].Labels.High do
+      begin
+        Lbl := Branches[i].Labels.Data[j];
+        if (Lbl is XTree_InRanges) and (XTree_InRanges(Lbl).Left = nil) then
+        begin
+          if Length(XTree_InRanges(Lbl).Lo) <> 1 then Exit;
+          if not LabelValue(XTree_InRanges(Lbl).Lo[0], R.Lo) then Exit;
+          if XTree_InRanges(Lbl).Hi[0] = nil then
+            R.Hi := R.Lo
+          else if not LabelValue(XTree_InRanges(Lbl).Hi[0], R.Hi) then Exit;
+          if R.Hi < R.Lo then continue; // an empty range matches nothing
+        end else
+        begin
+          if not LabelValue(Lbl, R.Lo) then Exit;
+          R.Hi := R.Lo;
+        end;
+        R.Branch := i;
+        SetLength(Ranges, Length(Ranges) + 1);
+        Ranges[High(Ranges)] := R;
+      end;
+
+    // insertion sort on Lo, the lists are short
+    for i := 1 to High(Ranges) do
+    begin
+      T := Ranges[i];
+      k := i - 1;
+      while (k >= 0) and (Ranges[k].Lo > T.Lo) do
+      begin
+        Ranges[k + 1] := Ranges[k];
+        Dec(k);
+      end;
+      Ranges[k + 1] := T;
+    end;
+
+    n := 0;
+    for i := 0 to High(Ranges) do
+    begin
+      if (n > 0) and (Ranges[i].Lo <= Ranges[n - 1].Hi) then Exit; // overlap
+      if (n > 0) and (Ranges[i].Branch = Ranges[n - 1].Branch) and
+         (Ranges[n - 1].Hi < High(Int64)) and (Ranges[i].Lo = Ranges[n - 1].Hi + 1) then
+        Ranges[n - 1].Hi := Ranges[i].Hi
+      else
+      begin
+        Ranges[n] := Ranges[i];
+        Inc(n);
+      end;
+    end;
+    SetLength(Ranges, n);
+    Result := True;
+  end;
+
+  // The subject as a plain Int64 (or Int32, which JTABLE reads as it is)
+  function Subject(Allow32: Boolean): TXprVar;
+  begin
+    Result := SwitchVar.IfRefDeref(ctx);
+    if (Result.VarType.BaseType = xtInt64) or
+       (Allow32 and (Result.VarType.BaseType = xtInt32)) then
+      Exit;
+    Result := ctx.GetTempVar(ctx.GetType(xtInt64));
+    Self.Emit(GetInstr(icMOV, [Result, SwitchVar.IfRefDeref(ctx)]), FDocPos);
+  end;
+
+  // Bodies follow the dispatch, each ending in a jump to the end. Jumps
+  // to a body are patched once its start is known: Pending[i] goes to
+  // Branch PendingTo[i], -1 for the default (the else body, or the end).
+  procedure CompileBodies(const Pending, PendingTo: array of Int32);
+  var
+    i: Int32;
+    Starts: array of PtrInt;
+    EndJumps: array of PtrInt;
+    DefaultAt: PtrInt;
+  begin
+    SetLength(Starts, Length(Branches));
+    SetLength(EndJumps, Length(Branches));
+    for i := 0 to High(Branches) do
+    begin
+      Starts[i] := ctx.CodeSize();
+      if Branches[i].Body <> nil then
+        Branches[i].Body.Compile(NullResVar, Flags);
+      EndJumps[i] := Self.Emit(GetInstr(icRELJMP, [NullVar]), FDocPos);
+    end;
+
+    DefaultAt := ctx.CodeSize();
+    if Self.ElseBody <> nil then
+      Self.ElseBody.Compile(NullResVar, Flags);
+
+    for i := 0 to High(EndJumps) do
+      ctx.PatchJump(EndJumps[i]);
+
+    for i := 0 to High(Pending) do
+      if PendingTo[i] < 0 then
+        ctx.PatchJump(Pending[i], DefaultAt)
+      else
+        ctx.PatchJump(Pending[i], Starts[PendingTo[i]]);
+  end;
+
+  procedure CompileAsTable(MinV: Int64; Span: Int32);
+  var
+    Subj: TXprVar;
+    Slots, SlotTo: array of Int32;
+    i, k: Int32;
+  begin
+    Subj := Subject(True);
+    Self.Emit(GetInstr(icJTABLE, [Subj, Immediate(MinV), Immediate(Span)]), FDocPos);
+
+    SetLength(Slots, Span + 1);
+    SetLength(SlotTo, Span + 1);
+    for k := 0 to Span do
+    begin
+      Slots[k] := Self.Emit(GetInstr(icRELJMP, [NullVar]), FDocPos);
+      SlotTo[k] := -1;
+    end;
+    for i := 0 to High(Ranges) do
+      for k := Ranges[i].Lo - MinV to Ranges[i].Hi - MinV do
+        SlotTo[k] := Ranges[i].Branch;
+
+    CompileBodies(Slots, SlotTo);
+  end;
+
+  procedure CompileAsSearch;
+  var
+    Subj, Flag: TXprVar;
+    Pending, PendingTo: array of Int32;
+
+    procedure AddPending(At, Branch: Int32);
+    begin
+      SetLength(Pending, Length(Pending) + 1);
+      SetLength(PendingTo, Length(PendingTo) + 1);
+      Pending[High(Pending)] := At;
+      PendingTo[High(PendingTo)] := Branch;
+    end;
+
+    // Flag := Subj <op> V
+    procedure Test(Op: EIntermediate; V: Int64);
+    begin
+      Self.Emit(GetInstr(Op, [Subj, ctx.RegConst(Constant(V, xtInt64)), Flag]), FDocPos);
+    end;
+
+    procedure Search(a, b: Int32);
+    var k, m: Int32; Skip, ToLeft: PtrInt;
+    begin
+      if b - a < BSEARCH_LINEAR then
+      begin
+        for k := a to b do
+          if Ranges[k].Lo = Ranges[k].Hi then
+          begin
+            Test(icEQ, Ranges[k].Lo);
+            AddPending(Self.Emit(GetInstr(icJNZ, [Flag, NullVar]), FDocPos), Ranges[k].Branch);
+          end else
+          begin
+            Test(icLT, Ranges[k].Lo);
+            Skip := Self.Emit(GetInstr(icJNZ, [Flag, NullVar]), FDocPos);
+            Test(icLTE, Ranges[k].Hi);
+            AddPending(Self.Emit(GetInstr(icJNZ, [Flag, NullVar]), FDocPos), Ranges[k].Branch);
+            ctx.PatchJump(Skip);
+          end;
+        AddPending(Self.Emit(GetInstr(icRELJMP, [NullVar]), FDocPos), -1);
+        Exit;
+      end;
+
+      m := (a + b + 1) div 2;
+      Test(icLT, Ranges[m].Lo);
+      ToLeft := Self.Emit(GetInstr(icJNZ, [Flag, NullVar]), FDocPos);
+      Search(m, b);
+      ctx.PatchJump(ToLeft);
+      Search(a, m - 1);
+    end;
+
+  begin
+    Pending := nil;
+    PendingTo := nil;
+    Subj := Subject(False);
+    Flag := ctx.GetTempVar(ctx.GetType(xtBool));
+    Search(0, High(Ranges));
+    CompileBodies(Pending, PendingTo);
+  end;
+
+var
+  i: Int32;
+  Covered, Span: Int64;
 begin
   // Comple the expression only ONCE!
   SwitchVar := Expression.Compile(NullResVar, Flags);
-  IsOrdinal := SwitchVar.VarType.BaseType in XprOrdinalTypes;
+  if SwitchVar = NullResVar then
+    ctx.RaiseException('Switch expression failed to compile', Expression.FDocPos);
 
-  CompileAsIf();
+  // read through a reference once, not in every compare
+  if (SwitchVar.VarType <> nil) and (SwitchVar.VarType.BaseType in XprOrdinalTypes) then
+    SwitchVar := SwitchVar.IfRefDeref(ctx);
 
-  (*
-  // Decide which strategy to use.
-  if not IsOrdinal or (Length(Branches) < JUMP_TABLE_MIN_CASES) then
+  if (SwitchVar.VarType = nil) or not (SwitchVar.VarType.BaseType in XprOrdinalTypes) or
+     not CollectRanges() or (Length(Ranges) = 0) then
   begin
-    CompileAsIf;
-  end
-  else
-  begin
-    // Check density to see if a jump table is worthwhile.
-    // This means we have to compute all cases and their range
-    // we should also have a limit on it's span, say 10K for example.
-    var MinV, MaxV: Int64;
-    MinV := High(Int64); MaxV := Low(Int64);
-    LabelCount := 0;
-    for Branch in Branches do
-    begin
-      Inc(LabelCount, Branch.Labels.Size);
-      for i:=0 to Branch.Labels.Data.High do
-      begin
-        MinV := Min(MinV, (Branch.Labels.Data[i] as XTree_Int).Value);
-        MaxV := Max(MaxV, (Branch.Labels.Data[i] as XTree_Int).Value);
-      end;
-    end;
-
-    Density := LabelCount / (MaxV - MinV + 1);
-    if (Density >= JUMP_TABLE_DENSITY_THRESHOLD) and (MaxV-MinV <= JUMP_TABLE_MAX_CASES) then
-      CompileAsTable
-    else
-      CompileAsIf;
+    CompileAsIf();
+    Exit(NullResVar);
   end;
-  *)
+
+  Covered := 0;
+  for i := 0 to High(Ranges) do
+    Covered := Covered + Min(Ranges[i].Hi - Ranges[i].Lo, JUMP_TABLE_MAX_SPAN) + 1;
+
+  if (Ranges[High(Ranges)].Hi - Ranges[0].Lo < JUMP_TABLE_MAX_SPAN) and
+     (Ranges[0].Lo > Low(Int32)) and (Ranges[High(Ranges)].Hi < High(Int32)) then
+    Span := Ranges[High(Ranges)].Hi - Ranges[0].Lo + 1
+  else
+    Span := High(Int64);
+
+  if (Covered >= JUMP_TABLE_MIN_VALUES) and (Span <= JUMP_TABLE_MAX_SPAN) and
+     (Span <= JUMP_TABLE_SPAN_FACTOR * Length(Ranges)) then
+    CompileAsTable(Ranges[0].Lo, Span)
+  else if Length(Ranges) >= BSEARCH_MIN_RANGES then
+    CompileAsSearch()
+  else
+    CompileAsIf();
+
   Result := NullResVar;
 end;
 

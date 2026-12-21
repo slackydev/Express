@@ -2019,6 +2019,27 @@ begin
           end else
             Inc(pc, pc^.Args[1].Data.i32);
 
+      // case dispatch [subject, low, count]: step to the subject's slot of
+      // the table that follows (out of range: the last slot, the default)
+      // and take the RELJMP there, in this same dispatch
+      bcJTABLE:
+        begin
+          PtrUInt(left) := PtrUInt(PInt64(MEMBASE_0)^) - PtrUInt(pc^.Args[1].Data.Arg);
+          if PtrUInt(left) >= PtrUInt(pc^.Args[2].Data.Arg) then
+            PtrUInt(left) := PtrUInt(pc^.Args[2].Data.Arg);
+          Inc(pc, PtrInt(left) + 1);
+          Inc(pc, pc^.Args[0].Data.i32);
+        end;
+
+      bcJTABLE32:
+        begin
+          PtrUInt(left) := PtrUInt(PtrInt(PInt32(MEMBASE_0)^)) - PtrUInt(pc^.Args[1].Data.Arg);
+          if PtrUInt(left) >= PtrUInt(pc^.Args[2].Data.Arg) then
+            PtrUInt(left) := PtrUInt(pc^.Args[2].Data.Arg);
+          Inc(pc, PtrInt(left) + 1);
+          Inc(pc, pc^.Args[0].Data.i32);
+        end;
+
       bcINC_i32: Inc( PInt32(BASEPTR_0)^); // can only be local
       bcINC_u32: Inc(PUInt32(BASEPTR_0)^);
       bcINC_i64: Inc( PInt64(BASEPTR_0)^);
