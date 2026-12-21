@@ -122,6 +122,12 @@ begin
      Bind('GetMemoryManager', @_GetMemoryManager)]
   );
 
+  {$IFNDEF EXPRESS} // compiled by Express they are bytecode
+  XprSetJITCallable([@_AtomicIncRef, @_AtomicDecRef, @_ArraySetLengthRaw,
+    @_AnsiSetLength, @_UnicodeSetLength, @_AnsiRefcount, @_UnicodeRefcount,
+    @_FreeMem, @_ReallocMem, @_AllocMem, @_GetMem, @_FillByte, @_Move]);
+  {$ENDIF}
+
   // pascal compatible wrapper using generics
   ctx.ParseNativeDecls(
     'func Move<T,U>(ref left:T; ref right:U; Size:SizeInt)' + LineEnding +
@@ -434,6 +440,7 @@ procedure ImportSystemModules(ctx: TCompilerContext);
 var
   DocPos: TDocPos;
   oldFileContents: string;
+  oldJIT: Int8;
 begin
   DocPos := SystemDocPos;
 
@@ -442,10 +449,13 @@ begin
   // Critical, everything refcounted needs this
   // This is imported before exception handling exists, it will cause
   // internal kaboom on failure.
+  oldJIT := ctx.FSettings.JIT;
+  ctx.FSettings.JIT := JIT_AUTO;
   with XTree_ImportUnit.Create('system/internals.xpr', '__internal', ctx, DocPos) do 
   try
     Compile(NullResVar, []);
   finally
+    ctx.FSettings.JIT := oldJIT;
     Free();
   end;  
   
@@ -483,6 +493,7 @@ var
   DocPos: TDocPos;
   oldFileContents: string;
   oldNoHints: Boolean;
+  oldJIT: Int8;
 begin
   DocPos := SystemDocPos;
 
@@ -495,12 +506,15 @@ begin
   // script overrides a routine it calls
   oldNoHints := ctx.FSettings.NoHints;
   ctx.FSettings.NoHints := True;
+  oldJIT := ctx.FSettings.JIT;
+  ctx.FSettings.JIT := JIT_AUTO;
   with XTree_ImportUnit.Create('system/pascal.xpr', '', ctx, DocPos) do
   try
     Compile(NullResVar, []);
   finally
     // before Free: inside the with, ctx is the node's own (freed) field
     ctx.FSettings.NoHints := oldNoHints;
+    ctx.FSettings.JIT := oldJIT;
     Free();
   end;
 

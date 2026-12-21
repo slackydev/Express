@@ -51,12 +51,18 @@ type
     xtClass
   );
 
+const
+  // jit level of the compiler's own helpers (SetLength, collecting, ...): max
+  // in a program that has code at max or full, else off (ResolveAutoJIT)
+  JIT_AUTO = 4;
+
+type
   // used in context, and interpreter (JIT)
   TCompilerSettings = record
     RangeChecks: Boolean; //
     CanInline: Boolean;   // {$inline on}: calls here may be inlined
     InlineMarked: Boolean; // @inline on this function: it may be inlined where that is allowed
-    JIT: Int8;            // off,low,max
+    JIT: Int8;            // 0..3: off,low,max,full, or JIT_AUTO
     Optimizations: Int32; // maybe a set
     LoopDepth: Int32;     // later optimizations
     JITPenalty: Int32;    // usercontrol over JIT allocator
@@ -321,9 +327,38 @@ var
 function XprStrIsConst(S: Pointer): Boolean; inline;
 procedure XprStrSetRef(S: Pointer; Ref: SizeInt);
 
+// The native routines compiled code may call itself (see FindHostCalls in
+// interpreter.jitcode.inc). They must not raise in ordinary use, must not
+// run script code, and must not look at the interpreter: compiled code has
+// no unwind tables on Win64, and does not keep the interpreter's state.
+procedure XprSetJITCallable(const Funcs: array of Pointer);
+function XprIsJITCallable(Func: Pointer): Boolean;
+
 implementation
 
 uses xpr.Errors, Math;
+
+var
+  JITCallable: array of Pointer;
+
+procedure XprSetJITCallable(const Funcs: array of Pointer);
+var i: Int32;
+begin
+  for i := 0 to High(Funcs) do
+    if not XprIsJITCallable(Funcs[i]) then
+    begin
+      SetLength(JITCallable, Length(JITCallable) + 1);
+      JITCallable[High(JITCallable)] := Funcs[i];
+    end;
+end;
+
+function XprIsJITCallable(Func: Pointer): Boolean;
+var i: Int32;
+begin
+  for i := 0 to High(JITCallable) do
+    if JITCallable[i] = Func then Exit(True);
+  Result := False;
+end;
 
 constructor TVirtualMethodTable.Create(ASelfID, AParentID: Int32);
 var i: Int32;

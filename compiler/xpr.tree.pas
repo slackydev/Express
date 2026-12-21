@@ -2082,7 +2082,10 @@ begin
     if (strval = 'off') or (strval='false') then
       setting.JIT := 0;
 
-    if (Length(strval) = 1) and (strval[1] in ['0','1','2','3']) then  setting.JIT := StrToInt(strval);
+    if (strval = 'auto') then
+      setting.JIT := JIT_AUTO;
+
+    if (Length(strval) = 1) and (strval[1] in ['0','1','2','3','4']) then  setting.JIT := StrToInt(strval);
   end;
 
   if Self.Values.Get('r', value) or Self.Values.Get('rangechecks', value)  then

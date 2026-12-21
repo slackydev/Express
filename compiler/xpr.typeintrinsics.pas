@@ -710,7 +710,7 @@ begin
   ]);
 
   Result := FunctionDef('_refcnt', [], nil, [], FContext.GetType(xtInt), Body);
-  Result.Annotations := ExprList([Annotate('jit', 0)]);
+  Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
   Result.SelfType := SelfType;
 end;
 
@@ -735,7 +735,7 @@ begin
   ]);
 
   Result := FunctionDef('High', [], nil, [], FContext.GetType(xtInt), Body);
-  Result.Annotations := ExprList([Annotate('jit', 0)]);
+  Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
   Result.SelfType := SelfType;
 end;
 
@@ -761,7 +761,7 @@ begin
   ]);
 
   Result := FunctionDef('Len', [], nil, [], FContext.GetType(xtInt), Body);
-  Result.Annotations := ExprList([Annotate('jit', 0)]);
+  Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
   Result.SelfType := SelfType;
 end;
 
@@ -829,7 +829,7 @@ begin
         );
 
         Result := FunctionDef('ToStr', [], nil, [], StringType, Body);
-        Result.Annotations := ExprList([Annotate('jit', 0)]);
+        Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
         Result.SelfType := SelfType;
         Result.InternalFlags := [];
         Exit;
@@ -871,7 +871,7 @@ begin
       Body.List += Assign(Id('!r'), BinOp(op_ADD, Id('!r'), StringLiteral(']')));
       Body.List += ReturnStmt(Id('!r'));
       Result := FunctionDef('ToStr', [], nil, [], StringType, Body);
-      Result.Annotations := ExprList([Annotate('jit', 0)]);
+      Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
       Result.SelfType := SelfType;
       Result.InternalFlags := [];
       Exit;
@@ -932,7 +932,7 @@ begin
   Result := FunctionDef('ToStr', [], nil, [], StringType, Body);
   Result.SelfType := SelfType;
   Result.InternalFlags := [];
-  Result.Annotations := ExprList([Annotate('jit', 0)]);
+  Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
 end;
 
 function TTypeIntrinsics.GeneratePtrAssign(SelfType: XType; Args: array of XType; FuncName: string = ''): XTree_Function;
@@ -958,7 +958,7 @@ begin
     Result := FunctionDef('__passign__', ['left','right'], [pbRef,pbRef], [PType,PType], nil, Body)
   else
     Result := FunctionDef(FuncName, ['left','right'], [pbRef,pbRef], [PType,PType], nil, Body);
-  Result.Annotations := ExprList([Annotate('jit', 0)]);
+  Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
 end;
 
 function TTypeIntrinsics.GeneratePtrDispose(SelfType: XType; Args: array of XType; FuncName: string = ''): XTree_Function;
@@ -982,7 +982,7 @@ begin
   else
     Result := FunctionDef(FuncName, ['ptr'], [pbCopy], [PType], nil, Body);
   Result.InternalFlags -= [cfNoCollect];
-  Result.Annotations := ExprList([Annotate('jit', 0)]);
+  Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
 end;
 
 function TTypeIntrinsics.GenerateCollect(SelfType: XType; Args: array of XType): XTree_Function;
@@ -1059,7 +1059,7 @@ begin
   end;
 
   Result := FunctionDef('Collect', [], nil, [], nil, Body);
-  Result.Annotations := ExprList([Annotate('jit', 0)]);
+  Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
   Result.SelfType := SelfType;
 end;
 
@@ -1070,7 +1070,7 @@ begin
   if SelfType = nil then Exit(nil);
   Body := ExprList([XTree_Default.Create(nil, [SelfId()], FContext, FDocPos)]);
   Result := FunctionDef('Default', [], nil, [], nil, Body);
-  Result.Annotations := ExprList([Annotate('jit', 0)]);
+  Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
   Result.SelfType := SelfType;
   Result.InternalFlags := [];
 end;
@@ -1140,7 +1140,7 @@ begin
   end;
 
   Result := FunctionDef('SetLen', [ArgName], [pbCopy], [FContext.GetType(xtInt)], nil, Body);
-  Result.Annotations := ExprList([Annotate('jit', 0)]);
+  Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
   Result.SelfType := SelfType;
 end;
 
@@ -1196,7 +1196,7 @@ begin
   );
 
   Result := FunctionDef('SetLen', ArgNames, ArgPass, ArgTypes, nil, Body);
-  Result.Annotations := ExprList([Annotate('jit', 0)]);
+  Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
   Result.SelfType := SelfType;
 end;
 

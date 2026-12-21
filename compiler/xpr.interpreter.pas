@@ -153,6 +153,8 @@ type
     JitAltStack: Pointer;
     NativeCallOK: array of Boolean; // bcCALLs a trace may make natively, while the JIT is built
     FnIndex: array of Int32;        // the function table by DataLocation, while the JIT is built
+    HostCall: array of Int32;       // see FindHostCalls, while the JIT is built
+    JitLeaves: Boolean;     // the block last emitted has a jump to code past it
     JitFailAt: Int32;       // the instruction EmitJITBlock gave up on (from the block's start)
 
     // Tracking
@@ -193,8 +195,11 @@ type
     function EmitCodeBlock(CodeList: PBytecodeInstruction; Translation: TTranslateArray; Count: Int32; var TotalSize: SizeInt): Pointer;
     function EmitJITBlock(CodeList: PBytecodeInstruction; Count: Int32; var TotalSize: SizeInt; Settings:PCompilerSettings; CanJMP:Boolean=False;
                           FrameSize: SizeInt = -1; NativeBC: PBytecode = nil): Pointer;
+    procedure FindHostCalls(var BC: TBytecode);
+    function CanTraceOp(var BC: TBytecode; Idx: Int32; Jumps: Boolean): Boolean;
     procedure BuildFunctionIndex(const BC: TBytecode);
     function NativeCalleeFrame(const BC: TBytecode; DataLoc: PtrInt): Int32;
+    procedure ResolveAutoJIT(var BC: TBytecode);
     procedure CompileNativeBodies(var BC: TBytecode);
     procedure GenerateSuperInstructions(var BC: TBytecode; Translation: TTranslateArray);
     procedure x86_64_Compile(var BC: TBytecode; AllowJumps: Boolean);
@@ -1953,6 +1958,7 @@ begin
     {$i interpreter.super.bc2lb.inc}
     {$ENDIF}
     {$IFDEF CPUX86_64}
+    ResolveAutoJIT(BC);
     x86_64_Compile(BC, True);  // capture loops
     x86_64_Compile(BC, False); // capture linear
     {$ENDIF}
