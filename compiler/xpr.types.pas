@@ -248,8 +248,10 @@ type
   TManagedField = record
     Offset: PtrInt;
     BaseType: EExpressBaseType;
-    ElemType: EExpressBaseType; // element type for arrays, else xtUnknown
+    ItemSize: SizeInt;       // arrays: bytes per item, and where in the same
+    ItemFirst, ItemLast: Int32; // list the managed parts of an item are
   end;
+  TManagedFields = array of TManagedField;
 
   TVirtualMethodTable = class(TObject)
     ParentID: Int32;
@@ -257,7 +259,9 @@ type
     Name: string; // the class name as declared, for TObject.ClassName
     {nMethods: Int32}
     Methods: array [0..511] of PtrInt;
-    ManagedFields: array of TManagedField;
+    ManagedFields: TManagedFields; // its own fields, then the parts of array items
+    ManagedCount: Int32;           // how many are its own
+    DeclType: TObject; // the XType_Class
 
     constructor Create(ASelfID, AParentID: Int32);
   end;

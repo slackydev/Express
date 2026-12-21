@@ -428,10 +428,37 @@ begin
     UniqueString(PAnsiString(Slot)^);
 end;
 
-procedure XprReleaseManaged(var P: Pointer; BaseType, ElemType: EExpressBaseType);
+threadvar
+  GDying:     Pointer; // objects to free, linked through their refcount words
+  GReleasing: Boolean;
+
+// Frees an object whose last reference is gone, then those it alone kept.
+// One after the other: a long list would overflow the stack if nested.
+procedure XprDestroyObject(Obj: Pointer);
+begin
+  PPointer(Obj - 2*SizeOf(SizeInt))^ := GDying;
+  GDying := Obj;
+  if GReleasing then Exit;
+  GReleasing := True;
+  try
+    while GDying <> nil do
+    begin
+      Obj := GDying;
+      GDying := PPointer(Obj - 2*SizeOf(SizeInt))^;
+      XprFinalizeObject(Obj);
+      FreeMem(Obj - 3*SizeOf(SizeInt));
+    end;
+  finally
+    GReleasing := False;
+  end;
+end;
+
+procedure XprReleaseFields(Base: Pointer; const Fields: TManagedFields; First, Last: Int32); forward;
+
+// Fields[Index] describes P; without one (Index -1) array items are not released.
+procedure XprReleaseManaged(var P: Pointer; BaseType: EExpressBaseType; const Fields: TManagedFields; Index: Int32);
 var
-  k, n: SizeInt;
-  Elems: PPointer;
+  k: SizeInt;
 begin
   if P = nil then Exit;
   case BaseType of
@@ -448,13 +475,9 @@ begin
           if InterlockedDecrement(PLongInt(P - 2*SizeOf(SizeInt))^) = 0 then
         {$ENDIF}
           begin
-            if ElemType in [xtAnsiString, xtUnicodeString, xtArray, xtClass] then
-            begin
-              n := PSizeInt(P - SizeOf(SizeInt))^ + 1;
-              Elems := PPointer(P);
-              for k := 0 to n - 1 do
-                XprReleaseManaged(Elems[k], ElemType, xtUnknown);
-            end;
+            if (Index >= 0) and (Fields[Index].ItemLast >= Fields[Index].ItemFirst) then
+              for k := 0 to PSizeInt(P - SizeOf(SizeInt))^ do
+                XprReleaseFields(P + k * Fields[Index].ItemSize, Fields, Fields[Index].ItemFirst, Fields[Index].ItemLast);
             FreeMem(P - 2*SizeOf(SizeInt));
           end;
       end;
@@ -465,31 +488,35 @@ begin
         {$ELSE}
         if InterlockedDecrement(PLongInt(P - 2*SizeOf(SizeInt))^) <= 0 then
         {$ENDIF}
-        begin
-          XprFinalizeObject(P);
-          FreeMem(Pointer(PtrUInt(P) - 3*SizeOf(SizeInt)));
-        end;
+          XprDestroyObject(P);
       end;
   end;
   P := nil;
 end;
 
+procedure XprReleaseFields(Base: Pointer; const Fields: TManagedFields; First, Last: Int32);
+var
+  k: Int32;
+  Slot: PPointer;
+begin
+  for k := First to Last do
+  begin
+    Slot := PPointer(Base + Fields[k].Offset);
+    XprReleaseManaged(Slot^, Fields[k].BaseType, Fields, k);
+  end;
+end;
+
 procedure XprFinalizeObject(Obj: Pointer);
 var
-  VMTIndex, k: SizeInt;
+  VMTIndex: SizeInt;
   VMT: TVirtualMethodTable;
-  FieldPtr: PPointer;
 begin
   if (Obj = nil) or (GActiveVMTs = nil) then Exit;
   VMTIndex := PSizeInt(Obj - 3*SizeOf(SizeInt))^;
   if (VMTIndex < 0) or (VMTIndex > GActiveVMTs^.High()) then Exit;
   VMT := GActiveVMTs^.Data[VMTIndex];
   if VMT = nil then Exit;
-  for k := 0 to High(VMT.ManagedFields) do
-  begin
-    FieldPtr := PPointer(Obj + VMT.ManagedFields[k].Offset);
-    XprReleaseManaged(FieldPtr^, VMT.ManagedFields[k].BaseType, VMT.ManagedFields[k].ElemType);
-  end;
+  XprReleaseFields(Obj, VMT.ManagedFields, 0, VMT.ManagedCount - 1);
 end;
 
 {$I interpreter.functions.inc}
@@ -523,7 +550,7 @@ begin
     TD^.Interp^.CurrentException := nil;
   end;
   for i := 0 to High(TD^.Held) do
-    XprReleaseManaged(TD^.Held[i].P, TD^.Held[i].BaseType, xtUnknown);
+    XprReleaseManaged(TD^.Held[i].P, TD^.Held[i].BaseType, nil, -1);
   SetLength(TD^.Held, 0);
   TD^.Interp^.FreeJitStack();
   SetLength(TD^.Interp^.Data,             0);  // thread stack
@@ -812,8 +839,7 @@ begin
         {$ENDIF}
         if rc <= 0 then
         begin
-          XprFinalizeObject(Left);
-          FreeMem(Pointer(PtrUInt(Left) - 3*SizeOf(SizeInt)));
+          XprDestroyObject(Left);
           Left := nil;
         end;
       end;

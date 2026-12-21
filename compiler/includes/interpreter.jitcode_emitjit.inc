@@ -831,6 +831,7 @@ var
   // `if` around something the JIT can't do). The last leaves the block like
   // a bail-out: the interpreter goes on at Target.
   function JumpTarget(Target: Int32): PByte;
+  var exitJmp: PInt32;
   begin
     if Target < Count then
       Result := Labels[Target]
@@ -841,7 +842,8 @@ var
         JitLeaves := True;
       Result := Emitter.CurrentPosition;
       Emitter.MOV_Reg_Imm32(rax, Target + 1);
-      Emitter.JMP_Rel32^ := Int32(PtrInt(Labels[Count]) - PtrInt(Emitter.CurrentPosition));
+      exitJmp  := Emitter.JMP_Rel32;
+      exitJmp^ := Int32(PtrInt(Labels[Count]) - PtrInt(exitJmp) - 4);
     end;
   end;
 

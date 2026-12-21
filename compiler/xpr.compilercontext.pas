@@ -435,6 +435,7 @@ type
     // ------------------------------------------------------
 
     function AddClass(Name: string; Typ: XType): TVirtualMethodTable;
+    procedure FinishClasses();
     procedure AddType(Name: string; Typ:XType; Manage:Boolean=False);
 
     function RegConst(Value: TXprVar): Int32; overload;
@@ -1901,47 +1902,6 @@ var
   VMT, ParentVMT: TVirtualMethodTable;
   ParentID: Int32;
   ClassTyp: XType_Class;
-
-  procedure AddManaged(Table: TVirtualMethodTable; FieldTyp: XType; Offset: PtrInt);
-  var
-    k: Int32;
-    Rec: XType_Record;
-  begin
-    if FieldTyp = nil then Exit;
-    case FieldTyp.BaseType of
-      xtAnsiString, xtUnicodeString, xtArray, xtClass:
-        begin
-          SetLength(Table.ManagedFields, Length(Table.ManagedFields) + 1);
-          Table.ManagedFields[High(Table.ManagedFields)].Offset   := Offset;
-          Table.ManagedFields[High(Table.ManagedFields)].BaseType := FieldTyp.BaseType;
-          Table.ManagedFields[High(Table.ManagedFields)].ElemType := xtUnknown;
-          if (FieldTyp is XType_Array) and (XType_Array(FieldTyp).ItemType <> nil) then
-            Table.ManagedFields[High(Table.ManagedFields)].ElemType := XType_Array(FieldTyp).ItemType.BaseType;
-        end;
-      xtRecord:
-        if FieldTyp is XType_Record then
-        begin
-          Rec := XType_Record(FieldTyp);
-          for k := 0 to Rec.FieldTypes.High do
-            AddManaged(Table, Rec.FieldTypes.Data[k], Offset + Rec.FieldOffset(Rec.FieldNames.Data[k]));
-        end;
-    end;
-  end;
-
-  procedure CollectManagedFields(Table: TVirtualMethodTable; C: XType_Class);
-  var
-    k: Int32;
-    Cur: XType_Class;
-  begin
-    Cur := C;
-    while Cur <> nil do
-    begin
-      for k := 0 to Cur.FieldTypes.High do
-        AddManaged(Table, Cur.FieldTypes.Data[k], C.FieldOffset(Cur.FieldNames.Data[k]));
-      Cur := Cur.Parent;
-    end;
-  end;
-
 begin
   if not(Typ Is XType_Class) then
     RaiseException('AddClass got a none-class type entry');
@@ -1970,10 +1930,80 @@ begin
     System.Move(ParentVMT.Methods[0], Result.Methods[0], Length(Result.Methods) * SizeOf(Pointer));
   end;
 
-  CollectManagedFields(Result, ClassTyp);
+  Result.DeclType := ClassTyp; // its managed fields: see FinishClasses
 
   Self.Intermediate.ClassVMTs.Add(Result);
   Self.AddType(Name, ClassTyp, True);
+end;
+
+(*
+  Lists the managed fields of every class. Runs when everything is compiled:
+  only then is every field type resolved (a field may be typed as the class
+  itself, or as one declared later), so sizes and offsets are final.
+*)
+procedure TCompilerContext.FinishClasses();
+var
+  Types: XTypeArray; // of the entries in the list being made
+  Table: TVirtualMethodTable;
+  C, Cur: XType_Class;
+  i, k: Int32;
+
+  procedure AddManaged(Typ: XType; Offset: PtrInt);
+  var
+    k, n: Int32;
+    Rec: XType_Record;
+  begin
+    if Typ is XType_Record then
+    begin
+      Rec := XType_Record(Typ);
+      for k := 0 to Rec.FieldTypes.High do
+        AddManaged(Rec.FieldTypes.Data[k], Offset + Rec.FieldOffset(Rec.FieldNames.Data[k]));
+    end
+    else if (Typ <> nil) and (Typ.BaseType in XprRefcountedTypes) then
+    begin
+      n := Length(Types);
+      SetLength(Types, n + 1);
+      SetLength(Table.ManagedFields, n + 1);
+      Types[n] := Typ;
+      Table.ManagedFields[n].Offset    := Offset;
+      Table.ManagedFields[n].BaseType  := Typ.BaseType;
+      Table.ManagedFields[n].ItemSize  := 0;
+      Table.ManagedFields[n].ItemFirst := 0;
+      Table.ManagedFields[n].ItemLast  := -1;
+    end;
+  end;
+
+begin
+  for i := 0 to Intermediate.ClassVMTs.High do
+  begin
+    Table := Intermediate.ClassVMTs.Data[i];
+    Table.ManagedFields := nil;
+    Types := nil;
+
+    C   := XType_Class(Table.DeclType);
+    Cur := C;
+    while Cur <> nil do
+    begin
+      for k := 0 to Cur.FieldTypes.High do
+        AddManaged(Cur.FieldTypes.Data[k], C.FieldOffset(Cur.FieldNames.Data[k]));
+      Cur := Cur.Parent;
+    end;
+    Table.ManagedCount := Length(Types);
+
+    // the item parts of arrays go last; arrays among those add their own
+    k := 0;
+    while k < Length(Types) do
+    begin
+      if (Types[k].BaseType = xtArray) and (Types[k] is XType_Array) then
+      begin
+        Table.ManagedFields[k].ItemSize  := XType_Array(Types[k]).ItemType.Size();
+        Table.ManagedFields[k].ItemFirst := Length(Types);
+        AddManaged(XType_Array(Types[k]).ItemType, 0);
+        Table.ManagedFields[k].ItemLast  := High(Types);
+      end;
+      Inc(k);
+    end;
+  end;
 end;
 
 procedure TCompilerContext.AddType(Name: string; Typ: XType; Manage: Boolean = False);
