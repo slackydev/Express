@@ -60,6 +60,17 @@ operator := (v: Variant): Int64;
 operator := (v: Variant): Double;
 operator := (v: Variant): string;
 operator := (v: Variant): Boolean;
+operator + (a, b: Variant): Variant;
+operator - (a, b: Variant): Variant;
+operator * (a, b: Variant): Variant;
+operator / (a, b: Variant): Variant;
+operator div (a, b: Variant): Variant;
+operator = (a, b: Variant): Boolean;
+operator <> (a, b: Variant): Boolean;
+operator < (a, b: Variant): Boolean;
+operator <= (a, b: Variant): Boolean;
+operator > (a, b: Variant): Boolean;
+operator >= (a, b: Variant): Boolean;
 function Null: Variant;
 function VarIsNull(const V: Variant): Boolean;
 function VarType(const V: Variant): UInt16;
@@ -93,6 +104,11 @@ function FileExists(const FileName: string): Boolean;
 function RolDWord(Value: UInt32; N: Int32): UInt32;
 function GetCurrentDir: string;
 function string.StartsWith(const Value: string): Boolean;
+function string.Split(const Sep: string): TStringArray; overload;
+function string.Split(const Seps: array of string): TStringArray; overload;
+// SysUtils' type helpers for integers
+function Int32.ToString: string;
+function Int64.ToString: string;
 function string.EndsWith(const Value: string): Boolean;
 function IncludeTrailingPathDelimiter(const S: string): string;
 function IncludeTrailingBackslash(const S: string): string;
@@ -146,6 +162,47 @@ begin
       Result += Fmt[i];
     Inc(i);
   end;
+end;
+
+function string.Split(const Sep: string): TStringArray;
+begin
+  Result := Self.Split([Sep]);
+end;
+
+// at each place one of Seps starts, as SysUtils does (the first that matches wins)
+function string.Split(const Seps: array of string): TStringArray;
+var
+  i, j, start: Int32;
+  hit: Boolean;
+begin
+  Result := [];
+  start := 1;
+  i := 1;
+  while i <= Length(Self) do
+  begin
+    hit := False;
+    for j := 0 to High(Seps) do
+      if (Seps[j] <> '') and (Copy(Self, i, Length(Seps[j])) = Seps[j]) then
+      begin
+        Result += Copy(Self, start, i - start);
+        i := i + Length(Seps[j]);
+        start := i;
+        hit := True;
+        Break;
+      end;
+    if not hit then Inc(i);
+  end;
+  Result += Copy(Self, start, Length(Self) - start + 1);
+end;
+
+function Int32.ToString: string;
+begin
+  Result := IntToStr(Self);
+end;
+
+function Int64.ToString: string;
+begin
+  Result := IntToStr(Self);
 end;
 
 function string.StartsWith(const Value: string): Boolean;
@@ -350,6 +407,94 @@ end;
 
 procedure Flush(var F: TextFile);
 begin
+end;
+
+// Variant arithmetic: strings concatenate, a float on either side makes it
+// a float operation, anything else is an Int64 one
+function VarIsFloat(const V: Variant): Boolean;
+begin
+  Result := (V.VType = varDouble) or (V.VType = varSingle);
+end;
+
+operator + (a, b: Variant): Variant;
+begin
+  if (a.VType = varString) or (b.VType = varString) then Result := VarToStr(a) + VarToStr(b)
+  else if VarIsFloat(a) or VarIsFloat(b) then Result := a.VFloat + b.VFloat
+  else Result := a.VInt + b.VInt;
+end;
+
+operator - (a, b: Variant): Variant;
+begin
+  if VarIsFloat(a) or VarIsFloat(b) then Result := a.VFloat - b.VFloat
+  else Result := a.VInt - b.VInt;
+end;
+
+operator * (a, b: Variant): Variant;
+begin
+  if VarIsFloat(a) or VarIsFloat(b) then Result := a.VFloat * b.VFloat
+  else Result := a.VInt * b.VInt;
+end;
+
+operator / (a, b: Variant): Variant;
+begin
+  Result := a.VFloat / b.VFloat;
+end;
+
+operator div (a, b: Variant): Variant;
+begin
+  Result := a.VInt div b.VInt;
+end;
+
+// -1, 0 or 1
+function VarCompare(const a, b: Variant): Int32;
+begin
+  if (a.VType = varString) or (b.VType = varString) then
+  begin
+    if VarToStr(a) < VarToStr(b) then Result := -1
+    else if VarToStr(a) > VarToStr(b) then Result := 1
+    else Result := 0;
+  end
+  else if VarIsFloat(a) or VarIsFloat(b) then
+  begin
+    if a.VFloat < b.VFloat then Result := -1
+    else if a.VFloat > b.VFloat then Result := 1
+    else Result := 0;
+  end else
+  begin
+    if a.VInt < b.VInt then Result := -1
+    else if a.VInt > b.VInt then Result := 1
+    else Result := 0;
+  end;
+end;
+
+operator = (a, b: Variant): Boolean;
+begin
+  Result := VarCompare(a, b) = 0;
+end;
+
+operator <> (a, b: Variant): Boolean;
+begin
+  Result := VarCompare(a, b) <> 0;
+end;
+
+operator < (a, b: Variant): Boolean;
+begin
+  Result := VarCompare(a, b) < 0;
+end;
+
+operator <= (a, b: Variant): Boolean;
+begin
+  Result := VarCompare(a, b) <= 0;
+end;
+
+operator > (a, b: Variant): Boolean;
+begin
+  Result := VarCompare(a, b) > 0;
+end;
+
+operator >= (a, b: Variant): Boolean;
+begin
+  Result := VarCompare(a, b) >= 0;
 end;
 
 end.

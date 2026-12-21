@@ -237,6 +237,7 @@ type
     FieldNames: XStringList;
     FieldTypes: XTypeList;
     FieldInfo:  XFieldInfoList;
+    IsForwardShell: Boolean;
 
     constructor Create(AParent: XType_Class; AFieldNames: XStringList; AFieldTypes: XTypeList;AFieldInfo: XFieldInfoList); reintroduce; virtual;
     destructor Destroy; override;

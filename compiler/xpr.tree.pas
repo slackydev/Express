@@ -318,6 +318,7 @@ type
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
     function CompileLValue(Dest: TXprVar): TXprVar; override;
     function Copy(): XTree_Node; override;
+    procedure RetypeUntypedDeref();
   end;
 
   (*
@@ -336,6 +337,9 @@ type
     // Generic type parameters e.g. class<K, V>
     TypeParams:      TStringArray;
     TypeConstraints: TStringArray;
+    // 'TFoo = class;': registers a shell that the full declaration fills in,
+    // so types that referenced the forward name keep one identity
+    IsForwardDecl: Boolean;
 
     constructor Create(AName, AParentName: string; ATypeDecls, AFields, AMethods: XNodeArray; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
     function ToString(offset:string=''): string; override;
@@ -3321,6 +3325,26 @@ begin
   Result := Self.FResType;
 end;
 
+(*
+  T(p^) for an untyped pointer p (Pascal's PtrInt(Pointer(x)^) := y): the
+  memory p points at, seen as a T. Rewritten as (^T(p))^.
+*)
+procedure XTree_TypeCast.RetypeUntypedDeref();
+var
+  PT: XType;
+  LT: XType;
+begin
+  if not ((Expression is XTree_UnaryOp) and (XTree_UnaryOp(Expression).OP = op_DEREF)) then Exit;
+  LT := XTree_UnaryOp(Expression).Left.ResType();
+  if not ((LT is XType_Pointer) and (XType_Pointer(LT).ItemType = nil)) then Exit;
+  if (LT is XType_Array) or (LT is XType_Class) then Exit;
+  PT := XType_Pointer.Create(Self.ResType());
+  ctx.AddManagedType(PT);
+  XTree_UnaryOp(Expression).Left :=
+    XTree_TypeCast.Create(PT, XTree_UnaryOp(Expression).Left, ctx, FDocPos);
+  XTree_UnaryOp(Expression).FResType := nil;
+end;
+
 function XTree_TypeCast.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
   SourceVar: TXprVar;
@@ -3353,7 +3377,30 @@ var
     end;
   end;
 
+  // Char(v) for a record v with `:=` overloads to Int64 and Double only: by
+  // way of the Int64 (Double for a float target), then an ordinary cast
+  function TryViaOverload(const Target: TXprVar): Boolean;
+  var
+    Mid: XType;
+    Tmp: TXprVar;
+  begin
+    Result := False;
+    if SourceVar.VarType.BaseType <> xtRecord then Exit;
+    if Self.ResType().BaseType in XprFloatTypes then
+      Mid := ctx.GetType(xtDouble)
+    else if Self.ResType().BaseType in XprOrdinalTypes then
+      Mid := ctx.GetType(xtInt64)
+    else
+      Exit;
+    if not Self.ResType().CanAssign(Mid) then Exit;
+    Tmp := ctx.GetTempVar(Mid);
+    if not TryAssignOverload(Tmp, SourceVar) then Exit;
+    Self.Emit(GetInstr(Self.ResType().EvalCode(op_Asgn, Mid), [Target, Tmp]), FDocPos);
+    Result := True;
+  end;
+
 begin
+  RetypeUntypedDeref();
   // TIntArray(static): a new dynamic array with a copy of the items
   if (Self.ResType() is XType_Array) and not (Self.ResType() is XType_String) and
      (Expression.ResType() is XType_StaticArray) and
@@ -3455,7 +3502,7 @@ begin
       Self.Emit(GetInstr(ctx.GetType(Self.ResType().BaseType).EvalCode(op_Asgn, SourceVar.VarType), [Result, SourceVar]), FDocPos)
     else if (not Self.ResType().CanAssign(SourceVar.VarType)) then
     begin
-      if not TryAssignOverload(Result, SourceVar) then
+      if not TryAssignOverload(Result, SourceVar) and not TryViaOverload(Result) then
         ctx.RaiseExceptionFmt('Invalid cast: Cannot convert type `%s` to `%s`.',
           [SourceVar.VarType.ToString(), Self.ResType().ToString()], FDocPos);
     end else
@@ -3467,6 +3514,7 @@ function XTree_TypeCast.CompileLValue(Dest: TXprVar): TXprVar;
 var
   SourceVar: TXprVar;
 begin
+  RetypeUntypedDeref();
   if (Self.ResType() is XType_Pointer) or (Self.ResType().BaseType in XprOrdinalTypes) then
   begin
     SourceVar := Expression.CompileLValue(Dest);
@@ -3553,6 +3601,18 @@ begin
   if Length(TypeParams) > 0 then
   begin
     ctx.GenericTypeMap[XprCase(Self.ClassDeclName)] := Self;
+    Exit(NullResVar);
+  end;
+
+  if IsForwardDecl then
+  begin
+    typ := ctx.GetType(ClassDeclName);
+    if typ is XType_Class then Exit(NullResVar);
+    FieldNames.Init([]); FieldTypes.Init([]); FieldInfo.Init([]);
+    NewClassType := XType_Class.Create(nil, FieldNames, FieldTypes, FieldInfo);
+    NewClassType.Name := ClassDeclName;
+    NewClassType.IsForwardShell := True;
+    ctx.AddClass(ClassDeclName, NewClassType);
     Exit(NullResVar);
   end;
 
@@ -3675,7 +3735,17 @@ begin
   end;
 
   // --- Step 3 & 4: Create Types and Runtime VMT Shell ---
-  NewClassType := XType_Class.Create(ParentType, FieldNames, FieldTypes, FieldInfo);
+  typ := ctx.GetType(ClassDeclName);
+  if (typ is XType_Class) and XType_Class(typ).IsForwardShell then
+  begin
+    NewClassType := XType_Class(typ);
+    NewClassType.IsForwardShell := False;
+    NewClassType.Parent     := ParentType;
+    NewClassType.FieldNames := FieldNames;
+    NewClassType.FieldTypes := FieldTypes;
+    NewClassType.FieldInfo  := FieldInfo;
+  end else
+    NewClassType := XType_Class.Create(ParentType, FieldNames, FieldTypes, FieldInfo);
   NewClassType.Name := ClassDeclName;
   ctx.ResolveToFinalType(XType(NewClassType));
   ctx.AddClass(ClassDeclName, NewClassType);
@@ -4633,7 +4703,7 @@ var
       begin
         if VMTEntries.Data[i].MethodDef.Equals(method) then
         begin
-          if(not Self.Values.Contains('override')) then
+          if(not Self.Values.Contains('override')) and (not Self.Values.Contains('reintroduce')) then
             ctx.RaiseException('Method attempts to override virtual method implicitly', FDocPos);
           // OVERRIDE
           VMTIndex := VMTEntries.Data[i].Index;
@@ -4654,8 +4724,16 @@ var
 
     if not FoundOverride then
     begin
-      if(Self.Values.Contains('override')) then
-        ctx.RaiseException('There is no method in an ancestor class to be overridden', FDocPos);
+      if Self.Values.Contains('override') and not Self.Values.Contains('override_rtl') then
+      begin
+        // name what the ancestors have, so a near miss in the signature shows
+        EntryName := '';
+        if ClassT.VMT.Get(XprCase(Self.Name), VMTEntries) then
+          for i := 0 to VMTEntries.High do
+            EntryName += LineEnding + '  ancestor has: ' + VMTEntries.Data[i].MethodDef.ToString();
+        ctx.RaiseException('There is no method in an ancestor class to be overridden: `' +
+          method.ToString() + '`' + EntryName, FDocPos);
+      end;
 
       NewEntry.MethodDef := Method;
 
@@ -6498,7 +6576,11 @@ begin
       end;
 
       // 1. Compile the 'Left' side to get the variable holding the object pointer.
-      leftVar := Self.Left.CompileLValue(NullResVar);
+      //    obj[i].F := x: the object comes from obj's default property, a value
+      if (Self.Left is XTree_Index) and XTree_Index(Self.Left).FIsProperty then
+        leftVar := Self.Left.Compile(NullResVar, [])
+      else
+        leftVar := Self.Left.CompileLValue(NullResVar);
       leftVar.VarType := ctx.GetType(xtPointer);
       LocalVar := leftVar.IfRefDeref(ctx);
 
@@ -12416,6 +12498,7 @@ begin
   clone.TypeParams          := Self.TypeParams;
   clone.TypeConstraints     := Self.TypeConstraints;
   clone.ParentExplicitTypes := Self.ParentExplicitTypes;
+  clone.IsForwardDecl       := Self.IsForwardDecl;
   clone.FSettings           := Self.FSettings;
   Result := clone;
 end;

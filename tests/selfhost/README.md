@@ -18,10 +18,13 @@ Strings: `compiler/header.inc` turns `{$zerobasedstrings off}` on, so `s[1]` is
 the first character for Express as for FPC (FPC ignores the switch there, it is
 its default). The stand-in units do the same.
 
-Status: 5 of 25 units compile: xpr.utils, xpr.dictionary, xpr.tokenizer,
-xpr.types and xpr.errors (25 of 25 parse; see `tests/pascal/parseprobe.lpr`).
-The next blockers: `override` of an ancestor's method in xpr.compilercontext
-and xpr.vartypes; casts from `Variant` in xpr.intermediate.
+Status: 6 of 25 units compile: xpr.utils, xpr.dictionary, xpr.tokenizer,
+xpr.types, xpr.errors and ffi (25 of 25 parse; see `tests/pascal/parseprobe.lpr`).
+Compiling xpr.vartypes now gets through xpr.compilercontext, ffi,
+xpr.interpreter and xpr.intermediate into xpr.bytecodeemitter. The next
+blockers: a `Variant + Variant` that picks the array `+` once xpr.types is in
+scope (xpr.bytecodeemitter), `GetEvalRes` overloads (xpr.vartypes:316),
+`OutOfRangeError` (xpr.types:618) and `MAP_ANON` (JIT_x64).
 
 Source changes made so far, where a rewrite was simpler than the feature:
 * `xpr.dictionary.pas`: `xprHash(PByte(@k[1]), ...)`, as a typed `^Char` does

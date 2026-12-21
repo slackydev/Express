@@ -74,6 +74,7 @@ type
     FIntConstVals:  array of Int64;
     FVars:        array of TNamedParseType; // variables in scope, innermost last
     FSelfType:    string;                // type of the method being parsed
+    FClassParent: string;                // parent of the class whose body is parsed (lower case)
     FSystemQualified: Boolean;           // the name just read was written System.Name
     FGenericRecords: array of XTree_TypeDecl;  // generic records of this file: their methods go into them
     FGenericClasses: array of XTree_ClassDecl; // generic classes of this file: their method bodies go into them
@@ -82,6 +83,8 @@ type
     FNoArgFuncs:  array of string;       // routines without parameters: a bare name calls them
     FRoutineNames: TStringArray;         // every free routine so far: @Name is the routine itself
     FNoAutoCall:  Boolean;               // parsing the operand of @
+    FRecordCtors: TStringArray;          // 'rec.name' of every record constructor
+    FPostRoutines: XNodeArray;           // made by ParseRoutine, declared after its result
     // record constants (const X = 1 inside a record): lowered to globals named
     // '!Type.X'; FTypeConsts holds 'type.x' -> global name
     FPendingConsts: XNodeArray;          // decls of the record being parsed, named by member
@@ -1312,8 +1315,9 @@ begin
     begin
       FuncNode := ParseRoutine(S = 'function', S = 'constructor', FInInterface);
       if FuncNode <> nil then Result += FuncNode;
-      Result := FPendingSpecs + Result;
+      Result := FPendingSpecs + Result + FPostRoutines;
       FPendingSpecs := nil;
+      FPostRoutines := nil;
       Exit;
     end;
   end;
@@ -1331,6 +1335,8 @@ begin
       begin
         FuncNode := ParseRoutine(False, True);
         if FuncNode <> nil then Result += FuncNode;
+        Result += FPostRoutines;
+        FPostRoutines := nil;
       end;
   else
     FContext.RaiseExceptionFmt(
@@ -2268,6 +2274,13 @@ begin
       Next(); // class function / class operator: same as without `class`
     if Current.Token in [tkKW_FUNC, tkKW_CONSTRUCTOR, tkKW_OPERATOR] then
     begin
+      // a record constructor is a static function that makes the record:
+      // TRec.Create(...) is known from here on
+      if (Current.Token = tkKW_CONSTRUCTOR) and (Peek(1).Token = tkIDENT) then
+      begin
+        FRecordCtors += XprCase(RecName + '.' + Peek(1).Value);
+        AddStaticMethod(RecName, Peek(1).Value);
+      end;
       i := Length(FMethodStubs);
       SkipMethodStub(RecName);
       // a static method is known from here on, before its body
@@ -2394,12 +2407,14 @@ begin
     end;
     Consume(tkRPARENTHESES);
   end;
+  FClassParent := XprCase(ParentName);
 
   // Forward declaration: 'TFoo = class;'
   if Current.Token = tkSEMI then
   begin
     // Emit an empty class with no fields; implementations arrive later
     Result := XTree_ClassDecl.Create(ClsName, ParentName, nil, nil, nil, FContext, Doc);
+    Result.IsForwardDecl := ParentName = '';
     if GenericParams <> '' then
     begin
       SetLength(TypeParams, 0);
@@ -2703,6 +2718,14 @@ var
     Annotations.List := Kept;
   end;
 
+  function InStrArr(const S: string; const A: TStringArray): Boolean;
+  var k: Int32;
+  begin
+    for k := 0 to High(A) do
+      if A[k] = S then Exit(True);
+    Result := False;
+  end;
+
   function IsClassMethod(const TypeName, MethName: string): Boolean;
   var k: Int32; Full: string;
   begin
@@ -2716,7 +2739,11 @@ var
   FullMName, SavedMods, SavedSelf, SavedInherit, SavedInheritParent, SavedStaticSelf: string;
   j, SavedVars: Int32;
   SavedInheritArgs: TStringArray;
-  SavedInheritSelf, LooseOverride, IsStatic, StubStatic: Boolean;
+  SavedInheritSelf, LooseOverride, IsStatic, StubStatic, RecCtor: Boolean;
+  CtorName: string;
+  CallArgs: XNodeArray;
+  CtorCall: XTree_Invoke;
+  CtorFn: XTree_Function;
   SavedGenParams: TStringArray;
   StaticOf: string;
   SplitMods: TStringArray;
@@ -2890,6 +2917,15 @@ begin
       else AddAnnot(ModName, nil);
     end
     else if (ModName = 'virtual') or (ModName = 'overload') or (ModName = 'override') then
+    begin
+      AddAnnot(ModName, nil);
+      // TObject's and Exception's virtuals (Destroy, ToString, ...) are not
+      // all Express's: overriding one that is not there declares it
+      if (ModName = 'override') and (ClsName <> '') and
+         ((FClassParent = '') or (FClassParent = 'tobject') or (FClassParent = 'exception')) then
+        AddAnnot('override_rtl', nil);
+    end
+    else if ModName = 'reintroduce' then
       AddAnnot(ModName, nil)
     else if ModName = 'static' then
       IsStatic := True;
@@ -2935,7 +2971,8 @@ begin
         begin
           if SplitMods[j] = '' then Continue;
           ModName := SplitMods[j];
-          if (ModName = 'virtual') or (ModName = 'overload') or (ModName = 'override') then
+          if (ModName = 'virtual') or (ModName = 'overload') or (ModName = 'override') or
+             (ModName = 'reintroduce') then
             AddAnnot(ModName, nil);
         end;
         Break;
@@ -2943,8 +2980,23 @@ begin
     end;
   end;
 
+  // a record constructor: the method __ctor_Name fills Self, and the static
+  // function TRec.Name(args) makes a record and calls it on its Result
+  RecCtor := IsConstructor and (TypePrefix <> '') and
+             InStrArr(XprCase(TypePrefix + '.' + FuncName), FRecordCtors);
+  if RecCtor then
+  begin
+    CtorName := FuncName;
+    FuncName := '__ctor_' + FuncName;
+    IsConstructor := False;
+  end;
+
+  // constructors are virtual here; one with an inherited signature replaces it
   if IsConstructor then
+  begin
     AddAnnot('virtual', nil);
+    AddAnnot('reintroduce', nil);
+  end;
 
   // `override` on a routine that is not a class method (Lape): the earlier
   // routine with this name and arity is renamed, and `inherited` calls it.
@@ -3111,6 +3163,25 @@ begin
   if (TypePrefix <> '') and (not ForceForward) and (ClsName = '') and
      SpliceGenericMethod(TypePrefix, XTree_Function(Result)) then
     Exit(XTree_Pass.Create(FContext, Doc));
+
+  if RecCtor and (Body <> nil) then
+  begin
+    SetLength(CallArgs, Length(ArgsNames));
+    for i := 0 to High(ArgsNames) do
+      CallArgs[i] := XTree_Identifier.Create(ArgsNames[i], FContext, Doc);
+    CtorCall := XTree_Invoke.Create(XTree_Identifier.Create(FuncName, FContext, Doc), CallArgs, FContext, Doc);
+    CtorCall.SelfExpr := XTree_Identifier.Create('Result', FContext, Doc);
+    CtorFn := XTree_Function.Create('!' + TypePrefix + '.' + CtorName, ArgsNames, ArgsPass, ArgsTypes,
+                                    (Result as XTree_Function).SelfType,
+                                    XTree_ExprList.Create([CtorCall], FContext, Doc), FContext, Doc);
+    if HasDefaults then
+    begin
+      SetLength(CtorFn.ArgDefaults, Length(ArgsDefaults));
+      for i := 0 to High(ArgsDefaults) do
+        if ArgsDefaults[i] <> nil then CtorFn.ArgDefaults[i] := ArgsDefaults[i].Copy();
+    end;
+    FPostRoutines += CtorFn;
+  end;
 
   // Wrap in XTree_GenericFunction when type params are declared
   if Length(TypeParams) > 0 then
@@ -4624,6 +4695,21 @@ begin
         Exit;
       end;
       Exit(XTree_Invoke.Create(XTree_Identifier.Create('Format', FContext, Doc), Args, FContext, Doc));
+    end;
+
+    // GetEnumName(TypeInfo(T), n)  ->  ToStr(T(n)): Express names enum values itself
+    if (S = 'getenumname') and (Peek(1).Token = tkLPARENTHESES) and
+       (Peek(2).Token = tkIDENT) and (XprCase(Peek(2).Value) = 'typeinfo') and
+       (Peek(3).Token = tkLPARENTHESES) and (Peek(4).Token = tkIDENT) and
+       (Peek(5).Token = tkRPARENTHESES) and (Peek(6).Token = tkCOMMA) then
+    begin
+      Next(); Next(); Next(); Next();
+      S2 := Current.Value;
+      Next(); Next(); Next();
+      LValue := ParseExpression();
+      Consume(tkRPARENTHESES);
+      LValue := XTree_Invoke.Create(XTree_Identifier.Create(S2, FContext, Doc), [LValue], FContext, Doc);
+      Exit(XTree_Invoke.Create(XTree_Identifier.Create('ToStr', FContext, Doc), [LValue], FContext, Doc));
     end;
 
     // {$zerobasedstrings off}: Copy/Delete/Insert count string positions

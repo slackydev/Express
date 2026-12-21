@@ -327,3 +327,31 @@ func StringOfChar(c: Char; count: Int): String
   Result := ''
   for (var i := 0; i < count; i += 1) do
     Result += c
+
+// FPC's critical sections, on Express's TCriticalSection
+type TRTLCriticalSection = TCriticalSection
+
+func InitCriticalSection(ref cs: TRTLCriticalSection)
+  cs := cs.Create()
+
+func DoneCriticalSection(ref cs: TRTLCriticalSection)
+  cs.Destroy()
+
+func EnterCriticalSection(ref cs: TRTLCriticalSection)
+  cs.Lock()
+
+func LeaveCriticalSection(ref cs: TRTLCriticalSection)
+  cs.Unlock()
+
+// FPC's arithmetic shifts
+func SarShortInt(x: Int8; n: Int): Int8
+  Result := x sar n
+
+func SarSmallInt(x: Int16; n: Int): Int16
+  Result := x sar n
+
+func SarLongInt(x: Int32; n: Int): Int32
+  Result := x sar n
+
+func SarInt64(x: Int64; n: Int): Int64
+  Result := x sar n
