@@ -52,7 +52,13 @@ Limits of the self-compiled Express (as a test, not for use):
 * FFI works (libffi loaded through LoadLibrary, its routines called through
   the running Express's FFI); C calling back into the compiled Express
   (closures) is untried;
-* no low JIT (`xpr_DisableJIT` under `EXPRESS`), so it interprets only;
+* its native x64 JIT (`{$jit max}` in the script it runs) works: the code is
+  emitted by the compiled Express into memory from the real mmap/VirtualAlloc
+  (through `external` routines in rtl/baseunix.pas and rtl/windows.pas) and
+  called through the running Express's FFI (`TJitMethod` is cdecl under
+  `EXPRESS`); `hello_jit.pas` runs a JIT-compiled loop. The low JIT
+  (superinstructions, which need labels and goto) is left out
+  (`xpr_DisableLowJIT`), as are the JIT's FFI call stubs;
 * Pascal classes are never freed by the count reaching zero, only by hand (as
   in FPC); a leak where FPC code relies on `.Free`;
 * native routines (IntToStr, ...) are the running Express's own functions
@@ -62,7 +68,7 @@ Limits of the self-compiled Express (as a test, not for use):
 
 On Windows the source uses `Windows` where it uses `dynlibs`, `BaseUnix` and
 `SysCall` elsewhere; `rtl/windows.pas` stands in for it (libraries through
-LoadLib, no console colours, no clock, no executable memory). This was
+LoadLib, no console colours; clock and executable memory from kernel32). This was
 checked by compiling and running hello.pas with the Windows defines on Linux,
 not on Windows itself.
 
@@ -77,7 +83,8 @@ TryStrToInt64 takes `$FF` and `0xFF` hex, as FPC's does.
 Source changes made so far, where a rewrite was simpler than the feature:
 * `xpr.dictionary.pas`: `xprHash(PByte(@k[1]), ...)`, as a typed `^Char` does
   not pass for a `PByte` parameter.
-* `compiler/header.inc`: `xpr_DisableJIT` under `EXPRESS`: the low JIT is left out.
+* `compiler/header.inc`: `xpr_DisableLowJIT`, `xpr_NoFFIJIT` and `xpr_NoX64_FFI`
+  under `EXPRESS`: the low JIT and the JIT's FFI stubs are left out.
 * `xpr.pascalparser.pas`: `IndexArgs() + XTree_Node(..)` for `IndexArgs() + [..]`,
   as Express types an array literal of class items by its own item class.
 * `xpr.import.system.pas`: `DynLibs` in the implementation's uses, for LoadLibrary.

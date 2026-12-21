@@ -49,10 +49,19 @@
   {$DEFINE xpr_DisableJIT}
 {$ENDIF}
 
-// Compiled by Express itself: no native JIT for now (direct-threaded labels
-// and machine code are FPC's business)
+// Disables only the low JIT: the superinstructions, which jump between the
+// interpreter's own labels (goto and label addresses)
+{.$DEFINE xpr_DisableLowJIT}
+
+// Compiled by Express itself: the native JIT works (its code is written to
+// memory from mmap/VirtualAlloc, reached through the FFI, and entered
+// through a cdecl routine pointer), the low JIT does not (labels and goto
+// are FPC's business). The JIT's FFI fast paths call back into routines
+// that are bytecode there, so they are left out too.
 {$IFDEF EXPRESS}
-  {$DEFINE xpr_DisableJIT}
+  {$DEFINE xpr_DisableLowJIT}
+  {$DEFINE xpr_NoFFIJIT}
+  {$DEFINE xpr_NoX64_FFI}
 {$ENDIF}
 
 // UNTESTED:

@@ -208,6 +208,8 @@ type
     function ParseRoutine(IsFunction: Boolean; IsConstructor: Boolean = False;
                           ForceForward: Boolean = False;
                           ClsName: string = ''): XTree_Node;
+    function ParseRoutineIn(IsFunction: Boolean; IsConstructor: Boolean;
+                            ForceForward: Boolean; ClsName: string): XTree_Node;
 
     // -- statements --------------------------------------------------------
     function ParseBlock(): XTree_ExprList;
@@ -2825,9 +2827,24 @@ end;
 //  Routine parsing  (function / procedure / constructor / destructor)
 // -----------------------------------------------------------------------------
 
+{ A `specialize G<T>` declared in a routine (a local variable's type) is
+  declared in its scope: once the routine is parsed, a later use elsewhere
+  declares it again. }
 function TPascalParser.ParseRoutine(IsFunction: Boolean; IsConstructor: Boolean = False;
                       ForceForward: Boolean = False;
                       ClsName: string = ''): XTree_Node;
+var SavedSpecNames: TStringArray;
+begin
+  SavedSpecNames := FSpecNames;
+  try
+    Result := ParseRoutineIn(IsFunction, IsConstructor, ForceForward, ClsName);
+  finally
+    FSpecNames := SavedSpecNames;
+  end;
+end;
+
+function TPascalParser.ParseRoutineIn(IsFunction: Boolean; IsConstructor: Boolean;
+                      ForceForward: Boolean; ClsName: string): XTree_Node;
 var
   FuncName, TypePrefix: string;
   ArgsNames: TStringArray;
@@ -4717,12 +4734,13 @@ begin
   // array[TEnumOfAnotherUnit] of PByte: neither is known here, both are
   // when it compiles. The item type is taken on trust (a managed one is
   // refused then, as for any static array)
-  // So is array[0..64] of PFFIType from another unit, as Pascal names a
-  // pointer type P<Name>; an unknown item type of another name may be
-  // managed (XNodeArray), so that array is lowered to a dynamic one
+  // So is array[0..64] of PFFIType or of EMemPos from another unit, as
+  // Pascal names a pointer type P<Name> and an enum E<Name>; an unknown item
+  // type of another name may be managed (XNodeArray), so that array is
+  // lowered to a dynamic one
   Trusted := (Length(ElemDims) = 0) and (Elem <> nil) and
              ((Named = nil) or (Named.BaseType = xtUnknown)) and
-             (HasNamedIndex or ((Length(Elem.Name) > 1) and (Elem.Name[1] = 'P') and
+             (HasNamedIndex or ((Length(Elem.Name) > 1) and (Elem.Name[1] in ['P', 'E']) and
                                 (Elem.Name[2] in ['A'..'Z'])));
   if Trusted then
     Named := Elem;
@@ -4933,17 +4951,8 @@ begin
       if NextIf(tkCOMMA) then Step := ParseExpression()
       else Step := XTree_Int.Create('1', FContext, Doc);
       Consume(tkRPARENTHESES);
-      // a typed pointer steps by its element size, as in Pascal (Express steps bytes)
-      PType := ResolveParseType(StaticTypeOf(LValue));
-      if (PType is XType_Pointer) and not (PType is XType_Array) and (XType_Pointer(PType).ItemType <> nil) then
-        Step := XTree_BinaryOp.Create(op_MUL, Step,
-                  XTree_Invoke.Create(XTree_Identifier.Create('SizeOf', FContext, Doc),
-                    [XTree_UnaryOp.Create(op_DEREF, LValue.Copy(), FContext, Doc)], FContext, Doc),
-                  FContext, Doc)
-      else if (PType = nil) or (PType.BaseType = xtUnknown) then
-        // not known here (a type of another unit): decided when it compiles
-        Step := XTree_BinaryOp.Create(op_MUL, Step,
-                  XTree_PtrStep.Create(LValue.Copy(), FContext, Doc), FContext, Doc);
+      // a typed pointer steps by its element size: XTree_BinaryOp scales
+      // p + n and p - n of a typed pointer in Pascal mode (see its Compile)
       StepOp := op_ADD;
       if not IsInc then StepOp := op_SUB;
       Exit(XTree_Assign.Create(op_Asgn, LValue,
