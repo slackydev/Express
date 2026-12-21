@@ -3578,7 +3578,7 @@ begin
           newFT.Free;
       end;
 
-    xtMethod:
+    xtMethod, xtExternalMethod:
       begin
         oldM := XType_Method(PseudoType);
         changed := False;
@@ -3611,6 +3611,7 @@ begin
           XType_Method(inner).IsNested          := oldM.IsNested;
           XType_Method(inner).NestingLevel      := oldM.NestingLevel;
           XType_Method(inner).IsAutocast        := oldM.IsAutocast;
+          XType_Method(inner).BaseType          := oldM.BaseType;
 
           PseudoType := inner;
           Self.AddManagedType(PseudoType);

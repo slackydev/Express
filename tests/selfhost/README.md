@@ -23,6 +23,7 @@ xpr.express pulls in the whole compiler), and the compiled compiler runs:
 
     RUN=1 ./cprobe tests/selfhost/hello.pas    # TExpress compiles and runs `print 1 + 2`: 3
     RUN=1 ./cprobe tests/selfhost/hello3.pas   # a few more scripts (ints, strings, floats, vars)
+    RUN=1 ./cprobe tests/selfhost/hello_ffi.pas  # FFI: a script calls C's labs through @native: 42
 
 To run it from your own host program: add the folders to the context's unit
 search paths, which `{$I file}` also searches (after the including file's own
@@ -42,6 +43,9 @@ A run takes about 8 seconds, most of it compiling the compiler. `DUMP=1` on
 cprobe prints the intermediate code of what it compiled.
 
 Limits of the self-compiled Express (as a test, not for use):
+* FFI works (libffi loaded through LoadLibrary, its routines called through
+  the running Express's FFI); C calling back into the compiled Express
+  (closures) is untried;
 * no low JIT (`xpr_DisableJIT` under `EXPRESS`), so it interprets only;
 * Pascal classes are never freed by the count reaching zero, only by hand (as
   in FPC); a leak where FPC code relies on `.Free`;
@@ -74,5 +78,9 @@ Source changes made so far, where a rewrite was simpler than the feature:
 * `xpr.interpreter.pas`: under `EXPRESS` the FPC refcount hooks
   (`fpc_ansistr_incr_ref`, ...) are written in Pascal on the running Express's
   own strings and arrays, as there is no FPC runtime to link them from.
+* `xpr.types.pas`: `TExternalProc`/`TExternalFunc` have no `cdecl` under
+  `EXPRESS`: compiled by Express the natives are Express routines, and a
+  `cdecl` routine type is a C routine there, called through the FFI (that is
+  how `ffi.pas` calls libffi).
 * `xpr.tree.pas` (CompileAST): `FreeLast` is a dynamic array indexed by
   `Ord(kind)`: a static array of records holding objects is not supported.
