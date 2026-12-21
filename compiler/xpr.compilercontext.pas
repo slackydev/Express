@@ -337,6 +337,8 @@ type
     procedure ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean = False);
     procedure DelayedImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean = False);
     function UsedNamespaces(): TStringArray;
+    // LibrarySearchPaths as a plain array, for a Pascal {$I file}
+    function IncludeSearchPaths(): TStringArray;
 
     function GetMiniContext(): TMiniContext;
     procedure SetMiniContext(MCTX: TMiniContext);
@@ -716,6 +718,16 @@ end;
 
 
 (*~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~*)
+
+function TCompilerContext.IncludeSearchPaths(): TStringArray;
+var
+  i: Int32;
+begin
+  Result := nil;
+  SetLength(Result, LibrarySearchPaths.Size);
+  for i := 0 to LibrarySearchPaths.High do
+    Result[i] := LibrarySearchPaths.Data[i];
+end;
 
 constructor TCompilerContext.Create(FileContents: string='');
 begin
@@ -1147,7 +1159,7 @@ begin
     LangExt := XprCase(ExtractFileExt(ResolvedPath));
     if (LangExt='.simba') or (LangExt='.pas') or (LangExt='.inc') or (LangExt='.pp') then
     begin
-      UnitTokenizer := TokenizePascal(ResolvedPath, UnitCode);
+      UnitTokenizer := TokenizePascal(ResolvedPath, UnitCode, IncludeSearchPaths());
       try
         UnitAST := ParsePascal(UnitTokenizer, Self);
       finally

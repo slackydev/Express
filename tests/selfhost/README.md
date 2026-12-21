@@ -24,6 +24,20 @@ xpr.express pulls in the whole compiler), and the compiled compiler runs:
     RUN=1 ./cprobe tests/selfhost/hello.pas    # TExpress compiles and runs `print 1 + 2`: 3
     RUN=1 ./cprobe tests/selfhost/hello3.pas   # a few more scripts (ints, strings, floats, vars)
 
+To run it from your own host program: add the folders to the context's unit
+search paths, which `{$I file}` also searches (after the including file's own
+folder and `PascalIncludePaths`), then compile the program:
+
+    Script := TExpress.Create();
+    for Dir in ['compiler', 'compiler/includes', 'compiler/imports', 'compiler/backends',
+                'compiler/ffi', 'compiler/extra', 'tests/selfhost/rtl'] do
+      Script.Context.LibrarySearchPaths.Add(ExpandFileName(Dir));
+    Script.CompileFile('tests/selfhost/hello.pas');
+    Script.Run();
+
+`tests/selfhost/rtl` stands in for FPC's units, so it must be on the path, and
+`hello.pas` must be compiled as a file (CompileFile), so its `uses` are found.
+
 A run takes about 8 seconds, most of it compiling the compiler. `DUMP=1` on
 cprobe prints the intermediate code of what it compiled.
 

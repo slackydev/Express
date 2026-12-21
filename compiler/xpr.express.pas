@@ -417,7 +417,7 @@ begin
   if ALanguage = xlPascal then
   begin
     ImportPascalCompatModules(FContext);
-    tokens := TokenizePascal(ASourceName, ACode);
+    tokens := TokenizePascal(ASourceName, ACode, FContext.IncludeSearchPaths());
     FTree := ParsePascal(tokens, FContext);
   end
   else
