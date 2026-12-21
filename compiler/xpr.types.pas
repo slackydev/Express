@@ -242,6 +242,7 @@ type
   TManagedField = record
     Offset: PtrInt;
     BaseType: EExpressBaseType;
+    ClassID: Int32;          // declared class of an xtClass, else -1
     ItemSize: SizeInt;       // arrays: bytes per item, and where in the same
     ItemFirst, ItemLast: Int32; // list the managed parts of an item are
   end;
@@ -256,6 +257,7 @@ type
     ManagedFields: TManagedFields; // its own fields, then the parts of array items
     ManagedCount: Int32;           // how many are its own
     DeclType: TObject; // the XType_Class
+    Cycles: TObject;   // the program's TCycleHeap if objects can form cycles, else nil
 
     constructor Create(ASelfID, AParentID: Int32);
   end;

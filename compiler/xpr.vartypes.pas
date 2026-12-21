@@ -258,6 +258,7 @@ type
     function EvalCode(OP: EOperator; Other: XType): EIntermediate; override;
     function Equals(Other: XType): Boolean; override;
     function CanAssign(Other: XType): Boolean; override;
+    function IsOrInherits(AClassID: SizeInt): Boolean;
 
     function ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType; override;
     function IsWritable(FieldName: string): Boolean;
@@ -1409,6 +1410,14 @@ begin
   Result := False;
 end;
 
+
+function XType_Class.IsOrInherits(AClassID: SizeInt): Boolean;
+var C: XType_Class;
+begin
+  C := Self;
+  while (C <> nil) and (C.ClassID <> AClassID) do C := C.Parent;
+  Result := C <> nil;
+end;
 
 function XType_Class.ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType;
 begin

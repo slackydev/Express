@@ -153,6 +153,7 @@ uses
   xpr.PascalParser,    
   xpr.Import.System,
   xpr.Utils,
+  xpr.Cycles,
   xpr.Tree;
 
 // --- TExpressBinder Implementation ---
@@ -351,6 +352,8 @@ begin
   // the VMTs belong to the old bytecode; Init below would drop the list
   for i := 0 to FContext.Intermediate.ClassVMTs.High do
     FContext.Intermediate.ClassVMTs.Data[i].Free;
+  FContext.Intermediate.CycleHeap.Free;
+  FContext.Intermediate.CycleHeap := nil;
 
   FContext.Intermediate.Init();
   FContext.DelayedNodes := [];
@@ -480,6 +483,8 @@ begin
   try
     FInterpreter.RunSafe(FEmitter.Bytecode);
   finally
+    if FContext.Intermediate.CycleHeap <> nil then
+      TCycleHeap(FContext.Intermediate.CycleHeap).Collect();
     //FInterpreter.Free(FEmitter.Bytecode);
     FRunMemorySpilled := GetFPCHeapStatus().CurrHeapUsed - StartHeapUsed;
   end;

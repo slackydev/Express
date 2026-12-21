@@ -556,6 +556,7 @@ implementation
 uses
   Math,LazFileUtils,
   xpr.Vartypes,
+  xpr.Cycles,
   xpr.Langdef,
   xpr.Tree,
   xpr.TypeIntrinsics,
@@ -798,6 +799,7 @@ begin
 
   for i := 0 to Intermediate.ClassVMTs.High do
     Intermediate.ClassVMTs.Data[i].Free;
+  Intermediate.CycleHeap.Free;
 
   for i := 0 to ManagedTypes.RealSize - 1 do
     for j := 0 to High(ManagedTypes.Items[i]) do
@@ -1939,11 +1941,13 @@ end;
 (*
   Lists the managed fields of every class. Runs when everything is compiled:
   only then is every field type resolved (a field may be typed as the class
-  itself, or as one declared later), so sizes and offsets are final.
+  itself, or as one declared later), so sizes and offsets are final. Then marks
+  the classes whose objects can form a cycle: every subclass is known by now.
 *)
 procedure TCompilerContext.FinishClasses();
 var
   Types: XTypeArray; // of the entries in the list being made
+  Seen: array of Boolean;
   Table: TVirtualMethodTable;
   C, Cur: XType_Class;
   i, k: Int32;
@@ -1967,10 +1971,30 @@ var
       Types[n] := Typ;
       Table.ManagedFields[n].Offset    := Offset;
       Table.ManagedFields[n].BaseType  := Typ.BaseType;
+      Table.ManagedFields[n].ClassID   := -1;
+      if Typ is XType_Class then Table.ManagedFields[n].ClassID := XType_Class(Typ).ClassID;
       Table.ManagedFields[n].ItemSize  := 0;
       Table.ManagedFields[n].ItemFirst := 0;
       Table.ManagedFields[n].ItemLast  := -1;
     end;
+  end;
+
+  // can an object of class Target be reached from the fields of class From?
+  function Reaches(From, Target: Int32): Boolean;
+  var
+    k, c: Int32;
+    T: TVirtualMethodTable;
+  begin
+    Result := False;
+    T := Intermediate.ClassVMTs.Data[From];
+    for k := 0 to High(T.ManagedFields) do
+      if T.ManagedFields[k].BaseType = xtClass then
+        for c := 0 to Intermediate.ClassVMTs.High do // the class or a descendant
+          if (not Seen[c]) and XType_Class(Intermediate.ClassVMTs.Data[c].DeclType).IsOrInherits(T.ManagedFields[k].ClassID) then
+          begin
+            Seen[c] := True;
+            if (c = Target) or Reaches(c, Target) then Exit(True);
+          end;
   end;
 
 begin
@@ -2003,6 +2027,18 @@ begin
       end;
       Inc(k);
     end;
+  end;
+
+  Intermediate.CycleHeap := nil;
+  for i := 0 to Intermediate.ClassVMTs.High do
+  begin
+    Table := Intermediate.ClassVMTs.Data[i];
+    if XType_Class(Table.DeclType).ManualFree then Continue; // freed by hand
+    Seen := nil;
+    SetLength(Seen, Intermediate.ClassVMTs.Size);
+    if not Reaches(i, i) then Continue;
+    if Intermediate.CycleHeap = nil then Intermediate.CycleHeap := TCycleHeap.Create();
+    Table.Cycles := Intermediate.CycleHeap;
   end;
 end;
 
