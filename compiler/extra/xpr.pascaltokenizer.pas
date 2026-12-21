@@ -26,7 +26,9 @@ uses
   xpr.Utils,
   xpr.Types;
 
-function TokenizePascal(filename, script: string): TTokenizer;
+// SearchPaths: more folders for {$I file}, after PascalIncludePaths (the
+// unit search paths of the context that compiles the file)
+function TokenizePascal(filename, script: string; const SearchPaths: TStringArray = nil): TTokenizer;
 // the defines every Pascal file starts with: EXPRESS, LAPE and the platform's
 function PascalPlatformDefines(): TStringArray;
 
@@ -129,18 +131,19 @@ const
   MAX_INCLUDE_DEPTH = 32;
 
 function TokenizePascalWith(filename, script: string; var Defines: TStringArray;
-  var Macros: TMacroDefs; var Included: TStringArray; Depth: Int32): TTokenizer; forward;
+  var Macros: TMacroDefs; var Included: TStringArray; Depth: Int32;
+  const SearchPaths: TStringArray): TTokenizer; forward;
 
 // The file {$I Name} names: next to the including file, then as given, then
-// in PascalIncludePaths; '' when there is none. Without an extension .inc,
+// in PascalIncludePaths, then in SearchPaths; '' when there is none. Without an extension .inc,
 // .pp and .pas are tried too, as FPC does.
-function ResolveInclude(const Name, FromFile: string): string;
+function ResolveInclude(const Name, FromFile: string; const SearchPaths: TStringArray): string;
 var
   Dirs, Names: TStringArray;
   i, j: Int32;
 begin
   Result := '';
-  Dirs := [ExtractFilePath(FromFile), ''] + PascalIncludePaths;
+  Dirs := [ExtractFilePath(FromFile), ''] + PascalIncludePaths + SearchPaths;
   Names := [Name];
   if ExtractFileExt(Name) = '' then
     Names := Names + [Name + '.inc', Name + '.pp', Name + '.pas'];
@@ -174,7 +177,7 @@ begin
   {$IFDEF DARWIN}   Result := Result + ['DARWIN', 'MACOS']; {$ENDIF}       // MACOS
 end;
 
-function TokenizePascal(filename, script: string): TTokenizer;
+function TokenizePascal(filename, script: string; const SearchPaths: TStringArray = nil): TTokenizer;
 var
   Defines, Included: TStringArray;
   Macros: TMacroDefs;
@@ -184,7 +187,7 @@ begin
   Macros[0].Name  := 'SIMBACOMMIT';
   Macros[0].Value := '''f79e177''';
   Included := nil;
-  Result := TokenizePascalWith(filename, script, Defines, Macros, Included, 0);
+  Result := TokenizePascalWith(filename, script, Defines, Macros, Included, 0, SearchPaths);
 end;
 
 { Evaluates a {$IF} made of defined(X), not, and, or, parentheses, true and
@@ -286,7 +289,8 @@ begin
 end;
 
 function TokenizePascalWith(filename, script: string; var Defines: TStringArray;
-  var Macros: TMacroDefs; var Included: TStringArray; Depth: Int32): TTokenizer;
+  var Macros: TMacroDefs; var Included: TStringArray; Depth: Int32;
+  const SearchPaths: TStringArray): TTokenizer;
 var
   c: Char;
   litStr: string;
@@ -542,7 +546,7 @@ begin
         begin
           if (Length(arg) >= 2) and (arg[1] in ['''', '"']) and (arg[Length(arg)] = arg[1]) then
             arg := Copy(arg, 2, Length(arg) - 2);
-          IncPath := ResolveInclude(arg, filename);
+          IncPath := ResolveInclude(arg, filename, SearchPaths);
           // an Express file stays a directive: it is imported in its own language
           if LowerCase(ExtractFileExt(IncPath)) = '.xpr' then IncPath := '';
           if IncPath <> '' then
@@ -556,7 +560,7 @@ begin
               SL := TStringList.Create();
               try
                 SL.LoadFromFile(IncPath);
-                Sub := TokenizePascalWith(IncPath, SL.Text, Defines, Macros, Included, Depth + 1);
+                Sub := TokenizePascalWith(IncPath, SL.Text, Defines, Macros, Included, Depth + 1, SearchPaths);
               finally
                 SL.Free();
               end;
