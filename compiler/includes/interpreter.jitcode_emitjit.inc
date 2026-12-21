@@ -563,7 +563,7 @@ var
   begin
     at   := bc.Args[0].Data.Addr;
     left := bc.Args[1].Data.Addr;
-    v    := Int64(bc.Args[2].Data.u8) * $0101010101010101;
+    FillByte(v, SizeOf(v), bc.Args[2].Data.u8);
     FlushAll();
     if left > JIT_COPY_MAX then
     begin

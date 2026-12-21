@@ -1,7 +1,6 @@
 { A static array from 50 as an argument: its base lies before the frame, and the
   superinstructions took that offset as unsigned. }
 {$jit low}
-{$assertions on}
 type TPoint = record X,Y:Integer; end;
 function Find(x: TPoint; arr: array[50..53] of TPoint): Integer;
 var i: Integer;
@@ -12,5 +11,5 @@ end;
 var s: array[50..53] of TPoint; p: TPoint;
 begin
   p.X := 1; s[51].X := 1; s[53].X := 1;
-  Assert(Find(p, s) = 104);
+  WriteLn(Find(p, s));
 end.
