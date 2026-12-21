@@ -5096,6 +5096,7 @@ var
   SelfClass: XType_Class;
   tmpVar: TXprVar;
   tryExceptPatch, handlerStart, decTryIdx: SizeInt;
+  firstVar: Int32;
 
   // FFI state
   isNative: Boolean;
@@ -5175,6 +5176,7 @@ begin
     // scoping
     ctx.IncScope();
 
+    firstVar   := ctx.TempHighWater();
     allocFrame := Self.Emit(GetInstr(icNEWFRAME, [NullVar]), Self.FDocPos);
 
     // FFI path exits eary - finally block will clean up
@@ -5272,6 +5274,7 @@ begin
     Self.Emit(GetInstr(icRET_RAISE, []), Self.FDocPos);
 
     ctx.PatchArg(allocFrame, ia1, ctx.FrameSize());
+    ctx.NoteFrameVars(allocFrame, firstVar);
   finally
     if (tryExceptPatch >= 0) and (Length(ctx.FunctionDecTrys) > 0) then
       SetLength(ctx.FunctionDecTrys, Length(ctx.FunctionDecTrys) - 1);

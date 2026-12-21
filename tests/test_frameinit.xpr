@@ -1,0 +1,103 @@
+{$assertions on}
+// A call zeroes only the part of its frame that may be read before it is
+// written (compiler/xpr.frameinit.pas). Each case leaves a local unset on some
+// path, after Dirty() has filled the stack below with nonzero data. Build with
+// xpr_PoisonFrames (compiler/header.inc) to check every other script this way.
+
+type TBox = record
+  name: String
+  items: array of Int64
+  n: Int64
+
+type TThing = class
+  var tag: String
+
+  constructor Create(t: String)
+    self.tag := t
+
+func Dirty(n: Int64): Int64
+  var a := n*3+1; var b := a*5+1; var c := b*7+1; var d := c*11+1
+  var e := a+b;   var f := c+d;   var g := e*f+1; var h := g+a
+  if n > 0 then return Dirty(n-1) + a+b+c+d+e+f+g+h
+  return a+b+c+d+e+f+g+h
+
+// a managed local on a branch that is not taken is still released at the end
+func SkippedBranch(take: Bool): Int64
+  if take then
+    var s := 'abc' + 'def'
+    var arr: array of Int64
+    arr.SetLen(4)
+    var t := new TThing(s)
+    return s.Len() + arr.Len() + t.tag.Len()
+  return 1
+
+func EarlyReturn(n: Int64): String
+  if n = 0 then return 'zero'
+  var a := 'n=' + n.ToStr()
+  if n = 1 then return a
+  var b := a + '!'
+  return b
+
+// raised before the locals exist: the cleanup handler sees them unset
+func RaiseEarly(fail: Bool): String
+  if fail then raise Exception('early')
+  var a := 'late' + 'r'
+  var box: TBox
+  box.name := a
+  return box.name
+
+func InLoop(n: Int64): Int64
+  var total: Int64
+  for (var i := 0; i <= n; i += 1) do
+    if i % 2 = 1 then
+      var s := 'x' + i.ToStr()
+      total += s.Len()
+  return total
+
+func Defaults(): Int64
+  var i: Int64; var f: Double; var p: ^Int64; var box: TBox
+  Assert(p = nil, 'pointer default')
+  Assert(f = 0.0, 'float default')
+  Assert(box.items.Len() = 0, 'record array default')
+  Assert(box.name.Len() = 0, 'record string default')
+  return i + box.n
+
+// no result set on one path
+func MaybeResult(b: Bool): Int64
+  if b then result := 5
+
+func MaybeResultS(b: Bool): String
+  if b then result := 'set'
+
+func RunAll()
+  for (var i := 1; i <= 200; i += 1) do
+    Dirty(6)
+    Assert(SkippedBranch(False) = 1, 'skipped branch')
+    Dirty(6)
+    Assert(SkippedBranch(True) = 16, 'taken branch')
+    Dirty(6)
+    Assert(EarlyReturn(0) = 'zero', 'early return')
+    Dirty(6)
+    Assert(EarlyReturn(1) = 'n=1', 'middle return')
+    Dirty(6)
+    Assert(EarlyReturn(2) = 'n=2!', 'last return')
+    Dirty(6)
+    Assert(InLoop(9) = 10, 'managed local in a loop')
+    Dirty(6)
+    Assert(Defaults() = 0, 'defaults')
+    Dirty(6)
+    Assert(MaybeResult(False) = 0, 'unset result')
+    Dirty(6)
+    Assert(MaybeResultS(False) = '', 'unset string result')
+    Dirty(6)
+    var caught := False
+    try
+      RaiseEarly(True)
+    except on e: Exception do
+      caught := True
+    Assert(caught, 'raised early')
+    Dirty(6)
+    Assert(RaiseEarly(False) = 'later', 'not raised')
+
+RunAll()
+print 'frame init OK'

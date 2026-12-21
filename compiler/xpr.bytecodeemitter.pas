@@ -94,6 +94,7 @@ implementation
 uses
   Math, Variants,
   xpr.Langdef,
+  xpr.FrameInit,
   xpr.tokenizer,
   xpr.Utils;
 
@@ -126,6 +127,7 @@ var
   BasePtr: PByte;
   PMethods: array [0..511] of PtrInt;
 begin
+  ResolveFrameInit(Self.Intermediate);
   Self.BuildJumpZones();
   OptInlineIR();
   //ConstantFold(); // <--- outdated DONT USE
@@ -1432,6 +1434,7 @@ var
   CFunc: TFunctionEntry;
   CBody: TInstructionList;
   CFrameSize, CallerNFIdx, CallerSTop, LOffset: Int32;
+  ZeroFrom, ZeroLen: Int64;
   PushRecs: array of TPushRec;
   PushCount: Int32;
   PopIdx: array of Int32;
@@ -1767,8 +1770,8 @@ begin
     if CFrameSize < 0 then begin Inc(CSI); Continue; end;
 
     // each inlined body gets its own region past the caller's frame, and a
-    // caller grows by at most INLINE_MAX_GROWTH: a frame is zeroed on every
-    // call, so a large routine full of inlined bodies got slower, not faster
+    // caller grows by at most INLINE_MAX_GROWTH: deep recursion should not
+    // run out of VM stack because of what was inlined
     if ExtraFrame[CallerNFIdx] + CFrameSize > INLINE_MAX_GROWTH then begin Inc(CSI); Continue; end;
     CallerSTop := Self.Intermediate.Code.Data[CallerNFIdx].Args[0].Arg + ExtraFrame[CallerNFIdx];
     LOffset    := CallerSTop;
@@ -1791,8 +1794,23 @@ begin
         if CBody.Data[i].Args[k].Pos = mpLocal then
           Inc(CBody.Data[i].Args[k].Arg, LOffset);
 
-    CBody.Data[0].Code  := icERROR;
-    CBody.Data[0].nArgs := 0;
+    // The body's NEWFRAME becomes a fill over what the call would have zeroed,
+    // if anything (see xpr.FrameInit): also right for a body in a loop.
+    ZeroFrom := FrameZeroLo(CBody.Data[0].Args[4].Arg);
+    ZeroLen  := Max(FrameZeroHi(CBody.Data[0].Args[4].Arg), FrameZeroHi(CBody.Data[0].Args[3].Arg));
+    ZeroLen  := Min(ZeroLen, CFrameSize) - ZeroFrom;
+    FillChar(CBody.Data[0], SizeOf(TInstruction), 0);
+    CBody.Data[0].Code := icERROR;
+    if ZeroLen > 0 then
+    begin
+      CBody.Data[0].Code  := icFILL;
+      CBody.Data[0].nArgs := 3;
+      CBody.Data[0].Args[0].Pos := mpLocal;
+      CBody.Data[0].Args[0].Arg := LOffset + ZeroFrom;
+      CBody.Data[0].Args[1].Pos := mpImm;
+      CBody.Data[0].Args[1].Arg := ZeroLen;
+      CBody.Data[0].Args[2].Pos := mpImm;
+    end;
 
     PopCount := 0;
     i := 1;
