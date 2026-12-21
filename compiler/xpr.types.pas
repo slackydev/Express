@@ -183,6 +183,9 @@ const
   // the variable in place.
   XPR_STATIC_HEADER = 3 * SizeOf(SizeInt);
 
+  // what xpr_PoisonFrames (header.inc) fills a new frame with
+  XPR_FRAME_POISON = $A5;
+
   // Offset of the AnsiString reference count before the first char, as the
   // RTL lays it out: [CodePage, ElementSize, (Dummy), Ref, Len]. FPC 3.3+
   // made Ref a Longint on 64-bit and dropped the padding.

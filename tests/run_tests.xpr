@@ -53,3 +53,6 @@ import 'tests/test_visibility.xpr'
 
 print 'Running test_switch:'
 import 'tests/test_switch.xpr'
+
+print 'Running test_frameinit:'
+import 'tests/test_frameinit.xpr'

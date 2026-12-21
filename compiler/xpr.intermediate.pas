@@ -133,6 +133,14 @@ type
   TDocPosList      = specialize TArrayList<TDocPos>;
   TSettingsList    = specialize TArrayList<TCompilerSettings>;
 
+  // A variable's place in its function's frame, for xpr.FrameInit
+  EFrameVarKind = (fvPlain, fvStatic {a static array, its header is before it});
+  TFrameVar = record
+    Addr, Size: Int64;
+    Kind: EFrameVarKind;
+  end;
+  TFrameVarArray = array of TFrameVar;
+
   TIntermediateCode = record
     Code: TInstructionList;
     DocPos: TDocPosList;
@@ -143,6 +151,7 @@ type
     StringTable: TStringArray;
     ClassVMTs: specialize TArrayList<TVirtualMethodTable>;
     NativeImports: array of Pointer; // PXprNativeImport
+    FrameVars: array of TFrameVarArray; // a NEWFRAME's Args[3] is its index + 1
 
     procedure Init();
     procedure Free();
@@ -210,6 +219,7 @@ begin
   Constants.Init([]);
   SetLength(FunctionTable, 0);
   SetLength(StringTable, 0);
+  SetLength(FrameVars, 0);
 end;
 
 procedure TIntermediateCode.Free();

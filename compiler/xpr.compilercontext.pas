@@ -400,6 +400,7 @@ type
       Call this immediately before compiling each statement to establish
       a high-water mark. }
     function TempHighWater(): Int32;
+    procedure NoteFrameVars(NewFrame: PtrInt; HighWater: Int32);
 
     { Emits Collect calls for every temporary managed variable allocated
       since the given high-water mark that has not been claimed by an
@@ -2569,6 +2570,49 @@ end;
 function TCompilerContext.TempHighWater(): Int32;
 begin
   Result := Self.Variables.Size;
+end;
+
+// Tells xpr.FrameInit where the variables and temps registered since HighWater
+// lie in the frame of the function that starts with the icNEWFRAME given.
+procedure TCompilerContext.NoteFrameVars(NewFrame: PtrInt; HighWater: Int32);
+var
+  i, n: Int32;
+  V: TXprVar;
+  Vars: TFrameVarArray;
+
+  procedure Add(Addr, Size: Int64; Kind: EFrameVarKind);
+  begin
+    if (Addr < 0) or (Size <= 0) then Exit;
+    Vars[n].Addr := Addr;
+    Vars[n].Size := Size;
+    Vars[n].Kind := Kind;
+    Inc(n);
+  end;
+
+begin
+  n := 0;
+  SetLength(Vars, 4 * (Self.Variables.Size - HighWater));
+  for i := HighWater to Self.Variables.High do
+  begin
+    V := Self.Variables.Data[i];
+    if V.IsGlobal or (V.MemPos <> mpLocal) or (V.VarType = nil) then Continue;
+    if V.Reference then
+      Add(V.Addr, SizeOf(Pointer), fvPlain)
+    else if V.VarType is XType_StaticArray then
+    begin
+      Add(V.Addr, V.VarType.Size(), fvStatic);
+      Add(V.Addr - 3 * SizeOf(SizeInt), SizeOf(SizeInt), fvPlain); // base word
+      Add(V.Addr - 2 * SizeOf(SizeInt), SizeOf(SizeInt), fvPlain); // refcount
+      Add(V.Addr - 1 * SizeOf(SizeInt), SizeOf(SizeInt), fvPlain); // high
+    end else
+      Add(V.Addr, V.VarType.Size(), fvPlain);
+  end;
+  SetLength(Vars, n);
+
+  n := Length(Intermediate.FrameVars);
+  SetLength(Intermediate.FrameVars, n + 1);
+  Intermediate.FrameVars[n] := Vars;
+  Intermediate.Code.Data[NewFrame].Args[3].Arg := n + 1;
 end;
 
 procedure TCompilerContext.EmitAbandonedTempCleanup(HighWater: Int32);

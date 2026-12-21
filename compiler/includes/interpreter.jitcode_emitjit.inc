@@ -193,10 +193,29 @@ var
   var
     nf, p, k, a, size: Int32;
     callee: PBytecodeInstruction;
-    calleeSize, o, dst, total: SizeInt;
+    calleeSize, dst, total: SizeInt;
     src: TOperand;
     v: Int64;
     loc: PInt32;
+
+    // stores rax over [Lo, Hi) of the callee's frame, both multiples of 8
+    procedure EmitFill(Lo, Hi: SizeInt);
+    begin
+      if Hi - Lo > NATIVE_CALL_ZERO_INLINE then
+      begin
+        // rep stosq: rdi = target, rcx = qwords (rdi is reloaded below)
+        Emitter.MOV_Reg_Reg(rdi, rdx);
+        if Lo > 0 then Emitter.ADD_Reg_Imm32(rdi, Lo);
+        Emitter.MOV_Reg_Imm32(rcx, (Hi - Lo) div 8);
+        Emitter.WriteBytes([$F3, $48, $AB]);
+      end else
+        while Lo < Hi do
+        begin
+          Emitter.MOV_Mem_Reg_i64(rdx, Lo, rax);
+          Inc(Lo, 8);
+        end;
+    end;
+
   begin
     Result := False;
     if (NativeBC = nil) or (bc.Args[0].Pos <> mpGlobal) then Exit;
@@ -230,25 +249,17 @@ var
     Emitter.CMP_Reg_Mem_i64(rsp, rax, 8);    // JitCtx.NativeLimit
     EmitOverflowUnless(jae);
 
-    // zero the callee frame (and the slot after it, as EnterCall does)
-    Emitter.XOR_Reg_Reg(rax, rax);
-    o := 0;
-    if total > NATIVE_CALL_ZERO_INLINE then
+    // the parts of the callee's frame that must be zero, see InitFrame
+    {$IFDEF xpr_PoisonFrames}
+    Emitter.MOV_Reg_Imm64(rax, Int64(XPR_FRAME_POISON) * $0101010101010101);
+    EmitFill(0, (total div 8) * 8);
+    {$ENDIF}
+    if callee^.Args[4].Data.Arg <> 0 then
     begin
-      // rep stosq: rdi = frame, rcx = qwords, rax = 0 (rdi is reloaded below)
-      Emitter.MOV_Reg_Reg(rdi, rdx);
-      Emitter.MOV_Reg_Imm32(rcx, total div 8);
-      Emitter.WriteBytes([$F3, $48, $AB]);
-      o := (total div 8) * 8;
+      Emitter.XOR_Reg_Reg(rax, rax);
+      EmitFill(FrameZeroLo(callee^.Args[4].Data.Arg), FrameZeroHi(callee^.Args[4].Data.Arg));
+      EmitFill(FrameZeroLo(callee^.Args[3].Data.Arg), FrameZeroHi(callee^.Args[3].Data.Arg));
     end;
-    while o + 8 <= total do
-    begin
-      Emitter.MOV_Mem_Reg_i64(rdx, o, rax);
-      Inc(o, 8);
-    end;
-    if o + 4 <= total then begin Emitter.MOV_Mem_Reg_i32(rdx, o, rax); Inc(o, 4); end;
-    if o + 2 <= total then begin Emitter.MOV_Mem_Reg_i16(rdx, o, rax); Inc(o, 2); end;
-    if o + 1 <= total then Emitter.MOV_Mem_Reg_i8(rdx, o, rax);
 
     // arguments into the callee's POP/POPH slots, last operand first
     p := nf;

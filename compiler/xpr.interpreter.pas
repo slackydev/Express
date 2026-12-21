@@ -1804,7 +1804,7 @@ begin
     RaiseStackOverflow();
 
   Frame := StackPtr;
-  FillByte(Frame^, FrameSize + SizeOf(Pointer), 0);
+  InitFrame(Frame, p);
 
   k := pc^.nArgs - 1;
   for i := k downto 1 do
@@ -2714,7 +2714,7 @@ begin
             RaiseStackOverflow();
           end;
 
-          FillByte(StackPtr^, pc^.Args[0].Data.Addr+SizeOf(Pointer), 0);
+          InitFrame(StackPtr, pc);
           BasePtr  := StackPtr;
           StackPtr += pc^.Args[0].Data.Addr;
           MemBases[mpLocal] := BasePtr; // Update the memory cache!

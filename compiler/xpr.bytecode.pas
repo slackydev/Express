@@ -235,12 +235,70 @@ type
   end;
   PBytecode = ^TBytecode;
 
+// A part of a new frame that must read as zero, [Lo, Hi) in bytes. Args[4]
+// and Args[3] of its NEWFRAME hold two of them, the second only if the first
+// is not empty. xpr.FrameInit works them out.
+function PackFrameZero(Lo, Hi: Int64): Int64;
+function FrameZeroLo(Range: Int64): Int64; inline;
+function FrameZeroHi(Range: Int64): Int64; inline;
+
+// Makes the frame ready for a call: everything but the arguments. Not inline:
+// its locals would change the registers TInterpreter.Run keeps its state in,
+// and the low JIT's superinstructions are copies of Run's own code.
+procedure InitFrame(Frame: PByte; NewFrame: PBytecodeInstruction);
+procedure InitFrame(Frame: PByte; FrameSize: SizeInt; Zero1, Zero2: Int64);
+
 
 
 implementation
 
 uses math, typinfo, xpr.Utils;
 
+function PackFrameZero(Lo, Hi: Int64): Int64;
+begin
+  Result := Lo or (Hi shl 32);
+end;
+
+function FrameZeroLo(Range: Int64): Int64;
+begin
+  Result := Range and $FFFFFFFF;
+end;
+
+function FrameZeroHi(Range: Int64): Int64;
+begin
+  Result := Range shr 32;
+end;
+
+procedure ZeroFrameRange(Frame: PByte; Range: Int64);
+var
+  p, stop: PByte;
+begin
+  p    := Frame + FrameZeroLo(Range);
+  stop := Frame + FrameZeroHi(Range);
+  if stop - p > 128 then
+    FillByte(p^, stop - p, 0)
+  else
+    while p < stop do
+    begin
+      PPointer(p)^ := nil;
+      Inc(p, SizeOf(Pointer));
+    end;
+end;
+
+procedure InitFrame(Frame: PByte; FrameSize: SizeInt; Zero1, Zero2: Int64);
+begin
+  {$IFDEF xpr_PoisonFrames}
+  FillByte(Frame^, FrameSize + SizeOf(Pointer), XPR_FRAME_POISON);
+  {$ENDIF}
+  if Zero1 = 0 then Exit;
+  ZeroFrameRange(Frame, Zero1);
+  if Zero2 <> 0 then ZeroFrameRange(Frame, Zero2);
+end;
+
+procedure InitFrame(Frame: PByte; NewFrame: PBytecodeInstruction);
+begin
+  InitFrame(Frame, NewFrame^.Args[0].Data.Addr, NewFrame^.Args[4].Data.Arg, NewFrame^.Args[3].Data.Arg);
+end;
 
 procedure TBytecode.Init();
 begin

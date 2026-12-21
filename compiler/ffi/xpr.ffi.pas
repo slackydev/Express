@@ -131,6 +131,7 @@ type
     CaptureRefs:    array[0..63] of Pointer;
     // Precomputed frame layout (filled by ScanPrologue)
     FrameSize:      Int32;
+    Zero1, Zero2:   Int64;   // the frame's parts to zero, see InitFrame
     BodyEntry:      Int32;              // first instruction after prologue
     ArgOffsets:     array[0..63] of Int32;
     RetOffset:      Int32;
@@ -540,6 +541,8 @@ begin
 
   // bcNEWFRAME
   Data^.FrameSize := BC.Code.Data[pc].Args[0].Data.Addr;
+  Data^.Zero1 := BC.Code.Data[pc].Args[4].Data.Arg;
+  Data^.Zero2 := BC.Code.Data[pc].Args[3].Data.Arg;
   Inc(pc);
 
   // Collect all POP/POPH frame offsets in scan order
@@ -592,12 +595,12 @@ end;
 
 // -- Callback binder -----------------------------------------------------------
 
-// Fills a callback frame: zeroed like bcNEWFRAME, then the arguments,
+// Fills a callback frame: made ready like bcNEWFRAME, then the arguments,
 // the result pointer and the captures where the prologue would put them.
 procedure FillCallbackFrame(Data: PXprClosureData; Frame: PByte; Ret: Pointer; Args: PPointerArray);
 var i: Int32;
 begin
-  FillByte(Frame^, Data^.FrameSize + SizeOf(Pointer), 0);
+  InitFrame(Frame, Data^.FrameSize, Data^.Zero1, Data^.Zero2);
 
   for i := 0 to Data^.ArgCount - 1 do
     if Data^.ArgIsRef[i] then

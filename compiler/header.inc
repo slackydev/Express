@@ -29,6 +29,12 @@
 {.$DEFINE verbose_ex}
 
 
+// A call zeroes only the part of its frame that may be read before it is
+// written (xpr.FrameInit). This fills the rest with garbage, so a variable
+// that was missed fails at once instead of now and then. Slow, for testing.
+{.$DEFINE xpr_PoisonFrames}
+
+
 // -----------------------------------------------------------------------------
 // JIT and FFI control below:
 // -----------------------------------------------------------------------------

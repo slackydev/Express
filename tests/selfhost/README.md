@@ -18,7 +18,7 @@ Strings: `compiler/header.inc` turns `{$zerobasedstrings off}` on, so `s[1]` is
 the first character for Express as for FPC (FPC ignores the switch there, it is
 its default). The stand-in units do the same.
 
-Status: 25 of 25 units compile, each through a program that uses it (so
+Status: 26 of 26 units compile, each through a program that uses it (so
 xpr.express pulls in the whole compiler), and the compiled compiler runs:
 
     RUN=1 ./cprobe tests/selfhost/hello.pas    # TExpress compiles and runs `print 1 + 2`: 3
