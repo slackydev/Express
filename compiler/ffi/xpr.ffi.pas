@@ -595,6 +595,19 @@ end;
 
 // -- Callback binder -----------------------------------------------------------
 
+// True when the function body at pc changes reference counts. It then has to
+// run under RunSafe, not called directly: a cycle collection on another thread
+// looks out only for threads that came in that way.
+function ChangesRefcounts(var BC: TBytecode; pc: Int32): Boolean;
+begin
+  Result := False;
+  while (pc <= BC.Code.High) and (BC.Code.Data[pc].Code <> bcRET_RAISE) do
+  begin
+    if BC.Code.Data[pc].Code in [bcINCLOCK, bcDECLOCK, bcREFCNT] then Exit(True);
+    Inc(pc);
+  end;
+end;
+
 // Fills a callback frame: made ready like bcNEWFRAME, then the arguments,
 // the result pointer and the captures where the prologue would put them.
 procedure FillCallbackFrame(Data: PXprClosureData; Frame: PByte; Ret: Pointer; Args: PPointerArray);
@@ -787,7 +800,7 @@ begin
      (instr^.Args[3].Pos <> mpImm) then
   begin
     // only route to JIT-FFI if the ABI is simple primitives/pointers
-    if IsSafeForJitFFI(TypeInfo) then
+    if IsSafeForJitFFI(TypeInfo) and not ChangesRefcounts(GCurrentBC^, FuncEntry + 1) then
     begin
       JitPtr := Pointer(instr^.Args[1].Data.Addr);
 
@@ -1010,7 +1023,7 @@ var
 begin
   Result := False;
   pc := Data^.BodyEntry;
-  if pc > BC.Code.High then Exit;
+  if (pc > BC.Code.High) or ChangesRefcounts(BC, pc) then Exit;
 
   instr := @BC.Code.Data[pc];
 

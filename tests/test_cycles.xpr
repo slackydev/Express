@@ -1,0 +1,89 @@
+{$assertions on}
+// Objects that keep each other alive are freed by the cycle collector
+// (compiler/xpr.cycles.pas). It runs once enough of them exist, so a shared
+// array's count tells: every object holds it, and few may be left.
+
+const CYC_ROUNDS := 20000
+
+type TCycNode = class
+  var parent: TCycNode
+  var kids: array of TCycNode
+  var data: array of Int
+
+// a cycle through a descendant's field only
+type TCycBase = class
+  var data: array of Int
+type TCycSub = class(TCycBase)
+  var other: TCycBase
+
+// through an array of records, and a nested array
+type TCycEntry = record
+  key: String
+  val: TObject
+type TCycMap = class
+  var entries: array of TCycEntry
+  var grid: array of array of TCycMap
+  var data: array of Int
+
+func CycTree(data: array of Int)
+  var p := new TCycNode()
+  var c := new TCycNode()
+  p.data := data
+  c.parent := p
+  p.kids += c
+  c.kids := p.kids // one array, two owners
+
+func CycSubclass(data: array of Int)
+  var a := new TCycSub()
+  var b := new TCycSub()
+  a.data := data
+  a.other := b
+  b.other := a
+
+func CycMap(data: array of Int)
+  var a := new TCycMap()
+  var b := new TCycMap()
+  a.data := data
+  a.entries.SetLen(2)
+  a.entries[1].val := b
+  b.grid.SetLen(2)
+  b.grid[1].SetLen(1)
+  b.grid[1][0] := a
+
+func test_cyc_freed()
+  var data: array of Int := [1,2,3]
+  for(var i := 0; i < CYC_ROUNDS; i += 1) do CycTree(data)
+  Assert(data._refcnt() < CYC_ROUNDS / 2, 'tree with parent links')
+  for(var i := 0; i < CYC_ROUNDS; i += 1) do CycSubclass(data)
+  Assert(data._refcnt() < CYC_ROUNDS / 2, 'cycle through a subclass')
+  for(var i := 0; i < CYC_ROUNDS; i += 1) do CycMap(data)
+  Assert(data._refcnt() < CYC_ROUNDS / 2, 'cycle through records and nested arrays')
+  Assert(data[2] = 3, 'data intact')
+
+test_cyc_freed()
+
+// What a variable, an array or a live object still reaches must stay
+func test_cyc_kept()
+  var root := new TCycNode()
+  root.parent := root
+  var shared: array of TCycNode
+  for(var i := 0; i < 500; i += 1) do
+    var t := new TCycNode()
+    t.parent := root
+    t.data := [i, i*2]
+    t.kids += t
+    if i < 250 then
+      root.kids += t
+    if i >= 250 then
+      shared += t
+  var none: array of Int
+  for(var i := 0; i < CYC_ROUNDS; i += 1) do CycTree(none)
+  Assert(root.kids.Len() = 250, 'kids kept')
+  for(var i := 0; i < 250; i += 1) do
+    Assert(root.kids[i].data[1] = i*2, 'kept through an object')
+    Assert(root.kids[i].kids[0].parent = root, 'links kept')
+    Assert(shared[i].data[0] = i + 250, 'kept through an array')
+
+test_cyc_kept()
+
+print 'cycles OK'

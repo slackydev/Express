@@ -59,3 +59,6 @@ import 'tests/test_frameinit.xpr'
 
 print 'Running test_class_release:'
 import 'tests/test_class_release.xpr'
+
+print 'Running test_cycles:'
+import 'tests/test_cycles.xpr'

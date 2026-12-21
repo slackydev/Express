@@ -150,6 +150,7 @@ type
     FunctionTable: TFunctionTable;
     StringTable: TStringArray;
     ClassVMTs: specialize TArrayList<TVirtualMethodTable>;
+    CycleHeap: TObject; // TCycleHeap, when a class needs one
     NativeImports: array of Pointer; // PXprNativeImport
     FrameVars: array of TFrameVarArray; // a NEWFRAME's Args[3] is its index + 1
 

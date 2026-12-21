@@ -272,6 +272,7 @@ implementation
 uses
   Math,
   xpr.Utils,
+  xpr.Cycles,
   xpr.ffi,
   TypInfo
   {$IFNDEF xpr_DisableJIT},
@@ -499,6 +500,7 @@ begin
   if (VMTIndex < 0) or (VMTIndex > GActiveVMTs^.High()) then Exit;
   VMT := GActiveVMTs^.Data[VMTIndex];
   if VMT = nil then Exit;
+  if VMT.Cycles <> nil then TCycleHeap(VMT.Cycles).Remove(Obj);
   XprReleaseFields(Obj, VMT.ManagedFields, 0, VMT.ManagedCount - 1);
 end;
 
@@ -524,6 +526,7 @@ var
   i: Int32;
 begin
   TD := PThreadData(Data);
+  XprEnterVM(True);
   TD^.Interp^.RunSafe(TD^.BC^, False);
   XprClearCurrentContext(); // the interpreter is freed below
   // the exception the thread raised last (handled or reported) is its own
@@ -542,6 +545,7 @@ begin
   SetLength(TD^.Interp^.ArgStack.Data,    0);  // arg stack
   FreeMem(TD^.Interp);
   FreeMem(TD);
+  XprLeaveVM();
   // Return, don't call EndThread: on Unix it detaches the thread, and the
   // script's ThreadJoin would then join a detached (maybe freed) thread.
   Result := 0;
@@ -1442,6 +1446,7 @@ procedure TInterpreter.RunThreadOpcode(pc: PBytecodeInstruction; var bc: TByteco
     // Transfer explicit args + captures, total must match lambda's full param count
     TD^.Interp^.TransferArgsFromInterp(Self, BC, pc^.Args[2].Data.u16 + captureCount, TD^.Held);
 
+    InterlockedIncrement(XprVMThreads);
     Handle := BeginThread(@XprThreadEntry, TD);
     PtrInt(Pointer(MEMBASE_1)^) := PtrInt(Handle);
   end;
@@ -1462,6 +1467,7 @@ procedure TInterpreter.RunThreadOpcode(pc: PBytecodeInstruction; var bc: TByteco
     // Transfer explicit args + captures, total must match method's full param count
     TD^.Interp^.TransferArgsFromInterp(Self, BC, pc^.Args[2].Data.u16, TD^.Held);
 
+    InterlockedIncrement(XprVMThreads);
     Handle := BeginThread(@XprThreadEntry, TD);
     PtrInt(Pointer(MEMBASE_1)^) := PtrInt(Handle);
   end;
@@ -1491,6 +1497,9 @@ begin
   // Object size
   SizeInt(Pointer(left)^) := pc^.Args[2].Data.i32;
   Inc(left, SizeOf(SizeInt));
+
+  if BC.ClassVMTs.Data[pc^.Args[1].Data.i32].Cycles <> nil then
+    TCycleHeap(BC.ClassVMTs.Data[pc^.Args[1].Data.i32].Cycles).Add(left);
 
   PPointer(MEMBASE_0)^ := left;
 end;
@@ -1653,6 +1662,7 @@ const
 var
   PrevCtxInterp, PrevCtxBC: Pointer;
 begin
+  XprEnterVM();
   // A nested RunSafe (e.g. a callback run from native code) puts the outer
   // context back when it returns, so the outer script never creates
   // callbacks against the inner, short-lived interpreter.
@@ -1758,6 +1768,7 @@ begin
   SetExceptionMask(oldMask);
   if PrevCtxInterp <> nil then
     XprRestoreCurrentContext(PrevCtxInterp, PrevCtxBC);
+  XprLeaveVM();
 end;
 
 
