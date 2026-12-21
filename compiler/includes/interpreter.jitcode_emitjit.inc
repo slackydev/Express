@@ -702,7 +702,7 @@ begin
   j := 0;
   for i := 0 to Count-1 do
     if (CodeList+i)^.Code = bcCALL then Inc(j);
-  ExecMem := AllocateExecutableMemory(Count * 100 + 256 + ExitStubs() + HostOps() + j * NATIVE_CALL_CODE);
+  ExecMem := NewCode(Count * 100 + 256 + ExitStubs() + HostOps() + j * NATIVE_CALL_CODE);
   CaseTables := nil;
   hasCalls := j > 0;
   if ExecMem = nil then Exit(nil);
@@ -872,7 +872,6 @@ begin
     begin
       if not EmitHostCall() then
       begin
-        FreeExecutableMemory(ExecMem, 0);
         Exit(nil);
       end;
     end
@@ -888,7 +887,6 @@ begin
     begin
       if not EmitNativeCall() then
       begin
-        FreeExecutableMemory(ExecMem, 0);
         Exit(nil);
       end;
     end
@@ -911,7 +909,6 @@ begin
       slot := i + 1 + Int32(bc.Args[2].Data.Arg);
       if (slot >= Count) or ((CodeList+slot)^.Code <> bcRELJMP) then
       begin
-        FreeExecutableMemory(ExecMem, 0);
         Exit(nil);
       end;
       AddPatch(Patches, loc, slot + (CodeList+slot)^.Args[0].Data.i32 + 1);
@@ -1464,7 +1461,6 @@ begin
 
       else
         begin
-          FreeExecutableMemory(ExecMem, 0);
           Exit(nil);
         end;
       end;
@@ -1685,13 +1681,11 @@ begin
 
       else
         begin
-          FreeExecutableMemory(ExecMem, 0);
           Exit(nil);
         end;
       end;
     end
     else begin
-      FreeExecutableMemory(ExecMem, 0);
       Exit(nil);
     end;
   end;
@@ -1730,14 +1724,12 @@ begin
       slot := i + 1 + k;
       if (slot >= Count) or ((CodeList+slot)^.Code <> bcRELJMP) then
       begin
-        FreeExecutableMemory(ExecMem, 0);
         JitFailAt := i;
         Exit(nil);
       end;
       slot := slot + (CodeList+slot)^.Args[0].Data.i32 + 1;
       if slot < 0 then
       begin
-        FreeExecutableMemory(ExecMem, 0);
         JitFailAt := i;
         Exit(nil);
       end;
@@ -1759,7 +1751,6 @@ begin
   for j := 0 to High(Patches) do begin
     patch := Patches[j];
     if patch.TargetBCIndex < 0 then begin
-      FreeExecutableMemory(ExecMem, 0);
       JitFailAt := patch.AtBCIndex;
       Exit(nil);
     end;
@@ -1770,7 +1761,7 @@ begin
   end;
 
   TotalSize := Emitter.CurrentPosition - ExecMem;
-  SetMemoryExecutable(ExecMem, TotalSize);
+  KeepCode(TotalSize);
   if hasCalls then
     Self.JitHasCalls := True;
   Result := ExecMem;

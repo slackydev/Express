@@ -155,6 +155,10 @@ type
     FnIndex: array of Int32;        // the function table by DataLocation, while the JIT is built
     HostCall: array of Int32;       // see FindHostCalls, while the JIT is built
     JitLeaves: Boolean;     // the block last emitted has a jump to code past it
+    CodeChunks: array of record    // the memory the JIT's code is in, see NewCode
+      Base: PByte;
+      Size, Used: SizeInt;
+    end;
     JitFailAt: Int32;       // the instruction EmitJITBlock gave up on (from the block's start)
 
     // Tracking
@@ -190,7 +194,9 @@ type
     function AsString(): string;
 
     {$IFNDEF xpr_DisableJIT}
-    procedure FreeCodeBlock(CodePtr: Pointer; TotalSize: SizeInt);
+    function  NewCode(MaxSize: SizeInt): Pointer;
+    procedure KeepCode(CodeSize: SizeInt);
+    procedure SealCode();
     procedure FreeJIT(var BC: TBytecode);
     function EmitCodeBlock(CodeList: PBytecodeInstruction; Translation: TTranslateArray; Count: Int32; var TotalSize: SizeInt): Pointer;
     function EmitJITBlock(CodeList: PBytecodeInstruction; Count: Int32; var TotalSize: SizeInt; Settings:PCompilerSettings; CanJMP:Boolean=False;
@@ -1965,6 +1971,7 @@ begin
     {$IFNDEF xpr_DisableLowJIT}
     Self.GenerateSuperInstructions(BC, JumpTable);
     {$ENDIF}
+    SealCode();
     Self.HasCreatedJIT := True;
     {$IFDEF VERBOSE}
     WriteLn('JIT compilation successful');

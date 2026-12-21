@@ -14,24 +14,59 @@ begin
 end;
 
 
-// Deallocates memory created by EmitCodeBlock.
-// Should be called on each opcode of bcSUPER and bcHOTLOOP.
-procedure TInterpreter.FreeCodeBlock(CodePtr: Pointer; TotalSize: SizeInt);
+//----------------------------------------------------------------------------
+// The memory for the JIT's code. The blocks lie one after another in large
+// chunks: with a mapping (so a page) each, thousands of small blocks would
+// all start in the same few lines of the instruction cache. A chunk can be
+// written until SealCode, and executed after it.
+//----------------------------------------------------------------------------
+const
+  CODE_CHUNK_SIZE = 1024 * 1024;
+
+// Room for a block of up to MaxSize bytes. The room is taken when KeepCode
+// says how much of it was used, a block that is given up needs nothing.
+function TInterpreter.NewCode(MaxSize: SizeInt): Pointer;
+var
+  n: Int32;
+  size: SizeInt;
 begin
-  FreeExecutableMemory(CodePtr, TotalSize);
+  n := High(CodeChunks);
+  if (n < 0) or (CodeChunks[n].Size - CodeChunks[n].Used < MaxSize) then
+  begin
+    size := Max(CODE_CHUNK_SIZE, MaxSize);
+    Result := AllocateExecutableMemory(size);
+    if Result = nil then Exit;
+    Inc(n);
+    SetLength(CodeChunks, n + 1);
+    CodeChunks[n].Base := Result;
+    CodeChunks[n].Size := size;
+    CodeChunks[n].Used := 0;
+  end;
+  Result := CodeChunks[n].Base + CodeChunks[n].Used;
 end;
 
-// Each block is owned by the bcSUPER or bcJIT opcode that holds it; the copy
-// in a whole-body bcNEWFRAME is only a shortcut and is not freed separately.
+procedure TInterpreter.KeepCode(CodeSize: SizeInt);
+begin
+  with CodeChunks[High(CodeChunks)] do
+    Used := Min((Used + CodeSize + 15) and not SizeInt(15), Size);
+end;
+
+procedure TInterpreter.SealCode();
+var n: Int32;
+begin
+  for n := 0 to High(CodeChunks) do
+    SetMemoryExecutable(CodeChunks[n].Base, CodeChunks[n].Size);
+end;
+
 procedure TInterpreter.FreeJIT(var BC: TBytecode);
 var i: Int32;
 begin
   for i := 0 to BC.Code.High do
     if BC.Code.Data[i].Code in [bcSUPER, bcJIT] then
-    begin
-      Self.FreeCodeBlock(Pointer(BC.Code.Data[i].Args[4].Data.Addr), 0);
       BC.Code.Data[i].Args[4].Data.Addr := 0;
-    end;
+  for i := 0 to High(CodeChunks) do
+    FreeExecutableMemory(CodeChunks[i].Base, 0);
+  CodeChunks := nil;
 end;
 
 //----------------------------------------------------------------------------
@@ -259,8 +294,8 @@ begin
     Inc(TotalSize, NativeUInt(dataPtrs[j].stop_) - NativeUInt(dataPtrs[j].start_));
   end;
 
-  // 2) Allocate writable+executable memory
-  ExecMem := AllocateExecutableMemory(TotalSize);
+  // 2) Allocate writable memory
+  ExecMem := NewCode(TotalSize);
   if ExecMem = nil then
   begin
     {$IFDEF VERBOSE}
@@ -300,8 +335,8 @@ begin
   {$ENDIF}
   Inc(offset, RetInstructionSize);
 
-  // 5) Flip protection to executable
-  SetMemoryExecutable(ExecMem, offset);
+  // 5) It becomes executable with the others (see SealCode)
+  KeepCode(offset);
   Result := ExecMem;
 end;
 
@@ -769,10 +804,7 @@ begin
     if failed then
       for b := 0 to High(Bodies) do
         if Bodies[b].Code <> nil then
-        begin
-          FreeExecutableMemory(Bodies[b].Code, 0);
           Bodies[b].Code := nil;
-        end;
   until not failed;
 
   // 4. the calls traces may make natively too (see x86_64_Compile)
