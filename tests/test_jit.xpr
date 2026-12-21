@@ -1,0 +1,274 @@
+{$assertions on}
+{$rangechecks on}
+// What a JIT block may hold: globals, native calls, refcounting, block copies
+// and jumps out of it. The same work is done by a compiled function and by one
+// that is only interpreted, and must come to the same.
+
+type TJitNode = class
+  var next: TJitNode
+  var val: Int
+  constructor Create(v: Int; n: TJitNode)
+    self.val := v
+    self.next := n
+
+type TJitRec = record
+  a: Double
+  b: Int32
+  c: Int16
+  d: Int8
+  e: Int64
+  f: Single
+
+var ji32: Int32
+var ji64: Int64
+var ji8:  Int8
+var jf64: Double
+var jf32: Single
+var jarr: array of Int
+var jstr: String
+var jnode: TJitNode
+var jidx: Int
+
+func jit_reset()
+  ref ji32; ref ji64; ref ji8; ref jf64; ref jf32; ref jarr; ref jstr; ref jnode; ref jidx
+  ji32 := 0; ji64 := 5; ji8 := 120; jf64 := 1.5; jf32 := 0.25; jidx := 0
+  jarr.SetLen(0); jarr.SetLen(7)
+  jstr := ''
+  jnode := nil
+
+// --- globals of every width, read, written and both in one instruction
+@jit('max')
+func jit_globals_max(n: Int): Int
+  ref ji32; ref ji64; ref ji8; ref jf64; ref jf32; ref jarr
+  for var i: Int := 0; i < n; i += 1 do
+    ji32 += 3
+    ji32 := ji32 * 2 % 1000
+    ji64 := ji64 + ji32
+    ji8 += 1
+    jf64 := jf64 * 0.5 + i
+    jf32 := jf32 + 0.5
+    jf64 += jf32
+    jarr[i % jarr.Len()] += ji32
+    jarr[(i+1) % 7] := jarr[i % 7] + ji64
+    if ji32 > 500 then Result += 1
+    if jf64 < jf32 then Result += 2
+    var p := Addr(ji64)
+    p^ := p^ + 1              // a write the block does not see coming
+    Result += ji64 % (ji32 + 1)
+
+@jit('off')
+func jit_globals_off(n: Int): Int
+  ref ji32; ref ji64; ref ji8; ref jf64; ref jf32; ref jarr
+  for var i: Int := 0; i < n; i += 1 do
+    ji32 += 3
+    ji32 := ji32 * 2 % 1000
+    ji64 := ji64 + ji32
+    ji8 += 1
+    jf64 := jf64 * 0.5 + i
+    jf32 := jf32 + 0.5
+    jf64 += jf32
+    jarr[i % jarr.Len()] += ji32
+    jarr[(i+1) % 7] := jarr[i % 7] + ji64
+    if ji32 > 500 then Result += 1
+    if jf64 < jf32 then Result += 2
+    var p := Addr(ji64)
+    p^ := p^ + 1
+    Result += ji64 % (ji32 + 1)
+
+func jit_state(): String
+  ref ji32; ref ji64; ref ji8; ref jf64; ref jf32; ref jarr
+  Result := ji32.ToStr() + ' ' + ji64.ToStr() + ' ' + ji8.ToStr() + ' ' + jf64.ToStr() + ' ' + jf32.ToStr()
+  for var i: Int := 0; i < jarr.Len(); i += 1 do
+    Result := Result + ' ' + jarr[i].ToStr()
+
+func test_jit_globals()
+  jit_reset()
+  var a := jit_globals_max(1000)
+  var sa := jit_state()
+  jit_reset()
+  var b := jit_globals_off(1000)
+  Validate(a = b, '1.1 globals: result')
+  Validate(sa, jit_state(), '1.2 globals: what they hold')
+
+// --- the failing index is the one the interpreter sees after leaving a block
+@jit('max')
+func jit_oob(): Int
+  ref jarr; ref jidx
+  while true do
+    Result += jarr[jidx]
+    jidx += 1
+
+func test_jit_bailout()
+  ref jidx
+  jit_reset()
+  var caught := false
+  try
+    jit_oob()
+  except on E: Exception do
+    caught := true
+  Validate(caught, '2.1 range error out of a block')
+  Validate(jidx = 7, '2.2 the global index it stopped at')
+
+// --- strings, arrays and objects in globals
+@jit('max')
+func jit_managed(n: Int): Int
+  ref jstr; ref jarr; ref jnode
+  var held: array of String
+  for var i: Int := 0; i < n; i += 1 do
+    jstr := i.ToStr()
+    held.SetLen(i + 1)
+    held[i] := jstr
+    jarr.SetLen(i + 1)
+    jarr[i] := i
+    jnode := new TJitNode(i, jnode)
+    if i % 10 = 9 then jnode := jnode.next
+  var node := jnode
+  while node != nil do
+    Result += node.val
+    node := node.next
+  for var i: Int := 0; i < n; i += 1 do
+    Result += held[i].Len() * 1000 + jarr[i]
+
+func test_jit_managed()
+  ref jstr; ref jnode; ref jarr
+  jit_reset()
+  // values 0..199, but the nodes 9, 19, ... were dropped
+  Validate(jit_managed(200) = 490000 + 19900 + 19900 - 2080, '3.1 managed globals')
+  Validate(jstr, '199', '3.2 the last string')
+  Validate(jstr._refcnt() = 1, '3.3 only the global holds it')
+  jnode := nil
+  Validate(jarr.Len() = 200, '3.4 the array it grew')
+
+// --- arrays that shrink, grow, share and are nil
+@jit('max')
+func jit_setlen(n: Int): Int
+  var a: array of array of Int32
+  for var i: Int := 0; i < n; i += 1 do
+    a.SetLen(i % 9)
+    for var j: Int := 0; j < a.Len(); j += 1 do
+      a[j].SetLen(a[j].Len() + 1)
+      a[j][a[j].High()] := j
+    var b := a
+    b.SetLen(3)
+    if b[0] != nil then Result += b[0].Len()
+    for var j: Int := 0; j < a.Len(); j += 1 do
+      Result += a[j].Len() + a[j][a[j].High()]
+
+@jit('off')
+func jit_setlen_off(n: Int): Int
+  var a: array of array of Int32
+  for var i: Int := 0; i < n; i += 1 do
+    a.SetLen(i % 9)
+    for var j: Int := 0; j < a.Len(); j += 1 do
+      a[j].SetLen(a[j].Len() + 1)
+      a[j][a[j].High()] := j
+    var b := a
+    b.SetLen(3)
+    if b[0] != nil then Result += b[0].Len()
+    for var j: Int := 0; j < a.Len(); j += 1 do
+      Result += a[j].Len() + a[j][a[j].High()]
+
+func test_jit_setlen()
+  Validate(jit_setlen(500) = jit_setlen_off(500), '4.1 arrays of arrays resized')
+
+// --- records, whole
+@jit('max')
+func jit_records(n: Int): Double
+  var a: array of TJitRec
+  a.SetLen(n)
+  var r: TJitRec
+  for var i: Int := 0; i < n; i += 1 do
+    r.a := i * 0.5; r.b := i; r.c := i; r.d := i % 100; r.e := -i; r.f := 0.25
+    a[i] := r
+    var t := r
+    r := a[i / 2]
+    if t.e != -i then return -1
+    Result += r.a + r.b + r.c + r.d + r.e + r.f
+
+@jit('off')
+func jit_records_off(n: Int): Double
+  var a: array of TJitRec
+  a.SetLen(n)
+  var r: TJitRec
+  for var i: Int := 0; i < n; i += 1 do
+    r.a := i * 0.5; r.b := i; r.c := i; r.d := i % 100; r.e := -i; r.f := 0.25
+    a[i] := r
+    var t := r
+    r := a[i / 2]
+    if t.e != -i then return -1
+    Result += r.a + r.b + r.c + r.d + r.e + r.f
+
+func test_jit_records()
+  Validate(jit_records(300) = jit_records_off(300), '5.1 records copied')
+
+// --- breaks and returns out of nested loops
+@jit('max')
+func jit_leave(n: Int): Int
+  for var i: Int := 0; i < n; i += 1 do
+    var j: Int := 0
+    while true do
+      j += 1
+      if j > i then break
+      if j % 3 = 0 then continue
+      if i * j > 5000 then return Result
+      Result += j
+    if i % 7 = 0 then continue
+    Result += 100
+
+@jit('off')
+func jit_leave_off(n: Int): Int
+  for var i: Int := 0; i < n; i += 1 do
+    var j: Int := 0
+    while true do
+      j += 1
+      if j > i then break
+      if j % 3 = 0 then continue
+      if i * j > 5000 then return Result
+      Result += j
+    if i % 7 = 0 then continue
+    Result += 100
+
+func test_jit_leave()
+  Validate(jit_leave(50)  = jit_leave_off(50),  '6.1 breaks')
+  Validate(jit_leave(500) = jit_leave_off(500), '6.2 a return from the inner loop')
+
+// --- a long list is released from a block without running out of its stack
+@jit('max')
+func jit_longlist(n: Int): Int
+  var head: TJitNode := nil
+  for var i: Int := 0; i < n; i += 1 do
+    head := new TJitNode(i, head)
+  Result := head.val
+
+func test_jit_longlist()
+  Validate(jit_longlist(5000) = 4999, '7.1 a long list')
+
+// --- a static array from 50 at the start of a frame: its base is before it
+type TJitPoint = record
+  x, y: Int32
+
+@jit('low')
+func jit_lowbound(p: TJitPoint; arr: array[50..53] of TJitPoint): Int
+  for var i: Int := 50; i <= 53; i += 1 do
+    if arr[i].x = p.x then Result += i
+
+@jit('max')
+func jit_lowbound_max(p: TJitPoint; arr: array[50..53] of TJitPoint): Int
+  for var i: Int := 50; i <= 53; i += 1 do
+    if arr[i].x = p.x then Result += i
+
+func test_jit_lowbound()
+  var a: array[50..53] of TJitPoint
+  var p: TJitPoint
+  p.x := 1; a[51].x := 1; a[53].x := 1
+  Validate(jit_lowbound(p, a) = 104, '8.1 static array from 50, jit low')
+  Validate(jit_lowbound_max(p, a) = 104, '8.2 static array from 50, jit max')
+
+test_jit_globals()
+test_jit_bailout()
+test_jit_managed()
+test_jit_setlen()
+test_jit_records()
+test_jit_leave()
+test_jit_longlist()
+test_jit_lowbound()

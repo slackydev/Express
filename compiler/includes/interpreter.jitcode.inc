@@ -88,6 +88,12 @@ begin
     if not (Arg.Args[code].Pos in [mpLocal, mpImm]) then
       Exit(False);
 
+  // The templates take a frame offset as unsigned. It is negative where the
+  // base of a static array from 5, say, lies before the frame.
+  for code := 0 to Arg.nArgs - 1 do
+    if (Arg.Args[code].Pos = mpLocal) and (Arg.Args[code].Data.Addr < 0) then
+      Exit(False);
+
   code := Ord(Arg.Code);
   
   // Typed binary math
