@@ -214,6 +214,8 @@ type
 
     FSettings: TCompilerSettings;
     FResolvingTypes: array of XType; // types ResolveToFinalType is inside, for recursive types
+    FResolvingCount: Int32;          // how many of FResolvingTypes are in use (it only grows)
+    FUnresolvedSeen: Int64;          // counts placeholders ResolveToFinalType could not resolve
     FCompilingStack: XStringList;
     FInAutocast: Boolean; // GetConversionCost is looking for an autocast
     FNamespaceStack: XStringList;
@@ -269,6 +271,11 @@ type
     // and the importer's lookups fall back to it, the last used unit first.
     // UsesOwner[i] (a namespace, '' for the program) uses UsesNS[i].
     UsesOwner, UsesNS: array of string;
+    // UsedNamespaces() for the last (CurrentNamespace, GenericNS) asked, while
+    // UsesOwner has not grown since; NS keys already in XprCase
+    FUsedNSOwner, FUsedNSGeneric: string;
+    FUsedNSCount: Int32;
+    FUsedNS, FUsedNSLower: TStringArray;
     // units (by path) whose interface is compiled: their implementation may
     // be used by a unit that uses them back (a cycle Pascal allows)
     UnitsPastInterface: array of string;
@@ -337,6 +344,7 @@ type
     procedure ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean = False);
     procedure DelayedImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean = False);
     function UsedNamespaces(): TStringArray;
+    function UsedNamespacesLower(): TStringArray;
     // LibrarySearchPaths as a plain array, for a Pascal {$I file}
     function IncludeSearchPaths(): TStringArray;
 
@@ -980,8 +988,13 @@ var
   i: Int32;
   Owner: string;
 begin
-  Result := nil;
   Owner := CurrentNamespace;
+  // the same as last time: unchanged while no `uses` was added
+  if (FUsedNSCount = Length(UsesOwner) + 1) and (FUsedNSOwner = Owner) and
+     (FUsedNSGeneric = GenericNS) then
+    Exit(FUsedNS);
+
+  Result := nil;
   for i := High(UsesOwner) downto 0 do
     if UsesOwner[i] = Owner then
       Insert(UsesNS[i], Result, Length(Result));
@@ -993,6 +1006,21 @@ begin
       if UsesOwner[i] = GenericNS then
         Insert(UsesNS[i], Result, Length(Result));
   end;
+
+  FUsedNSOwner   := Owner;
+  FUsedNSGeneric := GenericNS;
+  FUsedNSCount   := Length(UsesOwner) + 1;
+  FUsedNS        := Result;
+  SetLength(FUsedNSLower, Length(Result));
+  for i := 0 to High(Result) do
+    FUsedNSLower[i] := XprCase(Result[i]);
+end;
+
+// UsedNamespaces() in XprCase, for dictionary keys
+function TCompilerContext.UsedNamespacesLower(): TStringArray;
+begin
+  UsedNamespaces();
+  Result := FUsedNSLower;
 end;
 
 function TCompilerContext.IsPastInterface(Path: string): Boolean;
@@ -1380,7 +1408,10 @@ function TCompilerContext.Emit(Opcode: TInstruction; Pos: TDocPos; Setting: TCom
 begin
   if Opcode.Code = icNOOP then RaiseException('Tried to emit `NO_OPCODE`', Pos);
 
-  if (Opcode.Code in [icJMP..icJBREAK]) or (Opcode.Code in [icJZ,icJNZ,icJTABLE]) then
+  // a jump ends a basic block, and so does a function's entry or exit: the
+  // next function's frame is another (StaticAddrCache must not reach into it)
+  if (Opcode.Code in [icJMP..icJBREAK]) or (Opcode.Code in [icJZ,icJNZ,icJTABLE]) or
+     (Opcode.Code in [icNEWFRAME, icRET, icRET_RAISE, icIncTry, icDecTry]) then
     Inc(Self.BasicBlockID);
 
   Self.FSettings := Setting;
@@ -1548,9 +1579,9 @@ begin
   end;
 
   // then the used units, the last used first
-  for NS in UsedNamespaces() do
+  for NS in UsedNamespacesLower() do
   begin
-    idx := Self.VarDecl[GLOBAL_SCOPE].GetDef(XprCase(NS + Name), NULL_INT_LIST);
+    idx := Self.VarDecl[GLOBAL_SCOPE].GetDef(NS + XprCase(Name), NULL_INT_LIST);
     if idx.Data <> nil then
       Exit(Self.Variables.Data[DecodeVarIndex(idx.Data[0]).Index]);
   end;
@@ -1630,9 +1661,9 @@ begin
   end;
 
   // then the used units, the last used first
-  for NS in UsedNamespaces() do
+  for NS in UsedNamespacesLower() do
   begin
-    idx := Self.VarDecl[GLOBAL_SCOPE].GetDef(XprCase(NS + Name), NULL_INT_LIST);
+    idx := Self.VarDecl[GLOBAL_SCOPE].GetDef(NS + XprCase(Name), NULL_INT_LIST);
     if idx.Data <> nil then
     begin
       Result := Self.Variables.Data[DecodeVarIndex(idx.Data[0]).Index];
@@ -1682,7 +1713,8 @@ function TCompilerContext.GetVarList(Name: string): TXprVarList;
 var
   IndexList: XIntList;
   i, Penalty: Int32;
-  PrefixedName, NS: string;
+  PrefixedName, NS, LName, LPrefixed, LPrivate: string;
+  PList: ^XIntList;
 
   procedure AddVarsFromIndexList(const IndexList: XIntList; IsGlobal: Boolean; CostDistance: Int32);
   var
@@ -1709,6 +1741,11 @@ var
 begin
   Result.Init([]);
   PrefixedName := CurrentNamespace + Name;
+  // the keys, lowered once (not per scope)
+  LName := XprCase(Name);
+  LPrefixed := XprCase(PrefixedName);
+  LPrivate := '';
+  if PrivateNamespace <> '' then LPrivate := XprCase(PrivateNamespace + Name);
 
   // Search scopes from the inside out (current scope -> parent -> ... -> global)
   for i := Self.Scope downto GLOBAL_SCOPE do
@@ -1717,32 +1754,32 @@ begin
     Penalty := 0;
     if PrivateNamespace <> '' then
     begin
-      IndexList := Self.VarDecl[i].GetDef(XprCase(PrivateNamespace + Name), NULL_INT_LIST);
-      AddVarsFromIndexList(IndexList, not IsInsideFunction(i), (Self.Scope - i));
+      PList := Self.VarDecl[i].GetRef(LPrivate);
+      if PList <> nil then AddVarsFromIndexList(PList^, not IsInsideFunction(i), (Self.Scope - i));
       Penalty := 1;
     end;
 
     if CurrentNamespace <> '' then
     begin
-      IndexList := Self.VarDecl[i].GetDef(XprCase(PrefixedName), NULL_INT_LIST);
-      AddVarsFromIndexList(IndexList, not IsInsideFunction(i), Penalty + (Self.Scope - i));
+      PList := Self.VarDecl[i].GetRef(LPrefixed);
+      if PList <> nil then AddVarsFromIndexList(PList^, not IsInsideFunction(i), Penalty + (Self.Scope - i));
       Inc(Penalty);
     end;
 
-    IndexList := Self.VarDecl[i].GetDef(XprCase(Name), NULL_INT_LIST);
-    AddVarsFromIndexList(IndexList, not IsInsideFunction(i), Penalty + (Self.Scope - i));
+    PList := Self.VarDecl[i].GetRef(LName);
+    if PList <> nil then AddVarsFromIndexList(PList^, not IsInsideFunction(i), Penalty + (Self.Scope - i));
   end;
 
   // then the used units, the last used first: a later unit's routine hides an
   // earlier one's of the same signature, as in Pascal, but an earlier unit's
   // overload still serves arguments the later one does not take (operators)
   Inc(Penalty, Self.Scope + 1);
-  for NS in UsedNamespaces() do
+  for NS in UsedNamespacesLower() do
   begin
-    IndexList := Self.VarDecl[GLOBAL_SCOPE].GetDef(XprCase(NS + Name), NULL_INT_LIST);
-    if IndexList.Data <> nil then
+    PList := Self.VarDecl[GLOBAL_SCOPE].GetRef(NS + LName);
+    if (PList <> nil) and (PList^.Data <> nil) then
     begin
-      AddVarsFromIndexList(IndexList, True, Penalty);
+      AddVarsFromIndexList(PList^, True, Penalty);
       Inc(Penalty);
     end;
   end;
@@ -1815,9 +1852,9 @@ begin
 
   // then the used units, the last used first
   if TypeDecl[GLOBAL_SCOPE] <> nil then
-    for NS in UsedNamespaces() do
+    for NS in UsedNamespacesLower() do
     begin
-      Result := TypeDecl[GLOBAL_SCOPE].GetDef(XprCase(NS + Name), nil);
+      Result := TypeDecl[GLOBAL_SCOPE].GetDef(NS + XprCase(Name), nil);
       if Result <> nil then Exit;
     end;
 
@@ -3459,13 +3496,21 @@ var
   oldRec: XType_Record;
   oldM: XType_Method;
   lo, hi: Int64;
+  seen: Int64;
 begin
   if PseudoType = nil then Exit;
+  // a class already walked to the end, unchanged since: nothing to do
+  if (PseudoType is XType_Class) and
+     (XType_Class(PseudoType).FinalFieldCount = XType_Class(PseudoType).FieldTypes.Size + 1) and
+     (XType_Class(PseudoType).FinalParent = XType_Class(PseudoType).Parent) then
+    Exit;
   // PNode = ^TNode where TNode holds a PNode: stop where the walk came back round
-  for i := 0 to High(FResolvingTypes) do
+  for i := 0 to FResolvingCount - 1 do
     if FResolvingTypes[i] = PseudoType then Exit;
-  SetLength(FResolvingTypes, Length(FResolvingTypes) + 1);
-  FResolvingTypes[High(FResolvingTypes)] := PseudoType;
+  if FResolvingCount >= Length(FResolvingTypes) then
+    SetLength(FResolvingTypes, 2 * FResolvingCount + 16);
+  FResolvingTypes[FResolvingCount] := PseudoType;
+  Inc(FResolvingCount);
   try
   if PseudoType is XType_StaticArray then
   begin
@@ -3489,7 +3534,9 @@ begin
         end;
       end
       else if inner <> nil then
-        RaiseExceptionFmt('Static array index type `%s` is not supported', [inner.ToString()], NoDocPos);
+        RaiseExceptionFmt('Static array index type `%s` is not supported', [inner.ToString()], NoDocPos)
+      else
+        Inc(FUnresolvedSeen);
     end;
     inner := XType_StaticArray(PseudoType).ItemType;
     Self.ResolveToFinalType(inner);
@@ -3508,6 +3555,7 @@ begin
         else
           inner := Self.GetType(PseudoType.Name);
         if inner <> nil then PseudoType := inner;
+        if (inner = nil) or (inner.BaseType = xtUnknown) then Inc(FUnresolvedSeen);
       end;
 
     xtArray:
@@ -3622,6 +3670,7 @@ begin
       begin
         // Classes are authoritative structural types, modifying them in-place is safe here
         // since generic classes generate entirely fresh copies during SpecializeType.
+        seen := FUnresolvedSeen;
         inner := XType(XType_Class(PseudoType).Parent);
         Self.ResolveToFinalType(inner);
         XType_Class(PseudoType).Parent := XType_Class(inner);
@@ -3632,10 +3681,19 @@ begin
           Self.ResolveToFinalType(inner);
           XType_Class(PseudoType).FieldTypes.Data[i] := inner;
         end;
+
+        // nothing below was left unresolved: the next walk can stop here (a
+        // class that refers back to one still being walked is fine, as that
+        // one is changed in place)
+        if (FUnresolvedSeen = seen) and not XType_Class(PseudoType).IsForwardShell then
+        begin
+          XType_Class(PseudoType).FinalFieldCount := XType_Class(PseudoType).FieldTypes.Size + 1;
+          XType_Class(PseudoType).FinalParent := XType_Class(PseudoType).Parent;
+        end;
       end;
   end;
   finally
-    SetLength(FResolvingTypes, Length(FResolvingTypes) - 1);
+    Dec(FResolvingCount);
   end;
 end;
 

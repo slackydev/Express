@@ -401,7 +401,9 @@ type
   end;
 var
   Bodies: array of TNativeBody;
-  Escaped: array of PtrInt;  // global locations used other than as a callee
+  Escaped: array of PtrInt;  // global locations used other than as a callee (sorted, unique)
+  nEscaped: Int32;
+  BodyOf: array of Int32;    // the body whose bcNEWFRAME is at a code index, or -1
   InFunction: array of Boolean;
   f, i, j, n, p, nf, b: Int32;
   instr: PBytecodeInstruction;
@@ -409,25 +411,66 @@ var
   total: SizeInt;
 
   function BodyAt(NewFrame: Int32): Int32;
-  var m: Int32;
   begin
-    for m := 0 to High(Bodies) do
-      if Bodies[m].NewFrame = NewFrame then Exit(m);
-    Result := -1;
+    if (NewFrame < 0) or (NewFrame > High(BodyOf)) then Exit(-1);
+    Result := BodyOf[NewFrame];
   end;
 
+  // is a location within a pointer's size of Loc escaped? (binary search)
   function IsEscaped(Loc: PtrInt): Boolean;
-  var m: Int32;
+  var lo, hi, mid: Int32;
   begin
-    for m := 0 to High(Escaped) do
-      if Abs(Escaped[m] - Loc) < SizeOf(Pointer) then Exit(True);
-    Result := False;
+    // the first entry > Loc - SizeOf(Pointer)
+    lo := 0; hi := nEscaped;
+    while lo < hi do
+    begin
+      mid := (lo + hi) div 2;
+      if Escaped[mid] <= Loc - SizeOf(Pointer) then lo := mid + 1 else hi := mid;
+    end;
+    Result := (lo < nEscaped) and (Escaped[lo] < Loc + SizeOf(Pointer));
   end;
 
   procedure Escape(Loc: PtrInt);
   begin
-    SetLength(Escaped, Length(Escaped) + 1);
-    Escaped[High(Escaped)] := Loc;
+    if nEscaped >= Length(Escaped) then
+      SetLength(Escaped, 2 * nEscaped + 64);
+    Escaped[nEscaped] := Loc;
+    Inc(nEscaped);
+  end;
+
+  procedure SortEscaped();
+  var
+    k, w: Int32;
+    procedure QSort(L, R: Int32);
+    var a, b: Int32; piv, t: PtrInt;
+    begin
+      while L < R do
+      begin
+        a := L; b := R; piv := Escaped[(L + R) div 2];
+        repeat
+          while Escaped[a] < piv do Inc(a);
+          while Escaped[b] > piv do Dec(b);
+          if a <= b then
+          begin
+            t := Escaped[a]; Escaped[a] := Escaped[b]; Escaped[b] := t;
+            Inc(a); Dec(b);
+          end;
+        until a > b;
+        if b - L < R - a then begin QSort(L, b); L := a; end
+        else begin QSort(a, R); R := b; end;
+      end;
+    end;
+  begin
+    if nEscaped < 2 then Exit;
+    QSort(0, nEscaped - 1);
+    w := 1;
+    for k := 1 to nEscaped - 1 do
+      if Escaped[k] <> Escaped[w - 1] then
+      begin
+        Escaped[w] := Escaped[k];
+        Inc(w);
+      end;
+    nEscaped := w;
   end;
 
   // the body a bcCALL runs natively, or -1
@@ -466,11 +509,14 @@ var
 begin
   Bodies := nil;
   Escaped := nil;
+  nEscaped := 0;
   NativeCallOK := nil;
   if (MemBases[mpGlobal] = nil) or (Length(BC.FunctionTable) = 0) then Exit;
 
   // 1. candidates, by shape
   SetLength(InFunction, BC.Code.Size);
+  SetLength(BodyOf, BC.Code.Size);
+  for i := 0 to High(BodyOf) do BodyOf[i] := -1;
   for f := 0 to High(BC.FunctionTable) do
   begin
     nf := BC.FunctionTable[f].CodeLocation + 1;
@@ -520,6 +566,7 @@ begin
       HasCalls  := False;
       Code      := nil;
     end;
+    BodyOf[nf] := High(Bodies);
   end;
   if Length(Bodies) = 0 then Exit;
 
@@ -533,6 +580,7 @@ begin
         if not ((j = 0) and (instr^.Args[j].Pos = mpGlobal) and (instr^.Code in [bcCALL, bcINVOKE])) then
           Escape(instr^.Args[j].Data.Addr);
   end;
+  SortEscaped();
 
   // 3. fixpoint over the calls, compile, and again if a body did not compile
   repeat

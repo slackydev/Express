@@ -39,14 +39,15 @@ folder and `PascalIncludePaths`), then compile the program:
 `tests/selfhost/rtl` stands in for FPC's units, so it must be on the path, and
 `hello.pas` must be compiled as a file (CompileFile), so its `uses` are found.
 
-A run takes about 8 seconds, most of it compiling the compiler. `DUMP=1` on
+A run takes about 6 seconds, most of it compiling the compiler. `DUMP=1` on
 cprobe prints the intermediate code of what it compiled.
 
 The running Express may compile it with its native JIT (`{$jit max}` at the
 top of hello.pas): the output is the same, as for `examples/pi.xpr`,
-`Shellsort.xpr` and `hemmingweight.xpr` given to CompileFile. Quicksort,
-expressions and collections stop, and dotprod prints its timings twice,
-with or without the JIT.
+`Shellsort.xpr` and `hemmingweight.xpr` given to CompileFile.
+`hello_quicksort.pas` runs `examples/Quicksort.xpr`; `examples/cluster.xpr`
+runs too, but takes many minutes (the script is interpreted by an
+interpreter that is itself interpreted, and its low JIT is off).
 
 Limits of the self-compiled Express (as a test, not for use):
 * FFI works (libffi loaded through LoadLibrary, its routines called through

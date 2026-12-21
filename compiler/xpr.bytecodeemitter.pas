@@ -974,6 +974,39 @@ var
   Pushes: array[0..MAX_CALL_ARGS-1] of Int32;
   Code: ^TBytecodeInstruction;
   ok: Boolean;
+  // FunctionTable sorted by DataLocation (first entry of a location kept),
+  // built on the first call of CalleePops
+  FnLoc: array of PtrInt;
+  FnEntry: array of Int32;
+  FnCount: Int32;
+  FnBuilt: Boolean;
+
+  procedure BuildFnIndex();
+  var a, b, m: Int32; loc: PtrInt;
+  begin
+    FnBuilt := True;
+    FnCount := 0;
+    SetLength(FnLoc, Length(Bytecode.FunctionTable));
+    SetLength(FnEntry, Length(Bytecode.FunctionTable));
+    for a := 0 to High(Bytecode.FunctionTable) do
+    begin
+      loc := PtrInt(Bytecode.FunctionTable[a].DataLocation);
+      // insertion point in the sorted part; an equal location keeps the first
+      m := FnCount;
+      b := 0;
+      while b < m do
+        if FnLoc[(b + m) div 2] < loc then b := (b + m) div 2 + 1 else m := (b + m) div 2;
+      if (b < FnCount) and (FnLoc[b] = loc) then Continue;
+      for m := FnCount downto b + 1 do
+      begin
+        FnLoc[m] := FnLoc[m - 1];
+        FnEntry[m] := FnEntry[m - 1];
+      end;
+      FnLoc[b] := loc;
+      FnEntry[b] := Bytecode.FunctionTable[a].CodeLocation;
+      Inc(FnCount);
+    end;
+  end;
 
   procedure Mark(t: Int32);
   begin
@@ -982,16 +1015,16 @@ var
 
   // the callee's pop count, or -1 if its prologue is not the expected one
   function CalleePops(DataLoc: PtrInt; out Entry: Int32): Int32;
-  var f, p: Int32;
+  var p, lo, hi: Int32;
   begin
     Result := -1;
     Entry := -1;
-    for f := 0 to High(Bytecode.FunctionTable) do
-      if PtrInt(Bytecode.FunctionTable[f].DataLocation) = DataLoc then
-      begin
-        Entry := Bytecode.FunctionTable[f].CodeLocation;
-        Break;
-      end;
+    if not FnBuilt then BuildFnIndex();
+    lo := 0; hi := FnCount;
+    while lo < hi do
+      if FnLoc[(lo + hi) div 2] < DataLoc then lo := (lo + hi) div 2 + 1 else hi := (lo + hi) div 2;
+    if (lo < FnCount) and (FnLoc[lo] = DataLoc) then
+      Entry := FnEntry[lo];
     if (Entry < 0) or (Entry + 1 > Bytecode.Code.High) then Exit;
     if Bytecode.Code.Data[Entry + 1].Code <> bcNEWFRAME then Exit;
 
@@ -1007,6 +1040,7 @@ var
   end;
 
 begin
+  FnBuilt := False;
   if Bytecode.Code.Size = 0 then Exit;
 
   // A relative jump (JZ, RELJMP, ...) resumes right after JmpTo. Absolute

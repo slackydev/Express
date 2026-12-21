@@ -497,8 +497,9 @@ begin
   try
     Compile(NullResVar, []);
   finally
-    Free();
+    // before Free: inside the with, ctx is the node's own (freed) field
     ctx.FSettings.NoHints := oldNoHints;
+    Free();
   end;
 
   ctx.MainFileContents:=oldFileContents;

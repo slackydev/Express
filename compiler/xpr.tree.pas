@@ -10994,6 +10994,9 @@ begin
     Result := LeftVar;
     Result.Reference := True;
     Result.VarType := ResType();
+    // the place it points at is not a temporary, even when the pointer is
+    // (PAnsiString(@buf[0])^ := s must count s up and the old value down)
+    Result.IsTemporary := False;
   end else
     Result := inherited;
 end;
