@@ -7936,6 +7936,8 @@ begin
     // PushArgsToStack() already did the right thing:
     // Now push the function pointer itself last, so the interpreter
     // can pop it before dispatching to XprCallImport.
+    // (a global routine variable, read inside a function: from the globals)
+    if Func.IsGlobal then Func.MemPos := mpGlobal;
     Self.Emit(GetInstr(icPUSH, [Func]), FDocPos);
 
     Import := AllocMem(SizeOf(TXprNativeImport));

@@ -122,8 +122,10 @@ type
   PParamArray = ^TParamArray;
   TParamArray = array [UInt16] of Pointer;
 
-  TExternalProc = procedure(const Params: PParamArray); cdecl;
-  TExternalFunc = procedure(const Params: PParamArray; const Result: Pointer); cdecl;
+  // Compiled by Express the natives are Express routines, not C ones: there a
+  // cdecl routine type is a C routine, called through the FFI
+  TExternalProc = procedure(const Params: PParamArray){$IFNDEF EXPRESS}; cdecl{$ENDIF};
+  TExternalFunc = procedure(const Params: PParamArray; const Result: Pointer){$IFNDEF EXPRESS}; cdecl{$ENDIF};
 
 const
   XprTypeSize : array[EExpressBaseType] of SizeInt = (

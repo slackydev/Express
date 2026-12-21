@@ -76,6 +76,7 @@ type
     FVars:        array of TNamedParseType; // variables in scope, innermost last
     FSelfType:    string;                // type of the method being parsed
     FClassParent: string;                // parent of the class whose body is parsed (lower case)
+    FExternalLib, FExternalName: string; // the last `external 'lib' name 'X'` ('' when none)
     FSystemQualified: Boolean;           // the name just read was written System.Name
     FGenericRecords: array of XTree_TypeDecl;  // generic records of this file: their methods go into them
     FGenericNested:  array of XNodeArray;      // and the types declared in each one's body
@@ -971,10 +972,21 @@ begin
     'external':
       begin
         Next();
-        // optional library name string and optional 'name' clause
-        if Current.Token = tkSTRING then Next();
+        // optional library name string and optional 'name' clause:
+        // `external 'lib'` calls the routine in that library (see ParseRoutine)
+        FExternalLib := '';
+        FExternalName := '';
+        if Current.Token = tkSTRING then
+        begin
+          FExternalLib := Current.Value;
+          Next();
+        end;
         if NextIfIdent('name') then
-          if Current.Token = tkSTRING then Next();
+          if Current.Token = tkSTRING then
+          begin
+            FExternalName := Current.Value;
+            Next();
+          end;
         NextIf(tkSEMI);
         // no body follows: a header, like a forward declaration
         IsForward := True;
@@ -1829,7 +1841,7 @@ end;
 
 function TPascalParser.ParseTypeDefinition(): XType;
 var
-  TypeName, MangledName: string;
+  TypeName, MangledName, CallConv: string;
   ExplicitTypes: XTypeArray;
   i: Int32;
   IsFunc, IsRef, OfObject: Boolean;
@@ -2007,7 +2019,26 @@ begin
     end;
     if NextIfIdent('is') then Consume(tkIDENT);
 
+    // `function(..): T; cdecl;`: a native routine, which Express calls
+    // through the FFI (an external method, as Express's own `; cdecl` type)
+    CallConv := '';
+    if (not OfObject) and (Current.Token = tkSEMI) and (Peek(1).Token = tkIDENT) then
+      case XprCase(Peek(1).Value) of
+        'cdecl', 'stdcall', 'winapi':
+          begin
+            Next();
+            CallConv := XprCase(Current.Value);
+            if CallConv = 'winapi' then CallConv := 'stdcall';
+            Next();
+          end;
+      end;
+
     Result := XType_Method.Create('', ArgTypes, ArgPass, RetType, False);
+    if CallConv <> '' then
+    begin
+      XType_Method(Result).CallingConvention := CallConv;
+      Result.BaseType := xtExternalMethod;
+    end;
     FContext.AddManagedType(Result);
     if OfObject then
     begin
@@ -2814,7 +2845,8 @@ var
   ParamType:   XType;
   Annotations: XTree_ExprList;
   AnnotNode:   XTree_Annotation;
-  IsForward, isOperator, isProperty, AsgnOp: Boolean;
+  IsForward, isOperator, isProperty, AsgnOp, IsExtLib: Boolean;
+  CallConv: string;
   ModName:     string;
   TypeParams:  TStringArray;
   Doc:         TDocPos;
@@ -3089,12 +3121,29 @@ begin
   Annotations := nil;
   IsForward   := False;
   IsStatic    := False;
+  CallConv    := '';
+  IsExtLib    := False;
 
   repeat
     ModName := ConsumeModifier(IsForward);
     if ModName = '' then Break;
+    // `external 'lib' [name 'X']`: a native routine, as Express's
+    // @native('lib::X'), called through the FFI. Without a library (FPC's
+    // externals of its own runtime) it stays a header.
+    if (ModName = 'external') and (FExternalLib <> '') then
+    begin
+      if FExternalName = '' then FExternalName := FuncName;
+      AddAnnot('native', XTree_String.Create(FExternalLib + '::' + FExternalName, FContext, DocPos));
+      IsExtLib := True;
+      IsForward := False;
+      Continue;
+    end;
     if IsForward then Break; // forward decl - stop immediately
 
+    if (ModName = 'cdecl') or (ModName = 'stdcall') or (ModName = 'pascal') or
+       (ModName = 'register') or (ModName = 'safecall') then
+      CallConv := ModName
+    else
     if (ModName = 'inline') or (ModName = 'jit') or (ModName = 'jitlow') then
     begin
       if ModName = 'jit' then AddAnnot(ModName, XTree_String.Create('max', FContext, DocPos))
@@ -3223,6 +3272,18 @@ begin
   begin
     SetLength(FNoArgFuncs, Length(FNoArgFuncs) + 1);
     FNoArgFuncs[High(FNoArgFuncs)] := XprCase(FuncName);
+  end;
+
+  // a routine of a library: no body, the FFI calls it
+  if IsExtLib then
+  begin
+    Result := XTree_Function.Create(FuncName, ArgsNames, ArgsPass, ArgsTypes, RetType,
+                                    XTree_ExprList.Create(FContext, DocPos), FContext, Doc);
+    (Result as XTree_Function).Annotations       := Annotations;
+    (Result as XTree_Function).CallingConvention := CallConv;
+    if HasDefaults then (Result as XTree_Function).ArgDefaults := ArgsDefaults;
+    FGenericParamNames := SavedGenParams;
+    Exit(Result);
   end;
 
   if IsForward then
@@ -4565,7 +4626,7 @@ var
   MinV, MaxV: Int64;
   RawLo, RawHi: XNodeArray;
   Los, His: array of Int64;
-  Real, HasNamedIndex: Boolean;
+  Real, HasNamedIndex, Trusted: Boolean;
 begin
   Doc := DocPos;
   Consume(tkLSQUARE);
@@ -4650,17 +4711,23 @@ begin
 
   // a real static array, when everything about it is known
   Named := ResolveParseType(Elem);
-  // array[TEnumOfAnotherUnit] of PByte: neither is known here, both are
-  // when it compiles. The item type is taken on trust (a managed one is
-  // refused then, as for any static array)
   HasNamedIndex := False;
   for k := 0 to High(Dims) do
     if Dims[k].IndexName <> '' then HasNamedIndex := True;
-  if HasNamedIndex and (Length(ElemDims) = 0) and (Elem <> nil) and
-     ((Named = nil) or (Named.BaseType = xtUnknown)) then
+  // array[TEnumOfAnotherUnit] of PByte: neither is known here, both are
+  // when it compiles. The item type is taken on trust (a managed one is
+  // refused then, as for any static array)
+  // So is array[0..64] of PFFIType from another unit, as Pascal names a
+  // pointer type P<Name>; an unknown item type of another name may be
+  // managed (XNodeArray), so that array is lowered to a dynamic one
+  Trusted := (Length(ElemDims) = 0) and (Elem <> nil) and
+             ((Named = nil) or (Named.BaseType = xtUnknown)) and
+             (HasNamedIndex or ((Length(Elem.Name) > 1) and (Elem.Name[1] = 'P') and
+                                (Elem.Name[2] in ['A'..'Z'])));
+  if Trusted then
     Named := Elem;
   if (Length(ElemDims) = 0) and (Named <> nil) and
-     ((Named.BaseType <> xtUnknown) or HasNamedIndex) and
+     ((Named.BaseType <> xtUnknown) or Trusted) and
      not Named.IsManagedType(FContext) then
   begin
     SetLength(Los, Length(Dims)); SetLength(His, Length(Dims));
@@ -5066,6 +5133,14 @@ begin
           Exit;
         end;
         S := XprCase(Current.Value);
+        // System.Copy(s, i, n) under {$zerobasedstrings off}: Copy1, as a
+        // bare Copy is (see ParsePrimary's special forms)
+        if FSystemQualified and FContext.FSettings.OneBasedStrings and (Peek(1).Token = tkLPARENTHESES) then
+        begin
+          i := ArgCountAhead();
+          if ((S = 'copy') and (i in [2, 3])) or (((S = 'delete') or (S = 'insert')) and (i = 3)) then
+            FTokenizer.Tokens[FPos].Value := Current.Value + '1';
+        end;
         Result := XTree_Identifier.Create(Current.Value, FContext, Doc);
         Next();
         // System.Copy: the built-in, not a method of Self of the same name
