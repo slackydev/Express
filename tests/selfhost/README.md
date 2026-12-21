@@ -50,6 +50,12 @@ Limits of the self-compiled Express (as a test, not for use):
 * `uses xpr.Dictionary` first: with `xpr.Express` first the tokenizer's
   dictionary is set up with a bad hash function (a uses-order bug, not fixed).
 
+On Windows the source uses `Windows` where it uses `dynlibs`, `BaseUnix` and
+`SysCall` elsewhere; `rtl/windows.pas` stands in for it (libraries through
+LoadLib, no console colours, no clock, no executable memory). This was
+checked by compiling and running hello.pas with the Windows defines on Linux,
+not on Windows itself.
+
 Known gaps in the stand-ins: no untyped
 `var Buffer` parameters (TMemoryStream and the serial routines take a Char),
 FileOpen/FileSeek always fail, GetFPCHeapStatus reads zero, StrToFloat of bad
