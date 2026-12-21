@@ -999,6 +999,7 @@ type
     InViaContains: Boolean;
     ViaSetOp: string;         // a set operator: the set's intrinsic that does it
     ViaSetOpOnRight: Boolean; // the set is the right operand (a >= b is b <= a)
+    FScaledPtr: Boolean;      // Pascal p + n: the step is being compiled scaled
 
     constructor Create(Operation:EOperator; ALeft, ARight: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     function ToString(offset:string=''): string; override;
@@ -11243,11 +11244,34 @@ end;
   Compiles the binary operation, generating intermediate code.
   Handles type promotion for arithmetic operations and short-circuiting for logical AND/OR.
 *)
+// Node.ResType(), or nil where it cannot be told yet
+function TryResType(Node: XTree_Node): XType;
+begin
+  Result := nil;
+  if Node = nil then Exit;
+  try
+    Result := Node.ResType();
+  except
+    Result := nil;
+  end;
+end;
+
+// The size of a typed pointer's item, for Pascal's p + n; 0 for any other type
+function PascalPtrItemSize(T: XType): SizeInt;
+begin
+  Result := 0;
+  if (T is XType_Pointer) and not (T is XType_Array) and (XType_Pointer(T).ItemType <> nil) and
+     (XType_Pointer(T).ItemType.BaseType <> xtUnknown) then
+    Result := XType_Pointer(T).ItemType.Size();
+end;
+
 function XTree_BinaryOp.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
   LeftVar, RightVar: TXprVar;
   Instr: EIntermediate;
   CommonTypeVar: XType;
+  ItemSize: SizeInt;
+  SavedRight: XTree_Node;
 
   function TryBinaryOverload(OP: EOperator; const LV, RV: TXprVar; Dest: TXprVar): TXprVar;
   var
@@ -11339,6 +11363,32 @@ begin
   if Self.Right = nil then
     ctx.RaiseException('Right operand of binary operator cannot be nil during compilation', FDocPos);
 
+
+  // Pascal: p + n and p - n of a typed pointer step n items, not n bytes
+  if FSettings.PascalInts and (OP in [op_ADD, op_SUB]) and not FScaledPtr then
+  begin
+    ItemSize := PascalPtrItemSize(TryResType(Left));
+    if (ItemSize > 1) and (TryResType(Right) is XType_Ordinal) and
+       not (TryResType(Right) is XType_Pointer) then
+    begin
+      SavedRight := Right;
+      Right := XTree_BinaryOp.Create(op_MUL, SavedRight,
+                 XTree_Int.Create(IntToStr(ItemSize), FContext, FDocPos), FContext, FDocPos);
+      FScaledPtr := True;
+      FResType := nil;
+      try
+        Result := Self.Compile(Dest, Flags);
+      finally
+        XTree_BinaryOp(Right).Right.Free;
+        XTree_BinaryOp(Right).Left := nil;
+        XTree_BinaryOp(Right).Right := nil;
+        Right.Free;
+        Right := SavedRight;
+        FScaledPtr := False;
+      end;
+      Exit;
+    end;
+  end;
 
   // ---------------------------------------------------------------------------
   RedefineConstant(Left, Right);

@@ -116,7 +116,8 @@ type
   // when it leaves at trace index i (a bail-out, or a RET), and a negative
   // value when a native call inside it overflowed a stack (JIT_STACK_OVERFLOW).
   // Ctx is the interpreter's JitCtx: only native calls read it.
-  TJitMethod   = function(BasePtr: Pointer; Ctx: Pointer): Int32;
+  // (compiled by Express: native code, which the FFI calls)
+  TJitMethod   = function(BasePtr: Pointer; Ctx: Pointer): Int32{$IFDEF EXPRESS}; cdecl{$ENDIF};
 
   // What native calls between JIT bodies use. The layout is read by the
   // generated code (see EmitJITBlock, EmitNativeCall and its entry stub).
@@ -1925,7 +1926,7 @@ var
   left: Pointer;
   frame: TCallFrame;
 
-{$IFNDEF xpr_DisableJIT}
+{$IF not defined(xpr_DisableJIT) and not defined(xpr_DisableLowJIT)}
 {$i interpreter.super.labels.inc}
 {$ENDIF}
 label WHILE_CASE_ENTER, WHILE_CASE_EXIT;
@@ -1944,12 +1945,16 @@ begin
   {$IFNDEF xpr_DisableJIT}
   if (not Self.HasCreatedJIT) then
   begin
+    {$IFNDEF xpr_DisableLowJIT}
     {$i interpreter.super.bc2lb.inc}
+    {$ENDIF}
     {$IFDEF CPUX86_64}
     x86_64_Compile(BC, True);  // capture loops
     x86_64_Compile(BC, False); // capture linear
     {$ENDIF}
+    {$IFNDEF xpr_DisableLowJIT}
     Self.GenerateSuperInstructions(BC, JumpTable);
+    {$ENDIF}
     Self.HasCreatedJIT := True;
     {$IFDEF VERBOSE}
     WriteLn('JIT compilation successful');
@@ -2824,7 +2829,7 @@ begin
   end;
   WHILE_CASE_EXIT:
 
-  {$IFNDEF xpr_DisableJIT}
+  {$IF not defined(xpr_DisableJIT) and not defined(xpr_DisableLowJIT)}
   Exit;
 
   {$I interpreter.super.LL.inc}

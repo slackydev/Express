@@ -2,8 +2,8 @@ unit Windows;
 {$zerobasedstrings off}
 // Stand-in for FPC's Windows unit: what Express's own source uses on Windows.
 // Libraries go through Express's native LoadLib / GetProc / FreeLib, as in
-// dynlibs.pas; the console colours are left out; there is no executable
-// memory, so the native JIT stays off (as fpmmap does in baseunix.pas).
+// dynlibs.pas; the console colours are left out; the clock and executable
+// memory (the native JIT's) are kernel32's, through the FFI.
 interface
 
 type
@@ -37,7 +37,6 @@ function LoadLibrary(const Name: string): TLibHandle; overload;
 function GetProcAddress(Lib: TLibHandle; ProcName: string): Pointer;
 function FreeLibrary(Lib: TLibHandle): Boolean;
 
-// no clock: the counter stays 0 (as fpGetTimeOfDay in baseunix.pas)
 function QueryPerformanceFrequency(var Frequency: Int64): BOOL;
 function QueryPerformanceCounter(var Count: Int64): BOOL;
 
@@ -72,16 +71,20 @@ begin
   Result := True;
 end;
 
+function k32_QueryPerformanceFrequency(var Frequency: Int64): Int32; stdcall; external 'kernel32.dll' name 'QueryPerformanceFrequency';
+function k32_QueryPerformanceCounter(var Count: Int64): Int32; stdcall; external 'kernel32.dll' name 'QueryPerformanceCounter';
+function k32_VirtualAlloc(lpAddress: Pointer; dwSize: PtrUInt; flAllocationType, flProtect: DWORD): Pointer; stdcall; external 'kernel32.dll' name 'VirtualAlloc';
+function k32_VirtualProtect(lpAddress: Pointer; dwSize: PtrUInt; flNewProtect: DWORD; lpflOldProtect: PDWORD): Int32; stdcall; external 'kernel32.dll' name 'VirtualProtect';
+function k32_VirtualFree(lpAddress: Pointer; dwSize: PtrUInt; dwFreeType: DWORD): Int32; stdcall; external 'kernel32.dll' name 'VirtualFree';
+
 function QueryPerformanceFrequency(var Frequency: Int64): BOOL;
 begin
-  Frequency := 1;
-  Result := True;
+  Result := k32_QueryPerformanceFrequency(Frequency) <> 0;
 end;
 
 function QueryPerformanceCounter(var Count: Int64): BOOL;
 begin
-  Count := 0;
-  Result := True;
+  Result := k32_QueryPerformanceCounter(Count) <> 0;
 end;
 
 function GetStdHandle(nStdHandle: DWORD): HANDLE;
@@ -102,17 +105,17 @@ end;
 
 function VirtualAlloc(lpAddress: Pointer; dwSize: PtrUInt; flAllocationType, flProtect: DWORD): Pointer;
 begin
-  Result := nil;
+  Result := k32_VirtualAlloc(lpAddress, dwSize, flAllocationType, flProtect);
 end;
 
 function VirtualProtect(lpAddress: Pointer; dwSize: PtrUInt; flNewProtect: DWORD; lpflOldProtect: PDWORD): BOOL;
 begin
-  Result := False;
+  Result := k32_VirtualProtect(lpAddress, dwSize, flNewProtect, lpflOldProtect) <> 0;
 end;
 
 function VirtualFree(lpAddress: Pointer; dwSize: PtrUInt; dwFreeType: DWORD): BOOL;
 begin
-  Result := False;
+  Result := k32_VirtualFree(lpAddress, dwSize, dwFreeType) <> 0;
 end;
 
 end.
