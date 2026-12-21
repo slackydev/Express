@@ -161,6 +161,9 @@ type
     BType: EExpressBaseType;
     Cnt: UInt64;
     FirstUseIsWrite: Boolean;
+    FirstAt: Int32;       // the instruction of the first use
+    AddrTaken: Boolean;   // its address is taken: aliased
+    Mixed: Boolean;       // used at more than one width or sign
   end;
 const
   MAX_VARS = 32;
@@ -175,7 +178,6 @@ var
   tmp: TFreqEntry;
   preload: TOperand;
   Depth, CurrentWeight, TargetIndex: Int32;
-  AddrTakenMask: array[0..MAX_VARS-1] of Boolean;  // slots whose addr is taken
 
   function IsWriteAccess(Code:EBytecode; argId: Int32): Boolean;
   begin
@@ -202,7 +204,6 @@ begin
   FC := 0;
   FillChar(FM, SizeOf(FM), 0);
 
-  FillChar(AddrTakenMask, SizeOf(AddrTakenMask), 0);
 
   for i := 0 to Count-1 do begin
     Depth := (Settings+i)^.LoopDepth;
@@ -221,7 +222,7 @@ begin
           if (FM[k].Offset = instr.Args[1].Data.Addr) and
              (FM[k].Pos = instr.Args[1].Pos) then
           begin
-            AddrTakenMask[k] := True;
+            FM[k].AddrTaken := True;
             Break;
           end;
       end;
@@ -239,7 +240,12 @@ begin
         if (FM[k].Offset = arg.Data.Addr) and (FM[k].Pos = arg.Pos) then begin
           if IsProbabeReadAccess(instr.Code, j) then
             Inc(FM[k].Cnt, CurrentWeight);
-          if IsAddressArg(instr.Code, j) then FM[k].BType := xtInt64;
+          // read by the instruction that first writes it (P := P^): the
+          // read comes first, so the value must be loaded
+          if (FM[k].FirstAt = i) and not IsWriteAccess(instr.Code, j) then
+            FM[k].FirstUseIsWrite := False;
+          if IsAddressArg(instr.Code, j) then FM[k].BType := xtInt64
+          else if FM[k].BType <> bt then FM[k].Mixed := True;
           found := True;
           Break;
         end;
@@ -250,6 +256,7 @@ begin
         FM[FC].BType  := bt;
         FM[FC].Cnt    := CurrentWeight;
         FM[FC].FirstUseIsWrite := IsWriteAccess(instr.Code, j);
+        FM[FC].FirstAt := i;
         Inc(FC);
       end;
     end;
@@ -263,7 +270,11 @@ begin
   VIPCount := 0;
   for i := 0 to Min(1, FC-1) do begin
     if FM[i].Cnt < 2 then Break;
-    if AddrTakenMask[i] then Continue; // aliased.. skip
+    // (the flags travel with the entry: the sort above reorders them)
+    if FM[i].AddrTaken then Continue; // aliased.. skip
+    // a slot read as a byte and as 8 bytes (a variant record's arms): a
+    // register preloaded at one width would serve the other wrongly
+    if FM[i].Mixed then Continue;
 
     ri := GPR_VIP_IDX_START + VIPCount;
     VIPOffsets[VIPCount] := FM[i].Offset;
@@ -329,6 +340,14 @@ begin
     end;
 
     idx := FindCached(arg.Data.Addr, arg.Pos);
+    // read at another width or sign than it is held in (the arms of a
+    // variant record: a byte, then all 8): write it back and load it anew
+    if (idx >= 0) and (Slots[idx].BType <> bt) then
+    begin
+      SpillSlot(idx);
+      ClearSlotAt(idx);
+      idx := -1;
+    end;
     if idx >= 0 then begin Result := GPR_POOL[idx]; Exit; end;
 
     idx := AllocSlot(ExclMask);
