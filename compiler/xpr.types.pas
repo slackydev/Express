@@ -331,8 +331,13 @@ begin
 end;
 
 function Xprcase(s: string): string;
+var i: SizeInt;
 begin
-  Result := Lowercase(s);
+  // most names are lowercase already: no new string for them
+  for i := 1 to Length(s) do
+    if s[i] in ['A'..'Z'] then
+      Exit(Lowercase(s));
+  Result := s;
 end;
 
 function BaseTypeToStr(typ:EExpressBaseType): string;

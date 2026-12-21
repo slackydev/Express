@@ -242,6 +242,10 @@ type
     FieldTypes: XTypeList;
     FieldInfo:  XFieldInfoList;
     IsForwardShell: Boolean;
+    // ResolveToFinalType walked this class and left nothing unresolved, with
+    // FinalFieldCount-1 fields and FinalParent as parent: a new walk is a no-op
+    FinalFieldCount: Int32;
+    FinalParent: XType_Class;
     // a class declared in Pascal source: like FPC, it lives until it is freed
     // by hand. Releasing the last reference does not free it (a leak, never a
     // too early free where Pascal code keeps a reference the counts miss)
