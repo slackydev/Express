@@ -436,6 +436,49 @@ begin
 end;
 
 //----------------------------------------------------------------------------
+// Globals in compiled code. A block keeps locals in registers, by their place
+// in the frame. A global can change under it by any call or pointer, so it is
+// loaded anew by each instruction that reads it, and written at once. The
+// instruction itself then works on a stand-in local (LoadGlobals and
+// StoreGlobal in EmitJITBlock), and the frames of the functions that need
+// them get room for those here.
+//   GlobalSlot[i] = the stand-ins' place in the frame of instruction i
+//   0: none, as in top level code. There the globals are the locals, and one
+//      variable would be known under two names.
+//----------------------------------------------------------------------------
+procedure TInterpreter.FindGlobalSlots(var BC: TBytecode);
+var
+  i, k, frame: Int32;
+begin
+  SetLength(GlobalSlot, BC.Code.Size);
+  frame := -1;
+  for i := 0 to BC.Code.High do
+  begin
+    GlobalSlot[i] := 0;
+    case BC.Code.Data[i].Code of
+      bcNEWFRAME:  frame := i;
+      bcRET_RAISE: frame := -1;
+      else
+        if (frame >= 0) and (BC.Settings.Data[i].JIT in [2, 3]) and
+           HasGlobals(BC.Code.Data[i]) and GlobalsReplaceable(BC.Code.Data[i]) then
+          GlobalSlot[i] := (BC.Code.Data[frame].Args[0].Data.Addr + 7) and not 7;
+    end;
+  end;
+
+  // the frames grow only now: all of a function's instructions share the room
+  frame := -1;
+  k := 0;
+  for i := 0 to BC.Code.High do
+    if BC.Code.Data[i].Code = bcNEWFRAME then
+      frame := i
+    else if (GlobalSlot[i] > 0) and (frame <> k) then
+    begin
+      BC.Code.Data[frame].Args[0].Data.Addr := GlobalSlot[i] + MAX_GLOBAL_OPERANDS * SizeOf(Pointer);
+      k := frame;
+    end;
+end;
+
+//----------------------------------------------------------------------------
 // Native routines (bcINVOKEX) that compiled code calls itself: the ones
 // XprIsJITCallable knows, when the pushes of the arguments and the call can
 // be compiled as one group. The pushes then emit nothing, and the call reads
@@ -514,7 +557,7 @@ begin
           bcPUSH, bcPUSHREF:
             begin
               ok := (BC.Code.Data[j].Args[0].Pos = mpLocal) or
-                    ((BC.Code.Data[j].Code = bcPUSH) and (BC.Code.Data[j].Args[0].Pos = mpConst));
+                    ((BC.Code.Data[j].Code = bcPUSH) and (BC.Code.Data[j].Args[0].Pos in [mpConst, mpGlobal]));
               Inc(n);
               Pushes[need - n] := j;
             end;
@@ -522,7 +565,7 @@ begin
             if HostCall[j] < 0 then j := -HostCall[j] - 1  // step over the inner group
             else ok := False;
           else
-            ok := CanJIT_x86_64(BC.Code.Data[j], False) and not JitCanBail(BC.Code.Data[j], MemBases[mpConst]);
+            ok := CanTraceOp(BC, j, False) and not JitCanBail(BC.Code.Data[j], MemBases[mpConst]);
         end;
     end;
     for m := j + 1 to i do
@@ -549,10 +592,20 @@ end;
 // An instruction that can be part of a block: the JIT compiles it, or it
 // belongs to a call of a native routine.
 function TInterpreter.CanTraceOp(var BC: TBytecode; Idx: Int32; Jumps: Boolean): Boolean;
+var
+  instr: TBytecodeInstruction;
+  a: Int32;
 begin
   if BC.Code.Data[Idx].Code in [bcPUSH, bcPUSHREF, bcINVOKEX] then
     Result := (Idx < Length(HostCall)) and (HostCall[Idx] <> 0)
-  else
+  else if (Idx < Length(GlobalSlot)) and (GlobalSlot[Idx] > 0) then
+  begin
+    // judged as it is with the stand-ins
+    instr := BC.Code.Data[Idx];
+    for a := 0 to instr.nArgs - 1 do
+      if instr.Args[a].Pos = mpGlobal then instr.Args[a].Pos := mpLocal;
+    Result := CanJIT_x86_64(instr, Jumps);
+  end else
     Result := CanJIT_x86_64(BC.Code.Data[Idx], Jumps);
 end;
 
@@ -677,7 +730,7 @@ var
       begin
         if call.Args[a].Pos <> mpLocal then Exit;
       end
-      else if not (call.Args[a].Pos in [mpLocal, mpConst]) then Exit;
+      else if not (call.Args[a].Pos in [mpLocal, mpConst, mpGlobal]) then Exit;
     Result := cp;
   end;
 
@@ -948,6 +1001,7 @@ begin
   if AllowJumps then
   begin
     BuildFunctionIndex(BC);
+    FindGlobalSlots(BC);
     FindHostCalls(BC);
     CompileNativeBodies(BC);
     FindLoops();
@@ -1130,5 +1184,6 @@ begin
     NativeCallOK := nil;
     FnIndex := nil;
     HostCall := nil;
+    GlobalSlot := nil;
   end;
 end;

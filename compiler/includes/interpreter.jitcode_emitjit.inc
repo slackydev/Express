@@ -103,6 +103,56 @@ begin
     Result := -1;
 end;
 
+// Globals as operands, see FindGlobalSlots.
+const
+  MAX_GLOBAL_OPERANDS = 4;
+
+type
+  EOperandUse = (ouRead, ouWrite, ouReadWrite);
+
+function OperandUse(Code: EBytecode; Arg: Int32): EOperandUse;
+begin
+  Result := ouRead;
+  case Code of
+    bcINC_i32..bcINC_u64, bcDECLOCK:
+      Result := ouReadWrite;
+    bcADDR..bcDREF64, bcMOV..bcMOVF64_f64:
+      if Arg = 0 then Result := ouWrite;
+    bcFMAD64_64..bcFMA_u64:
+      if Arg = 3 then Result := ouWrite;
+    bcADD..bcSAR_u64:
+      if Arg = 2 then Result := ouWrite;
+  end;
+end;
+
+function HasGlobals(const Instr: TBytecodeInstruction): Boolean;
+var a: Int32;
+begin
+  for a := 0 to Instr.nArgs - 1 do
+    if Instr.Args[a].Pos = mpGlobal then Exit(True);
+  Result := False;
+end;
+
+// Can the globals of this instruction be replaced by stand-ins?
+function GlobalsReplaceable(const Instr: TBytecodeInstruction): Boolean;
+var a: Int32;
+begin
+  if not ((Instr.Code in [bcBCHK, bcJZ, bcJNZ, bcJNIL, bcJTABLE, bcJTABLE32, bcINCLOCK, bcDECLOCK, bcREFCNT]) or
+          ((Instr.Code >= bcADDR) and (Instr.Code < bcERROR))) then
+    Exit(False);
+  for a := 0 to Instr.nArgs - 1 do
+  begin
+    if Instr.Args[a].Pos <> mpGlobal then Continue;
+    if (Instr.Code = bcBCHK) and (a > 1) then Continue; // the error's class, not read by a block
+    // these hold an address, of whatever type
+    if (Instr.Code = bcADDR) or
+       ((Instr.Code in [bcDREF..bcDREF64]) and (a = 1)) or
+       ((Instr.Code >= bcSTORE) and (a = 0)) then Continue;
+    if (a >= MAX_GLOBAL_OPERANDS) or (BaseJITType(Instr.Args[a].BaseType) = xtUnknown) then Exit(False);
+  end;
+  Result := True;
+end;
+
 const
   JIT_COPY_MAX = 128; // bytes copied with plain loads and stores
 
@@ -174,7 +224,10 @@ var
   Patches, BailoutPatches: TPatchList;
   Labels  : TLabelMap;
   i, j, continue_count_i: Int32;
-  bc      : TBytecodeInstruction;
+  bc, bcAsIs   : TBytecodeInstruction; // bcAsIs: before LoadGlobals
+  globalDest   : TOperand;             // the global the instruction writes, or mpUnknown
+  globalStandIn: PtrInt;               // its stand-in
+  standIns     : PtrInt;               // where the instruction's stand-ins are, or 0
   code    : EBytecode;
   arg_type: EExpressBaseType;
   loc,loc2,loc3: PInt32;
@@ -279,7 +332,7 @@ var
       end;
   end;
 
-  // Reg := the address of a local or a constant
+  // Reg := the address of a local, a constant or a global
   procedure LoadAddress(Reg: EReg; const Op: TOperand);
   begin
     if Op.Pos = mpLocal then
@@ -287,7 +340,107 @@ var
       Emitter.MOV_Reg_Reg(Reg, rbx);
       Emitter.ADD_Reg_Imm32(Reg, Op.Data.Addr);
     end else
-      Emitter.MOV_Reg_Imm64(Reg, Int64(PtrInt(MemBases[mpConst] + Op.Data.Addr)));
+      Emitter.MOV_Reg_Imm64(Reg, Int64(PtrInt(MemBases[Op.Pos] + Op.Data.Addr)));
+  end;
+
+  // Puts stand-ins for the globals of the instruction, see FindGlobalSlots.
+  // One global used twice (x := x + 1) gets one stand-in.
+  procedure LoadGlobals();
+  var
+    at, a, b, slot: Int32;
+    g: EReg;
+    loaded: array[0..MAX_GLOBAL_OPERANDS-1] of Boolean;
+  begin
+    globalDest.Pos := mpUnknown;
+    standIns := 0;
+    if (NativeBC = nil) or not HasGlobals(bc) then Exit;
+    at := (PtrUInt(CodeList) - PtrUInt(@NativeBC^.Code.Data[0])) div SizeOf(TBytecodeInstruction) + i;
+    if (at >= Length(GlobalSlot)) or (GlobalSlot[at] = 0) then Exit;
+    standIns := GlobalSlot[at];
+
+    for a := 0 to MAX_GLOBAL_OPERANDS - 1 do loaded[a] := False;
+    for a := 0 to Min(bc.nArgs, MAX_GLOBAL_OPERANDS) - 1 do
+    begin
+      if bc.Args[a].Pos <> mpGlobal then Continue;
+      if (code = bcADDR) and (a = 1) then Continue; // not its value: see EmitGlobalAddr
+      if (code = bcBCHK) and (a > 1) then Continue;
+      slot := a;
+      for b := 0 to a - 1 do
+        if (bcAsIs.Args[b].Pos = mpGlobal) and (bcAsIs.Args[b].Data.Addr = bcAsIs.Args[a].Data.Addr) then
+        begin
+          slot := b;
+          Break;
+        end;
+      if OperandUse(code, a) <> ouRead then
+      begin
+        globalDest     := bc.Args[a];
+        globalStandIn  := standIns + slot * SizeOf(Pointer);
+      end;
+      if (OperandUse(code, a) <> ouWrite) and not loaded[slot] then
+      begin
+        g := GPRAlloc.GetScratch();
+        LoadAddress(g, bc.Args[a]);
+        Emitter.MOV_Reg_Mem_i64(g, g, 0);
+        Emitter.MOV_Mem_Reg_i64(rbx, standIns + slot * SizeOf(Pointer), g);
+        loaded[slot] := True;
+      end;
+      bc.Args[a].Pos       := mpLocal;
+      bc.Args[a].Data.Addr := standIns + slot * SizeOf(Pointer);
+    end;
+  end;
+
+  // After the instruction: its result to the global, and the stand-ins are
+  // not to be found in a register by the next one
+  procedure StoreGlobal();
+  var
+    a: Int32;
+    g, v: EReg;
+    x: EXMMReg;
+  begin
+    if globalDest.Pos = mpGlobal then
+    begin
+      if GPRAlloc.Take(globalStandIn, v) then
+      begin
+        g := GPRAlloc.GetScratch(GPRAlloc.MaskOf(v));
+        LoadAddress(g, globalDest);
+        if code = bcADDR then globalDest.BaseType := xtInt64;
+        Emitter.Store_Int_Result_To_Addr(globalDest, v, g);
+      end
+      else if XMMAlloc.Take(globalStandIn, x) then
+      begin
+        g := GPRAlloc.GetScratch();
+        LoadAddress(g, globalDest);
+        Emitter.Store_Float_Result_To_Addr(globalDest, x, g);
+      end else
+      begin
+        v := GPRAlloc.GetScratch();
+        Emitter.MOV_Reg_Mem_i64(v, rbx, globalStandIn);
+        g := GPRAlloc.GetScratch(GPRAlloc.MaskOf(v));
+        LoadAddress(g, globalDest);
+        case BaseJITType(globalDest.BaseType) of
+          xtSingle: globalDest.BaseType := xtInt32;
+          xtDouble: globalDest.BaseType := xtInt64;
+        end;
+        if code = bcADDR then globalDest.BaseType := xtInt64;
+        Emitter.Store_Int_Result_To_Addr(globalDest, v, g);
+      end;
+    end;
+    for a := 0 to MAX_GLOBAL_OPERANDS - 1 do
+    begin
+      GPRAlloc.Take(standIns + a * SizeOf(Pointer), v);
+      XMMAlloc.Take(standIns + a * SizeOf(Pointer), x);
+    end;
+  end;
+
+  // bcADDR of a global: a constant
+  procedure EmitGlobalAddr();
+  begin
+    gDest := GPRAlloc.GetScratch();
+    LoadAddress(gDest, bc.Args[1]);
+    Emitter.MOV_Mem_Reg_i64(rbx, bc.Args[0].Data.Addr, gDest);
+    ptr_arg := bc.Args[0];
+    ptr_arg.BaseType := xtInt64;
+    GPRAlloc.SetResult(gDest, ptr_arg);
   end;
 
   procedure CallHost(Func: Pointer);
@@ -577,12 +730,7 @@ var
       else if NativeBC^.Code.Data[p].Code = bcPOPH then
       begin
         dst := NativeBC^.Code.Data[p].Args[0].Data.Addr;
-        if src.Pos = mpLocal then
-        begin
-          Emitter.MOV_Reg_Reg(rcx, rbx);
-          Emitter.ADD_Reg_Imm32(rcx, src.Data.Addr);
-        end else
-          Emitter.MOV_Reg_Imm64(rcx, Int64(PtrInt(MemBases[mpConst] + src.Data.Addr)));
+        LoadAddress(rcx, src);
         Emitter.MOV_Mem_Reg_i64(rdx, dst, rcx);
       end else
       begin
@@ -595,6 +743,16 @@ var
             2: Emitter.MOVZX_Reg_Mem_i16(rcx, rbx, src.Data.Addr);
             1: Emitter.MOVZX_Reg_Mem_i8(rcx, rbx, src.Data.Addr);
           end
+        else if src.Pos = mpGlobal then
+        begin
+          LoadAddress(rcx, src);
+          case size of
+            8: Emitter.MOV_Reg_Mem_i64(rcx, rcx, 0);
+            4: Emitter.MOV_Reg_Mem_i32(rcx, rcx, 0);
+            2: Emitter.MOVZX_Reg_Mem_i16(rcx, rcx, 0);
+            1: Emitter.MOVZX_Reg_Mem_i8(rcx, rcx, 0);
+          end;
+        end
         else
         begin
           case size of
@@ -660,7 +818,7 @@ var
     Result := 0;
     for m := 0 to Count - 1 do
       if ((CodeList+m)^.Code in [bcINVOKEX, bcINCLOCK, bcDECLOCK, bcREFCNT, bcFILL]) or
-         IsBlockCopy((CodeList+m)^) then
+         IsBlockCopy((CodeList+m)^) or HasGlobals((CodeList+m)^) then
         Inc(Result, HOST_OP_CODE);
   end;
 
@@ -808,6 +966,8 @@ begin
     bc       := (CodeList+i)^;
     code     := bc.Code;
     arg_type := BaseJITType(bc.Args[0].BaseType);
+    bcAsIs   := bc;
+    LoadGlobals();
 
     if CanJMP and (code = bcRET) then
     begin
@@ -879,6 +1039,8 @@ begin
     else if code in [bcINCLOCK, bcDECLOCK, bcREFCNT] then
       EmitRefcount()
     {$ENDIF}
+    else if (code = bcADDR) and (bc.Args[1].Pos = mpGlobal) then
+      EmitGlobalAddr()
     else if code = bcFILL then
       EmitFillLocal()
     else if IsBlockCopy(bc) then
@@ -1688,6 +1850,9 @@ begin
     else begin
       Exit(nil);
     end;
+
+    if standIns > 0 then
+      StoreGlobal();
   end;
 
   // Write back what the fall-through path left in registers. This must come

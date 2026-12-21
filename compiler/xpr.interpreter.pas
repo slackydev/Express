@@ -153,6 +153,7 @@ type
     JitAltStack: Pointer;
     NativeCallOK: array of Boolean; // bcCALLs a trace may make natively, while the JIT is built
     FnIndex: array of Int32;        // the function table by DataLocation, while the JIT is built
+    GlobalSlot: array of Int32;     // see FindGlobalSlots, while the JIT is built
     HostCall: array of Int32;       // see FindHostCalls, while the JIT is built
     JitLeaves: Boolean;     // the block last emitted has a jump to code past it
     CodeChunks: array of record    // the memory the JIT's code is in, see NewCode
@@ -201,6 +202,7 @@ type
     function EmitCodeBlock(CodeList: PBytecodeInstruction; Translation: TTranslateArray; Count: Int32; var TotalSize: SizeInt): Pointer;
     function EmitJITBlock(CodeList: PBytecodeInstruction; Count: Int32; var TotalSize: SizeInt; Settings:PCompilerSettings; CanJMP:Boolean=False;
                           FrameSize: SizeInt = -1; NativeBC: PBytecode = nil): Pointer;
+    procedure FindGlobalSlots(var BC: TBytecode);
     procedure FindHostCalls(var BC: TBytecode);
     function CanTraceOp(var BC: TBytecode; Idx: Int32; Jumps: Boolean): Boolean;
     procedure BuildFunctionIndex(const BC: TBytecode);
