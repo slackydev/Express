@@ -11355,9 +11355,25 @@ var
     ctx.PatchJump(PatchPos);
   end;
 
+  // frees an or-chain of x = item compares without freeing x or the items
+  procedure DetachInChain(N: XTree_Node);
+  begin
+    if N = nil then Exit;
+    if XTree_BinaryOp(N).OP = op_OR then
+    begin
+      DetachInChain(XTree_BinaryOp(N).Left);
+      DetachInChain(XTree_BinaryOp(N).Right);
+    end;
+    XTree_BinaryOp(N).Left  := nil;
+    XTree_BinaryOp(N).Right := nil;
+    N.Free;
+  end;
+
 var
   funcstr: string;
   LeftTemp, RightTemp: XTree_Node;
+  InChain, InNode: XTree_Node;
+  i: Int32;
 begin
   Assert(not(OP in AssignOps), 'Assignment does not belong here, dont come again!');
 
@@ -11422,6 +11438,53 @@ begin
       Free;
     end;
     Exit;
+  end;
+
+  // x in [a, b, c] with literal or named items and an ordinal x: compare
+  // x with each item (or-ed, short circuit) instead of building an array
+  // and calling Contains on every run. That allocated and freed a dynamic
+  // array per test: about 180x slower, and a JIT trace ends at the call.
+  if InViaContains and (Right is XTree_InitializerList) and
+     (Length(XTree_InitializerList(Right).Items) > 0) and
+     (Length(XTree_InitializerList(Right).Items) <= 16) and
+     (Left.ResType() <> nil) and (Left.ResType().BaseType in XprOrdinalTypes) then
+  begin
+    LeftTemp := nil;
+    for i := 0 to High(XTree_InitializerList(Right).Items) do
+      if not ((XTree_InitializerList(Right).Items[i] is XTree_Const) or
+              (XTree_InitializerList(Right).Items[i] is XTree_Identifier)) or
+         (XTree_InitializerList(Right).Items[i].ResType() = nil) or
+         not (XTree_InitializerList(Right).Items[i].ResType().BaseType in XprOrdinalTypes) then
+      begin
+        LeftTemp := Self; // not every item qualifies: keep Contains
+        Break;
+      end;
+
+    if LeftTemp = nil then
+    begin
+      // x once: an identifier is read as it is, anything else goes to a temp
+      if Left is XTree_Identifier then
+        LeftTemp := Left
+      else
+        LeftTemp := XTree_VarStub.Create(Left.Compile(NullResVar, Flags).IfRefDeref(ctx), ctx, FDocPos);
+
+      InChain := nil;
+      for i := High(XTree_InitializerList(Right).Items) downto 0 do
+      begin
+        InNode := XTree_BinaryOp.Create(op_EQ, LeftTemp, XTree_InitializerList(Right).Items[i], ctx, FDocPos);
+        if InChain = nil then InChain := InNode
+        else InChain := XTree_BinaryOp.Create(op_OR, InNode, InChain, ctx, FDocPos);
+      end;
+
+      try
+        Result := InChain.Compile(Dest, Flags);
+      finally
+        // the chain borrows x and the items: unhook them before freeing it
+        DetachInChain(InChain);
+        if LeftTemp <> Left then LeftTemp.Free;
+      end;
+      Exit;
+    end;
   end;
 
   // x in arr: no operator or overload took it, so ask the array
