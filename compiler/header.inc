@@ -1,5 +1,6 @@
 (* basedefines *)
 {$mode objfpc}{$H+}
+{$zerobasedstrings off} // s[1] is the first char, also where Express compiles this source
 {$modeswitch advancedrecords}
 {$macro on}
 {$inline on}
@@ -45,6 +46,12 @@
 
 // ARM NEEDS ITS OWN MAGIC SAUSE, ARM JIT PERHAPS
 {$IF NOT (Defined(CPUX86_64) or Defined(CPUI386))}
+  {$DEFINE xpr_DisableJIT}
+{$ENDIF}
+
+// Compiled by Express itself: no native JIT for now (direct-threaded labels
+// and machine code are FPC's business)
+{$IFDEF EXPRESS}
   {$DEFINE xpr_DisableJIT}
 {$ENDIF}
 

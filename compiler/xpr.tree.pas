@@ -165,6 +165,7 @@ type
                        ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
     function ToString(offset: string = ''): string; override;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    procedure CompileRest(Flags: TCompilerFlags; const Names: XStringList);
     function DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
     function Copy(): XTree_Node; override;
   end;
@@ -188,6 +189,9 @@ type
     // Generic type parameters e.g. type TArray<T> = array of T
     TypeParams:      TStringArray;
     TypeConstraints: TStringArray;
+    // methods of a generic record (Pascal): each specialization gets a copy
+    Methods: XNodeArray;
+    GenericNS: string; // the namespace a generic was declared in: its bodies see that unit's uses
 
     constructor Create(AName:String; ATypeDef: XType; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
@@ -209,6 +213,19 @@ type
     function Copy(): XTree_Node; override;
   end;
   XIdentNodeList = specialize TArrayList<XTree_Identifier>;
+
+  (*
+    Pascal (objfpc): a bare name the parser could not place, such as a
+    routine of a unit that is compiled later. A function that takes no
+    arguments is called, as Pascal does; anything else is the identifier.
+  *)
+  XTree_AutoCallIdent = class(XTree_Identifier)
+    function CallsFunction(): Boolean;
+    function AsCall(): XTree_Node;
+    function ResType(): XType; override;
+    function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function Copy(): XTree_Node; override;
+  end;
 
   (*
     Much like a stub node it needs no compilation
@@ -302,6 +319,7 @@ type
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
     function CompileLValue(Dest: TXprVar): TXprVar; override;
     function Copy(): XTree_Node; override;
+    procedure RetypeUntypedDeref();
   end;
 
   (*
@@ -311,6 +329,7 @@ type
   *)
   XTree_ClassDecl = class(XTree_Node)
     ClassDeclName: string;
+    GenericNS: string; // the namespace a generic was declared in: its bodies see that unit's uses
     ParentName: string;
     ParentExplicitTypes: XTypeArray;
     TypeDecls: XNodeArray;
@@ -320,6 +339,9 @@ type
     // Generic type parameters e.g. class<K, V>
     TypeParams:      TStringArray;
     TypeConstraints: TStringArray;
+    // 'TFoo = class;': registers a shell that the full declaration fills in,
+    // so types that referenced the forward name keep one identity
+    IsForwardDecl: Boolean;
 
     constructor Create(AName, AParentName: string; ATypeDecls, AFields, AMethods: XNodeArray; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
     function ToString(offset:string=''): string; override;
@@ -333,6 +355,8 @@ type
     ClassIdent:         string;
     Args:               XNodeArray;
     ExplicitTypeParams: XTypeArray;  // from new TPair<Int, String>(...) syntax
+    CtorName:           string;      // the constructor to run, Create unless named
+    function RecordCtorName(): string;
 
     constructor Create(AClassTyp: XType; AArgs: XNodeArray; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
     constructor Create(AClassIdent: String; AArgs: XNodeArray; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
@@ -610,6 +634,8 @@ type
   XTree_InheritedCall = class(XTree_Node)
     Args: XNodeArray;
     SelfExpr: XTree_Node;
+    FNoParent: Boolean; // TObject's Create/Destroy, which Express's TObject does not have: nothing to call
+    InhMethod: string; // `inherited Create(..)`: the parent's method by name, else the current one's
     ResolvedParentMethod: TXprVar;
 
     constructor Create(AArgs: XNodeArray; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
@@ -625,6 +651,11 @@ type
     Indices: XNodeArray;
     ForceTypeSize: Int32; // useful for length and refcount
     FIsProperty: Boolean;
+    FOneBasedDone: Boolean; // the index of a 1-based string was shifted (see AdjustOneBased)
+    // s[i] written in Pascal source: 1-based under {$zerobasedstrings off}
+    // (not an index the compiler makes itself, such as in string compare)
+    SourceIndex: Boolean;
+    procedure AdjustOneBased();
 
     constructor Create(AExpr, AIndex: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     constructor Create(AExpr: XTree_Node; const AIndices:array of XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
@@ -646,6 +677,17 @@ type
     else (a field, an element, a ref parameter, a call result) is copied
     into a temporary first, so the view never outlives what it points at.
   *)
+  // Inc(p) of a pointer whose type the Pascal parser could not see: the
+  // step is SizeOf(p^) for a typed pointer, else 1, decided when compiled
+  XTree_PtrStep = class(XTree_Node)
+    Expr: XTree_Node;
+    constructor Create(AExpr: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
+    function ToString(Offset:string=''): string; override;
+    function ResType(): XType; override;
+    function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function Copy(): XTree_Node; override;
+  end;
+
   XTree_StaticView = class(XTree_Node)
     Expr: XTree_Node;
     constructor Create(AExpr: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
@@ -819,6 +861,7 @@ type
   XTree_With = class(XTree_Node)
     Subjects: XNodeArray;
     Body:     XTree_ExprList;
+    ImplicitSelf: Boolean; // a Pascal method's Self: locals and parameters hide its fields
 
     constructor Create(ASubjects: XNodeArray; ABody: XTree_ExprList; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
     function ToString(offset: string = ''): string; override;
@@ -863,6 +906,9 @@ type
     Left: XTree_Node;
     OP: EOperator;
     FBound: XTree_Node; // @obj.Method: the XTree_BoundMethod it stands for
+    // Pascal @Routine of a routine the parser did not know (another unit's):
+    // the routine itself, as a routine is its own address
+    RoutineIsAddr: Boolean;
 
     constructor Create(Operation:EOperator; ALeft: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     function ToString(offset:string=''): string; override;
@@ -992,6 +1038,7 @@ type
   XTree_Write = class(XTree_Print)
     NewLine: Boolean;
     Widths, Decimals: XNodeArray; // parallel to Args; nil entries = none
+    Target: XTree_Node;           // WriteStr(Target, ...): the text goes there
     constructor Create(ArgList: XNodeArray; ANewLine: Boolean; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
     function Copy(): XTree_Node; override;
@@ -1021,6 +1068,10 @@ function CompileAST(astnode:XTree_Node; writeTree: Boolean=False; doFree:Boolean
 operator + (left: XNodeArray; Right: XTree_Node): XNodeArray;
 function NodeArray(Arr: array of XTree_Node): XNodeArray;
 function ScanFunctionCaptures(Func: XTree_Function; ctx: TCompilerContext): TStringArray;
+
+var
+  // > 0 while the compiler builds code that may touch private fields (default())
+  GInternalFieldAccess: Int32 = 0;
 
 implementation
 
@@ -1180,8 +1231,26 @@ begin
     begin
       D.VarType := Item;
       S.VarType := Item;
-    end;
-    Node.Emit(GetInstr(icMOVH, [D, S, Immediate(Size)]), Node.FDocPos);
+      Node.Emit(GetInstr(icMOVH, [D, S, Immediate(Size)]), Node.FDocPos);
+    end
+    else if (Item <> nil) and (Size div Item.Size <= 16) then
+    begin
+      // item by item through a pointer: a store of a whole static array
+      // into a place behind a reference (A[i].raw := x.raw) went wrong
+      n := Item.Size;
+      Off := 0;
+      while Off < Size do
+      begin
+        T := Node.ctx.GetTempVar(Node.ctx.GetType(xtPointer));
+        Node.Emit(GetInstr(icADD, [AsPointerVar(Node.ctx, Dst), Node.ctx.RegConst(Off), T]), Node.FDocPos);
+        T.Reference := True;
+        T.VarType := Item;
+        S := Src; S.Addr := Src.Addr + Off; S.VarType := Item;
+        Node.Emit(GetInstr(icMOVH, [T, S, Immediate(n)]), Node.FDocPos);
+        Inc(Off, n);
+      end;
+    end else
+      Node.Emit(GetInstr(icMOVH, [D, S, Immediate(Size)]), Node.FDocPos);
   end else
   begin
     T := Node.ctx.GetTempVar(Src.VarType);
@@ -1608,7 +1677,7 @@ function CompileAST(astnode: XTree_Node; writeTree: Boolean = False; doFree: Boo
 var
   i, tryFinallyPatch: Int32;
   managed: TXprVarList;
-  FreeLast: array[ENativeErrorKind] of TXprVar;
+  FreeLast: array of TXprVar; // by Ord(kind): a dynamic array holds its (managed) items cleanly
   nek: ENativeErrorKind;
   IsTemplate: Boolean;
 begin
@@ -1638,8 +1707,9 @@ begin
   // so we call it with ForceGlobal=True here at program exit.
 
   // Late releases: the runtime error templates go last
+  SetLength(FreeLast, Ord(High(ENativeErrorKind)) + 1);
   for nek := Low(ENativeErrorKind) to High(ENativeErrorKind) do
-    FreeLast[nek] := astnode.ctx.TryGetVar(NATIVE_ERROR_TEMPLATES[nek]);
+    FreeLast[Ord(nek)] := astnode.ctx.TryGetVar(NATIVE_ERROR_TEMPLATES[nek]);
 
   managed := astnode.ctx.GetGlobalManagedDeclarations();
   for i := managed.High downto 0 do
@@ -1647,7 +1717,7 @@ begin
     // Pass by exception handlers for now
     IsTemplate := False;
     for nek := Low(ENativeErrorKind) to High(ENativeErrorKind) do
-      if FreeLast[nek] = managed.Data[i] then IsTemplate := True;
+      if FreeLast[Ord(nek)] = managed.Data[i] then IsTemplate := True;
     if IsTemplate then
       continue;
 
@@ -1655,7 +1725,7 @@ begin
   end;
   // Free Exception handlers
   for nek := High(ENativeErrorKind) downto Low(ENativeErrorKind) do
-    if FreeLast[nek] <> NullVar then astnode.ctx.EmitFinalizeVar(FreeLast[nek], True);
+    if FreeLast[Ord(nek)] <> NullVar then astnode.ctx.EmitFinalizeVar(FreeLast[Ord(nek)], True);
 
 
   // Emit final program RET directly. XTree_Return would call GetManagedDeclarations
@@ -2379,9 +2449,51 @@ begin
     ctx.PrivateNamespace := PrivNS;
     ctx.DeclarePrivate   := False;
     ctx.RecordInterface  := True;
+    ctx.EnterUnitInterface();
     if InterfaceBody <> nil then
       InterfaceBody.Compile(NullResVar, Flags);
     ctx.RecordInterface := False;
+    // from here a unit this one uses may use it back (Pascal allows the cycle);
+    // implementations that waited for this interface are compiled here
+    ctx.MarkInterfaceDone();
+
+    // A unit that uses this one is still in its interface: this one's
+    // implementation waits until no unit is, as it may use that unit back
+    // (xpr.Types' interface uses xpr.Tokenizer, whose implementation uses
+    // xpr.Types).
+    if ctx.UnitInInterface() then
+      ctx.DeferUnitRest(@CompileRest, Flags, ctx.InterfaceNames)
+    else
+      CompileRest(Flags, ctx.InterfaceNames);
+  finally
+    ctx.PrivateNamespace := SavedPrivate;
+    ctx.RecordInterface  := SavedRecord;
+    ctx.DeclarePrivate   := SavedDeclare;
+    ctx.InterfaceNames   := SavedNames;
+  end;
+  Result := NullResVar;
+end;
+
+(*
+  The implementation, initialization and finalization of the unit, after its
+  interface: now, or later (see ctx.DeferUnitRest) with the unit's file and
+  namespace current again.
+*)
+procedure XTree_Unit.CompileRest(Flags: TCompilerFlags; const Names: XStringList);
+var
+  SavedPrivate: string;
+  SavedRecord, SavedDeclare: Boolean;
+  SavedNames: XStringList;
+  Flag: TXprVar;
+begin
+  SavedPrivate := ctx.PrivateNamespace;
+  SavedRecord  := ctx.RecordInterface;
+  SavedDeclare := ctx.DeclarePrivate;
+  SavedNames   := ctx.InterfaceNames;
+  try
+    ctx.PrivateNamespace := PrivNS;
+    ctx.RecordInterface  := False;
+    ctx.InterfaceNames   := Names;
 
     // the other sections declare private names
     ctx.DeclarePrivate := True;
@@ -2412,7 +2524,6 @@ begin
     ctx.DeclarePrivate   := SavedDeclare;
     ctx.InterfaceNames   := SavedNames;
   end;
-  Result := NullResVar;
 end;
 
 function XTree_Unit.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
@@ -2493,6 +2604,7 @@ begin
   if Length(TypeParams) > 0 then
   begin
     ctx.GenericTypeMap[XprCase(Self.Name)] := Self;
+    Self.GenericNS := ctx.CurrentNamespace;
     Exit(NullResVar);
   end;
 
@@ -2508,6 +2620,7 @@ begin
   clone := XTree_TypeDecl.Create(Self.Name, Self.TypeDef, FContext, FDocPos);
   clone.TypeParams      := Self.TypeParams;
   clone.TypeConstraints := Self.TypeConstraints;
+  clone.Methods         := Self.Methods; // templates: specialization copies each
   clone.FSettings       := Self.FSettings;
   Result := clone;
 end;
@@ -2730,6 +2843,31 @@ begin
 end;
 
 function XTree_VarDecl.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+
+  function EnumSetType(E: XType_Enum): XType;
+  var
+    k: Int32;
+    Lo, Hi: Int64;
+  begin
+    Lo := High(Int64); Hi := Low(Int64);
+    for k := 0 to High(E.MemberValues) do
+    begin
+      if E.MemberValues[k] < Lo then Lo := E.MemberValues[k];
+      if E.MemberValues[k] > Hi then Hi := E.MemberValues[k];
+    end;
+    Result := XType_Set.Create(E, ctx.GetType(xtUInt64), Lo, Hi);
+    ctx.AddManagedType(Result);
+  end;
+
+  function FirstItemType(): XType;
+  begin
+    try
+      Result := XTree_InitializerList(Self.Expr).Items[0].ResType();
+    except
+      Result := nil;
+    end;
+  end;
+
 var
   i, varidx: Int32;
   tmpRes: TXprVar;
@@ -2746,6 +2884,12 @@ begin
     else
       Self.VarType := ctx.GetType(Self.VarType.Name, Self.FDocPos);
   end;
+
+  // Pascal const S = [a, b] of members of another unit's enum: a set of it
+  if (Self.VarType = nil) and Self.IsConst and FSettings.PascalInts and
+     (Self.Expr is XTree_InitializerList) and (Length(XTree_InitializerList(Self.Expr).Items) > 0) and
+     (FirstItemType() is XType_Enum) then
+    Self.VarType := EnumSetType(XType_Enum(FirstItemType()));
 
   // immediate resolve!
   if Self.VarType <> nil then
@@ -3084,6 +3228,15 @@ begin
         // itemwise assignment, this can be optimized a bit
         for j := 0 to ItemCount - 1 do
         begin
+          // array of const: an item that is not a string is its ToStr()
+          if ArrayType.AnyItems and (Items[j].ResType() <> nil) and
+             not (Items[j].ResType().BaseType in XprStringTypes + XprCharTypes) then
+          begin
+            SetLenCall := XTree_Invoke.Create(XTree_Identifier.Create('ToStr', ctx, FDocPos), [], ctx, FDocPos);
+            SetLenCall.SelfExpr := Items[j];
+            SetLenCall.FSettings := Self.FSettings;
+            Items[j] := SetLenCall;
+          end;
           // A nested list takes the element type: [[1, 2], [3, 4]] into an array of records
           if (Items[j] is XTree_InitializerList) and (ArrayType.ItemType <> nil) and
              (ArrayType.ItemType.BaseType in [xtRecord, xtArray]) then
@@ -3245,6 +3398,32 @@ begin
   Result := Self.FResType;
 end;
 
+(*
+  T(p^) for an untyped pointer p (Pascal's PtrInt(Pointer(x)^) := y): the
+  memory p points at, seen as a T. Rewritten as (^T(p))^.
+*)
+procedure XTree_TypeCast.RetypeUntypedDeref();
+var
+  PT: XType;
+  LT: XType;
+begin
+  if not ((Expression is XTree_UnaryOp) and (XTree_UnaryOp(Expression).OP = op_DEREF)) then Exit;
+  LT := XTree_UnaryOp(Expression).Left.ResType();
+  if not (LT is XType_Pointer) or (LT is XType_Array) or (LT is XType_Class) then Exit;
+  // also Pointer(pb^) for a ^Byte pb: Pascal casts the memory, no ordinal
+  // of another size becomes an address
+  if not ((XType_Pointer(LT).ItemType = nil) or
+          ((Self.ResType().BaseType = xtPointer) and not (Self.ResType() is XType_Array) and
+           not (Self.ResType() is XType_Class) and
+           (XType_Pointer(LT).ItemType.BaseType in XprOrdinalTypes) and
+           (XType_Pointer(LT).ItemType.Size <> SizeOf(Pointer)))) then Exit;
+  PT := XType_Pointer.Create(Self.ResType());
+  ctx.AddManagedType(PT);
+  XTree_UnaryOp(Expression).Left :=
+    XTree_TypeCast.Create(PT, XTree_UnaryOp(Expression).Left, ctx, FDocPos);
+  XTree_UnaryOp(Expression).FResType := nil;
+end;
+
 function XTree_TypeCast.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
   SourceVar: TXprVar;
@@ -3277,7 +3456,30 @@ var
     end;
   end;
 
+  // Char(v) for a record v with `:=` overloads to Int64 and Double only: by
+  // way of the Int64 (Double for a float target), then an ordinary cast
+  function TryViaOverload(const Target: TXprVar): Boolean;
+  var
+    Mid: XType;
+    Tmp: TXprVar;
+  begin
+    Result := False;
+    if SourceVar.VarType.BaseType <> xtRecord then Exit;
+    if Self.ResType().BaseType in XprFloatTypes then
+      Mid := ctx.GetType(xtDouble)
+    else if Self.ResType().BaseType in XprOrdinalTypes then
+      Mid := ctx.GetType(xtInt64)
+    else
+      Exit;
+    if not Self.ResType().CanAssign(Mid) then Exit;
+    Tmp := ctx.GetTempVar(Mid);
+    if not TryAssignOverload(Tmp, SourceVar) then Exit;
+    Self.Emit(GetInstr(Self.ResType().EvalCode(op_Asgn, Mid), [Target, Tmp]), FDocPos);
+    Result := True;
+  end;
+
 begin
+  RetypeUntypedDeref();
   // TIntArray(static): a new dynamic array with a copy of the items
   if (Self.ResType() is XType_Array) and not (Self.ResType() is XType_String) and
      (Expression.ResType() is XType_StaticArray) and
@@ -3344,6 +3546,18 @@ begin
   // non-pointer ordinals of the exact same size.
   IsReinterpretation :=
     ( (Self.ResType() is XType_Pointer) and (SourceVar.VarType is XType_Pointer) ) or
+    // Pointer(PtrUInt(p) and mask): an address-sized integer and a plain pointer
+    ( (Self.ResType().BaseType = xtPointer) and (SourceVar.VarType.BaseType in XprIntTypes) and
+      (SourceVar.VarType.Size = SizeOf(Pointer)) ) or
+    // PtrUInt(obj), TFoo(addr): an object reference is its address
+    ( (SourceVar.VarType is XType_Class) and (Self.ResType().BaseType in XprIntTypes) and
+      (Self.ResType().Size = SizeOf(Pointer)) ) or
+    ( (Self.ResType() is XType_Class) and (SourceVar.VarType.BaseType in XprIntTypes) and
+      (SourceVar.VarType.Size = SizeOf(Pointer)) ) or
+    // TProc(addr), PtrInt(@Proc): a routine's address as an integer or a pointer, and back
+    ( (Self.ResType() is XType_Method) and
+      ((SourceVar.VarType.BaseType = xtPointer) or
+       ((SourceVar.VarType.BaseType in XprIntTypes) and (SourceVar.VarType.Size = SizeOf(Pointer)))) ) or
     (
       (Self.ResType().BaseType in XprOrdinalTypes) and
       (SourceVar.VarType.BaseType in XprOrdinalTypes) and
@@ -3372,9 +3586,14 @@ begin
       Result := ctx.GetTempVar(Self.ResType());
 
     InstrCast := Self.ResType().EvalCode(op_Asgn, SourceVar.VarType);
-    if (not Self.ResType().CanAssign(SourceVar.VarType)) then
+    // TEnum(n): the integer of another size, converted as the enum's own integer type
+    if (Self.ResType() is XType_Enum) and (SourceVar.VarType.BaseType in XprIntTypes) and
+       (ctx.GetType(Self.ResType().BaseType) <> nil) and
+       ctx.GetType(Self.ResType().BaseType).CanAssign(SourceVar.VarType) then
+      Self.Emit(GetInstr(ctx.GetType(Self.ResType().BaseType).EvalCode(op_Asgn, SourceVar.VarType), [Result, SourceVar]), FDocPos)
+    else if (not Self.ResType().CanAssign(SourceVar.VarType)) then
     begin
-      if not TryAssignOverload(Result, SourceVar) then
+      if not TryAssignOverload(Result, SourceVar) and not TryViaOverload(Result) then
         ctx.RaiseExceptionFmt('Invalid cast: Cannot convert type `%s` to `%s`.',
           [SourceVar.VarType.ToString(), Self.ResType().ToString()], FDocPos);
     end else
@@ -3386,9 +3605,16 @@ function XTree_TypeCast.CompileLValue(Dest: TXprVar): TXprVar;
 var
   SourceVar: TXprVar;
 begin
-  if (Self.ResType() is XType_Pointer) or (Self.ResType().BaseType in XprOrdinalTypes) then
+  RetypeUntypedDeref();
+  if (Self.ResType() is XType_Pointer) or (Self.ResType().BaseType in XprOrdinalTypes) or
+     // Double(p^) := x, Double(i64) := x: the same memory seen as a float
+     ((Self.ResType().BaseType in XprFloatTypes) and (Expression.ResType() <> nil) and
+      (Expression.ResType().Size = Self.ResType().Size)) then
   begin
     SourceVar := Expression.CompileLValue(Dest);
+    // TC(Self.R()).Get(..): a call has no place, its value is the subject
+    if SourceVar = NullResVar then
+      Exit(Self.Compile(NullResVar, []));
     Result := SourceVar;
     Result.VarType := Self.ResType();
     Exit;
@@ -3472,6 +3698,19 @@ begin
   if Length(TypeParams) > 0 then
   begin
     ctx.GenericTypeMap[XprCase(Self.ClassDeclName)] := Self;
+    Self.GenericNS := ctx.CurrentNamespace;
+    Exit(NullResVar);
+  end;
+
+  if IsForwardDecl then
+  begin
+    typ := ctx.GetType(ClassDeclName);
+    if typ is XType_Class then Exit(NullResVar);
+    FieldNames.Init([]); FieldTypes.Init([]); FieldInfo.Init([]);
+    NewClassType := XType_Class.Create(nil, FieldNames, FieldTypes, FieldInfo);
+    NewClassType.Name := ClassDeclName;
+    NewClassType.IsForwardShell := True;
+    ctx.AddClass(ClassDeclName, NewClassType);
     Exit(NullResVar);
   end;
 
@@ -3594,10 +3833,28 @@ begin
   end;
 
   // --- Step 3 & 4: Create Types and Runtime VMT Shell ---
-  NewClassType := XType_Class.Create(ParentType, FieldNames, FieldTypes, FieldInfo);
+  typ := ctx.GetType(ClassDeclName);
+  if (typ is XType_Class) and XType_Class(typ).IsForwardShell then
+  begin
+    NewClassType := XType_Class(typ);
+    NewClassType.IsForwardShell := False;
+    NewClassType.Parent     := ParentType;
+    NewClassType.FieldNames := FieldNames;
+    NewClassType.FieldTypes := FieldTypes;
+    NewClassType.FieldInfo  := FieldInfo;
+  end else
+    NewClassType := XType_Class.Create(ParentType, FieldNames, FieldTypes, FieldInfo);
   NewClassType.Name := ClassDeclName;
+  NewClassType.ManualFree := FSettings.PascalInts or ((ParentType <> nil) and ParentType.ManualFree);
   ctx.ResolveToFinalType(XType(NewClassType));
   ctx.AddClass(ClassDeclName, NewClassType);
+
+  // an inner alias of the class itself (TSelfType = TDict<K,V>) could not
+  // be resolved before the class existed: now it can
+  for i := 0 to High(TypeDecls) do
+    if (TypeDecls[i] is XTree_TypeDecl) and (XTree_TypeDecl(TypeDecls[i]).TypeDef <> nil) and
+       (XTree_TypeDecl(TypeDecls[i]).TypeDef.BaseType = xtUnknown) then
+      TypeDecls[i].Compile(NullResVar, Flags);
 
   // --- Step 5: Build the VMTs ---
 
@@ -3681,8 +3938,16 @@ begin
   if Result = nil then
     ctx.RaiseExceptionFmt('Undefined class type `%s`', [Self.ClassIdent], FDocPos);
 
+  // TRec.Create(..) of a Pascal record constructor: a call, its result is the record
+  if (Result is XType_Record) and (ctx.TryGetVar('!' + Self.ClassIdent + '.' + RecordCtorName()).VarType <> nil) then
+    Exit;
   if not (Result is XType_Class) then
     ctx.RaiseExceptionFmt('`new` needs a class type, but `%s` is of kind %s', [Self.ClassIdent, BT2S(Result.BaseType)], FDocPos);
+end;
+
+function XTree_ClassCreate.RecordCtorName(): string;
+begin
+  if CtorName <> '' then Result := CtorName else Result := 'Create';
 end;
 
 function XTree_ClassCreate.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
@@ -3709,6 +3974,19 @@ begin
 
   if Self.ClassTyp = nil then
     ctx.RaiseExceptionFmt('Undefined class type `%s`', [Self.ClassIdent], FDocPos);
+  if (Self.ClassTyp is XType_Record) and (ctx.TryGetVar('!' + Self.ClassIdent + '.' + RecordCtorName()).VarType <> nil) then
+  begin
+    with XTree_Invoke.Create(XTree_Identifier.Create('!' + Self.ClassIdent + '.' + RecordCtorName(), ctx, FDocPos),
+                             Self.Args, ctx, FDocPos) do
+    try
+      FSettings := Self.FSettings;
+      Result := Compile(Dest, Flags);
+    finally
+      Args := nil;
+      Free();
+    end;
+    Exit;
+  end;
   if not (Self.ClassTyp is XType_Class) then
     ctx.RaiseExceptionFmt('`new` needs a class type, but `%s` is of kind %s', [Self.ClassIdent, BT2S(Self.ClassTyp.BaseType)], FDocPos);
 
@@ -3736,11 +4014,12 @@ begin
   end;
 
   // 3. Find the 'init' method in the class's compile-time VMT.
-  if XType_Class(ClassTyp).VMT.Contains('create') then
+  if CtorName = '' then CtorName := 'Create';
+  if XType_Class(ClassTyp).VMT.Contains(XprCase(CtorName)) then
   begin
     // 4. Build an XTree_Invoke node on the fly to call the init method.
     initInvoke := XTree_Invoke.Create(
-      XTree_Identifier.Create('Create', ctx, FDocPos), // Method to call
+      XTree_Identifier.Create(CtorName, ctx, FDocPos), // Method to call
       Self.Args,                                       // Arguments to pass
       ctx,
       FDocPos
@@ -4545,7 +4824,7 @@ var
       begin
         if VMTEntries.Data[i].MethodDef.Equals(method) then
         begin
-          if(not Self.Values.Contains('override')) then
+          if(not Self.Values.Contains('override')) and (not Self.Values.Contains('reintroduce')) then
             ctx.RaiseException('Method attempts to override virtual method implicitly', FDocPos);
           // OVERRIDE
           VMTIndex := VMTEntries.Data[i].Index;
@@ -4566,8 +4845,16 @@ var
 
     if not FoundOverride then
     begin
-      if(Self.Values.Contains('override')) then
-        ctx.RaiseException('There is no method in an ancestor class to be overridden', FDocPos);
+      if Self.Values.Contains('override') and not Self.Values.Contains('override_rtl') then
+      begin
+        // name what the ancestors have, so a near miss in the signature shows
+        EntryName := '';
+        if ClassT.VMT.Get(XprCase(Self.Name), VMTEntries) then
+          for i := 0 to VMTEntries.High do
+            EntryName += LineEnding + '  ancestor has: ' + VMTEntries.Data[i].MethodDef.ToString();
+        ctx.RaiseException('There is no method in an ancestor class to be overridden: `' +
+          method.ToString() + '`' + EntryName, FDocPos);
+      end;
 
       NewEntry.MethodDef := Method;
 
@@ -4638,7 +4925,7 @@ var
 
       ctx.ResolveToFinalType(Self.ArgTypes[i]);
       if Self.ArgTypes[i] = nil then
-        ctx.RaiseExceptionFmt('Undefined type "%s" at parameter %d', [argTypeName, i+1], Self.FDocPos);
+        ctx.RaiseExceptionFmt('Undefined type "%s" at parameter %d (%s)', [argTypeName, i+1, ArgNames[i]], Self.FDocPos);
     end;
   end;
 
@@ -4720,6 +5007,7 @@ begin
   method.CallingConvention := Self.CallingConvention;
   method.AccessStyle    := EMethodType.mtMethod;
   method.IsAutocast     := Self.Values.Contains('autocast');
+  method.IsCtor         := Self.isConstructor;
 
   // properties need flags:
   if Self.isProperty then
@@ -6155,6 +6443,8 @@ begin
     Exit;
 
   if Vis = fvPublic then Exit;
+  // code the compiler made itself is not user code
+  if (DocPos.Document = '') or (GInternalFieldAccess > 0) then Exit;
   if (UnitDoc <> '') and (DocPos.Document = UnitDoc) then Exit;
   if ctx.InMethodOf(Owner, Vis = fvProtected) then Exit;
   // `self.x` where self is (a descendant of) the owner: a method, or a
@@ -6338,6 +6628,9 @@ begin
       CheckFieldVisible(ctx, Self.Left, Field.Name, Field.FDocPos);
 
       leftVar := Self.Left.CompileLValue(NullResVar);
+      // a record that is a value (a call's or a property's result): from a temp
+      if leftVar = NullResVar then
+        leftVar := Self.Left.Compile(NullResVar, Flags);
       if (LeftVar.Reference) then
       begin
         leftVar.VarType := ctx.GetType(xtPointer);
@@ -6380,7 +6673,9 @@ var
   Offset: PtrInt;
   Field: XTree_Identifier;
   LocalVar, LeftVar, objectPtr: TXprVar;
+  FromValue: Boolean;
 begin
+  FromValue := False;
   // If it wasn't a namespace lookup, proceed with the record L-Value logic.
   if (Self.Left is XTree_Identifier) and (Self.Right is XTree_Identifier) then
     if ctx.GetType(XTree_Identifier(Self.Left).Name) is XType_Enum then
@@ -6393,6 +6688,9 @@ begin
     begin
       Field   := Right as XTree_Identifier;
       Offset  := XType_Class(Self.Left.ResType()).FieldOffset(Field.Name);
+      // a read property is a value, not a place
+      if (Offset = -1) and (ctx.ResolveMethod(Field.Name, [], Self.Left.ResType(), nil, [], FDocPos) <> NullResVar) then
+        Exit(NullResVar);
       if Offset = -1 then
         ctx.RaiseExceptionFmt('Unrecognized fieldname `%s` in class `%s`', [Field.Name, Self.Left.ResType().ToString()], Field.FDocPos);
       CheckFieldVisible(ctx, Self.Left, Field.Name, Field.FDocPos);
@@ -6410,7 +6708,19 @@ begin
       end;
 
       // 1. Compile the 'Left' side to get the variable holding the object pointer.
-      leftVar := Self.Left.CompileLValue(NullResVar);
+      //    obj[i].F := x: the object comes from obj's default property, a value
+      if (Self.Left is XTree_Index) and XTree_Index(Self.Left).FIsProperty then
+      begin
+        leftVar := Self.Left.Compile(NullResVar, []);
+        FromValue := True;
+      end else
+        leftVar := Self.Left.CompileLValue(NullResVar);
+      // obj.Prop.F := x: Prop is a read property, its value is the object
+      if leftVar = NullResVar then
+      begin
+        leftVar := Self.Left.Compile(NullResVar, []);
+        FromValue := True;
+      end;
       leftVar.VarType := ctx.GetType(xtPointer);
       LocalVar := leftVar.IfRefDeref(ctx);
 
@@ -6422,7 +6732,8 @@ begin
       Result := objectPtr;
       Result.VarType   := Self.ResType();
       Result.Reference := True;
-      Result.IsTemporary:=LeftVar.IsTemporary;
+      // the field lives in the heap object, never in a temp
+      Result.IsTemporary:=LeftVar.IsTemporary and not FromValue;
     end
 
     // --- RECORD FIELD ACCESS ---
@@ -6501,7 +6812,7 @@ var
   FT: XType_Method;
   c, i, off, pass: Int32;
   P, SelfT: XType;
-  HasList: Boolean;
+  HasList, AllFit: Boolean;
 
   function IsList(Node: XTree_Node): Boolean;
   begin
@@ -6542,6 +6853,9 @@ var
         else if (Elems[k].ResType() = nil) or not Item.CanAssign(Elems[k].ResType()) then Exit;
       Exit(True);
     end;
+    // array of const: any items, each becomes a string
+    if (P is XType_Array) and XType_Array(P).AnyItems and (Node is XTree_InitializerList) then
+      Exit(True);
     if (P is XType_Array) and not (P is XType_String) then Item := XType_Array(P).ItemType
     else if P is XType_Set then Item := XType_Set(P).ElemType
     else Exit;
@@ -6599,11 +6913,16 @@ begin
     end;
     if Length(Args) + off > FT.RealParamcount then Continue;
 
+    AllFit := True;
+    for i := 0 to High(Args) do
+      if IsList(Args[i]) and not Fits(Args[i], FT.Params[i + off]) then
+        AllFit := False;
+    if not AllFit then Continue;
+
     for i := 0 to High(Args) do
       if IsList(Args[i]) then
       begin
         P := FT.Params[i + off];
-        if not Fits(Args[i], P) then Continue;
         if Args[i] is XTree_InitializerList then
         begin
           if (P is XType_Record) or (P is XType_StaticArray) then XTree_InitializerList(Args[i]).SetResTypeHint(P)
@@ -6620,10 +6939,18 @@ begin
 
   Untype();
   for i := 0 to High(Args) do
-    if IsList(Args[i]) then Arguments[i] := Args[i].ResType();
+    if IsList(Args[i]) then
+      try
+        Arguments[i] := Args[i].ResType();
+      except
+        // [] has no type of its own: it stays the placeholder it was
+      end;
 end;
 
 // The type of a node if it can be had without side effects, else nil
+var
+  GArgsCallNoArgFuncs: Boolean = False;
+
 function SafeResType(Node: XTree_Node): XType;
 begin
   Result := nil;
@@ -6651,12 +6978,34 @@ var
   NArgs, i: Int32;
   Cands: TXprVarList;
   Concrete: Boolean;
+  Bound: Int64;
+  ET: XType;
+  CtorEntries: TVMList;
 begin
   if not FStaticChecked then
   begin
     FStaticChecked := True;
     if not (Method is XTree_Identifier) then Exit(False);
     Name := XprCase(XTree_Identifier(Method).Name);
+
+    // TFoo.CreateFmt(..) for a named constructor of class TFoo: a new TFoo
+    if (SelfExpr is XTree_Identifier) and (Name <> 'create') and
+       (ctx.TryGetVar(XTree_Identifier(SelfExpr).Name).VarType = nil) and
+       (ctx.GetType(XTree_Identifier(SelfExpr).Name) is XType_Class) then
+    begin
+      Concrete := False;
+      if XType_Class(ctx.GetType(XTree_Identifier(SelfExpr).Name)).VMT.Get(Name, CtorEntries) then
+        for i := 0 to CtorEntries.High do
+          if (CtorEntries.Data[i].MethodDef is XType_Method) and XType_Method(CtorEntries.Data[i].MethodDef).IsCtor then
+            Concrete := True;
+      if Concrete then
+      begin
+        FStaticNode := XTree_ClassCreate.Create(XTree_Identifier(SelfExpr).Name, Args, ctx, FDocPos);
+        XTree_ClassCreate(FStaticNode).CtorName := XTree_Identifier(Method).Name;
+        FStaticNode.FSettings := Self.FSettings;
+        Exit(True);
+      end;
+    end;
 
     // High(TBigArray): the bounds of a static array type, by its name
     if (SelfExpr = nil) and (Length(Args) = 1) and (Args[0] is XTree_Identifier) and
@@ -6670,6 +7019,26 @@ begin
         'low':  FStaticNode := XTree_Int.Create(IntToStr(T.Lo), ctx, FDocPos);
       else      FStaticNode := XTree_Int.Create(IntToStr(T.Count), ctx, FDocPos);
       end;
+      FStaticNode.FSettings := Self.FSettings;
+      Exit(True);
+    end;
+
+    // Low(TEnum), High(TEnum): its first and last member, as a constant of it
+    if (SelfExpr = nil) and (Length(Args) = 1) and (Args[0] is XTree_Identifier) and
+       ((Name = 'high') or (Name = 'low')) and
+       (ctx.TryGetVar(XTree_Identifier(Args[0]).Name).VarType = nil) and
+       (ctx.GetType(XTree_Identifier(Args[0]).Name) is XType_Enum) and
+       (Length(XType_Enum(ctx.GetType(XTree_Identifier(Args[0]).Name)).MemberValues) > 0) then
+    begin
+      ET := ctx.GetType(XTree_Identifier(Args[0]).Name);
+      Bound := XType_Enum(ET).MemberValues[0];
+      for i := 1 to High(XType_Enum(ET).MemberValues) do
+        if ((Name = 'high') and (XType_Enum(ET).MemberValues[i] > Bound)) or
+           ((Name = 'low') and (XType_Enum(ET).MemberValues[i] < Bound)) then
+          Bound := XType_Enum(ET).MemberValues[i];
+      FStaticNode := XTree_Invoke.Create(
+        XTree_Identifier.Create(XTree_Identifier(Args[0]).Name, ctx, FDocPos),
+        [XTree_Int.Create(IntToStr(Bound), ctx, FDocPos)], ctx, FDocPos);
       FStaticNode.FSettings := Self.FSettings;
       Exit(True);
     end;
@@ -6732,13 +7101,46 @@ end;
 *)
 function XTree_Invoke.ResolveMethod(out Func: TXprVar; out FuncType: XType): Boolean;
 var
+  SavedSelf, SavedMethod: XTree_Node;
   Saved: XNodeArray;
   SavedNamed: XNodeArray;
   i: Int32;
   Changed: Boolean;
 begin
   Result := ResolveMethodInner(Func, FuncType);
-  if Result or (Length(Args) = 0) then Exit;
+  if Result then Exit;
+
+  // TRec.Make(...) of a type from another unit: its static methods (and a
+  // record's constructors) are free routines named !TRec.Make
+  if (SelfExpr is XTree_Identifier) and (Method is XTree_Identifier) and
+     (ctx.TryGetVar(XTree_Identifier(SelfExpr).Name).VarType = nil) and
+     (ctx.GetType(XTree_Identifier(SelfExpr).Name) <> nil) then
+  begin
+    SavedSelf := SelfExpr;
+    SavedMethod := Method;
+    Method := XTree_Identifier.Create('!' + XTree_Identifier(SavedSelf).Name + '.' +
+                XTree_Identifier(SavedMethod).Name, ctx, Method.FDocPos);
+    SelfExpr := nil;
+    Result := ResolveMethodInner(Func, FuncType);
+    if Result then Exit;
+    Method.Free;
+    Method := SavedMethod;
+    SelfExpr := SavedSelf;
+  end;
+
+  // obj.Count as an argument: the value of a call, where no overload took
+  // the bound method
+  if not GArgsCallNoArgFuncs then
+  begin
+    GArgsCallNoArgFuncs := True;
+    try
+      Result := ResolveMethod(Func, FuncType);
+    finally
+      GArgsCallNoArgFuncs := False;
+    end;
+    if Result then Exit;
+  end;
+  if Length(Args) = 0 then Exit;
 
   Saved := System.Copy(Args);
   SavedNamed := nil;
@@ -6776,6 +7178,33 @@ begin
 end;
 
 function XTree_Invoke.ResolveMethodInner(out Func: TXprVar; out FuncType: XType): Boolean;
+
+  function NoRequiredArgs(M: XType_Method): Boolean;
+  var k: Int32;
+  begin
+    Result := True;
+    for k := Ord(M.TypeMethod) to High(M.Params) do
+      if (k > High(M.ParamDefaults)) or (M.ParamDefaults[k] = NullVar) then
+        Exit(False);
+  end;
+
+  // obj.Size where Size is a read property: its value, not a bound method
+  function IsPropertyRead(F: XTree_Field): Boolean;
+  var
+    LT: XType;
+    PM: TXprVar;
+  begin
+    Result := False;
+    if not (F.Right is XTree_Identifier) then Exit;
+    LT := SafeResType(F.Left);
+    if LT = nil then Exit;
+    PM := ctx.ResolveMethod(XTree_Identifier(F.Right).Name, [], LT, nil, [], F.FDocPos);
+    Result := (PM <> NullResVar) and (PM.VarType is XType_Method) and
+              ((XType_Method(PM.VarType).AccessStyle = mtRead) or
+               // a second try: a function without arguments is called (Pascal)
+               (GArgsCallNoArgFuncs and (XType_Method(PM.VarType).ReturnType <> nil)));
+  end;
+
 var
   i: Int32;
   arguments: XTypeArray;
@@ -6841,6 +7270,7 @@ begin
       end;
     end
     else if (Self.Args[i] is XTree_Field) and (XTree_Field(Self.Args[i]).FResType = nil) and
+            not IsPropertyRead(XTree_Field(Self.Args[i])) and
             (XTree_BoundMethod.TryFrom(Self.Args[i], ctx) <> nil) then
       // obj.Method as an argument (addr(obj.Method)): typed as the bound closure
       Arguments[i] := XTree_BoundMethod.TryFrom(Self.Args[i], ctx).ResType()
@@ -6902,6 +7332,18 @@ begin
     Exit;
   end;
 
+  // ctx.RaiseException(..) where ctx is a function without arguments (a
+  // method of Self): the object it returns
+  if (SelfExpr is XTree_Identifier) and (SafeResType(SelfExpr) is XType_Method) and
+     (XType_Method(SafeResType(SelfExpr)).ReturnType <> nil) and
+     NoRequiredArgs(XType_Method(SafeResType(SelfExpr))) then
+  begin
+    SelfExpr := XTree_Invoke.Create(SelfExpr, [], ctx, SelfExpr.FDocPos);
+    SelfExpr.FSettings := Self.FSettings;
+    // a read property (ctx of XTree_Node) is read the same way
+    XTree_Invoke(SelfExpr).PropertyAccess := True;
+  end;
+
   if SelfExpr <> nil then
   begin
     if SelfExpr.ResType = nil then
@@ -6916,6 +7358,37 @@ begin
   // Test([1, 2]) for Test(a: array of Int32), and [1..3] as an array or a set.
   if (Func = NullResVar) and (Method is XTree_Identifier) then
     Func := RetypeListArgs(Arguments, rettype, ArgNames);
+
+  // the same for a method of a with subject: Run(4, []) inside `with x do`
+  if (Func = NullResVar) and (SelfExpr = nil) and (Method is XTree_Identifier) then
+    for i := ctx.WithStack.High downto 0 do
+    begin
+      SelfExpr := XTree_VarStub.Create(ctx.WithStack.Data[i].ObjVar, ctx, FDocPos);
+      Func := RetypeListArgs(Arguments, rettype, ArgNames);
+      if (Func <> NullResVar) and (Func.VarType is XType_Method) and XType_Method(Func.VarType).TypeMethod then
+        Break;
+      Func := NullResVar;
+      SelfExpr := nil;
+    end;
+
+  // a field of a with subject (Self in a Pascal method) that holds a
+  // routine, called bare: HashFunc(key)
+  if (Func = NullResVar) and (SelfExpr = nil) and (Method is XTree_Identifier) and
+     (ctx.TryGetVar(XTree_Identifier(Method).Name).VarType = nil) then
+    for i := ctx.WithStack.High downto 0 do
+    begin
+      selfResType := ctx.WithStack.Data[i].ObjVar.VarType;
+      fieldType := nil;
+      if selfResType is XType_Record then
+        fieldType := XType_Record(selfResType).FieldType(XTree_Identifier(Method).Name)
+      else if selfResType is XType_Class then
+        fieldType := XType_Class(selfResType).FieldType(XTree_Identifier(Method).Name);
+      if (fieldType is XType_Method) or (fieldType is XType_Lambda) then
+      begin
+        SelfExpr := XTree_VarStub.Create(ctx.WithStack.Data[i].ObjVar, ctx, FDocPos);
+        Break;
+      end;
+    end;
 
   // fallback for field stored function pointers
   if (Func = NullResVar) and (SelfExpr <> nil) and
@@ -7037,6 +7510,8 @@ begin
           ErrorArgs += '<default>,'
         else if Args[ArgCount] is XTree_NamedArg then
           ErrorArgs += XTree_NamedArg(Args[ArgCount]).ArgName + ': ' + Args[ArgCount].ResType().ToString + ','
+        else if (Args[ArgCount] is XTree_InitializerList) and (SafeResType(Args[ArgCount]) = nil) then
+          ErrorArgs += '[],'
         else
           ErrorArgs += Args[ArgCount].ResType().ToString + ',';
       end;
@@ -7190,8 +7665,15 @@ var
 
       // we might need it as l-value (index for example)
       if (FuncType.Passing[paramIndex] = pbRef){ and (resolvedArgs[i] is XTree_Index)} then
-        initialArg := resolvedArgs[i].CompileLValue(NullResVar)
-      else
+      begin
+        initialArg := resolvedArgs[i].CompileLValue(NullResVar);
+        // a value (Pascal constref 'abc'): passed by reference to a copy
+        if (initialArg = NullResVar) and (resolvedArgs[i] is XTree_Const) then
+        begin
+          initialArg := ctx.GetTempVar(resolvedArgs[i].ResType());
+          resolvedArgs[i].Compile(initialArg, Flags);
+        end;
+      end else
         initialArg := resolvedArgs[i].Compile(NullVar, Flags);
 
       //initialArg   := resolvedArgs[i].Compile(NullVar, Flags);
@@ -7362,6 +7844,12 @@ begin
       paramOffset := 0;
       if SelfExpr <> nil then paramOffset := 1;
       expectedArgs := FuncType.RealParamcount - paramOffset;
+
+      // missing trailing arguments that have defaults (inherited Create)
+      while (Length(Args) < expectedArgs) and
+            (Length(Args) + paramOffset < Length(FuncType.ParamDefaults)) and
+            (FuncType.ParamDefaults[Length(Args) + paramOffset] <> NullVar) do
+        Args += XTree_VarStub.Create(FuncType.ParamDefaults[Length(Args) + paramOffset], ctx, FDocPos);
 
       if Length(Args) <> expectedArgs then
         ctx.RaiseExceptionFmt('Expected %d argument(s), got %d',
@@ -7555,6 +8043,7 @@ begin
     Result := FResType;
     Exit;
   end;
+  if FNoParent then Exit(nil);
 
   CurrentMethod := ctx.GetCurrentMethod() as XType_Method;
   if CurrentMethod = nil then
@@ -7574,10 +8063,18 @@ begin
       for i:=0 to High(ArgList) do
         ArgList[i] := Self.Args[i].ResType();
 
-      Self.ResolvedParentMethod := ctx.ResolveMethod(CurrentMethod.Name, ArgList, CurrentClass.Parent, nil, [], FDocPos);
+      if InhMethod = '' then InhMethod := CurrentMethod.Name;
+      Self.ResolvedParentMethod := ctx.ResolveMethod(InhMethod, ArgList, CurrentClass.Parent, nil, [], FDocPos);
 
+      // (an ancestor's Create with parameters is not TObject's Create without)
+      if (Self.ResolvedParentMethod = NullVar) and
+         ((XprCase(InhMethod) = 'create') or (XprCase(InhMethod) = 'destroy')) and (Length(Args) = 0) then
+      begin
+        FNoParent := True;
+        Exit(nil);
+      end;
       if Self.ResolvedParentMethod = NullVar then
-        ctx.RaiseExceptionFmt('No parent method with a matching signature for `%s` was found.', [CurrentMethod.Name], FDocPos);
+        ctx.RaiseExceptionFmt('No parent method with a matching signature for `%s` was found.', [InhMethod], FDocPos);
     end else
     begin
       ctx.RaiseException('`inherited` can only be used inside a class method.', FDocPos);
@@ -7597,6 +8094,7 @@ var
 begin
   // Resolve the parent method to call. ResType does all the heavy lifting and caching.
   Self.ResType();
+  if FNoParent then Exit(NullResVar);
 
   MethodStub := XTree_VarStub.Create(Self.ResolvedParentMethod, ctx, FDocPos);
   InvokeNode := XTree_Invoke.Create(MethodStub, Self.Args, ctx, FDocPos);
@@ -7626,6 +8124,41 @@ end;
 // ============================================================================
 // Simple index operation
 //
+// ============================================================================
+// XTree_PtrStep
+//
+constructor XTree_PtrStep.Create(AExpr: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos);
+begin
+  inherited Create(ACTX, DocPos);
+  Self.Expr := AExpr;
+end;
+
+function XTree_PtrStep.ToString(Offset:string=''): string;
+begin
+  Result := Offset + 'PtrStep(' + Expr.ToString() + ')';
+end;
+
+function XTree_PtrStep.ResType(): XType;
+begin
+  Result := ctx.GetType(xtInt);
+end;
+
+function XTree_PtrStep.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+var T: XType;
+begin
+  T := Expr.ResType();
+  if (T is XType_Pointer) and not (T is XType_Array) and (XType_Pointer(T).ItemType <> nil) then
+    Result := ctx.RegConst(Int64(XType_Pointer(T).ItemType.Size()))
+  else
+    Result := ctx.RegConst(Int64(1));
+end;
+
+function XTree_PtrStep.Copy(): XTree_Node;
+begin
+  Result := XTree_PtrStep.Create(Expr.Copy(), FContext, FDocPos);
+  Result.FSettings := Self.FSettings;
+end;
+
 // ============================================================================
 // XTree_StaticView
 // ============================================================================
@@ -7953,6 +8486,19 @@ begin
     Result := AddressVar.Deref(ctx, Dest);
 end;
 
+// {$zerobasedstrings off}: s[i] on a string is s[i - 1] underneath
+procedure XTree_Index.AdjustOneBased();
+var T: XType;
+begin
+  if FOneBasedDone or not SourceIndex or not FSettings.OneBasedStrings or (Length(Indices) <> 1) then Exit;
+  // an indexed property (obj.Items[i]) has no type of its own: not a string
+  T := SafeResType(Expr);
+  if (T = nil) or not (T.BaseType in XprStringTypes) then Exit;
+  FOneBasedDone := True;
+  Indices[0] := XTree_BinaryOp.Create(op_SUB, Indices[0], XTree_Int.Create('1', FContext, FDocPos), FContext, FDocPos);
+  Indices[0].FSettings := Self.FSettings;
+end;
+
 function XTree_Index.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
   ArrVar, IndexVar, AddressVar: TXprVar;
@@ -7961,6 +8507,7 @@ var
   CurrentType: XType;
   func: TXprVar;
 begin
+  AdjustOneBased();
   if (Self.ResType() = nil) then
   begin
     if Self.Expr.ResType() <> nil then
@@ -8134,6 +8681,12 @@ var
   Nested: XTree_Node;
   HasStatic: Boolean;
 begin
+  // a property read (c.Item[k], obj[k] by a default property) is a value,
+  // not a place
+  if (Self.FResType = nil) then
+    try Self.ResType(); except end;
+  if Self.FIsProperty then Exit(NullResVar);
+  AdjustOneBased();
   // a static array anywhere in a[i, j, ..]: one level at a time
   if Length(Indices) > 1 then
   begin
@@ -9256,8 +9809,8 @@ end;
 
 function XTree_ForTo.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
-  uniqueSuffix, endVarName, loopVarName: string;
-  endVarDecl:   XTree_VarDecl;
+  uniqueSuffix, endVarName, loopVarName, goVarName: string;
+  endVarDecl, goVarDecl: XTree_VarDecl;
   entryStmt:    XTree_Node;
   condition:    XTree_Node;
   increment:    XTree_Node;
@@ -9316,12 +9869,36 @@ begin
       ctx, FDocPos),
     ctx, FDocPos);
 
+  // Without a step the counter never steps past the end: `i <> end` decides
+  // whether there is another round before it moves. for b := 255 downto 0
+  // with b a Byte (or an enum down to its first member) has no value below
+  // the end to stop at, and `i >= end` held for ever.
+  goVarDecl := nil;
+  if StepExpr = nil then
+  begin
+    goVarName := '!forto_go' + uniqueSuffix;
+    goVarDecl := XTree_VarDecl.Create(goVarName, XTree_Bool.Create('True', ctx, FDocPos), nil, False, ctx, FDocPos);
+    condition := XTree_BinaryOp.Create(op_AND,
+      XTree_Identifier.Create(goVarName, ctx, FDocPos), condition, ctx, FDocPos);
+    increment := XTree_ExprList.Create([
+      XTree_Assign.Create(op_Asgn,
+        XTree_Identifier.Create(goVarName, ctx, FDocPos),
+        XTree_BinaryOp.Create(op_NEQ,
+          XTree_Identifier.Create(loopVarName, ctx, FDocPos),
+          XTree_Identifier.Create(endVarName,  ctx, FDocPos), ctx, FDocPos),
+        ctx, FDocPos),
+      XTree_If.Create([XTree_Identifier.Create(goVarName, ctx, FDocPos)], [increment], nil, ctx, FDocPos)
+    ], ctx, FDocPos);
+  end;
+
   forLoop := XTree_For.Create(entryStmt, condition, increment, Body, ctx, FDocPos);
   try
     endVarDecl.Compile(NullResVar, Flags);
+    if goVarDecl <> nil then goVarDecl.Compile(NullResVar, Flags);
     forLoop.Compile(NullResVar, Flags);
   finally
     endVarDecl.Free;
+    if goVarDecl <> nil then goVarDecl.Free;
     forLoop.Free;
   end;
 
@@ -9697,6 +10274,7 @@ begin
       if SubjVar = NullResVar then
         SubjVar := Subjects[i].Compile(NullResVar, Flags);
       WithRec.ObjVar := SubjVar;
+      WithRec.Implicit := Self.ImplicitSelf;
       ctx.WithStack.Add(WithRec);
     end;
   end;
@@ -9734,6 +10312,7 @@ begin
   N := XTree_With.Create(CopyNodeArray(Subjects), Body.Copy() as XTree_ExprList,
                          FContext, FDocPos);
   N.FSettings := Self.FSettings;
+  N.ImplicitSelf := Self.ImplicitSelf;
   Result := N;
 end;
 
@@ -9851,14 +10430,37 @@ end;
 function XTree_UnaryOp.ResType(): XType;
 var
   leftType: XType;
+
+  // the name is only routines (no variable of the name hides them)
+  function NamesRoutine(const Name: string): Boolean;
+  var
+    List: TXprVarList;
+    i: Int32;
+  begin
+    List := ctx.GetVarList(Name);
+    Result := List.High >= 0;
+    for i := 0 to List.High do
+      if not (List.Data[i].VarType is XType_Method) or XType_Method(List.Data[i].VarType).TypeMethod or
+         XType_Method(List.Data[i].VarType).ClassMethod then
+        Exit(False);
+  end;
+
 begin
   if FResType = nil then
   begin
     if Self.Left = nil then
       ctx.RaiseException('Left operand of unary operator cannot be nil', FDocPos);
 
+    if (OP = op_Addr) and (FBound = nil) and RoutineIsAddr and
+       (Self.Left is XTree_Identifier) and NamesRoutine(XTree_Identifier(Self.Left).Name) then
+      FBound := Self.Left;
     if (OP = op_Addr) and (FBound = nil) then
       FBound := XTree_BoundMethod.TryFrom(Self.Left, ctx);
+    // FPC objfpc: @ of a procedure variable (a field HashFunc) is its value
+    if (OP = op_Addr) and (FBound = nil) and RoutineIsAddr and
+       (Self.Left.ResType() is XType_Method) and
+       not XType_Method(Self.Left.ResType()).ClassMethod then
+      FBound := Self.Left;
     if FBound <> nil then
     begin
       FResType := FBound.ResType();
@@ -9882,6 +10484,11 @@ begin
             ctx.RaiseExceptionFmt('Cannot dereference non-pointer type `%s`', [leftType.ToString], Self.Left.FDocPos);
 
           FResType := (leftType as XType_Pointer).ItemType;
+
+          // Pascal's p^ of an untyped p is untyped memory, passed as Move(p^, q^, n):
+          // it reads as its first byte
+          if (FResType = nil) and FSettings.PascalInts and (leftType.BaseType = xtPointer) then
+            FResType := ctx.GetType(xtUInt8);
 
           if FResType = nil then
             ctx.RaiseExceptionFmt('Cannot dereference an untyped pointer. Use a cast first.', [leftType.ToString], Self.Left.FDocPos);
@@ -10022,7 +10629,15 @@ begin
         if not (leftType.BaseType in XprIntTypes) then
           ctx.RaiseExceptionFmt('Bitwise NOT operator (~) can only be applied to Int32 types, got `%s`.', [leftType.ToString()], FDocPos);
 
-        NewRight := XTree_Int.Create('-1', ctx, FDocPos);
+        // all ones of the operand's width: -1 does not fit an unsigned type,
+        // and would widen `not b` (b a UInt8) to an Int64
+        case BaseIntType(leftType.BaseType) of
+          xtUInt8:  NewRight := XTree_Int.Create('255', ctx, FDocPos);
+          xtUInt16: NewRight := XTree_Int.Create('65535', ctx, FDocPos);
+          xtUInt32: NewRight := XTree_Int.Create('4294967295', ctx, FDocPos);
+        else
+          NewRight := XTree_Int.Create('-1', ctx, FDocPos);
+        end;
         XTree_Int(NewRight).SetExpectedType(leftType.BaseType);
 
         // Create and compile a temporary BinaryOp node for the XOR operation.
@@ -10210,6 +10825,14 @@ begin
     FResType := leftType.ResType(OP, rightType, FContext);
     if FResType = nil then
       FResType := TryBinaryOverload(OP, leftType, rightType);
+
+    // Pascal computes + - * of small integers in a LongInt: b - 1 with b a
+    // Byte of 0 is -1, not 255 (for i := 0 to n - 1 would run 256 times)
+    if FSettings.PascalInts and (OP in [op_ADD, op_SUB, op_MUL]) and (FResType <> nil) and
+       (FResType.BaseType in XprIntTypes) and (FResType.Size < 4) and
+       (BaseIntType(leftType.BaseType) in XprIntTypes) and (BaseIntType(rightType.BaseType) in XprIntTypes) and
+       not (leftType is XType_Enum) and not (rightType is XType_Enum) then
+      FResType := ctx.GetType(xtInt32);
 
     // x in arr  ->  arr.Contains(x)
     InViaContains := False;
@@ -10480,6 +11103,23 @@ begin
 
 
   // ---------------------------------------------------------------------------
+  // a record operator the program declares (operator = (L, R: TXprVar)) comes
+  // before the built-in field by field comparison
+  if ((Left.ResType() is XType_Record) and not (Left.ResType() is XType_Lambda)) or
+     ((Right.ResType() is XType_Record) and not (Right.ResType() is XType_Lambda)) then
+  begin
+    funcstr := OperatorFuncName(OP);
+    if (funcstr <> '') and
+       (ctx.ResolveMethod(funcstr, [Left.ResType(), Right.ResType()], nil, nil, [], FDocPos) <> NullResVar) then
+    begin
+      LeftVar  := Left.Compile(NullResVar, Flags).IfRefDeref(ctx);
+      RightVar := Right.Compile(NullResVar, Flags).IfRefDeref(ctx);
+      Result := TryBinaryOverload(OP, LeftVar, RightVar, Dest);
+      if Result <> NullResVar then Exit;
+    end;
+  end;
+
+  // ---------------------------------------------------------------------------
   // array = array, and array != array
   // this includes strings, fall back to internal method
   if (OP in [op_EQ, op_NEQ]) and
@@ -10607,6 +11247,19 @@ begin
   begin
      // Determine common arithmetic type
     CommonTypeVar := ctx.GetType(CommonArithmeticCast(Left.ResType().BaseType, Right.ResType().BaseType));
+    // Pascal compares a signed and an unsigned integer as Int64: 0 <= -1 is False
+    if FSettings.PascalInts and (OP in ComparisonOps) and
+       (BaseIntType(Left.ResType().BaseType) in XprIntTypes) and
+       (BaseIntType(Right.ResType().BaseType) in XprIntTypes) and
+       ((BaseIntType(Left.ResType().BaseType) in XprSignedInts) <> (BaseIntType(Right.ResType().BaseType) in XprSignedInts)) and
+       (Left.ResType().Size < 8) and (Right.ResType().Size < 8) then
+      CommonTypeVar := ctx.GetType(xtInt64);
+    // Pascal: small integer arithmetic is done in a LongInt (see ResType)
+    if FSettings.PascalInts and (OP in [op_ADD, op_SUB, op_MUL]) and (CommonTypeVar <> nil) and
+       (CommonTypeVar.BaseType in XprIntTypes) and (CommonTypeVar.Size < 4) and
+       (BaseIntType(Left.ResType().BaseType) in XprIntTypes) and (BaseIntType(Right.ResType().BaseType) in XprIntTypes) and
+       not (Left.ResType() is XType_Enum) and not (Right.ResType() is XType_Enum) then
+      CommonTypeVar := ctx.GetType(xtInt32);
 
     // Compile left operand and cast if needed
     LeftVar := Left.Compile(NullResVar, Flags);
@@ -10625,6 +11278,11 @@ begin
       // do after compile both sides
       LeftVar  := ctx.EmitUpcastIfNeeded(LeftVar.IfRefDeref(ctx), CommonTypeVar, False);
       RightVar := ctx.EmitUpcastIfNeeded(RightVar.IfRefDeref(ctx), CommonTypeVar, False);
+    end else
+    begin
+      // two classes (f.Rec.Obj = t): compared by value, not by the field's address
+      LeftVar  := LeftVar.IfRefDeref(ctx);
+      RightVar := RightVar.IfRefDeref(ctx);
     end;
   end
   else
@@ -10711,6 +11369,7 @@ end;
 *)
 function XTree_Assign.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
+  DefTarget, DefField: XTree_Node;
   LeftVar, RightVar, TempVar: TXprVar;
   OldLeftValueVar: TXprVar;
   Instr: EIntermediate;
@@ -10845,11 +11504,10 @@ var
     RightVar := Right.CompileLValue(NullResVar);
     if RightVar = NullResVar then
     begin
-      RightTemp := Right.Compile(NullResVar, Flags).IfRefDeref(ctx);
-      RightVar  := ctx.GetTempVar(RightTemp.VarType);
-      // copy the value into the temp via MOV
-      ctx.Emit(GetInstr(icMOV, [RightVar, RightTemp]), FDocPos, ctx.FSettings);
-      RightVar.Reference := False;
+      // the result is a var already: its fields are read through it as it is
+      // (a MOV into another temp copied only the first 8 bytes of a record)
+      RightTemp := Right.Compile(NullResVar, Flags);
+      RightVar := RightTemp;
     end;
 
     // Validate compatibility - fallback to operator overload
@@ -11021,8 +11679,10 @@ var
        (LeftVar.IsGlobal = RightVar.IsGlobal) then
       Exit;
 
-    // Get the OLD value from the LHS before we overwrite it.
-    if LeftVar.Reference then
+    // Get the OLD value from the LHS before we overwrite it. Without a
+    // collect it is never read: a temp holding it would be released by the
+    // abandoned-temp cleanup instead, one decref too many.
+    if LeftVar.Reference and not (cfNoCollect in Flags) then
     begin
       // If LHS is a pointer (e.g., a[j].str), DEREF it to get the old string pointer.
       OldLeftValueVar := ctx.GetTempVar(LeftVar.VarType);
@@ -11176,6 +11836,31 @@ begin
     ctx.RaiseException(eSyntaxError, 'Left hand side of assignment cannot be nil', FDocPos);
   if Right = nil then
     ctx.RaiseException(eSyntaxError, 'Right hand side of assignment cannot be nil', FDocPos);
+
+  // x := Default(T) (Pascal): reset x in place, as default(x) does
+  if (OP = op_Asgn) and (Right is XTree_Invoke) and (XTree_Invoke(Right).SelfExpr = nil) and
+     (XTree_Invoke(Right).Method is XTree_Identifier) and
+     (XprCase(XTree_Identifier(XTree_Invoke(Right).Method).Name) = 'default') and
+     (Length(XTree_Invoke(Right).Args) = 1) and (XTree_Invoke(Right).Args[0] is XTree_Identifier) and
+     (ctx.TryGetVar(XTree_Identifier(XTree_Invoke(Right).Args[0]).Name).VarType = nil) and
+     (ctx.GetType(XTree_Identifier(XTree_Invoke(Right).Args[0]).Name) <> nil) then
+  begin
+    // a field of a with subject (Self) is reset as subject.field
+    DefTarget := Left;
+    if (Left is XTree_Identifier) and ctx.TryResolveWith(XTree_Identifier(Left).Name, FDocPos, DefField) then
+      DefTarget := DefField;
+    // the intrinsic itself: inside `with Self` the name default would find
+    // the class's own Default method and reset Self
+    with XTree_Default.Create(nil, [DefTarget], ctx, FDocPos) do
+    try
+      FSettings := Self.FSettings;
+      Compile(NullResVar, Flags);
+    finally
+      Args := nil;
+      Free();
+    end;
+    Exit(NullResVar);
+  end;
   if Left is XTree_Const then // just fuck off
     ctx.RaiseException(eSyntaxError, eExpectedVar, Left.FDocPos);
 
@@ -11259,7 +11944,18 @@ begin
     SetLength(PropArgTypes, Length(PropIndices) + 1);
     for i := 0 to High(PropIndices) do
       PropArgTypes[i] := PropIndices[i].ResType();
-    PropArgTypes[High(PropArgTypes)] := Self.Right.ResType();
+    if (Self.Right is XTree_InitializerList) and (Length(XTree_InitializerList(Self.Right).Items) = 0) then
+    begin
+      // `x.Prop := []` has no type of its own: take the target's type
+      try
+        PropArgTypes[High(PropArgTypes)] := Left.ResType();
+      except
+        PropArgTypes[High(PropArgTypes)] := nil;
+      end;
+      if PropArgTypes[High(PropArgTypes)] = nil then
+        PropArgTypes[High(PropArgTypes)] := Self.Right.ResType();
+    end else
+      PropArgTypes[High(PropArgTypes)] := Self.Right.ResType();
 
     // does it resolve to a method? then it is a method!
     func := ctx.ResolveMethod(
@@ -12113,6 +12809,83 @@ begin
   Result.FSettings   := Self.FSettings;
 end;
 
+{ XTree_AutoCallIdent }
+function XTree_AutoCallIdent.CallsFunction(): Boolean;
+var
+  List: TXprVarList;
+  M: XType_Method;
+  FieldNode: XTree_Node;
+  i, k: Int32;
+  NoArgs: Boolean;
+  T: XType;
+begin
+  Result := False;
+  if ctx.TryResolveWith(Self.Name, FDocPos, FieldNode) then
+  begin
+    // a method of Self (or of a with subject) that takes no arguments is called
+    T := nil;
+    try
+      T := FieldNode.ResType();
+    except
+      T := nil;
+    end;
+    FieldNode.Free;
+    if (T is XType_Method) and (XType_Method(T).ReturnType <> nil) then
+    begin
+      M := XType_Method(T);
+      for k := Ord(M.TypeMethod) to High(M.Params) do
+        if (k > High(M.ParamDefaults)) or (M.ParamDefaults[k] = NullVar) then
+          Exit(False);
+      Exit(True);
+    end;
+    Exit;
+  end;
+  // a variable of the name hides the routines
+  List := ctx.GetVarList(Self.Name);
+  for i := 0 to List.High do
+  begin
+    if not (List.Data[i].VarType is XType_Method) then Exit(False);
+    M := XType_Method(List.Data[i].VarType);
+    if M.TypeMethod or M.ClassMethod or (M.ReturnType = nil) then Continue;
+    NoArgs := True;
+    for k := 0 to High(M.Params) do
+      if (k > High(M.ParamDefaults)) or (M.ParamDefaults[k] = NullVar) then
+        NoArgs := False;
+    if NoArgs then Exit(True);
+  end;
+end;
+
+function XTree_AutoCallIdent.AsCall(): XTree_Node;
+begin
+  Result := XTree_Invoke.Create(XTree_Identifier.Create(Self.Name, FContext, FDocPos), [], FContext, FDocPos);
+  Result.FSettings := Self.FSettings;
+end;
+
+function XTree_AutoCallIdent.ResType(): XType;
+var Call: XTree_Node;
+begin
+  if (Self.FResType = nil) and CallsFunction() then
+  begin
+    Call := AsCall();
+    Self.FResType := Call.ResType();
+  end;
+  Result := inherited;
+end;
+
+function XTree_AutoCallIdent.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+begin
+  if CallsFunction() then
+    Result := AsCall().Compile(Dest, Flags)
+  else
+    Result := inherited;
+end;
+
+function XTree_AutoCallIdent.Copy(): XTree_Node;
+begin
+  Result := XTree_AutoCallIdent.Create(Self.Name, FContext, FDocPos);
+  Result.FSettings := Self.FSettings;
+end;
+
 { XTree_Destructure }
 function XTree_Destructure.Copy(): XTree_Node;
 begin
@@ -12178,6 +12951,7 @@ begin
   clone.TypeParams          := Self.TypeParams;
   clone.TypeConstraints     := Self.TypeConstraints;
   clone.ParentExplicitTypes := Self.ParentExplicitTypes;
+  clone.IsForwardDecl       := Self.IsForwardDecl;
   clone.FSettings           := Self.FSettings;
   Result := clone;
 end;
@@ -12189,6 +12963,7 @@ begin
   NewNode := XTree_ClassCreate.Create(Self.ClassIdent, CopyNodeArray(Self.Args), FContext, FDocPos);
   NewNode.ClassTyp           := Self.ClassTyp;
   NewNode.ExplicitTypeParams := Self.ExplicitTypeParams;
+  NewNode.CtorName           := Self.CtorName;
   Result := NewNode;
   Result.FSettings := Self.FSettings;
 end;
@@ -12259,6 +13034,7 @@ function XTree_Function.Copy(): XTree_Node;
 var
   NewNode:     XTree_Function;
   copiedArgs:  XTypeArray;
+  Body:        XTree_ExprList;
   i:           Int32;
 begin
   // Deep-copy ArgTypes so specialization can overwrite them
@@ -12267,7 +13043,12 @@ begin
   for i := 0 to High(Self.ArgTypes) do
     copiedArgs[i] := Self.ArgTypes[i];
 
-  NewNode := XTree_Function.Create(Self.Name, Self.ArgNames, Self.ArgPass, copiedArgs, Self.RetType, Self.ProgramBlock.Copy as XTree_ExprList, FContext, FDocPos);
+  // a forward declaration (a header in a generic class) has no body
+  if Self.ProgramBlock <> nil then
+    Body := Self.ProgramBlock.Copy as XTree_ExprList
+  else
+    Body := nil;
+  NewNode := XTree_Function.Create(Self.Name, Self.ArgNames, Self.ArgPass, copiedArgs, Self.RetType, Body, FContext, FDocPos);
   NewNode.IsNested       := Self.IsNested;
   NewNode.SingleExpression := Self.SingleExpression;
   NewNode.Extra          := Self.Extra;
@@ -12322,6 +13103,7 @@ begin
   if Self.SelfExpr <> nil then NewSelf := Self.SelfExpr.Copy else NewSelf := nil;
   NewNode := XTree_InheritedCall.Create(CopyNodeArray(Self.Args), FContext, FDocPos);
   NewNode.SelfExpr := NewSelf;
+  NewNode.InhMethod := Self.InhMethod;
   Result := NewNode;
   Result.FSettings := Self.FSettings;
 end;
@@ -12339,6 +13121,9 @@ begin
 
   NewNode := XTree_Index.Create(Self.Expr.Copy, newIndices, FContext, FDocPos);
   NewNode.ForceTypeSize := Self.ForceTypeSize;
+  NewNode.FOneBasedDone := Self.FOneBasedDone;
+  NewNode.SourceIndex   := Self.SourceIndex;
+  NewNode.FSettings := Self.FSettings;
   Result := NewNode;
   Result.FSettings := Self.FSettings;
 end;
@@ -12443,6 +13228,7 @@ end;
 function XTree_UnaryOp.Copy(): XTree_Node;
 begin
   Result := XTree_UnaryOp.Create(Self.OP, Self.Left.Copy, FContext, FDocPos);
+  XTree_UnaryOp(Result).RoutineIsAddr := Self.RoutineIsAddr;
   Result.FSettings := Self.FSettings;
 end;
 
@@ -13037,6 +13823,9 @@ begin
     else combined := XTree_BinaryOp.Create(op_Add, combined, piece, ctx, FDocPos);
   end;
 
+  if (Self.Target <> nil) and (combined = nil) then
+    combined := XTree_String.Create('', ctx, FDocPos);
+
   if combined = nil then
   begin
     if Self.NewLine then
@@ -13048,7 +13837,9 @@ begin
   if not (combined.ResType().BaseType in [xtAnsiString, xtUnicodeString]) then
     combined := XTree_BinaryOp.Create(op_Add, XTree_String.Create('', ctx, FDocPos), combined, ctx, FDocPos);
 
-  if Self.NewLine then
+  if Self.Target <> nil then
+    XTree_Assign.Create(op_Asgn, Self.Target, combined, ctx, FDocPos).Compile(NullResVar, Flags)
+  else if Self.NewLine then
   begin
     combinedVar := combined.Compile(NullResVar, Flags);
     if combinedVar.Reference then
@@ -13065,6 +13856,7 @@ begin
   Result := XTree_Write.Create(CopyNodeArray(Self.Args), Self.NewLine, FContext, FDocPos);
   XTree_Write(Result).Widths   := CopyNodeArray(Self.Widths);
   XTree_Write(Result).Decimals := CopyNodeArray(Self.Decimals);
+  if Self.Target <> nil then XTree_Write(Result).Target := Self.Target.Copy();
   Result.FSettings := Self.FSettings;
 end;
 
@@ -13382,6 +14174,44 @@ var
       Exit;
     end;
 
+    // -- Nodes of the Pascal frontend ------------------------------------------
+    if Node is XTree_Write then
+    begin
+      for i := 0 to High(XTree_Write(Node).Widths) do Scan(XTree_Write(Node).Widths[i]);
+      for i := 0 to High(XTree_Write(Node).Decimals) do Scan(XTree_Write(Node).Decimals[i]);
+      Scan(XTree_Write(Node).Target);
+      // and its Args, below
+    end;
+    if Node is XTree_Truthy then begin Scan(XTree_Truthy(Node).Expr); Exit; end;
+    if Node is XTree_StaticView then begin Scan(XTree_StaticView(Node).Expr); Exit; end;
+    if Node is XTree_PtrStep then begin Scan(XTree_PtrStep(Node).Expr); Exit; end;
+    if Node is XTree_BoundMethod then begin Scan(XTree_BoundMethod(Node).Obj); Exit; end;
+    if Node is XTree_ShadowedCall then
+    begin
+      for i := 0 to High(XTree_ShadowedCall(Node).Args) do Scan(XTree_ShadowedCall(Node).Args[i]);
+      Scan(XTree_ShadowedCall(Node).SelfExpr);
+      Exit;
+    end;
+    if Node is XTree_AddAssign then
+    begin
+      Scan(XTree_AddAssign(Node).Left);
+      Scan(XTree_AddAssign(Node).Right);
+      Exit;
+    end;
+    if Node is XTree_InRanges then
+    begin
+      Scan(XTree_InRanges(Node).Left);
+      for i := 0 to High(XTree_InRanges(Node).Lo) do Scan(XTree_InRanges(Node).Lo[i]);
+      for i := 0 to High(XTree_InRanges(Node).Hi) do Scan(XTree_InRanges(Node).Hi[i]);
+      Exit;
+    end;
+    if Node is XTree_RangeList then
+    begin
+      for i := 0 to High(XTree_RangeList(Node).Lo) do Scan(XTree_RangeList(Node).Lo[i]);
+      for i := 0 to High(XTree_RangeList(Node).Hi) do Scan(XTree_RangeList(Node).Hi[i]);
+      Exit;
+    end;
+
     if Node is XTree_Print then
     begin
       for i := 0 to High(XTree_Print(Node).Args) do
@@ -13473,10 +14303,18 @@ begin
   // Params are declared within the function - never captures
   for i := 0 to High(Func.ArgNames) do
     Declared.Include(XprCase(Func.ArgNames[i]));
+  // a recursive call is to itself: it needs no captures of another routine
+  // of the same name (nested routines are registered globally)
+  if Func.Name <> '' then
+    Declared.Include(XprCase(Func.Name));
 
-  // Built-ins always in scope inside a function body
-  Declared.Include('self');
-  Declared.Include('result');
+  // Built-ins always in scope inside a function body. A function nested in
+  // a method has no self of its own: it captures the method's.
+  if (Func.SelfType <> nil) or (Func.TypeName <> '') then
+    Declared.Include('self');
+  // a nested procedure can use the enclosing function's Result
+  if Func.RetType <> nil then
+    Declared.Include('result');
 
   Scan(Func.ProgramBlock);
   Result := Captured.Items;

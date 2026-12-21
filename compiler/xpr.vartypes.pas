@@ -109,6 +109,9 @@ type
     ItemType: XType;
     Lo, Count: Int64;
     FDynType: XType;
+    // array[TEnum] of a TEnum the Pascal parser did not know yet: Lo and
+    // Count are filled in from it by ResolveToFinalType
+    IndexTypeName: string;
     constructor Create(AItemType: XType; ALo, ACount: Int64); reintroduce; virtual;
     function Hi: Int64;
     function Size: SizeInt; override;
@@ -148,6 +151,9 @@ type
   end;
 
   XType_Array = class(XType_Pointer)
+    // Pascal's `array of const`: an array of strings that takes a list of
+    // items of any type, each turned into a string with ToStr
+    AnyItems: Boolean;
     constructor Create(AType: XType); reintroduce; virtual;
     function CanAssign(Other: XType): Boolean; override;
     function ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType; override;
@@ -181,6 +187,7 @@ type
     CallingConvention: string;
     AccessStyle: EMethodType;
     IsAutocast: Boolean;
+    IsCtor: Boolean;       // a constructor (Pascal's named ones: T.CreateFmt(..) makes a T)
     // a header without a body (Pascal `forward`, a unit interface header):
     // the routine with its body replaces it in name lookups
     IsForward: Boolean;
@@ -234,6 +241,11 @@ type
     FieldNames: XStringList;
     FieldTypes: XTypeList;
     FieldInfo:  XFieldInfoList;
+    IsForwardShell: Boolean;
+    // a class declared in Pascal source: like FPC, it lives until it is freed
+    // by hand. Releasing the last reference does not free it (a leak, never a
+    // too early free where Pascal code keeps a reference the counts miss)
+    ManualFree: Boolean;
 
     constructor Create(AParent: XType_Class; AFieldNames: XStringList; AFieldTypes: XTypeList;AFieldInfo: XFieldInfoList); reintroduce; virtual;
     destructor Destroy; override;
@@ -814,6 +826,14 @@ begin
 
   // Integers can be written to pointers if it's ptr sized.
   if (Other is XType_Integer) and (Other.BaseType = xtInt) then
+    Exit(True);
+
+  // ^T to ^array[n] of T: a pointer to the first item is one to the items
+  if (Other.BaseType = xtPointer) and (Other is XType_Pointer) and
+     not (Other is XType_Array) and (XType_Pointer(Other).ItemType <> nil) and
+     (Self.ItemType is XType_StaticArray) and
+     (XType_StaticArray(Self.ItemType).ItemType <> nil) and
+     XType_StaticArray(Self.ItemType).ItemType.Equals(XType_Pointer(Other).ItemType) then
     Exit(True);
 
   Result := False;

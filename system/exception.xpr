@@ -5,6 +5,10 @@ type
     constructor Create(aMessage: string)
       self.Message := aMessage
 
+    @virtual
+    func ToString(): string
+      Result := self.Message
+
   // Runtime errors: a native error is raised as the class that names it, and
   // all of them are an ENativeError, so `on E: ENativeError` still takes any.
   ENativeError     = class(Exception)

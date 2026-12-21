@@ -35,7 +35,7 @@ uses
   xpr.Vartypes,
   xpr.Parser,
   xpr.ffi,
-  ffi
+  ffi, DynLibs
   {$IFDEF UNIX},BaseUnix{$ENDIF};
 
 const
@@ -286,6 +286,8 @@ begin
   ctx.AddExternalFunc(@_StrToInt,   'StrToInt',   [tString], [pbCopy], tInt);
   ctx.AddExternalFunc(@_IntToHex,   'IntToHex',   [tInt, tInt], [pbCopy, pbCopy], tString);
   ctx.AddExternalFunc(@_StrToIntDef, 'StrToIntDef', [tString, tInt], [pbCopy, pbCopy], tInt);
+  ctx.AddExternalFunc(@_StrToIntDef, 'StrToInt64Def', [tString, tInt], [pbCopy, pbCopy], tInt);
+  ctx.AddExternalFunc(@_StrToInt,   'StrToInt64', [tString], [pbCopy], tInt);
   ctx.AddExternalFunc(@_Halt, 'Halt', [], [], nil);
   ctx.AddExternalFunc(@_StrToIntDef, 'StrToInt',  [tString, tInt], [pbCopy, pbCopy], tInt);
   ctx.AddExternalFunc(@_StrToFloat, 'StrToFloat', [tString], [pbCopy], tFloat64);

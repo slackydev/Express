@@ -327,6 +327,57 @@ const
 // It saves us writing a lot of garbage collection logic from scratch.
 // =============================================================================
 
+{$IFDEF EXPRESS}
+// Compiled by Express: no FPC runtime to link against. The values are the
+// running Express's own strings and arrays, so its own assignments keep the
+// counts: a string slot is taken over by a local (released when it ends)
+// or copied into one (counted up), then the local is let go raw.
+procedure fpc_dynarray_incr_ref(p: Pointer);
+begin
+  if (p <> nil) and (PSizeInt(p - 2*SizeOf(SizeInt))^ > 0) then
+    Inc(PSizeInt(p - 2*SizeOf(SizeInt))^);
+end;
+
+procedure fpc_dynarray_decr_ref(var p: Pointer; typeinfo: Pointer);
+begin
+  // an array of the script: its items are released by the script's own code
+  if (p <> nil) and (PSizeInt(p - 2*SizeOf(SizeInt))^ > 0) then
+  begin
+    Dec(PSizeInt(p - 2*SizeOf(SizeInt))^);
+    if PSizeInt(p - 2*SizeOf(SizeInt))^ = 0 then
+      FreeMem(p - 2*SizeOf(SizeInt));
+  end;
+  p := nil;
+end;
+
+procedure fpc_ansistr_incr_ref(s: Pointer);
+var h: AnsiString;
+begin
+  h := PAnsiString(@s)^;  // counted up
+  PPointer(@h)^ := nil;   // and let go without counting down
+end;
+
+procedure fpc_ansistr_decr_ref(var s: Pointer);
+var h: AnsiString;
+begin
+  PPointer(@h)^ := s;     // h owns the reference now, released at the end
+  s := nil;
+end;
+
+procedure fpc_unicodestr_incr_ref(s: Pointer);
+var h: UnicodeString;
+begin
+  h := PUnicodeString(@s)^;
+  PPointer(@h)^ := nil;
+end;
+
+procedure fpc_unicodestr_decr_ref(var s: Pointer);
+var h: UnicodeString;
+begin
+  PPointer(@h)^ := s;
+  s := nil;
+end;
+{$ELSE}
 procedure fpc_dynarray_incr_ref(p: Pointer);
   [external name 'FPC_DYNARRAY_INCR_REF'];
 
@@ -344,6 +395,7 @@ procedure fpc_unicodestr_incr_ref(s: Pointer);
 
 procedure fpc_unicodestr_decr_ref(var s: Pointer);
   [external name 'FPC_UNICODESTR_DECR_REF'];
+{$ENDIF}
 
 // Copy-on-write for literals only. Slot is the address of an AnsiString
 // variable. A constant string (a literal from the string table, or a Pascal
@@ -1235,7 +1287,7 @@ begin
          xtUnicodeChar: PFloat32(Pointer(MEMBASE_0)^)^ := PUInt16(MEMBASE_1)^;
        end;
     else
-      Move(MEMBASE_1^, Pointer(MEMBASE_0^)^, pc^.Args[2].Data.i32);
+      Move(MEMBASE_1^, PPointer(MEMBASE_0)^^, pc^.Args[2].Data.i32); // MEMBASE_0 is a PByte: the slot holds the address
   end;
 end;
 
