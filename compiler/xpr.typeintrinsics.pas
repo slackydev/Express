@@ -1039,13 +1039,10 @@ begin
       Body.List += IfStmt(
         BinOp(op_EQ, Deref(Id('raw'), FContext.GetType(xtInt)), IntLiteral(1)),
         ExprList([
-          Call('__atomic_dec_ref', [SelfIdent]),
-          MethodCall(SelfIdent, 'Free', []),
           // by the runtime class: Self may be typed as a parent class
-          Call('__object_finalize', [SelfIdent]),
-          VarDecl(['block_start'], FContext.GetType(xtPointer),
-            BinOp(op_sub, Id('raw'), IntLiteral(SizeOf(SizeInt)))),
-          Call('freemem', [Id('block_start')])
+          VarDecl(['next'], FContext.GetType(xtPointer),
+            Call('__object_release', [SelfIdent, BoolLiteral(False)])),
+          IfStmt(BinOp(op_NEQ, Id('next'), NilPointer), Call('__internal::__object_free', [Id('next')]), nil)
         ]),
         // use atomic decref:
         Call('__atomic_dec_ref', [SelfIdent])

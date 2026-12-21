@@ -1950,6 +1950,7 @@ var
   Seen: array of Boolean;
   Table: TVirtualMethodTable;
   C, Cur: XType_Class;
+  FreeVar: TXprVar;
   i, k: Int32;
 
   procedure AddManaged(Typ: XType; Offset: PtrInt);
@@ -2033,7 +2034,13 @@ begin
   for i := 0 to Intermediate.ClassVMTs.High do
   begin
     Table := Intermediate.ClassVMTs.Data[i];
+    Table.FreeAddr := -1;
     if XType_Class(Table.DeclType).ManualFree then Continue; // freed by hand
+
+    FreeVar := ResolveMethod('Free', [], XType_Class(Table.DeclType), nil, [], CurrentDocPos(), nil, True, True);
+    if (FreeVar.VarType is XType_Method) and (XType_Method(FreeVar.VarType).ReturnType = nil) then
+      Table.FreeAddr := FreeVar.Addr;
+
     Seen := nil;
     SetLength(Seen, Intermediate.ClassVMTs.Size);
     if not Reaches(i, i) then Continue;

@@ -88,7 +88,8 @@ begin
     'func __atomic_inc_ref(p: pointer)'                          + LineEnding +
     'func __atomic_dec_ref(p: pointer)'                          + LineEnding +
     'func __array_setlength_raw(p: pointer; NewLen, ElSize: Int): pointer' + LineEnding +
-    'func __object_finalize(p: pointer)'                         + LineEnding +
+    'func __object_release(p: pointer; Done: Bool): pointer'     + LineEnding +
+    'func __object_free_body(p: pointer): pointer'               + LineEnding +
     'func __astring_setlength(ref s:ansistring; sz:sizeint)'     + LineEnding +
     'func __ustring_setlength(ref s:unicodestring; sz:sizeint)'  + LineEnding +
     'func __astring_refcount(ref p: ansistring): sizeint'        + LineEnding +
@@ -97,7 +98,8 @@ begin
     [Bind('__atomic_inc_ref',     @_AtomicIncRef),
      Bind('__atomic_dec_ref',     @_AtomicDecRef),
      Bind('__array_setlength_raw', @_ArraySetLengthRaw),
-     Bind('__object_finalize',    @_ObjectFinalize),
+     Bind('__object_release',     @_ObjectRelease),
+     Bind('__object_free_body',   @_ObjectFreeBody),
      Bind('__astring_setlength',  @_AnsiSetLength),
      Bind('__ustring_setlength',  @_UnicodeSetLength),
      Bind('__astring_refcount',   @_Ansirefcount),
