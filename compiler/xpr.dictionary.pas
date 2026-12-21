@@ -233,13 +233,15 @@ begin
 end;
 
 function HashFloat(constref k: Double): UInt32;
+var Bits: UInt64;
 begin
-  Result := UInt64(k);
+  Bits := PUInt64(@k)^; // the bits, not the value: 0.5 and 0.25 differ
+  Result := UInt32(Bits xor (Bits shr 32));
 end;
 
 function HashStr(constref k: string): UInt32;
 begin
-  Result := xprHash(@k[1], Length(k));
+  Result := xprHash(PByte(@k[1]), Length(k));
 end;
 
 

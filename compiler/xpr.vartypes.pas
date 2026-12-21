@@ -148,6 +148,9 @@ type
   end;
 
   XType_Array = class(XType_Pointer)
+    // Pascal's `array of const`: an array of strings that takes a list of
+    // items of any type, each turned into a string with ToStr
+    AnyItems: Boolean;
     constructor Create(AType: XType); reintroduce; virtual;
     function CanAssign(Other: XType): Boolean; override;
     function ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType; override;

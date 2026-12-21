@@ -1,5 +1,6 @@
 (* basedefines *)
 {$mode objfpc}{$H+}
+{$zerobasedstrings off} // s[1] is the first char, also where Express compiles this source
 {$modeswitch advancedrecords}
 {$macro on}
 {$inline on}

@@ -1,0 +1,355 @@
+unit SysUtils;
+{$zerobasedstrings off}
+// Stand-in for FPC's SysUtils: only what Express's own source uses, so it can
+// be compiled. Bodies are simple or empty; the point is the declarations.
+interface
+
+type
+  // FPC System types the source names
+  PUInt32 = ^UInt32;
+  PInt32 = ^Int32;
+  PInt64 = ^Int64;
+  PUInt64 = ^UInt64;
+  PUInt8 = ^UInt8;
+  PByte = ^UInt8;
+  PPointer = ^Pointer;
+  PWord = ^UInt16;
+  PCardinal = ^UInt32;
+  PSizeInt = ^SizeInt;
+  PInt8 = ^Int8;
+  PUInt16 = ^UInt16;
+  PInt16 = ^Int16;
+  PDouble = ^Double;
+  PSingle = ^Single;
+  PBoolean = ^Boolean;
+  PPtrInt = ^PtrInt;
+  PPtrUInt = ^PtrUInt;
+  PLongint = ^Int32;
+  PLongWord = ^UInt32;
+  PSmallInt = ^Int16;
+  PShortInt = ^Int8;
+  PQWord = ^UInt64;
+  PExtended = ^Double;
+  PAnsiChar = ^AnsiChar;
+
+  // FPC's Variant, as far as Express's source uses it: a tagged value
+  Variant = record
+    VType: UInt16;
+    VInt: Int64;
+    VFloat: Double;
+    VStr: string;
+  end;
+
+  TFormatSettings = record
+    DecimalSeparator: Char;
+    ThousandSeparator: Char;
+  end;
+
+  TextFile = Pointer;
+
+const
+  varEmpty = 0; varNull = 1; varSmallint = 2; varInteger = 3; varSingle = 4;
+  varDouble = 5; varBoolean = 11; varShortInt = 16; varByte = 17; varWord = 18;
+  varLongWord = 19; varInt64 = 20; varQWord = 21; varString = 256;
+
+operator := (x: Int64): Variant;
+operator := (x: Double): Variant;
+operator := (x: string): Variant;
+operator := (x: Boolean): Variant;
+operator := (v: Variant): Int64;
+operator := (v: Variant): Double;
+operator := (v: Variant): string;
+operator := (v: Variant): Boolean;
+function Null: Variant;
+function VarIsNull(const V: Variant): Boolean;
+function VarType(const V: Variant): UInt16;
+function VarToStr(const V: Variant): string;
+
+var
+  FormatSettings: TFormatSettings;
+  Output: TextFile;
+
+type
+  TReplaceFlags = set of (rfReplaceAll, rfIgnoreCase);
+
+function Pos(const Sub, S: string): Int32;
+procedure UniqueString(var S: string);
+function StringRefCount(const S: string): SizeInt;
+function Trim(const S: string): string;
+function SameText(const A, B: string): Boolean;
+function BoolToStr(B: Boolean; UseBoolStrs: Boolean = False): string;
+function StringReplace(const S, OldPattern, NewPattern: string; Flags: TReplaceFlags): string;
+function ExtractFileDir(const FileName: string): string;
+function ExpandFileName(const FileName: string): string;
+function ChangeFileExt(const FileName, Ext: string): string;
+function Concat(const A, B: string): string;
+function UTF8Decode(const S: string): string;
+function CompareMem(P1, P2: Pointer; Length: SizeInt): Boolean;
+
+procedure Flush(var F: TextFile);
+// each %.. spec takes the next item, already a string; %% is a %
+function Format(const Fmt: string; const Args: array of const): string;
+function FileExists(const FileName: string): Boolean;
+function RolDWord(Value: UInt32; N: Int32): UInt32;
+function GetCurrentDir: string;
+function string.StartsWith(const Value: string): Boolean;
+function string.EndsWith(const Value: string): Boolean;
+function IncludeTrailingPathDelimiter(const S: string): string;
+function IncludeTrailingBackslash(const S: string): string;
+function FloatToStr(Value: Double; const FS: TFormatSettings): string;
+function StrToFloat(const S: string; const FS: TFormatSettings): Double;
+
+
+implementation
+
+function RolDWord(Value: UInt32; N: Int32): UInt32;
+begin
+  Result := (Value shl N) or (Value shr (32 - N));
+end;
+
+function FileExists(const FileName: string): Boolean;
+begin
+  Result := False;
+end;
+
+function FloatToStr(Value: Double; const FS: TFormatSettings): string;
+begin
+  Result := ToStr(Value);
+end;
+
+function StrToFloat(const S: string; const FS: TFormatSettings): Double;
+begin
+  Result := 0;
+end;
+
+
+function Format(const Fmt: string; const Args: array of const): string;
+var i, n: Int32;
+begin
+  Result := '';
+  n := 0;
+  i := 1;
+  while i <= Length(Fmt) do
+  begin
+    if (Fmt[i] = '%') and (i < Length(Fmt)) then
+    begin
+      Inc(i);
+      if Fmt[i] = '%' then
+        Result += '%'
+      else
+      begin
+        while (i < Length(Fmt)) and not (Fmt[i] in ['a'..'z', 'A'..'Z']) do Inc(i);
+        if n <= High(Args) then Result += Args[n];
+        Inc(n);
+      end;
+    end else
+      Result += Fmt[i];
+    Inc(i);
+  end;
+end;
+
+function string.StartsWith(const Value: string): Boolean;
+begin
+  Result := Copy(Self, 1, Length(Value)) = Value;
+end;
+
+function string.EndsWith(const Value: string): Boolean;
+begin
+  Result := (Length(Value) <= Length(Self)) and
+            (Copy(Self, Length(Self) - Length(Value) + 1, Length(Value)) = Value);
+end;
+
+operator := (x: Int64): Variant;
+begin
+  Result.VType := varInt64; Result.VInt := x; Result.VFloat := x; Result.VStr := '';
+end;
+
+operator := (x: Double): Variant;
+begin
+  Result.VType := varDouble; Result.VFloat := x; Result.VInt := Trunc(x); Result.VStr := '';
+end;
+
+operator := (x: string): Variant;
+begin
+  Result.VType := varString; Result.VStr := x; Result.VInt := 0; Result.VFloat := 0;
+end;
+
+operator := (x: Boolean): Variant;
+begin
+  Result.VType := varBoolean; Result.VInt := Ord(x); Result.VFloat := Ord(x); Result.VStr := '';
+end;
+
+operator := (v: Variant): Int64;
+begin
+  if v.VType = varString then Result := StrToInt64Def(v.VStr, 0) else Result := v.VInt;
+end;
+
+operator := (v: Variant): Double;
+begin
+  Result := v.VFloat;
+end;
+
+operator := (v: Variant): string;
+begin
+  Result := VarToStr(v);
+end;
+
+operator := (v: Variant): Boolean;
+begin
+  Result := v.VInt <> 0;
+end;
+
+function Null: Variant;
+begin
+  Result.VType := varNull; Result.VInt := 0; Result.VFloat := 0; Result.VStr := '';
+end;
+
+function VarIsNull(const V: Variant): Boolean;
+begin
+  Result := V.VType = varNull;
+end;
+
+function VarType(const V: Variant): UInt16;
+begin
+  Result := V.VType;
+end;
+
+function VarToStr(const V: Variant): string;
+begin
+  case V.VType of
+    varString: Result := V.VStr;
+    varDouble, varSingle: Result := FloatToStr(V.VFloat);
+    varBoolean: if V.VInt <> 0 then Result := 'True' else Result := 'False';
+    varNull, varEmpty: Result := '';
+  else
+    Result := IntToStr(V.VInt);
+  end;
+end;
+
+procedure UniqueString(var S: string);
+begin
+end;
+
+// FPC's header layout is not Express's: callers that probe it see it fail
+function StringRefCount(const S: string): SizeInt;
+begin
+  Result := -1;
+end;
+
+function Pos(const Sub, S: string): Int32;
+var i: Int32;
+begin
+  Result := 0;
+  if Length(Sub) = 0 then Exit;
+  for i := 1 to Length(S) - Length(Sub) + 1 do
+    if Copy(S, i, Length(Sub)) = Sub then
+      Exit(i);
+end;
+
+function Trim(const S: string): string;
+var a, b: Int32;
+begin
+  a := 1; b := Length(S);
+  while (a <= b) and (S[a] <= ' ') do Inc(a);
+  while (b >= a) and (S[b] <= ' ') do Dec(b);
+  Result := Copy(S, a, b - a + 1);
+end;
+
+function SameText(const A, B: string): Boolean;
+begin
+  Result := LowerCase(A) = LowerCase(B);
+end;
+
+function BoolToStr(B: Boolean; UseBoolStrs: Boolean = False): string;
+begin
+  if UseBoolStrs then
+  begin
+    if B then Result := 'True' else Result := 'False';
+  end
+  else if B then Result := '-1' else Result := '0';
+end;
+
+function StringReplace(const S, OldPattern, NewPattern: string; Flags: TReplaceFlags): string;
+var i: Int32;
+begin
+  Result := '';
+  i := 1;
+  while i <= Length(S) do
+  begin
+    if (Length(OldPattern) > 0) and (Copy(S, i, Length(OldPattern)) = OldPattern) then
+    begin
+      Result := Result + NewPattern;
+      i := i + Length(OldPattern);
+      if not (rfReplaceAll in Flags) then
+        Exit(Result + Copy(S, i, Length(S)));
+    end else
+    begin
+      Result := Result + S[i];
+      Inc(i);
+    end;
+  end;
+end;
+
+function ExtractFileDir(const FileName: string): string;
+var i: Int32;
+begin
+  i := Length(FileName);
+  while (i > 0) and (FileName[i] <> '/') do Dec(i);
+  if i > 1 then Result := Copy(FileName, 1, i - 1) else Result := Copy(FileName, 1, i);
+end;
+
+function ExpandFileName(const FileName: string): string;
+begin
+  Result := FileName;
+end;
+
+function ChangeFileExt(const FileName, Ext: string): string;
+var i: Int32;
+begin
+  i := Length(FileName);
+  while (i > 0) and (FileName[i] <> '.') and (FileName[i] <> '/') do Dec(i);
+  if (i > 0) and (FileName[i] = '.') then
+    Result := Copy(FileName, 1, i - 1) + Ext
+  else
+    Result := FileName + Ext;
+end;
+
+function Concat(const A, B: string): string;
+begin
+  Result := A + B;
+end;
+
+function UTF8Decode(const S: string): string;
+begin
+  Result := S;
+end;
+
+function CompareMem(P1, P2: Pointer; Length: SizeInt): Boolean;
+var i: SizeInt;
+begin
+  for i := 0 to Length - 1 do
+    if PByte(P1)[i] <> PByte(P2)[i] then Exit(False);
+  Result := True;
+end;
+
+function GetCurrentDir: string;
+begin
+  Result := '.';
+end;
+
+function IncludeTrailingPathDelimiter(const S: string): string;
+begin
+  Result := S;
+  if (Length(S) = 0) or (S[Length(S)] <> '/') then Result := S + '/';
+end;
+
+function IncludeTrailingBackslash(const S: string): string;
+begin
+  Result := IncludeTrailingPathDelimiter(S);
+end;
+
+procedure Flush(var F: TextFile);
+begin
+end;
+
+end.

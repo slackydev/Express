@@ -39,6 +39,9 @@ type
 
   TCompilerContext = class;
 
+  // the rest of a unit after its interface (XTree_Unit.CompileRest)
+  TUnitRestProc = procedure(Flags: TCompilerFlags; const Names: XStringList) of object;
+
   XType = class(TObject)
     BaseType: EExpressBaseType;
     Name: string;
@@ -210,6 +213,7 @@ type
     FSettings: TCompilerSettings;
     FResolvingTypes: array of XType; // types ResolveToFinalType is inside, for recursive types
     FCompilingStack: XStringList;
+    FInAutocast: Boolean; // GetConversionCost is looking for an autocast
     FNamespaceStack: XStringList;
     FCurrentMethodStack: XTypeList;
     FUnitASTCache: TCompiledFile;
@@ -262,6 +266,18 @@ type
     // and the importer's lookups fall back to it, the last used unit first.
     // UsesOwner[i] (a namespace, '' for the program) uses UsesNS[i].
     UsesOwner, UsesNS: array of string;
+    // units (by path) whose interface is compiled: their implementation may
+    // be used by a unit that uses them back (a cycle Pascal allows)
+    UnitsPastInterface: array of string;
+    // units (by path) whose interface is being compiled
+    UnitsInInterface: array of string;
+    // implementations waiting until no unit is in its interface (see XTree_Unit)
+    DeferredUnits: array of record
+      Rest: TUnitRestProc;
+      Flags: TCompilerFlags;
+      Names: XStringList;
+      Path, NS: string;
+    end;
 
     // Per function being compiled (innermost last): where its returns emitted
     // the DecTry that closes the function's own try frame. If the function
@@ -310,6 +326,11 @@ type
     procedure PushLoopScope();
     procedure PopLoopScope();
 
+    function IsPastInterface(Path: string): Boolean;
+    procedure EnterUnitInterface();
+    procedure MarkInterfaceDone();
+    function UnitInInterface(): Boolean;
+    procedure DeferUnitRest(Rest: TUnitRestProc; Flags: TCompilerFlags; const Names: XStringList);
     procedure ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean = False);
     procedure DelayedImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean = False);
     function UsedNamespaces(): TStringArray;
@@ -946,10 +967,83 @@ begin
       Insert(UsesNS[i], Result, Length(Result));
 end;
 
+function TCompilerContext.IsPastInterface(Path: string): Boolean;
+var i: Int32;
+begin
+  for i := 0 to High(UnitsPastInterface) do
+    if UnitsPastInterface[i] = Path then Exit(True);
+  Result := False;
+end;
+
+procedure TCompilerContext.EnterUnitInterface();
+begin
+  if FCompilingStack.High >= 0 then
+    Insert(FCompilingStack.Data[FCompilingStack.High], UnitsInInterface, Length(UnitsInInterface));
+end;
+
+function TCompilerContext.UnitInInterface(): Boolean;
+begin
+  Result := Length(UnitsInInterface) > 0;
+end;
+
+procedure TCompilerContext.DeferUnitRest(Rest: TUnitRestProc; Flags: TCompilerFlags; const Names: XStringList);
+var n: Int32;
+begin
+  n := Length(DeferredUnits);
+  SetLength(DeferredUnits, n + 1);
+  DeferredUnits[n].Rest  := Rest;
+  DeferredUnits[n].Flags := Flags;
+  DeferredUnits[n].Names := Names;
+  DeferredUnits[n].Path  := '';
+  if FCompilingStack.High >= 0 then
+    DeferredUnits[n].Path := FCompilingStack.Data[FCompilingStack.High];
+  DeferredUnits[n].NS := CurrentNamespace;
+end;
+
+procedure TCompilerContext.MarkInterfaceDone();
+var
+  i: Int32;
+  Path: string;
+  Rest: TUnitRestProc;
+  Flags: TCompilerFlags;
+  Names: XStringList;
+  NS: string;
+begin
+  if FCompilingStack.High < 0 then Exit;
+  Path := FCompilingStack.Data[FCompilingStack.High];
+  Insert(Path, UnitsPastInterface, Length(UnitsPastInterface));
+  for i := High(UnitsInInterface) downto 0 do
+    if UnitsInInterface[i] = Path then
+    begin
+      Delete(UnitsInInterface, i, 1);
+      Break;
+    end;
+
+  // no unit is in its interface any more: the waiting implementations go now,
+  // each in its own file and namespace
+  while (Length(UnitsInInterface) = 0) and (Length(DeferredUnits) > 0) do
+  begin
+    Rest  := DeferredUnits[0].Rest;
+    Flags := DeferredUnits[0].Flags;
+    Names := DeferredUnits[0].Names;
+    Path  := DeferredUnits[0].Path;
+    NS    := DeferredUnits[0].NS;
+    Delete(DeferredUnits, 0, 1);
+    FCompilingStack.Add(Path);
+    FNamespaceStack.Add(NS);
+    try
+      Rest(Flags, Names);
+    finally
+      FNamespaceStack.Pop();
+      FCompilingStack.Pop();
+    end;
+  end;
+end;
+
 procedure TCompilerContext.ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean);
 var
   UnitAST: XTree_Node;
-  LangExt, UnitCode, ResolvedPath, ImportingFileDir, SavedPrivate, CacheKey: string;
+  LangExt, Ext, UnitCode, ResolvedPath, ImportingFileDir, SavedPrivate, CacheKey: string;
   UnitTokenizer: TTokenizer;
   i: Int32;
   SavedRecord, SavedDeclare: Boolean;
@@ -968,7 +1062,9 @@ begin
   ResolvedPath := ResolveUnitPath(UnitPath, ImportingFileDir, Self.LibrarySearchPaths);
   // `uses Foo` names a unit, not a file: try the source extensions, also
   // in lower case for case-sensitive file systems
-  if (ResolvedPath = '') and (ExtractFileExt(UnitPath) = '') then
+  // (a dotted unit name, xpr.Types, has no source extension either)
+  Ext := LowerCase(ExtractFileExt(UnitPath));
+  if (ResolvedPath = '') and ((Ext = '') or not ((Ext = '.xpr') or (Ext = '.pas') or (Ext = '.pp') or (Ext = '.inc'))) then
     for i := 0 to High(UNIT_EXTENSIONS) do
     begin
       ResolvedPath := ResolveUnitPath(UnitPath + UNIT_EXTENSIONS[i], ImportingFileDir, Self.LibrarySearchPaths);
@@ -982,7 +1078,7 @@ begin
     RaiseExceptionFmt('Cannot find unit file: `%s`', [UnitPath], DocPos);
 
   for i := 0 to FCompilingStack.High do
-    if FCompilingStack.Data[i] = ResolvedPath then
+    if (FCompilingStack.Data[i] = ResolvedPath) and not (UsesUnit and IsPastInterface(ResolvedPath)) then
       RaiseExceptionFmt('Circular import detected: `%s` is already being compiled.',[ResolvedPath], DocPos);
 
   // a used unit is one unit for the whole program, whoever uses it
@@ -1005,8 +1101,26 @@ begin
   //    A unit already imported under the same name in the same namespace is
   //    not compiled again (its body would run twice, its functions clash).
   //    Add and DelayedImportUnit use the same key.
-  if (not FUnitASTCache.Get(CacheKey, UnitAST)) then
-  begin
+  if FUnitASTCache.Get(CacheKey, UnitAST) then
+    Exit;
+
+  FCompilingStack.Add(ResolvedPath);
+  if UnitAlias <> '' then
+    FNamespaceStack.Add({CurrentNamespace + }UnitAlias + '::');
+
+  // the imported unit does not see the importer's private names, also while
+  // it is parsed (the Pascal frontend declares some types as it parses)
+  SavedPrivate := Self.PrivateNamespace;
+  SavedRecord  := Self.RecordInterface;
+  SavedDeclare := Self.DeclarePrivate;
+  Self.PrivateNamespace := '';
+  Self.RecordInterface  := False;
+  Self.DeclarePrivate   := False;
+  try
+    // 1. Parse the unit and cache the result. A unit already imported under
+    //    the same name in the same namespace is not compiled again (its body
+    //    would run twice, its functions clash). Add and DelayedImportUnit use
+    //    the same key.
     UnitCode := LoadFileContents(ResolvedPath);
     if UnitCode = '' then
       RaiseExceptionFmt('Cannot find or read unit file: %s', [ResolvedPath], DocPos);
@@ -1029,26 +1143,9 @@ begin
         UnitTokenizer := Default(TTokenizer);  // force finalize strings/arrays now
       end;
     end;
-    FUnitASTCache.Add(CacheKey, UnitAST)
-  end else
-  begin
+    FUnitASTCache.Add(CacheKey, UnitAST);
 
-    Exit;
-  end;
-
-  FCompilingStack.Add(ResolvedPath);
-  if UnitAlias <> '' then
-    FNamespaceStack.Add({CurrentNamespace + }UnitAlias + '::');
-
-  // the imported unit does not see the importer's private names
-  SavedPrivate := Self.PrivateNamespace;
-  SavedRecord  := Self.RecordInterface;
-  SavedDeclare := Self.DeclarePrivate;
-  Self.PrivateNamespace := '';
-  Self.RecordInterface  := False;
-  Self.DeclarePrivate   := False;
-  try
-    // The AST's compile methods will now automatically use the new prefix.
+    // 2. The AST's compile methods will now automatically use the new prefix.
     UnitAST.Compile(NullResVar, [cfRootBody]);
   finally
     // 3. Pop the namespace prefix off the stack when done.
@@ -1650,6 +1747,13 @@ begin
   begin
     if TypeDecl[i] = nil then Continue;
 
+    // a routine's own types are declared without a prefix: they come first
+    if i > GLOBAL_SCOPE then
+    begin
+      Result := TypeDecl[i].GetDef(XprCase(Name), nil);
+      if Result <> nil then Exit;
+    end;
+
     if PrivateNamespace <> '' then
     begin
       Result := TypeDecl[i].GetDef(XprCase(PrivateNamespace + Name), nil);
@@ -1906,6 +2010,16 @@ var
   exists, TypeExtension: Boolean;
   PrefixedName: string;
   varScope, i, varDepth: Int32;
+
+  procedure InheritDefaults(Body, Header: XType_Method);
+  var k: Int32;
+  begin
+    if Length(Body.ParamDefaults) <> Length(Header.ParamDefaults) then Exit;
+    for k := 0 to High(Body.ParamDefaults) do
+      if (Body.ParamDefaults[k] = NullVar) and (Header.ParamDefaults[k] <> NullVar) then
+        Body.ParamDefaults[k] := Header.ParamDefaults[k];
+  end;
+
 begin
   Self.AssertType(Value.VarType, DocPos);
 
@@ -1954,7 +2068,11 @@ begin
         with Self.Variables.Data[DecodeVarIndex(declList.Data[i]).Index] do
           if (VarType is XType_Method) and XType_Method(VarType).IsForward and
              VarType.Equals(Value.VarType) then
+          begin
+            // Pascal puts the defaults on the header only: the body keeps them
+            InheritDefaults(XType_Method(Value.VarType), XType_Method(VarType));
             declList.Delete(i);
+          end;
     if exists then
     begin
       if (Value.VarType.BaseType in [xtMethod, xtExternalMethod]) then
@@ -2899,7 +3017,14 @@ begin
     Exit(200);
 
   // --- Autocast [operator overload] ---
-  castCandidate := Self.ResolveMethod(OperatorFuncName(op_Asgn), [ToType, FromType], nil, nil, [], NoDocPos);
+  // (one step only: looking for the cast must not look for casts itself)
+  if FInAutocast then Exit(-1);
+  FInAutocast := True;
+  try
+    castCandidate := Self.ResolveMethod(OperatorFuncName(op_Asgn), [ToType, FromType], nil, nil, [], NoDocPos);
+  finally
+    FInAutocast := False;
+  end;
   if (castCandidate <> NullResVar) and
      (castCandidate.VarType is XType_Method) and
      XType_Method(castCandidate.VarType).IsAutocast then
@@ -3810,6 +3935,14 @@ begin
       else
         RaiseException('Unknown warnings setting', DocPos);
       end;
+    // Delphi's switch: off makes s[i] on strings 1-based, as in FPC
+    'zerobasedstrings':
+      case DirectiveValue of
+        'on', 'true':  FSettings.OneBasedStrings := False;
+        'off','false': FSettings.OneBasedStrings := True;
+      else
+        RaiseException('Unknown zerobasedstrings setting', DocPos);
+      end;
     'assertions', 'c':
       case DirectiveValue of
         'on', 'true':  FSettings.Assertions := True;
@@ -3871,8 +4004,9 @@ begin
       if XType_Record(typ).FieldOffset(Name) <> -1 then found := True;
     end;
 
-    // Check properties/read-methods
-    if (not found) and (typ <> nil) then
+    // Check properties/read-methods (a variable of the name, such as a
+    // parameter `default`, is not hidden by a method like Default())
+    if (not found) and (typ <> nil) and (Self.TryGetVar(Name).VarType = nil) then
       found := Self.ResolveMethod(Name, [], typ, nil, [], DocPos) <> NullVar;
 
     if found then
@@ -4396,6 +4530,7 @@ var
   method:          XTree_Function;
   cached, resolvedDef, templateDef, selfTyp: XType;
   specNode: XTree_Specialize;
+  nested: Int32;
   typNode: XTree_TypeDecl;
 begin
   // Look up the template first - needed for constraint validation regardless of cache
@@ -4543,6 +4678,29 @@ begin
           DocPos
         );
       end;
+
+      // the class's own nested types (THashElement = record key: K ...) are
+      // this specialization's in the body, not another one's of the same name
+      nested := 0;
+      for j := 0 to High(cloneClass.TypeDecls) do
+        if cloneClass.TypeDecls[j] is XTree_TypeDecl then Inc(nested);
+      if nested > 0 then
+      begin
+        oldLen := Length(method.ProgramBlock.List);
+        SetLength(method.ProgramBlock.List, oldLen + nested);
+        Move(method.ProgramBlock.List[Length(TypeParams)],
+             method.ProgramBlock.List[Length(TypeParams) + nested],
+             (oldLen - Length(TypeParams)) * SizeOf(XTree_Node));
+        k := Length(TypeParams);
+        for j := 0 to High(cloneClass.TypeDecls) do
+          if cloneClass.TypeDecls[j] is XTree_TypeDecl then
+          begin
+            method.ProgramBlock.List[k] := XTree_TypeDecl.Create(
+              XTree_TypeDecl(cloneClass.TypeDecls[j]).Name,
+              XTree_TypeDecl(cloneClass.TypeDecls[j]).TypeDef, Self, DocPos);
+            Inc(k);
+          end;
+      end;
     end;
 
     cloneClass.Compile(NullResVar, []);
@@ -4559,6 +4717,37 @@ begin
     Self.ResolveToFinalType(resolvedDef);
     Self.AddType(ConcreteTypeName, resolvedDef, True);
     Result := resolvedDef;
+
+    // a generic record's methods: a copy of each for this specialization,
+    // with the type parameters (and the generic's own name) bound in its body
+    if Length(XTree_TypeDecl(template).Methods) > 0 then
+    begin
+      oldLen := Length(TypeParams);
+      SetLength(TypeParams, oldLen + 1);
+      SetLength(ExplicitParams, oldLen + 1);
+      TypeParams[oldLen] := SourceName;
+      ExplicitParams[oldLen] := resolvedDef;
+      for i := 0 to High(XTree_TypeDecl(template).Methods) do
+      begin
+        method := XTree_Function(XTree_TypeDecl(template).Methods[i].Copy());
+        method.SelfType := resolvedDef;
+        for k := 0 to High(method.ArgTypes) do
+          method.ArgTypes[k] := SubstTypeParams(method.ArgTypes[k], TypeParams, ExplicitParams);
+        if method.RetType <> nil then
+          method.RetType := SubstTypeParams(method.RetType, TypeParams, ExplicitParams);
+        if method.ProgramBlock <> nil then
+        begin
+          oldLen := Length(method.ProgramBlock.List);
+          SetLength(method.ProgramBlock.List, oldLen + Length(TypeParams));
+          if oldLen > 0 then
+            Move(method.ProgramBlock.List[0], method.ProgramBlock.List[Length(TypeParams)],
+                 oldLen * SizeOf(XTree_Node));
+          for j := 0 to High(TypeParams) do
+            method.ProgramBlock.List[j] := XTree_TypeDecl.Create(TypeParams[j], ExplicitParams[j], Self, DocPos);
+        end;
+        method.Compile(NullResVar, []);
+      end;
+    end;
   end;
 
   if Result = nil then

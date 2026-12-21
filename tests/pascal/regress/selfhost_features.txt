@@ -1,0 +1,9 @@
+14 kThree kOne
+True True True False
+7 z 1 4
+5 3
+1
+2 tag
+n=42 kTwo [lit]
+h ell True
+boom

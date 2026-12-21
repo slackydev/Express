@@ -62,6 +62,7 @@ type
     Assertions: Boolean;
     NoHints: Boolean;     // {$hints off}: suppress compiler hints
     NoWarnings: Boolean;  // {$warnings off}: suppress compiler warnings
+    OneBasedStrings: Boolean; // {$zerobasedstrings off}: s[1] is the first char (Pascal frontend)
   end;
   PCompilerSettings = ^TCompilerSettings;
 

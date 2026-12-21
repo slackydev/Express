@@ -1,4 +1,9 @@
 // Pascal
+const MaxInt: Int32 := 2147483647
+const MaxLongInt: Int32 := 2147483647
+const LineEnding: String := Chr(10)
+const sLineBreak: String := Chr(10)
+
 @inline
 func Low<T>(arr: T): Int 
   Result := 0
@@ -263,6 +268,35 @@ func Insert<E, T>(item: E; ref arr: T; index: Int)
 func Insert<E, T>(item: E; ref arr: T)
   Insert(item, arr, 0, 0)
 
+// {$zerobasedstrings off} (the Pascal frontend): Copy, Delete and Insert
+// count string positions from 1. Arrays stay 0-based, as in FPC.
+func Copy1(x: string; start: Int): string
+  Result := Copy(x, start - 1)
+
+func Copy1(x: string; start, count: Int): string
+  Result := Copy(x, start - 1, count)
+
+func Copy1<T>(x: T; start: Int): T
+  Result := Copy(x, start)
+
+func Copy1<T>(x: T; start, count: Int): T
+  Result := Copy(x, start, count)
+
+func Delete1(ref s: string; index, count: Int)
+  Delete(s, index - 1, count)
+
+func Delete1<T>(ref arr: T; index, count: Int)
+  Delete(arr, index, count)
+
+func Insert1(item: string; ref s: string; index: Int)
+  Insert(item, s, index - 1)
+
+func Insert1(item: Char; ref s: string; index: Int)
+  Insert(item, s, index - 1)
+
+func Insert1<E, T>(item: E; ref arr: T; index: Int)
+  Insert(item, arr, index)
+
 // Lape's free array statistics; numbers give a Double, records their own type
 func ArraySum<T>(arr: array of T): T
   Result := arr.Sum()
@@ -287,3 +321,9 @@ func ArrayStdev<T:numeric>(arr: array of T): Double
 
 func ArrayVariance<T:numeric>(arr: array of T): Double
   Result := arr.Variance()
+
+// FPC StringOfChar: Count copies of C
+func StringOfChar(c: Char; count: Int): String
+  Result := ''
+  for (var i := 0; i < count; i += 1) do
+    Result += c
