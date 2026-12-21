@@ -247,18 +247,20 @@ func test_jit_longlist()
 type TJitPoint = record
   x, y: Int32
 
+type TJitPoints = array[50..53] of TJitPoint
+
 @jit('low')
-func jit_lowbound(p: TJitPoint; arr: array[50..53] of TJitPoint): Int
+func jit_lowbound(p: TJitPoint; arr: TJitPoints): Int
   for var i: Int := 50; i <= 53; i += 1 do
     if arr[i].x = p.x then Result += i
 
 @jit('max')
-func jit_lowbound_max(p: TJitPoint; arr: array[50..53] of TJitPoint): Int
+func jit_lowbound_max(p: TJitPoint; arr: TJitPoints): Int
   for var i: Int := 50; i <= 53; i += 1 do
     if arr[i].x = p.x then Result += i
 
 func test_jit_lowbound()
-  var a: array[50..53] of TJitPoint
+  var a: TJitPoints
   var p: TJitPoint
   p.x := 1; a[51].x := 1; a[53].x := 1
   Validate(jit_lowbound(p, a) = 104, '8.1 static array from 50, jit low')
