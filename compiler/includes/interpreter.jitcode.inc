@@ -640,7 +640,11 @@ begin
       instr := @BC.Code.Data[Bodies[b].Start];
       instr^.Code              := bcJIT;
       instr^.Args[4].Data.Addr := NativeInt(Bodies[b].Code);
-      instr^.nArgs             := Bodies[b].Stop - Bodies[b].Start;
+      // the length goes in Args[3]: nArgs is a byte, and a body or trace of
+      // 256+ instructions wrapped, so the interpreter resumed inside it (a
+      // length of exactly 256 stepped back onto the bcJIT: a silent hang)
+      instr^.Args[3].Data.Addr := Bodies[b].Stop - Bodies[b].Start;
+      instr^.nArgs             := 5;
 
       instr := @BC.Code.Data[Bodies[b].NewFrame];
       instr^.Args[1].Data.Addr := NativeInt(Bodies[b].Code);
@@ -806,7 +810,8 @@ begin
           {$ENDIF}
           BC.Code.Data[trace_start].Code              := bcJIT;
           BC.Code.Data[trace_start].Args[4].Data.Addr := NativeInt(execMem);
-          BC.Code.Data[trace_start].nArgs             := trace_len;
+          BC.Code.Data[trace_start].Args[3].Data.Addr := trace_len; // see CompileNativeBodies
+          BC.Code.Data[trace_start].nArgs             := 5;
 
 
           // ===================================================================

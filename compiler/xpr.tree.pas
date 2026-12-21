@@ -2102,8 +2102,8 @@ begin
   if Self.Values.Get('inline', value)  then
   begin
     strval := XprCase(VarToStr(value));
-    if (strval = 'on')  or (strval = 'true')  or (strval='1') then setting.CanInline:=True;
-    if (strval = 'off') or (strval = 'false') or (strval='0') then setting.CanInline:=False;
+    if (strval = 'on')  or (strval = 'true')  or (strval='1') then setting.InlineMarked:=True;
+    if (strval = 'off') or (strval = 'false') or (strval='0') then setting.InlineMarked:=False;
   end;
 
   if Self.Values.Get('regcost', value)  then

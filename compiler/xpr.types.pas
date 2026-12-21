@@ -54,7 +54,8 @@ type
   // used in context, and interpreter (JIT)
   TCompilerSettings = record
     RangeChecks: Boolean; //
-    CanInline: Boolean;   //
+    CanInline: Boolean;   // {$inline on}: calls here may be inlined
+    InlineMarked: Boolean; // @inline on this function: it may be inlined where that is allowed
     JIT: Int8;            // off,low,max
     Optimizations: Int32; // maybe a set
     LoopDepth: Int32;     // later optimizations
