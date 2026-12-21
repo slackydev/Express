@@ -1018,7 +1018,7 @@ end;
 {$IFNDEF xpr_NoFFIJIT}
 function TryLinkJITBody(Data: PXprClosureData; var BC: TBytecode): Boolean;
 var
-  pc:    Int32;
+  pc, len: Int32;
   instr, final: ^TBytecodeInstruction;
 begin
   Result := False;
@@ -1043,17 +1043,17 @@ begin
   // Must start with a JIT super-instruction
   if instr^.Code <> bcJIT then Exit;
 
-  // The bcJIT instruction's nArgs field = number of original opcodes merged
-  // bcJIT's nArgs refers to trace_len
+  // The bcJIT instruction's Args[3] = number of original opcodes merged
   // This is only valid if the trace cover the whole body.
-  if (pc + instr^.nArgs) > BC.Code.High then Exit;
+  len := instr^.Args[3].Data.Addr;
+  if (pc + len + 2) > BC.Code.High then Exit;
 
   // a trace that ends in the function's own RET, right before its
   // exception exit, covers the whole body too (its returns exit the block
   // as bail-outs onto a bcRET, see JitDirectBinder)
   if (instr = @BC.Code.Data[pc]) and
-     (BC.Code.Data[pc + instr^.nArgs - 1].Code = bcRET) and
-     (BC.Code.Data[pc + instr^.nArgs].Code = bcRET_RAISE) then
+     (BC.Code.Data[pc + len - 1].Code = bcRET) and
+     (BC.Code.Data[pc + len].Code = bcRET_RAISE) then
   begin
     Data^.JitBodyPtr  := Pointer(instr^.Args[4].Data.Addr);
     Data^.JitPC       := (PtrUInt(instr) - PtrUInt(@BC.Code.Data[0])) div SizeOf(TBytecodeInstruction);
@@ -1061,9 +1061,8 @@ begin
     Exit(Data^.IsJITDirect);
   end;
 
-  // interpter always adds a late Inc(pc), so we have to +1
-  final := @BC.Code.Data[pc + instr^.nArgs];
-  Inc(final);
+  final := instr;
+  Inc(final, len);
 
   // here comes a bcDecTry
   if final^.Code = bcDecTry then Inc(final);

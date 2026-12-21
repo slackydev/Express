@@ -4163,6 +4163,7 @@ begin
         'low': FSettings.JIT := 1;
         'max': FSettings.JIT := 2;
         'full':FSettings.JIT := 3;
+        'auto':FSettings.JIT := JIT_AUTO;
       else
         RaiseException('Unknown JIT mode', DocPos);
       end;

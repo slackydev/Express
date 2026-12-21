@@ -26,25 +26,148 @@ begin
   end;
 end;
 
+// What compiled code calls for the refcount ops. They run as plain routines:
+// the methods don't use the interpreter they belong to.
+type
+  PInterpreter = ^TInterpreter;
+
+procedure JitIncRef(Left: Pointer; BaseType: PtrInt);
+begin
+  PInterpreter(nil)^.IncRef(Left, EExpressBaseType(BaseType));
+end;
+
+procedure JitDecRef(Slot: PPointer; BaseType: PtrInt);
+begin
+  PInterpreter(nil)^.DecRef(Slot^, EExpressBaseType(BaseType));
+end;
+
+procedure JitArrayRefcount(Slot: PPointer; Right: Pointer; BaseType: PtrInt);
+begin
+  PInterpreter(nil)^.ArrayRefcount(Slot^, Right, EExpressBaseType(BaseType));
+end;
+
+// Orders the function table by DataLocation, for NativeCalleeFrame. Of
+// entries at the same location the first is found first.
+procedure TInterpreter.BuildFunctionIndex(const BC: TBytecode);
+var
+  i: Int32;
+
+  function Before(a, b: Int32): Boolean;
+  begin
+    if BC.FunctionTable[a].DataLocation <> BC.FunctionTable[b].DataLocation then
+      Result := BC.FunctionTable[a].DataLocation < BC.FunctionTable[b].DataLocation
+    else
+      Result := a < b;
+  end;
+
+  procedure QSort(L, R: Int32);
+  var a, b, piv, t: Int32;
+  begin
+    while L < R do
+    begin
+      a := L; b := R; piv := FnIndex[(L + R) div 2];
+      repeat
+        while Before(FnIndex[a], piv) do Inc(a);
+        while Before(piv, FnIndex[b]) do Dec(b);
+        if a <= b then
+        begin
+          t := FnIndex[a]; FnIndex[a] := FnIndex[b]; FnIndex[b] := t;
+          Inc(a); Dec(b);
+        end;
+      until a > b;
+      if b - L < R - a then begin QSort(L, b); L := a; end
+      else begin QSort(a, R); R := b; end;
+    end;
+  end;
+begin
+  SetLength(FnIndex, Length(BC.FunctionTable));
+  for i := 0 to High(FnIndex) do FnIndex[i] := i;
+  QSort(0, High(FnIndex));
+end;
+
 // The bcNEWFRAME of the function a call through the global at DataLoc runs,
-// or -1 when no function is known there.
-function NativeCalleeFrame(const BC: TBytecode; DataLoc: PtrInt): Int32;
-var f: Int32;
+// or -1 when no function is known there (see BuildFunctionIndex).
+function TInterpreter.NativeCalleeFrame(const BC: TBytecode; DataLoc: PtrInt): Int32;
+var lo, hi: Int32;
 begin
   Result := -1;
-  for f := 0 to High(BC.FunctionTable) do
-    if PtrInt(BC.FunctionTable[f].DataLocation) = DataLoc then
-    begin
-      Result := BC.FunctionTable[f].CodeLocation + 1;
-      Break;
-    end;
+  lo := 0; hi := Length(FnIndex);
+  while lo < hi do
+    if PtrInt(BC.FunctionTable[FnIndex[(lo + hi) div 2]].DataLocation) < DataLoc then
+      lo := (lo + hi) div 2 + 1
+    else
+      hi := (lo + hi) div 2;
+  if (lo < Length(FnIndex)) and (PtrInt(BC.FunctionTable[FnIndex[lo]].DataLocation) = DataLoc) then
+    Result := BC.FunctionTable[FnIndex[lo]].CodeLocation + 1;
   if (Result < 0) or (Result > BC.Code.High) or (BC.Code.Data[Result].Code <> bcNEWFRAME) then
     Result := -1;
+end;
+
+// Globals as operands, see FindGlobalSlots.
+const
+  MAX_GLOBAL_OPERANDS = 4;
+
+type
+  EOperandUse = (ouRead, ouWrite, ouReadWrite);
+
+function OperandUse(Code: EBytecode; Arg: Int32): EOperandUse;
+begin
+  Result := ouRead;
+  case Code of
+    bcINC_i32..bcINC_u64, bcDECLOCK:
+      Result := ouReadWrite;
+    bcADDR..bcDREF64, bcMOV..bcMOVF64_f64:
+      if Arg = 0 then Result := ouWrite;
+    bcFMAD64_64..bcFMA_u64:
+      if Arg = 3 then Result := ouWrite;
+    bcADD..bcSAR_u64:
+      if Arg = 2 then Result := ouWrite;
+  end;
+end;
+
+function HasGlobals(const Instr: TBytecodeInstruction): Boolean;
+var a: Int32;
+begin
+  for a := 0 to Instr.nArgs - 1 do
+    if Instr.Args[a].Pos = mpGlobal then Exit(True);
+  Result := False;
+end;
+
+// Can the globals of this instruction be replaced by stand-ins?
+function GlobalsReplaceable(const Instr: TBytecodeInstruction): Boolean;
+var a: Int32;
+begin
+  if not ((Instr.Code in [bcBCHK, bcJZ, bcJNZ, bcJNIL, bcJTABLE, bcJTABLE32, bcINCLOCK, bcDECLOCK, bcREFCNT]) or
+          ((Instr.Code >= bcADDR) and (Instr.Code < bcERROR))) then
+    Exit(False);
+  for a := 0 to Instr.nArgs - 1 do
+  begin
+    if Instr.Args[a].Pos <> mpGlobal then Continue;
+    if (Instr.Code = bcBCHK) and (a > 1) then Continue; // the error's class, not read by a block
+    // these hold an address, of whatever type
+    if (Instr.Code = bcADDR) or
+       ((Instr.Code in [bcDREF..bcDREF64]) and (a = 1)) or
+       ((Instr.Code >= bcSTORE) and (a = 0)) then Continue;
+    if (a >= MAX_GLOBAL_OPERANDS) or (BaseJITType(Instr.Args[a].BaseType) = xtUnknown) then Exit(False);
+  end;
+  Result := True;
+end;
+
+const
+  JIT_COPY_MAX = 128; // bytes copied with plain loads and stores
+
+// a bcMOV or bcSTORE of a record or other plain block, which has no typed op
+function IsBlockCopy(const Instr: TBytecodeInstruction): Boolean;
+begin
+  Result := (Instr.Code in [bcMOV, bcSTORE]) and (BaseJITType(Instr.Args[0].BaseType) = xtUnknown) and
+            (Instr.Args[0].Pos = mpLocal) and (Instr.Args[1].Pos in [mpLocal, mpConst]) and
+            (Instr.Args[2].Data.i32 > 0) and (Instr.Args[2].Data.i32 <= JIT_COPY_MAX);
 end;
 
 const
   NATIVE_CALL_ZERO_INLINE = 128; // bytes zeroed with plain stores, above it rep stosq
   NATIVE_CALL_CODE        = 512; // upper bound of a native call's code, beyond the 100 per op
+  HOST_OP_CODE            = 400; // the same for one that calls the host, a fill and a record copy
   NATIVE_ENTRY_STUB       = 19;  // bytes of the stack switch a block with calls starts with
 
 // Does the native body at this bcNEWFRAME make native calls, so that its
@@ -52,6 +175,11 @@ const
 function NativeBodyHasCalls(const BC: TBytecode; NewFrame: Int32): Boolean;
 var m: Int32;
 begin
+  // compiled already: it is tagged so, and its first instruction, maybe the
+  // call itself, is a bcJIT now
+  if (BC.Code.Data[NewFrame].Args[1].Pos = mpImm) then
+    Exit(BC.Code.Data[NewFrame].Args[3].Pos = mpImm);
+
   m := NewFrame + 1;
   while (m <= BC.Code.High) and not (BC.Code.Data[m].Code in [bcRET_RAISE, bcNEWFRAME]) do
   begin
@@ -65,7 +193,7 @@ function TInterpreter.EmitJITBlock(CodeList: PBytecodeInstruction; Count: Int32;
                                 var TotalSize: SizeInt; Settings:PCompilerSettings; CanJMP: Boolean = False;
                                 FrameSize: SizeInt = -1; NativeBC: PBytecode = nil): Pointer;
 type
-  TPatch = record PatchLocation: PInt32; TargetBCIndex: Int32; end;
+  TPatch = record PatchLocation: PInt32; TargetBCIndex, AtBCIndex: Int32; end;
   TPatchList = array of TPatch;
   TLabelMap  = array of PByte;
 
@@ -87,23 +215,19 @@ type
           and (bc.Args[2].Data.Addr = bc.Args[1].Data.Addr);
   end;
 
-  procedure AddPatch(var Patches: TPatchList; loc: PInt32; target: Int32);
-  begin
-    SetLength(Patches, Length(Patches)+1);
-    Patches[High(Patches)].PatchLocation := loc;
-    Patches[High(Patches)].TargetBCIndex := target;
-  end;
-
 var
   ExecMem : PByte;
   Emitter : TJitEmitter;
   GPRAlloc: TGPRRegAllocator;
   XMMAlloc: TXMMRegisterAllocator;
-  SpillLocations: specialize TArrayList<PtrInt>;
+  SpillAt : array of Boolean;     // entered by a jump: nothing in the registers
   Patches, BailoutPatches: TPatchList;
   Labels  : TLabelMap;
   i, j, continue_count_i: Int32;
-  bc      : TBytecodeInstruction;
+  bc, bcAsIs   : TBytecodeInstruction; // bcAsIs: before LoadGlobals
+  globalDest   : TOperand;             // the global the instruction writes, or mpUnknown
+  globalStandIn: PtrInt;               // its stand-in
+  standIns     : PtrInt;               // where the instruction's stand-ins are, or 0
   code    : EBytecode;
   arg_type: EExpressBaseType;
   loc,loc2,loc3: PInt32;
@@ -118,10 +242,19 @@ var
   SuccessLabel: PByte;
   hasCalls    : Boolean;
   CaseTables  : array of record Lea: PInt32; At: Int32; end; // jump tables to place
+  CaseTargets : array of PByte;
   tbl         : PByte;
   k, slot     : Int32;
   align       : PtrUInt;          // loop header alignment
   LoopHeaders : array of Boolean; // which BC indices are back-edge targets
+
+  procedure AddPatch(var Patches: TPatchList; loc: PInt32; target: Int32);
+  begin
+    SetLength(Patches, Length(Patches)+1);
+    Patches[High(Patches)].PatchLocation := loc;
+    Patches[High(Patches)].TargetBCIndex := target;
+    Patches[High(Patches)].AtBCIndex     := i;
+  end;
 
   // Hard to reason if this is OK - or if we can prove it.
   // False path has a ~20% penality in tough cases
@@ -167,6 +300,315 @@ var
       tgt := Emitter.CurrentPosition;
       okLoc^ := PtrInt(tgt) - PtrInt(okLoc) - 4;
     end;
+  end;
+
+  // Everything to memory, for code that reads or writes the locals there
+  procedure FlushAll();
+  begin
+    GPRAlloc.RestoreVIPs;
+    GPRAlloc.SpillAll;
+    XMMAlloc.SpillAllDirty;
+  end;
+
+  // Memory was written behind the allocators, or a call has used the
+  // registers: load again what they are expected to hold. Follows FlushAll.
+  procedure ReloadAll();
+  begin
+    GPRAlloc.InvalidateAllIncludingVIP;
+    XMMAlloc.InvalidateAllIncludingVIP;
+  end;
+
+  // The locals in [Offset, Offset+Size) were written in memory, no register
+  // was used but scratch ones. Follows FlushAll.
+  procedure WroteLocals(Offset, Size: PtrInt);
+  var k: Int32; reg: EXMMReg;
+  begin
+    GPRAlloc.ForgetLocalRange(Offset, Size);
+    for k := -1 to (Size - 1) div 4 do
+      if XMMAlloc.FindReg(Offset + k * 4, reg) then
+      begin
+        XMMAlloc.InvalidateAllIncludingVIP;
+        Break;
+      end;
+  end;
+
+  // Reg := the address of a local, a constant or a global
+  procedure LoadAddress(Reg: EReg; const Op: TOperand);
+  begin
+    if Op.Pos = mpLocal then
+    begin
+      Emitter.MOV_Reg_Reg(Reg, rbx);
+      Emitter.ADD_Reg_Imm32(Reg, Op.Data.Addr);
+    end else
+      Emitter.MOV_Reg_Imm64(Reg, Int64(PtrInt(MemBases[Op.Pos] + Op.Data.Addr)));
+  end;
+
+  // Puts stand-ins for the globals of the instruction, see FindGlobalSlots.
+  // One global used twice (x := x + 1) gets one stand-in.
+  procedure LoadGlobals();
+  var
+    at, a, b, slot: Int32;
+    g: EReg;
+    loaded: array[0..MAX_GLOBAL_OPERANDS-1] of Boolean;
+  begin
+    globalDest.Pos := mpUnknown;
+    standIns := 0;
+    if (NativeBC = nil) or not HasGlobals(bc) then Exit;
+    at := (PtrUInt(CodeList) - PtrUInt(@NativeBC^.Code.Data[0])) div SizeOf(TBytecodeInstruction) + i;
+    if (at >= Length(GlobalSlot)) or (GlobalSlot[at] = 0) then Exit;
+    standIns := GlobalSlot[at];
+
+    for a := 0 to MAX_GLOBAL_OPERANDS - 1 do loaded[a] := False;
+    for a := 0 to Min(bc.nArgs, MAX_GLOBAL_OPERANDS) - 1 do
+    begin
+      if bc.Args[a].Pos <> mpGlobal then Continue;
+      if (code = bcADDR) and (a = 1) then Continue; // not its value: see EmitGlobalAddr
+      if (code = bcBCHK) and (a > 1) then Continue;
+      slot := a;
+      for b := 0 to a - 1 do
+        if (bcAsIs.Args[b].Pos = mpGlobal) and (bcAsIs.Args[b].Data.Addr = bcAsIs.Args[a].Data.Addr) then
+        begin
+          slot := b;
+          Break;
+        end;
+      if OperandUse(code, a) <> ouRead then
+      begin
+        globalDest     := bc.Args[a];
+        globalStandIn  := standIns + slot * SizeOf(Pointer);
+      end;
+      if (OperandUse(code, a) <> ouWrite) and not loaded[slot] then
+      begin
+        g := GPRAlloc.GetScratch();
+        LoadAddress(g, bc.Args[a]);
+        Emitter.MOV_Reg_Mem_i64(g, g, 0);
+        Emitter.MOV_Mem_Reg_i64(rbx, standIns + slot * SizeOf(Pointer), g);
+        loaded[slot] := True;
+      end;
+      bc.Args[a].Pos       := mpLocal;
+      bc.Args[a].Data.Addr := standIns + slot * SizeOf(Pointer);
+    end;
+  end;
+
+  // After the instruction: its result to the global, and the stand-ins are
+  // not to be found in a register by the next one
+  procedure StoreGlobal();
+  var
+    a: Int32;
+    g, v: EReg;
+    x: EXMMReg;
+  begin
+    if globalDest.Pos = mpGlobal then
+    begin
+      if GPRAlloc.Take(globalStandIn, v) then
+      begin
+        g := GPRAlloc.GetScratch(GPRAlloc.MaskOf(v));
+        LoadAddress(g, globalDest);
+        if code = bcADDR then globalDest.BaseType := xtInt64;
+        Emitter.Store_Int_Result_To_Addr(globalDest, v, g);
+      end
+      else if XMMAlloc.Take(globalStandIn, x) then
+      begin
+        g := GPRAlloc.GetScratch();
+        LoadAddress(g, globalDest);
+        Emitter.Store_Float_Result_To_Addr(globalDest, x, g);
+      end else
+      begin
+        v := GPRAlloc.GetScratch();
+        Emitter.MOV_Reg_Mem_i64(v, rbx, globalStandIn);
+        g := GPRAlloc.GetScratch(GPRAlloc.MaskOf(v));
+        LoadAddress(g, globalDest);
+        case BaseJITType(globalDest.BaseType) of
+          xtSingle: globalDest.BaseType := xtInt32;
+          xtDouble: globalDest.BaseType := xtInt64;
+        end;
+        if code = bcADDR then globalDest.BaseType := xtInt64;
+        Emitter.Store_Int_Result_To_Addr(globalDest, v, g);
+      end;
+    end;
+    for a := 0 to MAX_GLOBAL_OPERANDS - 1 do
+    begin
+      GPRAlloc.Take(standIns + a * SizeOf(Pointer), v);
+      XMMAlloc.Take(standIns + a * SizeOf(Pointer), x);
+    end;
+  end;
+
+  // bcADDR of a global: a constant
+  procedure EmitGlobalAddr();
+  begin
+    gDest := GPRAlloc.GetScratch();
+    LoadAddress(gDest, bc.Args[1]);
+    Emitter.MOV_Mem_Reg_i64(rbx, bc.Args[0].Data.Addr, gDest);
+    ptr_arg := bc.Args[0];
+    ptr_arg.BaseType := xtInt64;
+    GPRAlloc.SetResult(gDest, ptr_arg);
+  end;
+
+  procedure CallHost(Func: Pointer);
+  begin
+    Emitter.MOV_Reg_Imm64(rax, Int64(PtrInt(Func)));
+    Emitter.WriteBytes([$FF, $D0]);  // call rax
+  end;
+
+  // A bcINVOKEX with its pushes (see FindHostCalls), as CallExternal does
+  // it: an array of the pointers the pushes would have left on the
+  // ArgStack, here on the native stack, is what the routine gets.
+  function EmitHostCall(): Boolean;
+  const
+    {$IFDEF WINDOWS}SHADOW = 32;{$ELSE}SHADOW = 0;{$ENDIF}
+  var
+    at, m, n, size, off: Int32;
+    push: PBytecodeInstruction;
+  begin
+    Result := False;
+    if NativeBC = nil then Exit;
+    at := (PtrUInt(CodeList) - PtrUInt(@NativeBC^.Code.Data[0])) div SizeOf(TBytecodeInstruction) + i;
+    if (at >= Length(HostCall)) or (HostCall[at] >= 0) then Exit;
+    // the whole group has to be in this block
+    if -HostCall[at] - 1 < at - i then Exit;
+
+    n    := bc.Args[1].Data.u16;
+    size := SHADOW + ((n + 1) and not 1) * SizeOf(Pointer); // rsp stays aligned to 16
+    FlushAll();
+    Emitter.WriteBytes([$48, $81, $EC]);                    // sub rsp, size
+    Emitter.WriteBytes(@size, 4);
+
+    off := SHADOW;
+    for m := -HostCall[at] - 1 to at - 1 do
+    begin
+      if HostCall[m] <> at + 1 then Continue;
+      push := @NativeBC^.Code.Data[m];
+      if push^.Code = bcPUSHREF then
+        Emitter.MOV_Reg_Mem_i64(rax, rbx, push^.Args[0].Data.Addr)
+      else
+        LoadAddress(rax, push^.Args[0]);
+      Emitter.WriteBytes([$48, $89, $84, $24]);             // mov [rsp+off], rax
+      Emitter.WriteBytes(@off, 4);
+      Inc(off, SizeOf(Pointer));
+    end;
+
+    // (Params) or (Params, Result): the result's slot was pushed first
+    off := SHADOW;
+    if bc.Args[2].Data.i8 <> 0 then
+    begin
+      {$IFDEF WINDOWS}
+      Emitter.WriteBytes([$48, $8B, $94, $24]);             // mov rdx, [rsp+off]
+      {$ELSE}
+      Emitter.WriteBytes([$48, $8B, $B4, $24]);             // mov rsi, [rsp+off]
+      {$ENDIF}
+      Emitter.WriteBytes(@off, 4);
+      Inc(off, SizeOf(Pointer));
+    end;
+    {$IFDEF WINDOWS}
+    Emitter.WriteBytes([$48, $8D, $8C, $24]);               // lea rcx, [rsp+off]
+    {$ELSE}
+    Emitter.WriteBytes([$48, $8D, $BC, $24]);               // lea rdi, [rsp+off]
+    {$ENDIF}
+    Emitter.WriteBytes(@off, 4);
+    CallHost(Pointer(bc.Args[0].Data.Addr));
+
+    Emitter.WriteBytes([$48, $81, $C4]);                    // add rsp, size
+    Emitter.WriteBytes(@size, 4);
+    ReloadAll();
+    Result := True;
+  end;
+
+  // INCLOCK, DECLOCK and REFCNT: calls, but not for nil
+  procedure EmitRefcount();
+  const
+    {$IFDEF WINDOWS}ARG0 = rcx; ARG1 = rdx;{$ELSE}ARG0 = rdi; ARG1 = rsi;{$ENDIF}
+  var
+    skip: PInt32;
+    bt: Int64;
+  begin
+    bt := Ord(bc.Args[0].BaseType);
+    FlushAll();
+    skip := nil;
+    if code = bcREFCNT then
+    begin
+      Emitter.MOV_Reg_Mem_i64(ARG0, rbx, bc.Args[0].Data.Addr);
+      if bc.Args[1].Pos = mpLocal then
+        Emitter.MOV_Reg_Mem_i64(ARG1, rbx, bc.Args[1].Data.Addr)
+      else
+        Emitter.MOV_Reg_Imm64(ARG1, PInt64(MemBases[mpConst] + bc.Args[1].Data.Addr)^);
+      {$IFDEF WINDOWS}
+      Emitter.WriteBytes([$49, $B8]);                       // mov r8, imm64
+      Emitter.WriteBytes(@bt, 8);
+      {$ELSE}
+      Emitter.MOV_Reg_Imm64(rdx, bt);
+      {$ENDIF}
+      CallHost(@JitArrayRefcount);
+    end else
+    begin
+      Emitter.MOV_Reg_Mem_i64(ARG0, rbx, bc.Args[0].Data.Addr);
+      Emitter.TEST_Reg_Reg(ARG0, ARG0);
+      skip := Emitter.Jcc_Rel32(je);
+      Emitter.MOV_Reg_Imm64(ARG1, bt);
+      if code = bcINCLOCK then
+        CallHost(@JitIncRef)
+      else begin
+        LoadAddress(ARG0, bc.Args[0]);
+        CallHost(@JitDecRef);
+      end;
+      skip^ := PtrInt(Emitter.CurrentPosition) - PtrInt(skip) - 4;
+    end;
+    ReloadAll();
+  end;
+
+  // FILL: Size bytes of a local set to one value
+  procedure EmitFillLocal();
+  var
+    at, left: PtrInt;
+    v: Int64;
+    g: EReg;
+  begin
+    at   := bc.Args[0].Data.Addr;
+    left := bc.Args[1].Data.Addr;
+    FillByte(v, SizeOf(v), bc.Args[2].Data.u8);
+    FlushAll();
+    if left > JIT_COPY_MAX then
+    begin
+      LoadAddress(rdi, bc.Args[0]);
+      Emitter.MOV_Reg_Imm64(rcx, left);
+      Emitter.MOV_Reg_Imm64(rax, v);
+      Emitter.WriteBytes([$F3, $AA]);                       // rep stosb
+      ReloadAll();
+      Exit;
+    end;
+    g := GPRAlloc.GetScratch();
+    if v = 0 then Emitter.XOR_Reg_Reg(g, g) else Emitter.MOV_Reg_Imm64(g, v);
+    while left >= 8 do begin Emitter.MOV_Mem_Reg_i64(rbx, at, g); Inc(at, 8); Dec(left, 8); end;
+    if left >= 4  then begin Emitter.MOV_Mem_Reg_i32(rbx, at, g); Inc(at, 4); Dec(left, 4); end;
+    if left >= 2  then begin Emitter.MOV_Mem_Reg_i16(rbx, at, g); Inc(at, 2); Dec(left, 2); end;
+    if left >= 1  then Emitter.MOV_Mem_Reg_i8(rbx, at, g);
+    GPRAlloc.ClearSlot(g);
+    WroteLocals(bc.Args[0].Data.Addr, bc.Args[1].Data.Addr);
+  end;
+
+  // MOV and STORE of a record (or other plain block)
+  procedure EmitBlockCopy();
+  var
+    size, at, n: PtrInt;
+  begin
+    size := bc.Args[2].Data.i32;
+    FlushAll();
+    // rax = target, rcx = source, rdx = the bytes on their way
+    if code = bcSTORE then Emitter.MOV_Reg_Mem_i64(rax, rbx, bc.Args[0].Data.Addr)
+    else                   LoadAddress(rax, bc.Args[0]);
+    LoadAddress(rcx, bc.Args[1]);
+    at := 0;
+    while at < size do
+    begin
+      n := size - at;
+      if n >= 8 then
+      begin Emitter.MOV_Reg_Mem_i64(rdx, rcx, at); Emitter.MOV_Mem_Reg_i64(rax, at, rdx); Inc(at, 8); end
+      else if n >= 4 then
+      begin Emitter.MOV_Reg_Mem_i32(rdx, rcx, at); Emitter.MOV_Mem_Reg_i32(rax, at, rdx); Inc(at, 4); end
+      else if n >= 2 then
+      begin Emitter.MOVZX_Reg_Mem_i16(rdx, rcx, at); Emitter.MOV_Mem_Reg_i16(rax, at, rdx); Inc(at, 2); end
+      else
+      begin Emitter.MOVZX_Reg_Mem_i8(rdx, rcx, at); Emitter.MOV_Mem_Reg_i8(rax, at, rdx); Inc(at, 1); end;
+    end;
+    ReloadAll();
   end;
 
   // Leave the block with JIT_STACK_OVERFLOW unless the condition holds.
@@ -288,12 +730,7 @@ var
       else if NativeBC^.Code.Data[p].Code = bcPOPH then
       begin
         dst := NativeBC^.Code.Data[p].Args[0].Data.Addr;
-        if src.Pos = mpLocal then
-        begin
-          Emitter.MOV_Reg_Reg(rcx, rbx);
-          Emitter.ADD_Reg_Imm32(rcx, src.Data.Addr);
-        end else
-          Emitter.MOV_Reg_Imm64(rcx, Int64(PtrInt(MemBases[mpConst] + src.Data.Addr)));
+        LoadAddress(rcx, src);
         Emitter.MOV_Mem_Reg_i64(rdx, dst, rcx);
       end else
       begin
@@ -306,6 +743,16 @@ var
             2: Emitter.MOVZX_Reg_Mem_i16(rcx, rbx, src.Data.Addr);
             1: Emitter.MOVZX_Reg_Mem_i8(rcx, rbx, src.Data.Addr);
           end
+        else if src.Pos = mpGlobal then
+        begin
+          LoadAddress(rcx, src);
+          case size of
+            8: Emitter.MOV_Reg_Mem_i64(rcx, rcx, 0);
+            4: Emitter.MOV_Reg_Mem_i32(rcx, rcx, 0);
+            2: Emitter.MOVZX_Reg_Mem_i16(rcx, rcx, 0);
+            1: Emitter.MOVZX_Reg_Mem_i8(rcx, rcx, 0);
+          end;
+        end
         else
         begin
           case size of
@@ -355,7 +802,55 @@ var
     Result := True;
   end;
 
+  // room for the exits of JumpTarget
+  function ExitStubs(): Int32;
+  var m: Int32;
+  begin
+    Result := 0;
+    for m := 0 to Count - 1 do
+      if (CodeList+m)^.Code in [bcJZ, bcJNZ, bcJNIL, bcRELJMP] then Inc(Result, 10);
+  end;
+
+  // room for what takes more than an ordinary op
+  function HostOps(): Int32;
+  var m: Int32;
+  begin
+    Result := 0;
+    for m := 0 to Count - 1 do
+      if ((CodeList+m)^.Code in [bcINVOKEX, bcINCLOCK, bcDECLOCK, bcREFCNT, bcFILL]) or
+         IsBlockCopy((CodeList+m)^) or HasGlobals((CodeList+m)^) then
+        Inc(Result, HOST_OP_CODE);
+  end;
+
+  procedure MarkSpill(At: PtrInt);
+  begin
+    if (At >= 0) and (At <= Count) then SpillAt[At] := True;
+  end;
+
+  // Where a jump to Target lands: inside the block, its end, or past it (an
+  // `if` around something the JIT can't do). The last leaves the block like
+  // a bail-out: the interpreter goes on at Target.
+  function JumpTarget(Target: Int32): PByte;
+  var exitJmp: PInt32;
+  begin
+    if Target < Count then
+      Result := Labels[Target]
+    else if Target = Count then
+      Result := SuccessLabel
+    else begin
+      if not ((CodeList+Target)^.Code in [bcRET, bcDecTry]) then
+        JitLeaves := True;
+      Result := Emitter.CurrentPosition;
+      Emitter.MOV_Reg_Imm32(rax, Target + 1);
+      exitJmp  := Emitter.JMP_Rel32;
+      exitJmp^ := Int32(PtrInt(Labels[Count]) - PtrInt(exitJmp) - 4);
+    end;
+  end;
+
 begin
+  JitFailAt := 0;
+  JitLeaves := False;
+
   // A bail-out resumes the interpreter at the failing instruction. The first
   // instruction of a trace is overwritten by bcJIT, so resuming there would
   // re-enter this block forever: leave such a trace to the interpreter.
@@ -367,27 +862,28 @@ begin
   j := 0;
   for i := 0 to Count-1 do
     if (CodeList+i)^.Code = bcCALL then Inc(j);
-  ExecMem := AllocateExecutableMemory(Count * 100 + 256 + j * NATIVE_CALL_CODE);
+  ExecMem := NewCode(Count * 100 + 256 + ExitStubs() + HostOps() + j * NATIVE_CALL_CODE);
   CaseTables := nil;
   hasCalls := j > 0;
   if ExecMem = nil then Exit(nil);
 
-  SpillLocations.Init([]);
+  SetLength(SpillAt, Count + 1);
+  FillChar(SpillAt[0], Count + 1, 0);
   for i := 0 to Count-1 do begin
     bc := (CodeList+i)^;
-    if bc.Code in [bcJZ, bcJNZ] then begin
+    if bc.Code in [bcJZ, bcJNZ, bcJNIL] then begin
       j := bc.Args[1].Data.i32;
-      SpillLocations.Add(i + j + 1);
+      MarkSpill(i + j + 1);
       bc := (CodeList + i + j)^;
       if bc.Code = bcRELJMP then
-        SpillLocations.Add((i+j) + bc.Args[0].Data.Addr + 1)
+        MarkSpill((i+j) + bc.Args[0].Data.Addr + 1)
       else
-        SpillLocations.Add(i);
+        MarkSpill(i);
     end
     // any other jump (a break, say): its target is entered with nothing in
     // the registers, like the targets above
     else if bc.Code = bcRELJMP then
-      SpillLocations.Add(i + bc.Args[0].Data.i32 + 1);
+      MarkSpill(i + bc.Args[0].Data.i32 + 1);
   end;
 
   Emitter.Init(ExecMem, MemBases[mpConst]);
@@ -447,12 +943,11 @@ begin
       continue;
     end;
 
-    for j := 0 to SpillLocations.High() do
-      if SpillLocations.Data[j] = i then begin
-        GPRAlloc.InvalidateAll;
-        XMMAlloc.InvalidateAll;
-        Break;
-      end;
+    if SpillAt[i] then
+    begin
+      GPRAlloc.InvalidateAll;
+      XMMAlloc.InvalidateAll;
+    end;
 
     // === loop boundary alignment ==============================
     // Align loop headers to 16 bytes so the first instruction
@@ -468,10 +963,13 @@ begin
     end;
     // ==========================================================
 
+    JitFailAt := i;
     Labels[i] := Emitter.CurrentPosition;
     bc       := (CodeList+i)^;
     code     := bc.Code;
     arg_type := BaseJITType(bc.Args[0].BaseType);
+    bcAsIs   := bc;
+    LoadGlobals();
 
     if CanJMP and (code = bcRET) then
     begin
@@ -530,11 +1028,29 @@ begin
           Break;
         end;
     end
+    else if code in [bcPUSH, bcPUSHREF] then
+      // done by its bcINVOKEX
+    else if code = bcINVOKEX then
+    begin
+      if not EmitHostCall() then
+      begin
+        Exit(nil);
+      end;
+    end
+    {$IFNDEF EXPRESS}
+    else if code in [bcINCLOCK, bcDECLOCK, bcREFCNT] then
+      EmitRefcount()
+    {$ENDIF}
+    else if (code = bcADDR) and (bc.Args[1].Pos = mpGlobal) then
+      EmitGlobalAddr()
+    else if code = bcFILL then
+      EmitFillLocal()
+    else if IsBlockCopy(bc) then
+      EmitBlockCopy()
     else if code = bcCALL then
     begin
       if not EmitNativeCall() then
       begin
-        FreeExecutableMemory(ExecMem, 0);
         Exit(nil);
       end;
     end
@@ -557,7 +1073,6 @@ begin
       slot := i + 1 + Int32(bc.Args[2].Data.Arg);
       if (slot >= Count) or ((CodeList+slot)^.Code <> bcRELJMP) then
       begin
-        FreeExecutableMemory(ExecMem, 0);
         Exit(nil);
       end;
       AddPatch(Patches, loc, slot + (CodeList+slot)^.Args[0].Data.i32 + 1);
@@ -572,7 +1087,7 @@ begin
       GPRAlloc.ClearSlot(rax);
       GPRAlloc.ClearSlot(rcx);
     end
-    else if CanJMP and ((code = bcRELJMP) or (code = bcJZ) or (code = bcJNZ)) then begin
+    else if CanJMP and ((code = bcRELJMP) or (code = bcJZ) or (code = bcJNZ) or (code = bcJNIL)) then begin
       case code of
         bcJZ: begin
           GPRAlloc.RestoreVIPs;
@@ -593,6 +1108,17 @@ begin
           if bc.Args[0].BaseType = xtBool then Emitter.TEST_Reg8_Reg8(gA)
           else                                 Emitter.TEST_Reg_Reg(gA, gA);
           loc := Emitter.Jcc_Rel32(jne);
+          AddPatch(Patches, loc, i + bc.Args[1].Data.i32 + 1);
+        end;
+        bcJNIL: begin
+          GPRAlloc.RestoreVIPs;
+          ptr_arg := bc.Args[0];
+          ptr_arg.BaseType := xtInt64;
+          gA := GPRAlloc.GetReg(ptr_arg);
+          GPRAlloc.SpillAll;
+          XMMAlloc.SpillAllDirty;
+          Emitter.TEST_Reg_Reg(gA, gA);
+          loc := Emitter.Jcc_Rel32(je);
           AddPatch(Patches, loc, i + bc.Args[1].Data.i32 + 1);
         end;
         bcRELJMP: begin
@@ -1099,7 +1625,6 @@ begin
 
       else
         begin
-          FreeExecutableMemory(ExecMem, 0);
           Exit(nil);
         end;
       end;
@@ -1320,15 +1845,16 @@ begin
 
       else
         begin
-          FreeExecutableMemory(ExecMem, 0);
           Exit(nil);
         end;
       end;
     end
     else begin
-      FreeExecutableMemory(ExecMem, 0);
       Exit(nil);
     end;
+
+    if standIns > 0 then
+      StoreGlobal();
   end;
 
   // Write back what the fall-through path left in registers. This must come
@@ -1357,32 +1883,32 @@ begin
   // Case jump tables: each slot jumps straight to where its RELJMP goes
   for j := 0 to High(CaseTables) do
   begin
-    while (PtrUInt(Emitter.CurrentPosition) and 3) <> 0 do
-      Emitter.NOP;
-    tbl := Emitter.CurrentPosition;
-    CaseTables[j].Lea^ := Int32(PtrInt(tbl) - PtrInt(CaseTables[j].Lea) - 4);
+    // the targets first: an exit is code of its own (see JumpTarget)
     i := CaseTables[j].At;
+    SetLength(CaseTargets, Int32((CodeList+i)^.Args[2].Data.Arg));
     for k := 0 to Int32((CodeList+i)^.Args[2].Data.Arg) - 1 do
     begin
       slot := i + 1 + k;
       if (slot >= Count) or ((CodeList+slot)^.Code <> bcRELJMP) then
       begin
-        FreeExecutableMemory(ExecMem, 0);
+        JitFailAt := i;
         Exit(nil);
       end;
       slot := slot + (CodeList+slot)^.Args[0].Data.i32 + 1;
-      if (slot < 0) or (slot > Count) then
+      if slot < 0 then
       begin
-        FreeExecutableMemory(ExecMem, 0);
+        JitFailAt := i;
         Exit(nil);
       end;
-      if slot = Count then tgt := SuccessLabel
-      else tgt := Labels[slot];
-      if tgt = nil then
-      begin
-        FreeExecutableMemory(ExecMem, 0);
-        Exit(nil);
-      end;
+      CaseTargets[k] := JumpTarget(slot);
+    end;
+    while (PtrUInt(Emitter.CurrentPosition) and 3) <> 0 do
+      Emitter.NOP;
+    tbl := Emitter.CurrentPosition;
+    CaseTables[j].Lea^ := Int32(PtrInt(tbl) - PtrInt(CaseTables[j].Lea) - 4);
+    for k := 0 to High(CaseTargets) do
+    begin
+      tgt := CaseTargets[k];
       Emitter.WriteBytes([0, 0, 0, 0]);
       PInt32(Emitter.CurrentPosition - 4)^ := Int32(PtrInt(tgt) - PtrInt(tbl));
     end;
@@ -1391,21 +1917,18 @@ begin
   // Regular patches — use SuccessLabel when exiting the block
   for j := 0 to High(Patches) do begin
     patch := Patches[j];
-    if (patch.TargetBCIndex < 0) or (patch.TargetBCIndex > Count) then begin
-      FreeExecutableMemory(ExecMem, 0);
+    if patch.TargetBCIndex < 0 then begin
+      JitFailAt := patch.AtBCIndex;
       Exit(nil);
     end;
-    if patch.TargetBCIndex = Count then
-      tgt := SuccessLabel          // ← exit path: needs SpillAll + xor
-    else
-      tgt := Labels[patch.TargetBCIndex];  // ← internal jump: direct
+    tgt  := JumpTarget(patch.TargetBCIndex);
     jend := PByte(patch.PatchLocation) + 4;
     rel  := PtrInt(tgt) - PtrInt(jend);
     patch.PatchLocation^ := Int32(rel);
   end;
 
   TotalSize := Emitter.CurrentPosition - ExecMem;
-  SetMemoryExecutable(ExecMem, TotalSize);
+  KeepCode(TotalSize);
   if hasCalls then
     Self.JitHasCalls := True;
   Result := ExecMem;

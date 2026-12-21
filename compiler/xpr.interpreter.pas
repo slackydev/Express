@@ -152,6 +152,15 @@ type
     JitHasCalls: Boolean;   // some JIT block makes native calls: they need JitAltStack
     JitAltStack: Pointer;
     NativeCallOK: array of Boolean; // bcCALLs a trace may make natively, while the JIT is built
+    FnIndex: array of Int32;        // the function table by DataLocation, while the JIT is built
+    GlobalSlot: array of Int32;     // see FindGlobalSlots, while the JIT is built
+    HostCall: array of Int32;       // see FindHostCalls, while the JIT is built
+    JitLeaves: Boolean;     // the block last emitted has a jump to code past it
+    CodeChunks: array of record    // the memory the JIT's code is in, see NewCode
+      Base: PByte;
+      Size, Used: SizeInt;
+    end;
+    JitFailAt: Int32;       // the instruction EmitJITBlock gave up on (from the block's start)
 
     // Tracking
     ProgramRawLocation, ProgramBase: Pointer;
@@ -186,11 +195,19 @@ type
     function AsString(): string;
 
     {$IFNDEF xpr_DisableJIT}
-    procedure FreeCodeBlock(CodePtr: Pointer; TotalSize: SizeInt);
+    function  NewCode(MaxSize: SizeInt): Pointer;
+    procedure KeepCode(CodeSize: SizeInt);
+    procedure SealCode();
     procedure FreeJIT(var BC: TBytecode);
     function EmitCodeBlock(CodeList: PBytecodeInstruction; Translation: TTranslateArray; Count: Int32; var TotalSize: SizeInt): Pointer;
     function EmitJITBlock(CodeList: PBytecodeInstruction; Count: Int32; var TotalSize: SizeInt; Settings:PCompilerSettings; CanJMP:Boolean=False;
                           FrameSize: SizeInt = -1; NativeBC: PBytecode = nil): Pointer;
+    procedure FindGlobalSlots(var BC: TBytecode);
+    procedure FindHostCalls(var BC: TBytecode);
+    function CanTraceOp(var BC: TBytecode; Idx: Int32; Jumps: Boolean): Boolean;
+    procedure BuildFunctionIndex(const BC: TBytecode);
+    function NativeCalleeFrame(const BC: TBytecode; DataLoc: PtrInt): Int32;
+    procedure ResolveAutoJIT(var BC: TBytecode);
     procedure CompileNativeBodies(var BC: TBytecode);
     procedure GenerateSuperInstructions(var BC: TBytecode; Translation: TTranslateArray);
     procedure x86_64_Compile(var BC: TBytecode; AllowJumps: Boolean);
@@ -1986,12 +2003,14 @@ begin
     {$i interpreter.super.bc2lb.inc}
     {$ENDIF}
     {$IFDEF CPUX86_64}
+    ResolveAutoJIT(BC);
     x86_64_Compile(BC, True);  // capture loops
     x86_64_Compile(BC, False); // capture linear
     {$ENDIF}
     {$IFNDEF xpr_DisableLowJIT}
     Self.GenerateSuperInstructions(BC, JumpTable);
     {$ENDIF}
+    SealCode();
     Self.HasCreatedJIT := True;
     {$IFDEF VERBOSE}
     WriteLn('JIT compilation successful');

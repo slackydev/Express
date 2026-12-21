@@ -476,6 +476,19 @@ begin
   end;
 end;
 
+// The register holding this local, which is forgotten: not written back
+function TGPRRegAllocator.Take(Offset: Int64; out Reg: EReg): Boolean;
+var i: Integer;
+begin
+  i := FindCached(Offset, mpLocal);
+  Result := i >= 0;
+  if Result then
+  begin
+    Reg := GPR_POOL[i];
+    ClearSlotAt(i);
+  end;
+end;
+
 // The locals in [Offset, Offset+Size) were just written in memory, behind
 // the allocator (a record copy): forget what registers hold of them. Expects
 // everything spilled (SpillAll) before the write.

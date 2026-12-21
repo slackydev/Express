@@ -234,6 +234,7 @@ type
     procedure Init(AEmitter: PJitEmitter);
     procedure AnalyzeTrace(CodeList: PBytecodeInstruction; Count: Integer; Settings: PCompilerSettings);
     function  FindReg(Offset: PtrInt; out Reg: EXMMReg): Boolean;
+    function  Take(Offset: PtrInt; out Reg: EXMMReg): Boolean;
     function  GetFreeScratch(MarkAsUsed: Boolean = False; Exclude: TXMMRegSet = []): EXMMReg;
     function  GetReg(const arg: TOperand; Exclude: TXMMRegSet = []): EXMMReg;
     function  Allocate(): EXMMReg;
@@ -278,6 +279,7 @@ type
     procedure InvalidateAll;
     procedure InvalidateAllIncludingVIP;
     procedure RestoreVIPs;
+    function  Take(Offset: Int64; out Reg: EReg): Boolean;
     procedure ForgetLocalRange(Offset, Size: Int64);
     procedure ClearSlot(Reg: EReg);
     procedure ForceEvict(Reg: EReg);
@@ -1140,6 +1142,17 @@ begin
   for i := Low(EXMMReg) to High(EXMMReg) do
     if Regs[i].VarArg.Data.Addr = Offset then begin Result:=True; Reg:=i; Exit; end;
   Result := False;
+end;
+
+// The register holding this local, which is forgotten: not written back
+function TXMMRegisterAllocator.Take(Offset: PtrInt; out Reg: EXMMReg): Boolean;
+begin
+  Result := FindReg(Offset, Reg);
+  if Result then
+  begin
+    Unset(Reg);
+    Regs[Reg].IsDirty := False;
+  end;
 end;
 
 function TXMMRegisterAllocator.GetFreeScratch(MarkAsUsed: Boolean; Exclude: TXMMRegSet): EXMMReg;

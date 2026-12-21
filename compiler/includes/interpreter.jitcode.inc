@@ -14,24 +14,59 @@ begin
 end;
 
 
-// Deallocates memory created by EmitCodeBlock.
-// Should be called on each opcode of bcSUPER and bcHOTLOOP.
-procedure TInterpreter.FreeCodeBlock(CodePtr: Pointer; TotalSize: SizeInt);
+//----------------------------------------------------------------------------
+// The memory for the JIT's code. The blocks lie one after another in large
+// chunks: with a mapping (so a page) each, thousands of small blocks would
+// all start in the same few lines of the instruction cache. A chunk can be
+// written until SealCode, and executed after it.
+//----------------------------------------------------------------------------
+const
+  CODE_CHUNK_SIZE = 1024 * 1024;
+
+// Room for a block of up to MaxSize bytes. The room is taken when KeepCode
+// says how much of it was used, a block that is given up needs nothing.
+function TInterpreter.NewCode(MaxSize: SizeInt): Pointer;
+var
+  n: Int32;
+  size: SizeInt;
 begin
-  FreeExecutableMemory(CodePtr, TotalSize);
+  n := High(CodeChunks);
+  if (n < 0) or (CodeChunks[n].Size - CodeChunks[n].Used < MaxSize) then
+  begin
+    size := Max(CODE_CHUNK_SIZE, MaxSize);
+    Result := AllocateExecutableMemory(size);
+    if Result = nil then Exit;
+    Inc(n);
+    SetLength(CodeChunks, n + 1);
+    CodeChunks[n].Base := Result;
+    CodeChunks[n].Size := size;
+    CodeChunks[n].Used := 0;
+  end;
+  Result := CodeChunks[n].Base + CodeChunks[n].Used;
 end;
 
-// Each block is owned by the bcSUPER or bcJIT opcode that holds it; the copy
-// in a whole-body bcNEWFRAME is only a shortcut and is not freed separately.
+procedure TInterpreter.KeepCode(CodeSize: SizeInt);
+begin
+  with CodeChunks[High(CodeChunks)] do
+    Used := Min((Used + CodeSize + 15) and not SizeInt(15), Size);
+end;
+
+procedure TInterpreter.SealCode();
+var n: Int32;
+begin
+  for n := 0 to High(CodeChunks) do
+    SetMemoryExecutable(CodeChunks[n].Base, CodeChunks[n].Size);
+end;
+
 procedure TInterpreter.FreeJIT(var BC: TBytecode);
 var i: Int32;
 begin
   for i := 0 to BC.Code.High do
     if BC.Code.Data[i].Code in [bcSUPER, bcJIT] then
-    begin
-      Self.FreeCodeBlock(Pointer(BC.Code.Data[i].Args[4].Data.Addr), 0);
       BC.Code.Data[i].Args[4].Data.Addr := 0;
-    end;
+  for i := 0 to High(CodeChunks) do
+    FreeExecutableMemory(CodeChunks[i].Base, 0);
+  CodeChunks := nil;
 end;
 
 //----------------------------------------------------------------------------
@@ -51,6 +86,12 @@ begin
 
   for code := 2 to Arg.nArgs - 1 do
     if not (Arg.Args[code].Pos in [mpLocal, mpImm]) then
+      Exit(False);
+
+  // The templates take a frame offset as unsigned. It is negative where the
+  // base of a static array from 5, say, lies before the frame.
+  for code := 0 to Arg.nArgs - 1 do
+    if (Arg.Args[code].Pos = mpLocal) and (Arg.Args[code].Data.Addr < 0) then
       Exit(False);
 
   code := Ord(Arg.Code);
@@ -101,6 +142,20 @@ begin
   for code := 0 to Arg.nArgs - 1 do
     if not (Arg.Args[code].Pos in [mpLocal, mpConst, mpImm]) then
       Exit(False);
+
+  case Arg.Code of
+    bcJNIL:
+      Exit(AllowJumps and (Arg.Args[0].Pos = mpLocal));
+    bcFILL:
+      Exit((Arg.Args[0].Pos = mpLocal) and InRange(Arg.Args[1].Data.Addr, 1, High(Int32)));
+    {$IFNDEF EXPRESS} // these call the host (see JitIncRef)
+    bcINCLOCK, bcDECLOCK:
+      Exit((Arg.Args[0].Pos = mpLocal) and (Arg.Args[0].BaseType in XprRefcountedTypes));
+    bcREFCNT:
+      Exit((Arg.Args[0].Pos = mpLocal) and (Arg.Args[1].Pos in [mpLocal, mpConst]) and
+           (Arg.Args[0].BaseType in XprRefcountedTypes));
+    {$ENDIF}
+  end;
 
   code := Ord(Arg.Code);
   
@@ -245,8 +300,8 @@ begin
     Inc(TotalSize, NativeUInt(dataPtrs[j].stop_) - NativeUInt(dataPtrs[j].start_));
   end;
 
-  // 2) Allocate writable+executable memory
-  ExecMem := AllocateExecutableMemory(TotalSize);
+  // 2) Allocate writable memory
+  ExecMem := NewCode(TotalSize);
   if ExecMem = nil then
   begin
     {$IFDEF VERBOSE}
@@ -286,8 +341,8 @@ begin
   {$ENDIF}
   Inc(offset, RetInstructionSize);
 
-  // 5) Flip protection to executable
-  SetMemoryExecutable(ExecMem, offset);
+  // 5) It becomes executable with the others (see SealCode)
+  KeepCode(offset);
   Result := ExecMem;
 end;
 
@@ -296,31 +351,28 @@ var
   i, k, n, h: Int32;
   total: SizeInt;
   execMem: Pointer;
-  boundries: array of Int32;
+  boundries: array of Boolean;
+
+  procedure AddBoundary(at: PtrInt);
+  begin
+    if (at >= 0) and (at < Length(boundries)) then boundries[at] := True;
+  end;
 
   function isBoundary(test: Int32): Boolean;
-  var m: Int32;
   begin
-    Result := False;
-    for m:=0 to High(boundries) do
-      if boundries[m] = test then
-        Exit(True);
+    Result := (test < Length(boundries)) and boundries[test];
   end;
 
 begin
   // IMPORTANT, PRECOMUTE ALL LANDINGSITES FOR EXISTING RELJMP
-  // STORE IT IN A LIST SO THAT WE NEVER CROSS A BASIC BLOCK
-  boundries := nil;
+  // MARK THEM SO THAT WE NEVER CROSS A BASIC BLOCK
+  SetLength(boundries, BC.Code.Size);
+  for i:=0 to High(boundries) do boundries[i] := False;
   for i:=0 to BC.Code.High do
     if BC.Code.Data[i].Code = bcRELJMP then
-    begin
-      SetLength(boundries, Length(boundries)+1);
-      boundries[High(boundries)] := i+BC.Code.Data[i].Args[0].Data.Arg;
-    end else if BC.Code.Data[i].Code in [bcJZ, bcJNZ] then
-    begin
-      SetLength(boundries, Length(boundries)+1);
-      boundries[High(boundries)] := i+BC.Code.Data[i].Args[1].Data.Arg;
-    end;
+      AddBoundary(i+BC.Code.Data[i].Args[0].Data.Arg)
+    else if BC.Code.Data[i].Code in [bcJZ, bcJNZ] then
+      AddBoundary(i+BC.Code.Data[i].Args[1].Data.Arg);
 
   i := 0;
   while i <= BC.Code.High do
@@ -368,6 +420,199 @@ begin
     end else
       Inc(i);
   end;
+end;
+
+// The compiler's own helpers follow the program: compiled when any of it is,
+// so a program that never asks for the JIT does not pay for building it.
+procedure TInterpreter.ResolveAutoJIT(var BC: TBytecode);
+var
+  i: Int32;
+  level: Int8;
+begin
+  level := 0;
+  for i := 0 to BC.Settings.High do
+    if BC.Settings.Data[i].JIT in [2, 3] then
+    begin
+      level := 2;
+      Break;
+    end;
+  for i := 0 to BC.Settings.High do
+    if BC.Settings.Data[i].JIT = JIT_AUTO then
+      BC.Settings.Data[i].JIT := level;
+end;
+
+//----------------------------------------------------------------------------
+// Globals in compiled code. A block keeps locals in registers, by their place
+// in the frame. A global can change under it by any call or pointer, so it is
+// loaded anew by each instruction that reads it, and written at once. The
+// instruction itself then works on a stand-in local (LoadGlobals and
+// StoreGlobal in EmitJITBlock), and the frames of the functions that need
+// them get room for those here.
+//   GlobalSlot[i] = the stand-ins' place in the frame of instruction i
+//   0: none, as in top level code. There the globals are the locals, and one
+//      variable would be known under two names.
+//----------------------------------------------------------------------------
+procedure TInterpreter.FindGlobalSlots(var BC: TBytecode);
+var
+  i, k, frame: Int32;
+begin
+  SetLength(GlobalSlot, BC.Code.Size);
+  frame := -1;
+  for i := 0 to BC.Code.High do
+  begin
+    GlobalSlot[i] := 0;
+    case BC.Code.Data[i].Code of
+      bcNEWFRAME:  frame := i;
+      bcRET_RAISE: frame := -1;
+      else
+        if (frame >= 0) and (BC.Settings.Data[i].JIT in [2, 3]) and
+           HasGlobals(BC.Code.Data[i]) and GlobalsReplaceable(BC.Code.Data[i]) then
+          GlobalSlot[i] := (BC.Code.Data[frame].Args[0].Data.Addr + 7) and not 7;
+    end;
+  end;
+
+  // the frames grow only now: all of a function's instructions share the room
+  frame := -1;
+  k := 0;
+  for i := 0 to BC.Code.High do
+    if BC.Code.Data[i].Code = bcNEWFRAME then
+      frame := i
+    else if (GlobalSlot[i] > 0) and (frame <> k) then
+    begin
+      BC.Code.Data[frame].Args[0].Data.Addr := GlobalSlot[i] + MAX_GLOBAL_OPERANDS * SizeOf(Pointer);
+      k := frame;
+    end;
+end;
+
+//----------------------------------------------------------------------------
+// Native routines (bcINVOKEX) that compiled code calls itself: the ones
+// XprIsJITCallable knows, when the pushes of the arguments and the call can
+// be compiled as one group. The pushes then emit nothing, and the call reads
+// the operands of its pushes (see EmitHostCall). For that nothing between
+// the first push and the call may jump, be jumped to, bail out, or change
+// what a push refers to. A call whose result is another's argument is a
+// group inside a group.
+//   HostCall[push] = index of the call + 1
+//   HostCall[call] = -(index of its first push + 1)
+//   0: not in a group, left to the interpreter
+//----------------------------------------------------------------------------
+const
+  HOST_CALL_MAX_ARGS = 8;   // the result slot included
+  HOST_CALL_MAX_SPAN = 64;  // instructions searched back for the pushes
+
+procedure TInterpreter.FindHostCalls(var BC: TBytecode);
+var
+  i, j, m, a, n, need: Int32;
+  IsTarget: array of Boolean;
+  Pushes: array[0..HOST_CALL_MAX_ARGS-1] of Int32;
+  instr: PBytecodeInstruction;
+  ok, inner: Boolean;
+
+  procedure Mark(t: PtrInt);
+  begin
+    if (t >= 0) and (t <= High(IsTarget)) then IsTarget[t] := True;
+  end;
+
+  // does instruction m touch the local (8 bytes) at Loc?
+  function Touches(m: Int32; Loc: PtrInt): Boolean;
+  var a: Int32; p: PBytecodeInstruction;
+  begin
+    p := @BC.Code.Data[m];
+    for a := 0 to p^.nArgs - 1 do
+      if (p^.Args[a].Pos = mpLocal) and (Abs(p^.Args[a].Data.Addr - Loc) < 64) then
+        Exit(True);
+    Result := False;
+  end;
+
+begin
+  HostCall := nil;
+  {$IFNDEF EXPRESS}
+  SetLength(HostCall, BC.Code.Size);
+  SetLength(IsTarget, BC.Code.Size + 1);
+  for i := 0 to High(HostCall) do HostCall[i] := 0;
+  for i := 0 to High(IsTarget) do IsTarget[i] := False;
+  for i := 0 to BC.Code.High do
+  begin
+    instr := @BC.Code.Data[i];
+    case instr^.Code of
+      bcRELJMP:             Mark(i + instr^.Args[0].Data.i32 + 1);
+      bcJZ, bcJNZ, bcJNIL:  Mark(i + instr^.Args[1].Data.i32 + 1);
+      bcJMP, bcIncTry:      Mark(instr^.Args[0].Data.i32);
+    end;
+  end;
+
+  for i := 0 to BC.Code.High do
+  begin
+    instr := @BC.Code.Data[i];
+    if (instr^.Code <> bcINVOKEX) or not (BC.Settings.Data[i].JIT in [2, 3]) then Continue;
+    need := instr^.Args[1].Data.u16;
+    if (need < 1) or (need > HOST_CALL_MAX_ARGS) or
+       not XprIsJITCallable(Pointer(instr^.Args[0].Data.Addr)) then Continue;
+
+    // the pushes, nearest = last pushed
+    ok := True;
+    n  := 0;
+    j  := i;
+    while ok and (n < need) do
+    begin
+      Dec(j);
+      if (j < 0) or (i - j > HOST_CALL_MAX_SPAN) or not (BC.Settings.Data[j].JIT in [2, 3]) then
+        ok := False
+      else
+        case BC.Code.Data[j].Code of
+          bcPUSH, bcPUSHREF:
+            begin
+              ok := (BC.Code.Data[j].Args[0].Pos = mpLocal) or
+                    ((BC.Code.Data[j].Code = bcPUSH) and (BC.Code.Data[j].Args[0].Pos in [mpConst, mpGlobal]));
+              Inc(n);
+              Pushes[need - n] := j;
+            end;
+          bcINVOKEX:
+            if HostCall[j] < 0 then j := -HostCall[j] - 1  // step over the inner group
+            else ok := False;
+          else
+            ok := CanTraceOp(BC, j, False) and not JitCanBail(BC.Code.Data[j], MemBases[mpConst]);
+        end;
+    end;
+    for m := j + 1 to i do
+      if ok and IsTarget[m] then ok := False;
+
+    // a PUSHREF pushes the pointer its operand holds then: it must still
+    // hold it at the call
+    for a := 0 to need - 1 do
+      if ok and (BC.Code.Data[Pushes[a]].Code = bcPUSHREF) then
+        for m := Pushes[a] + 1 to i - 1 do
+        begin
+          inner := (HostCall[m] <> 0) or not (BC.Code.Data[m].Code in [bcPUSH, bcPUSHREF]);
+          if inner and Touches(m, BC.Code.Data[Pushes[a]].Args[0].Data.Addr) then
+            ok := False;
+        end;
+    if not ok then Continue;
+
+    for a := 0 to need - 1 do HostCall[Pushes[a]] := i + 1;
+    HostCall[i] := -(j + 1);
+  end;
+  {$ENDIF}
+end;
+
+// An instruction that can be part of a block: the JIT compiles it, or it
+// belongs to a call of a native routine.
+function TInterpreter.CanTraceOp(var BC: TBytecode; Idx: Int32; Jumps: Boolean): Boolean;
+var
+  instr: TBytecodeInstruction;
+  a: Int32;
+begin
+  if BC.Code.Data[Idx].Code in [bcPUSH, bcPUSHREF, bcINVOKEX] then
+    Result := (Idx < Length(HostCall)) and (HostCall[Idx] <> 0)
+  else if (Idx < Length(GlobalSlot)) and (GlobalSlot[Idx] > 0) then
+  begin
+    // judged as it is with the stand-ins
+    instr := BC.Code.Data[Idx];
+    for a := 0 to instr.nArgs - 1 do
+      if instr.Args[a].Pos = mpGlobal then instr.Args[a].Pos := mpLocal;
+    Result := CanJIT_x86_64(instr, Jumps);
+  end else
+    Result := CanJIT_x86_64(BC.Code.Data[Idx], Jumps);
 end;
 
 //----------------------------------------------------------------------------
@@ -491,7 +736,7 @@ var
       begin
         if call.Args[a].Pos <> mpLocal then Exit;
       end
-      else if not (call.Args[a].Pos in [mpLocal, mpConst]) then Exit;
+      else if not (call.Args[a].Pos in [mpLocal, mpConst, mpGlobal]) then Exit;
     Result := cp;
   end;
 
@@ -499,7 +744,7 @@ var
   var t: Int32;
   begin
     case BC.Code.Data[idx].Code of
-      bcJZ, bcJNZ: t := idx + BC.Code.Data[idx].Args[1].Data.i32 + 1;
+      bcJZ, bcJNZ, bcJNIL: t := idx + BC.Code.Data[idx].Args[1].Data.i32 + 1;
       bcRELJMP:    t := idx + BC.Code.Data[idx].Args[0].Data.i32 + 1;
       else Exit(True);
     end;
@@ -549,7 +794,9 @@ begin
       instr := @BC.Code.Data[j];
       if not (BC.Settings.Data[j].JIT in [2, 3]) then ok := False
       else if instr^.Code = bcCALL then ok := True
-      else ok := CanJIT_x86_64(instr^, True) and not JitCanBail(instr^, MemBases[mpConst])
+      // freeing an object runs through all it holds: not on the JIT stack
+      else if (instr^.Code in [bcDECLOCK, bcREFCNT]) and (instr^.Args[0].BaseType = xtClass) then ok := False
+      else ok := CanTraceOp(BC, j, True) and not JitCanBail(instr^, MemBases[mpConst])
                  and JumpStaysIn(j, p, i);
       if not ok then Break;
     end;
@@ -616,10 +863,7 @@ begin
     if failed then
       for b := 0 to High(Bodies) do
         if Bodies[b].Code <> nil then
-        begin
-          FreeExecutableMemory(Bodies[b].Code, 0);
           Bodies[b].Code := nil;
-        end;
   until not failed;
 
   // 4. the calls traces may make natively too (see x86_64_Compile)
@@ -662,17 +906,18 @@ var
   loopDepth, totalSize: SizeInt;
   execMem: Pointer;
   ValidRelJmpLocations: specialize TArrayList<PtrUInt>;
-  CaseJumps: specialize TArrayList<Int32>;
+  LoopEnd: array of Int32;       // see FindLoops
+  CaseJumps: array of Boolean;   // RELJMPs that belong to a jump table
   current_instr: TBytecodeInstruction;
   found: Boolean;
 var
-  searchIdx, newFrameIdx: Int32;
+  searchIdx, newFrameIdx, failAt: Int32;
   isWholeBody: Boolean;
 
   // a bcCALL to a native body joins a trace as a native call
   function CanTrace(idx: Int32; Jumps: Boolean): Boolean;
   begin
-    Result := CanJIT_x86_64(BC.Code.Data[idx], Jumps) or
+    Result := CanTraceOp(BC, idx, Jumps) or
               ((BC.Code.Data[idx].Code = bcCALL) and (idx < Length(NativeCallOK)) and NativeCallOK[idx]);
   end;
 
@@ -682,6 +927,56 @@ var
     for m := trace_start to trace_start + trace_len - 1 do
       if BC.Code.Data[m].Code = bcCALL then Exit(True);
     Result := False;
+  end;
+
+  // Where a trace that can have Len instructions should end: not inside a
+  // native routine's group, and not in a loop it runs into. Such a loop goes
+  // on in the interpreter from its second round, so it gets its own trace.
+  function CutTrace(Len: Int32): Int32;
+  var m, last: Int32;
+  begin
+    Result := Len;
+    repeat
+      last := Result;
+      for m := trace_start to trace_start + last - 1 do
+        if ((m < Length(HostCall)) and (HostCall[m] > trace_start + last)) or
+           ((m > trace_start) and (m < Length(LoopEnd)) and (LoopEnd[m] >= trace_start + last)) then
+        begin
+          Result := m - trace_start;
+          Break;
+        end;
+    until Result = last;
+  end;
+
+  // LoopEnd[m]: the last instruction that jumps back to m, or -1
+  procedure FindLoops();
+  var m, t: Int32;
+  begin
+    SetLength(LoopEnd, BC.Code.Size + 1);
+    for m := 0 to High(LoopEnd) do LoopEnd[m] := -1;
+    for m := 0 to BC.Code.High do
+    begin
+      case BC.Code.Data[m].Code of
+        bcRELJMP:            t := m + BC.Code.Data[m].Args[0].Data.i32 + 1;
+        bcJZ, bcJNZ, bcJNIL: t := m + BC.Code.Data[m].Args[1].Data.i32 + 1;
+        else Continue;
+      end;
+      if (t >= 0) and (t <= m) then LoopEnd[t] := m;
+    end;
+  end;
+
+  // Something in a group could not be compiled: the interpreter runs it all
+  procedure DropHostCalls(At: Int32);
+  var m, k, call: Int32;
+  begin
+    for call := At to Min(At + 2*HOST_CALL_MAX_SPAN, High(HostCall)) do
+      if (HostCall[call] < 0) and (-HostCall[call] - 1 <= At) then
+      begin
+        m := -HostCall[call] - 1;
+        for k := m to call - 1 do
+          if HostCall[k] = call + 1 then HostCall[k] := 0;
+        HostCall[call] := 0;
+      end;
   end;
 
   // the RELJMPs of the jump table at idx: its slots, and at each slot's
@@ -696,7 +991,7 @@ var
     for m := idx + 1 to last do
     begin
       if BC.Code.Data[m].Code <> bcRELJMP then Exit;
-      CaseJumps.Add(m);
+      CaseJumps[m] := True;
       t := m + BC.Code.Data[m].Args[0].Data.i32 + 1;
       if t > maxT then maxT := t;
     end;
@@ -705,21 +1000,20 @@ var
       t := m + BC.Code.Data[m].Args[0].Data.i32 + 1;
       if (t - 1 > last) and (t - 1 <= BC.Code.High) and (BC.Code.Data[t - 1].Code = bcRELJMP) and
          (t - 1 + BC.Code.Data[t - 1].Args[0].Data.i32 + 1 >= maxT) then
-        CaseJumps.Add(t - 1);
+        CaseJumps[t - 1] := True;
     end;
   end;
-
-  function IsCaseJump(idx: Int32): Boolean;
-  var m: Int32;
-  begin
-    for m := 0 to CaseJumps.High do
-      if CaseJumps.Data[m] = idx then Exit(True);
-    Result := False;
-  end;
 begin
-  CaseJumps.Init([]);
   if AllowJumps then
+  begin
+    BuildFunctionIndex(BC);
+    FindGlobalSlots(BC);
+    FindHostCalls(BC);
     CompileNativeBodies(BC);
+    FindLoops();
+    SetLength(CaseJumps, BC.Code.Size);
+    for i := 0 to High(CaseJumps) do CaseJumps[i] := False;
+  end;
 
   i := 0;
 
@@ -752,13 +1046,14 @@ begin
         end;
 
         // 1. Conditional jump — record where its RELJMP counterpart should be
-        if current_instr.Code in [bcJZ, bcJNZ] then
+        if current_instr.Code in [bcJZ, bcJNZ, bcJNIL] then
         begin
           targetIdx := i + current_instr.Args[1].Data.i32;
           ValidRelJmpLocations.Add(targetIdx);
 
           // Heuristic: detect a loop
-          if (targetIdx > 0) and (BC.Code.Data[targetIdx].Code = bcRELJMP) then
+          if (targetIdx > 0) and (targetIdx <= BC.Code.High) and (BC.Code.Data[targetIdx].Code = bcRELJMP) and
+             (BC.Code.Data[targetIdx].Args[0].Data.i32 < 0) then
             Inc(loopDepth);
         end;
 
@@ -767,8 +1062,10 @@ begin
         if current_instr.Code in [bcJTABLE, bcJTABLE32] then
           AddCaseJumps(i);
 
-        // 2. RELJMP — only continue the trace if we expected it
-        if (current_instr.Code = bcRELJMP) and IsCaseJump(i) then
+        // 2. RELJMP — forward (an else, a break) it stays in the trace or
+        //    leaves it; back, only continue the trace if we expected it
+        if (current_instr.Code = bcRELJMP) and
+           (CaseJumps[i] or (current_instr.Args[0].Data.i32 >= 0)) then
         begin
           Inc(i);
           Continue;
@@ -780,7 +1077,13 @@ begin
             if ValidRelJmpLocations.Data[k] = i then
             begin found := True; Break; end;
 
-          if not found then Break;
+          if not found then
+          begin
+            // a `continue`: back to a place inside the trace is fine too
+            if i + current_instr.Args[0].Data.i32 + 1 < trace_start then Break;
+            Inc(i);
+            Continue;
+          end;
           Dec(loopDepth);
 
           // Finished a complete loop — end the trace here to avoid
@@ -796,10 +1099,19 @@ begin
       end;
 
       trace_len := i - trace_start;
-      // Compile the trace
+      if AllowJumps then trace_len := CutTrace(trace_len);
+      i := Max(trace_start + trace_len, trace_start + 1);
+      // Compile the trace. What can't be compiled ends it: try again up to there
       if trace_len >= MIN_JIT_OPCODE_COUNT then
       begin
-        execMem := EmitJITBlock(@BC.Code.Data[trace_start], trace_len, totalSize, @BC.Settings.Data[trace_start], True, -1, @BC);
+        repeat
+          execMem := EmitJITBlock(@BC.Code.Data[trace_start], trace_len, totalSize, @BC.Settings.Data[trace_start], True, -1, @BC);
+          if execMem <> nil then Break;
+          failAt    := trace_start + JitFailAt;
+          DropHostCalls(failAt);
+          trace_len := CutTrace(JitFailAt);
+        until trace_len < MIN_JIT_OPCODE_COUNT;
+        i := trace_start + trace_len;
 
         if execMem <> nil then
         begin
@@ -851,7 +1163,8 @@ begin
               BC.Code.Data[newFrameIdx].Args[1].Data.Addr := NativeInt(execMem);
               BC.Code.Data[newFrameIdx].Args[1].Pos       := mpImm; // Tag it as valid
               // native calls place their frames on the VM stack (see CompileNativeBodies)
-              if TraceHasCalls() then
+              // and the interpreter goes on after a jump out of the block
+              if TraceHasCalls() or JitLeaves then
                 BC.Code.Data[newFrameIdx].Args[3].Pos := mpImm;
             end;
           end;
@@ -862,7 +1175,8 @@ begin
           {$IFDEF VERBOSE}
           WriteLn('INFO (JIT x64): bailed on trace ', trace_start, '..', i-1);
           {$ENDIF}
-          i := trace_start + 1;
+          i := trace_start + trace_len;
+          if (i = failAt) or (trace_len = 0) then Inc(i);
         end;
       end;
     end
@@ -872,5 +1186,10 @@ begin
 
   // the linear pass is the last to need it
   if not AllowJumps then
+  begin
     NativeCallOK := nil;
+    FnIndex := nil;
+    HostCall := nil;
+    GlobalSlot := nil;
+  end;
 end;

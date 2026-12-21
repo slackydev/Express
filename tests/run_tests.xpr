@@ -57,6 +57,9 @@ import 'tests/test_switch.xpr'
 print 'Running test_frameinit:'
 import 'tests/test_frameinit.xpr'
 
+print 'Running test_jit:'
+import 'tests/test_jit.xpr'
+
 print 'Running test_class_release:'
 import 'tests/test_class_release.xpr'
 
