@@ -91,6 +91,11 @@ var pet: TAnimal := new TCat('Misty')
 pet.Speak() // Misty says Meow!
 ```
 
+Objects are reference counted. `x.Free()` gives up the reference `x` holds, and
+sets `x` to nil; other references keep the object alive. A class can declare
+`func Free()`, which runs once, when the last reference goes. (It does not run
+for objects that only kept each other alive, which are collected.)
+
 ### Exception handling
 
 ```pascal

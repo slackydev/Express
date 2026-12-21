@@ -264,6 +264,7 @@ type
     ManagedCount: Int32;           // how many are its own
     DeclType: TObject; // the XType_Class
     Cycles: TObject;   // the program's TCycleHeap if objects can form cycles, else nil
+    FreeAddr: PtrInt;  // the class's Free: its data location until emitted, then its code; -1 none
 
     constructor Create(ASelfID, AParentID: Int32);
   end;

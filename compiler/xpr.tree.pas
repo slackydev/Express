@@ -7776,9 +7776,34 @@ var
     end;
   end;
 
+  // x.Free() gives up the reference that x holds: x := nil. The body of Free
+  // runs when the last reference goes (__object_free, system/internals.xpr).
+  function GivesUpReference(): Boolean;
+  var SelfType: XType;
+  begin
+    Result := False;
+    if (SelfExpr = nil) or (Length(Args) > 0) or (not IsDestructor(Method)) then Exit;
+    SelfType := SelfExpr.ResType();
+    if (not (SelfType is XType_Class)) or XType_Class(SelfType).ManualFree then Exit;
+
+    Result := True;
+    if IsSelf(SelfExpr) then
+      ctx.RaiseException('`self` holds no reference to give up: call `Free` on the variable or field that refers to the object', FDocPos);
+
+    if (SelfExpr is XTree_Identifier) or (SelfExpr is XTree_Field) or (SelfExpr is XTree_Index) then
+      with XTree_Assign.Create(op_Asgn, SelfExpr, XTree_Pointer.Create('nil', ctx, FDocPos), ctx, FDocPos) do
+      try
+        FSettings := ctx.CurrentSetting(Self.FSettings);
+        Compile(NullResVar, Flags);
+      finally
+        Free();
+      end
+    else
+      SelfExpr.Compile(NullResVar, Flags); // a temporary: released as any other
+  end;
+
 var
   totalSlots: UInt16;
-  FreeingInstance: Boolean;
   MagicNode: XTree_Node;
   debug_name_id: TXprVar;
   err_str: string;
@@ -7791,7 +7816,6 @@ begin
 
   Result := NullResVar;
   Func   := NullResVar;
-  FreeingInstance := False;
   SelfVar := NullVar;
 
   // --- Might be a type cast or a magic intrinsic
@@ -7801,6 +7825,8 @@ begin
     Result := TryTypeCast(XTree_Identifier(Method).Name);
     if Result <> NullResVar then Exit;
   end;
+
+  if GivesUpReference() then Exit;
 
   debug_name_id := NullVar;
 
@@ -7831,18 +7857,6 @@ begin
       SelfExpr := nil;
     end;
 
-    // class destructor handling
-    // handled here as just another call (which it usually is)
-    FreeingInstance := (SelfExpr <> nil) and (SelfExpr.ResType() is XType_Class) and
-                       IsDestructor(Method);
-
-    if (Func = NullResVar) and FreeingInstance then
-    begin
-      SelfVar := SelfExpr.CompileLValue(NullVar);
-      //Self.Emit(GetInstr(icRELEASE, [SelfVar.IfRefDeref(ctx)]), FDocPos);
-      Exit;
-      (* nothing special - collect handles it *)
-    end;
   end else
   begin
     Func := Method.Compile(NullVar, Flags);
@@ -7981,12 +7995,6 @@ begin
     Self.Emit(GetInstr(icINVOKE, [Func, debug_name_id]), FDocPos);
   end;
 
-  //--
-  if FreeingInstance and (SelfVar <> NullVar) then
-  begin
-    (* nothing special - collect handles it *)
-    //Self.Emit(GetInstr(icRELEASE, [SelfVar.IfRefDeref(ctx)]), FDocPos);
-  end;
 end;
 
 
