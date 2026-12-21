@@ -63,6 +63,7 @@ type
     NoHints: Boolean;     // {$hints off}: suppress compiler hints
     NoWarnings: Boolean;  // {$warnings off}: suppress compiler warnings
     OneBasedStrings: Boolean; // {$zerobasedstrings off}: s[1] is the first char (Pascal frontend)
+    PascalInts: Boolean;      // Pascal source: a signed and an unsigned int compare as Int64
   end;
   PCompilerSettings = ^TCompilerSettings;
 

@@ -184,6 +184,7 @@ type
     CallingConvention: string;
     AccessStyle: EMethodType;
     IsAutocast: Boolean;
+    IsCtor: Boolean;       // a constructor (Pascal's named ones: T.CreateFmt(..) makes a T)
     // a header without a body (Pascal `forward`, a unit interface header):
     // the routine with its body replaces it in name lookups
     IsForward: Boolean;
@@ -818,6 +819,14 @@ begin
 
   // Integers can be written to pointers if it's ptr sized.
   if (Other is XType_Integer) and (Other.BaseType = xtInt) then
+    Exit(True);
+
+  // ^T to ^array[n] of T: a pointer to the first item is one to the items
+  if (Other.BaseType = xtPointer) and (Other is XType_Pointer) and
+     not (Other is XType_Array) and (XType_Pointer(Other).ItemType <> nil) and
+     (Self.ItemType is XType_StaticArray) and
+     (XType_StaticArray(Self.ItemType).ItemType <> nil) and
+     XType_StaticArray(Self.ItemType).ItemType.Equals(XType_Pointer(Other).ItemType) then
     Exit(True);
 
   Result := False;

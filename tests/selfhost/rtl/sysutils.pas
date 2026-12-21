@@ -31,6 +31,13 @@ type
   PQWord = ^UInt64;
   PExtended = ^Double;
   PAnsiChar = ^AnsiChar;
+  PUnicodeChar = ^UnicodeChar;
+  PWideChar = ^UnicodeChar;
+  PSizeUInt = ^SizeUInt;
+  TPointerArray = array[0..134217726] of Pointer;
+  PPointerArray = ^TPointerArray;
+  PNativeInt = ^NativeInt;
+  PNativeUInt = ^NativeUInt;
 
   // FPC's Variant, as far as Express's source uses it: a tagged value
   Variant = record
@@ -72,6 +79,8 @@ operator <= (a, b: Variant): Boolean;
 operator > (a, b: Variant): Boolean;
 operator >= (a, b: Variant): Boolean;
 function Null: Variant;
+// no host backtrace to dump here
+procedure DumpExceptionBacktrace(var F: TextFile);
 function VarIsNull(const V: Variant): Boolean;
 function VarType(const V: Variant): UInt16;
 function VarToStr(const V: Variant): string;
@@ -88,6 +97,8 @@ procedure UniqueString(var S: string);
 function StringRefCount(const S: string): SizeInt;
 function Trim(const S: string): string;
 function SameText(const A, B: string): Boolean;
+function CompareStr(const A, B: string): Int32;
+function CompareText(const A, B: string): Int32;
 function BoolToStr(B: Boolean; UseBoolStrs: Boolean = False): string;
 function StringReplace(const S, OldPattern, NewPattern: string; Flags: TReplaceFlags): string;
 function ExtractFileDir(const FileName: string): string;
@@ -106,6 +117,13 @@ function GetCurrentDir: string;
 function string.StartsWith(const Value: string): Boolean;
 function string.Split(const Sep: string): TStringArray; overload;
 function string.Split(const Seps: array of string): TStringArray; overload;
+// SysUtils' string helpers
+function string.ToInt64: Int64;
+function string.ToInteger: Int32;
+function string.ToBoolean: Boolean;
+function string.ToExtended: Double;
+function string.ToDouble: Double;
+function string.Replace(const OldPattern, NewPattern: string; Flags: TReplaceFlags): string;
 // SysUtils' type helpers for integers
 function Int32.ToString: string;
 function Int64.ToString: string;
@@ -114,9 +132,50 @@ function IncludeTrailingPathDelimiter(const S: string): string;
 function IncludeTrailingBackslash(const S: string): string;
 function FloatToStr(Value: Double; const FS: TFormatSettings): string;
 function StrToFloat(const S: string; const FS: TFormatSettings): Double;
+function TryStrToInt64(const S: string; out Value: Int64): Boolean;
+function StrToFloatDef(const S: string; const Default: Double; const FS: TFormatSettings): Double;
+function StrToFloatDef(const S: string; const Default: Double): Double;
+function TryStrToInt(const S: string; out Value: Int32): Boolean;
+function BoolToStr(B: Boolean; const TrueS, FalseS: string): string;
 
 
 implementation
+
+function TryStrToInt64(const S: string; out Value: Int64): Boolean;
+var i, d: Int32; neg: Boolean; v: UInt64;
+begin
+  Result := False;
+  Value := 0;
+  if Length(S) = 0 then Exit;
+  i := 1;
+  neg := S[1] = '-';
+  if (S[1] = '-') or (S[1] = '+') then Inc(i);
+  if i > Length(S) then Exit;
+  v := 0;
+  while i <= Length(S) do
+  begin
+    if (S[i] < '0') or (S[i] > '9') then Exit;
+    d := Ord(S[i]) - 48;
+    if v > ((UInt64(9223372036854775807) + 1) - UInt64(d)) div 10 then Exit;
+    v := v * 10 + UInt64(d);
+    Inc(i);
+  end;
+  if (not neg) and (v > UInt64(9223372036854775807)) then Exit;
+  if neg then Value := -Int64(v) else Value := Int64(v);
+  Result := True;
+end;
+
+function BoolToStr(B: Boolean; const TrueS, FalseS: string): string;
+begin
+  if B then Result := TrueS else Result := FalseS;
+end;
+
+function TryStrToInt(const S: string; out Value: Int32): Boolean;
+var v: Int64;
+begin
+  Result := TryStrToInt64(S, v) and (v >= -2147483648) and (v <= 2147483647);
+  if Result then Value := v else Value := 0;
+end;
 
 function RolDWord(Value: UInt32; N: Int32): UInt32;
 begin
@@ -135,7 +194,21 @@ end;
 
 function StrToFloat(const S: string; const FS: TFormatSettings): Double;
 begin
-  Result := 0;
+  Result := StrToFloat(S);
+end;
+
+function StrToFloatDef(const S: string; const Default: Double; const FS: TFormatSettings): Double;
+begin
+  try
+    Result := StrToFloat(S);
+  except
+    Result := Default;
+  end;
+end;
+
+function StrToFloatDef(const S: string; const Default: Double): Double;
+begin
+  Result := StrToFloatDef(S, Default, FormatSettings);
 end;
 
 
@@ -193,6 +266,36 @@ begin
     if not hit then Inc(i);
   end;
   Result += Copy(Self, start, Length(Self) - start + 1);
+end;
+
+function string.ToInt64: Int64;
+begin
+  Result := StrToInt64(Self);
+end;
+
+function string.ToInteger: Int32;
+begin
+  Result := StrToInt(Self);
+end;
+
+function string.ToBoolean: Boolean;
+begin
+  Result := SameText(Self, 'true') or (Self = '1') or SameText(Self, '-1');
+end;
+
+function string.ToExtended: Double;
+begin
+  Result := StrToFloat(Self);
+end;
+
+function string.ToDouble: Double;
+begin
+  Result := StrToFloat(Self);
+end;
+
+function string.Replace(const OldPattern, NewPattern: string; Flags: TReplaceFlags): string;
+begin
+  Result := StringReplace(Self, OldPattern, NewPattern, Flags);
 end;
 
 function Int32.ToString: string;
@@ -310,6 +413,22 @@ begin
   while (a <= b) and (S[a] <= ' ') do Inc(a);
   while (b >= a) and (S[b] <= ' ') do Dec(b);
   Result := Copy(S, a, b - a + 1);
+end;
+
+function CompareStr(const A, B: string): Int32;
+var i, n: Int32;
+begin
+  n := Length(A);
+  if Length(B) < n then n := Length(B);
+  for i := 1 to n do
+    if A[i] <> B[i] then
+      Exit(Ord(A[i]) - Ord(B[i]));
+  Result := Length(A) - Length(B);
+end;
+
+function CompareText(const A, B: string): Int32;
+begin
+  Result := CompareStr(LowerCase(A), LowerCase(B));
 end;
 
 function SameText(const A, B: string): Boolean;
@@ -495,6 +614,10 @@ end;
 operator >= (a, b: Variant): Boolean;
 begin
   Result := VarCompare(a, b) >= 0;
+end;
+
+procedure DumpExceptionBacktrace(var F: TextFile);
+begin
 end;
 
 end.

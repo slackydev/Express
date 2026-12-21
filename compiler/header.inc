@@ -49,6 +49,12 @@
   {$DEFINE xpr_DisableJIT}
 {$ENDIF}
 
+// Compiled by Express itself: no native JIT for now (direct-threaded labels
+// and machine code are FPC's business)
+{$IFDEF EXPRESS}
+  {$DEFINE xpr_DisableJIT}
+{$ENDIF}
+
 // UNTESTED:
 {$IFDEF UNIX}
 {$DEFINE xpr_NoX64_FFI}

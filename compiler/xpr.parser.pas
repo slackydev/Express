@@ -210,15 +210,23 @@ end;
 function Parse(Tokenizer: TTokenizer; ctx: TCompilerContext = nil): XTree_Node;
 var
   Parser: TParser;
+  OldPascalInts: Boolean;
 begin
   if ctx = nil then
     ctx := TCompilerContext.Create(Tokenizer.Data)
   else if ctx.MainFileContents = '' then
     ctx.MainFileContents := Tokenizer.Data;
 
+  // an Express unit imported from Pascal source keeps Express's own rules
+  OldPascalInts := ctx.FSettings.PascalInts;
+  ctx.FSettings.PascalInts := False;
   Parser := TParser.Create(Tokenizer, ctx);
-  Result := Parser.Parse();
-  Parser.Free();
+  try
+    Result := Parser.Parse();
+  finally
+    ctx.FSettings.PascalInts := OldPascalInts;
+    Parser.Free();
+  end;
 end;
 
 function Parse(AName: string; ctx: TCompilerContext; AScript: string): XTree_Node;

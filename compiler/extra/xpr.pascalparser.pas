@@ -77,6 +77,7 @@ type
     FClassParent: string;                // parent of the class whose body is parsed (lower case)
     FSystemQualified: Boolean;           // the name just read was written System.Name
     FGenericRecords: array of XTree_TypeDecl;  // generic records of this file: their methods go into them
+    FGenericNested:  array of XNodeArray;      // and the types declared in each one's body
     FGenericClasses: array of XTree_ClassDecl; // generic classes of this file: their method bodies go into them
     FEnumMemberNames: array of string;   // enum members, and their enum (an untyped [a, b] const is a set of it)
     FEnumMemberTypes: array of XType;
@@ -84,6 +85,9 @@ type
     FRoutineNames: TStringArray;         // every free routine so far: @Name is the routine itself
     FNoAutoCall:  Boolean;               // parsing the operand of @
     FRecordCtors: TStringArray;          // 'rec.name' of every record constructor
+    FClassStatics: TStringArray;         // 'class.name' of every class function / procedure
+    FStubParamNames: TStringArray;       // 'type.method' of a skipped header with defaults,
+    FStubParamPos:   array of Int32;     // and the token of its '('
     FPostRoutines: XNodeArray;           // made by ParseRoutine, declared after its result
     // record constants (const X = 1 inside a record): lowered to globals named
     // '!Type.X'; FTypeConsts holds 'type.x' -> global name
@@ -93,7 +97,9 @@ type
     FRecParentKeys, FRecParentVals: TStringArray; // child record -> parent, lower case
     FLastRecordParent: string;
     FRecordName: string;                 // the record whose body is being parsed
-    FPendingTypes: XNodeArray;           // type sections inside a record body, declared after it
+    FPendingTypes: XNodeArray;
+    FPendingProps: XNodeArray;           // property routines of the record being parsed
+    FTypeProps:   TStringArray;          // 'type.property' of every property           // type sections inside a record body, declared after it
     // `specialize G<T>` used as a type in place (a field, a var, a parameter):
     // a hidden type declaration '!spec.G<T>' is emitted before the declaration
     // that uses it, and the type is that name, resolved when compiled
@@ -160,6 +166,7 @@ type
     procedure ParseVisibilitySection(var Vis: EFieldVisibility; var IsStrict: Boolean);
     // Skip a method stub in a class body (header only, no begin..end)
     procedure SkipMethodStub(const ClsName: string = '');
+    function RecordCtorWrapper(const RecName: string): XTree_Node;
     // Collect one modifier token name; returns '' when no modifier found
     function ConsumeModifier(out IsForward: Boolean): string;
 
@@ -236,7 +243,7 @@ uses xpr.Errors, xpr.Utils, xpr.PascalTokenizer;
 function ParsePascal(Tokenizer: TTokenizer; ctx: TCompilerContext = nil): XTree_Node;
 var
   Parser: TPascalParser;
-  OldNoHints: Boolean;
+  OldNoHints, OldPascalInts: Boolean;
   PCharT: XType;
 begin
   if ctx = nil then
@@ -274,17 +281,29 @@ begin
   PCharT := XType_Pointer.Create(ctx.GetType(xtAnsiChar));
   ctx.AddManagedType(PCharT);
   ctx.AddType('pchar',     PCharT);
+  PCharT := XType_Pointer.Create(ctx.GetType(xtAnsiString));
+  ctx.AddManagedType(PCharT);
+  ctx.AddType('pansistring', PCharT);
+  ctx.AddType('pstring',     PCharT);
+  // the interpreter's own wide strings: Express's UnicodeString
+  PCharT := XType_Pointer.Create(ctx.GetType(xtUnicodeString));
+  ctx.AddManagedType(PCharT);
+  ctx.AddType('punicodestring', PCharT);
+  ctx.AddType('pwidestring',    PCharT);
   ctx.AddType('pansichar', PCharT);
 
   // Pascal reads globals from routines freely and Lape gives no such hints,
   // so Pascal source starts with hints off; {$hints on} turns them back on.
   OldNoHints := ctx.FSettings.NoHints;
   ctx.FSettings.NoHints := True;
+  OldPascalInts := ctx.FSettings.PascalInts;
+  ctx.FSettings.PascalInts := True;
   Parser := TPascalParser.Create(Tokenizer, ctx);
   try
     Result := Parser.ParseProgram();
   finally
     ctx.FSettings.NoHints := OldNoHints;
+    ctx.FSettings.PascalInts := OldPascalInts;
     Parser.Free();
   end;
 end;
@@ -971,14 +990,89 @@ begin
   end;
 end;
 
+{ The record constructor whose header starts at Current (constructor Name(..)):
+  the static function !TRec.Name(args): TRec that makes the record and calls
+  its __ctor_Name(args) on it. Current is left where it was. }
+function TPascalParser.RecordCtorWrapper(const RecName: string): XTree_Node;
+var
+  SavedPos, n, k: Int32;
+  Doc: TDocPos;
+  CtorName: string;
+  Names: TStringArray;
+  Pass: TPassArgsBy;
+  Types: XTypeArray;
+  Defs, CallArgs: XNodeArray;
+  HasDefs, IsRef: Boolean;
+  PT, RecT: XType;
+  D: XTree_Node;
+  Call: XTree_Invoke;
+  Fn: XTree_Function;
+begin
+  SavedPos := FPos;
+  Doc := DocPos;
+  Names := nil; Pass := nil; Types := nil; Defs := nil; HasDefs := False;
+  try
+    Next(); // constructor
+    CtorName := Current.Value;
+    Next();
+    if NextIf(tkLPARENTHESES) then
+    begin
+      while Current.Token <> tkRPARENTHESES do
+      begin
+        IsRef := NextIf(tkKW_VAR) or NextIf(tkKW_REF) or NextIfIdent('out');
+        // constref is read-only: passing it by value is the same, and lets calls convert
+        if NextIf(tkKW_CONST) or NextIfIdent('constref') then IsRef := False;
+        n := 0;
+        repeat
+          Names += Current.Value;
+          Inc(n);
+          Consume(tkIDENT);
+        until not NextIf(tkCOMMA);
+        Consume(tkCOLON);
+        PT := ParseTypeDefinition();
+        D := nil;
+        if NextIf(tkEQ) or NextIf(tkASGN) then
+        begin
+          D := ParseExpression();
+          HasDefs := True;
+        end;
+        for k := 1 to n do
+        begin
+          Types += PT;
+          if IsRef then Pass += pbRef else Pass += pbCopy;
+          Defs += D;
+        end;
+        if not NextIf(tkSEMI) then Break;
+      end;
+    end;
+  finally
+    FPos := SavedPos;
+  end;
+
+  RecT := XType.Create(xtUnknown);
+  RecT.Name := RecName;
+  FContext.AddManagedType(RecT);
+
+  SetLength(CallArgs, Length(Names));
+  for k := 0 to High(Names) do
+    CallArgs[k] := XTree_Identifier.Create(Names[k], FContext, Doc);
+  Call := XTree_Invoke.Create(XTree_Identifier.Create('__ctor_' + CtorName, FContext, Doc), CallArgs, FContext, Doc);
+  Call.SelfExpr := XTree_Identifier.Create('Result', FContext, Doc);
+  Fn := XTree_Function.Create('!' + RecName + '.' + CtorName, Names, Pass, Types, RecT,
+                              XTree_ExprList.Create([Call], FContext, Doc), FContext, Doc);
+  if HasDefs then Fn.ArgDefaults := Defs;
+  Result := Fn;
+end;
+
 { Skip a method stub in a class body - header only, no begin..end block.
   On entry Current points at the procedure/function/constructor/destructor token. }
 procedure TPascalParser.SkipMethodStub(const ClsName: string = '');
 var
-  depth: Int32; IsForward, IsOp: Boolean; ModName: string;
+  depth, ParamPos: Int32; IsForward, IsOp, IsCtor, HasDefault: Boolean; ModName: string;
   MName, Mods: string;
 begin
   IsOp := Current.Token = tkKW_OPERATOR;
+  IsCtor := Current.Token = tkKW_CONSTRUCTOR;
   Next(); // consume the method-kind token
 
   MName := '';
@@ -1015,12 +1109,22 @@ begin
   // Parameter list
   if Current.Token = tkLPARENTHESES then
   begin
+    ParamPos := FPos;
+    HasDefault := False;
     Next(); depth := 1;
     while (depth > 0) and (Current.Token <> tkUNKNOWN) do
     begin
       if Current.Token = tkLPARENTHESES then Inc(depth)
-      else if Current.Token = tkRPARENTHESES then Dec(depth);
+      else if Current.Token = tkRPARENTHESES then Dec(depth)
+      else if (depth = 1) and (Current.Token in [tkEQ, tkASGN]) then HasDefault := True;
       if depth > 0 then Next();
+    end;
+    // the body may leave the defaults out: it takes them from here
+    if HasDefault and (ClsName <> '') and (MName <> '') then
+    begin
+      FStubParamNames += XprCase(ClsName + '.' + MName);
+      SetLength(FStubParamPos, Length(FStubParamPos) + 1);
+      FStubParamPos[High(FStubParamPos)] := ParamPos;
     end;
     if Current.Token = tkRPARENTHESES then Next();
   end;
@@ -1040,6 +1144,11 @@ begin
     ModName := ConsumeModifier(IsForward);
     if ModName <> '' then Mods := Mods + ModName + ';';
   until ModName = '';
+
+  // a method of the type from here on, so a bare call of it in an earlier
+  // body (y := Get, Get's body further down) is a call on Self
+  if (ClsName <> '') and (MName <> '') and not (IsOp or IsCtor) then
+    FTypeMethods += XprCase(ClsName + '.' + MName);
 
   // Store modifiers from the class stub to be applied later during implementation
   if (ClsName <> '') and (Mods <> '') and (MName <> '') then
@@ -1391,6 +1500,7 @@ var
   BaseType: XType;
   PtrType: XType_Pointer;
   GenericType: XTree_TypeDecl;
+  Nested: XNodeArray;
   ClassNode: XTree_Node;
   SetT: XType;
   i, j: Int32;
@@ -1538,6 +1648,7 @@ begin
                (XType_Record(BaseType).FieldTypes.Data[i].BaseType = xtUnknown) and
                (XprCase(XType_Record(BaseType).FieldTypes.Data[i].Name) = XprCase(XTree_TypeDecl(FPendingTypes[j]).Name)) then
               XType_Record(BaseType).FieldTypes.Data[i] := XTree_TypeDecl(FPendingTypes[j]).TypeDef;
+      Nested := FPendingTypes;
       Result += FPendingTypes; FPendingTypes := nil;
       Result += FPendingSpecs; FPendingSpecs := nil;
       GenericType := XTree_TypeDecl.Create(TypeName, BaseType, FContext, Doc);
@@ -1545,7 +1656,11 @@ begin
       SetLength(GenericType.TypeConstraints, Length(GenericType.TypeParams));
       Result += GenericType;
       if BaseType is XType_Record then
+      begin
         Insert(GenericType, FGenericRecords, Length(FGenericRecords));
+        SetLength(FGenericNested, Length(FGenericRecords));
+        FGenericNested[High(FGenericNested)] := Nested;
+      end;
     end else
     begin
       FPendingConsts := nil;
@@ -1575,6 +1690,7 @@ begin
       FNamedTypes[High(FNamedTypes)].T    := BaseType;
       Result += FPendingSpecs; FPendingSpecs := nil;
       Result += XTree_TypeDecl.Create(TypeName, BaseType, FContext, Doc);
+      Result += FPendingProps; FPendingProps := nil;
     end;
 
     NextIf(tkSEMI);
@@ -1839,8 +1955,9 @@ begin
     begin
       while Current.Token <> tkRPARENTHESES do
       begin
-        IsRef := NextIf(tkKW_VAR) or NextIfIdent('out') or NextIfIdent('constref');
-        if NextIf(tkKW_CONST) then IsRef := False;
+        IsRef := NextIf(tkKW_VAR) or NextIfIdent('out');
+        // constref is read-only: passing it by value is the same, and lets calls convert
+        if NextIf(tkKW_CONST) or NextIfIdent('constref') then IsRef := False;
 
         // Differentiate between named args "n: Int32" and unnamed args "Int32"
         if (Current.Token = tkIDENT) and (Peek(1).Token in [tkCOMMA, tkCOLON]) then
@@ -2280,6 +2397,8 @@ begin
       begin
         FRecordCtors += XprCase(RecName + '.' + Peek(1).Value);
         AddStaticMethod(RecName, Peek(1).Value);
+        // declared with the record, so other units reach it before the body
+        FPendingProps += RecordCtorWrapper(RecName);
       end;
       i := Length(FMethodStubs);
       SkipMethodStub(RecName);
@@ -2288,7 +2407,12 @@ begin
         AddStaticMethod(RecName, Copy(FMethodStubs[i].Name, Length(RecName) + 2, MaxInt));
       Continue;
     end;
-    if Current.Token = tkKW_PROPERTY then begin SkipProperty(); Continue; end;
+    // a property of the record: its routines are declared after the record
+    if Current.Token = tkKW_PROPERTY then
+    begin
+      FPendingProps += ParseClassProperty(RecName, nil);
+      Continue;
+    end;
     if (Current.Token = tkKW_CLASS) and (Peek(1).Token = tkKW_VAR) then Next();
     if Current.Token = tkKW_VAR then begin Next(); Continue; end;
 
@@ -2458,6 +2582,16 @@ begin
       if Current.Token = tkKW_PROPERTY then
       begin
         SkipProperty();
+        Continue;
+      end;
+      // class function / class procedure: a static method, !TFoo.Name, so
+      // TFoo.Name(..) reaches it from any unit
+      if (Current.Token in [tkKW_FUNC, tkIDENT]) and (Peek(1).Token = tkIDENT) and
+         ((XprCase(Current.Value) = 'function') or (XprCase(Current.Value) = 'procedure')) then
+      begin
+        FClassStatics += XprCase(ClsName + '.' + Peek(1).Value);
+        AddStaticMethod(ClsName, Peek(1).Value);
+        SkipMethodStub(ClsName);
         Continue;
       end;
       if Current.Token in [tkKW_FUNC, tkKW_CONSTRUCTOR] then
@@ -2718,6 +2852,38 @@ var
     Annotations.List := Kept;
   end;
 
+  // the defaults of the parameter list whose '(' is token Pos, one per name
+  function StubDefaults(Pos: Int32): XNodeArray;
+  var
+    SavedPos, n, k: Int32;
+    D: XTree_Node;
+  begin
+    Result := nil;
+    SavedPos := FPos;
+    FPos := Pos;
+    try
+      Next();
+      while Current.Token <> tkRPARENTHESES do
+      begin
+        if not (NextIf(tkKW_VAR) or NextIf(tkKW_REF) or NextIfIdent('out') or NextIfIdent('constref')) then
+          NextIf(tkKW_CONST);
+        n := 0;
+        repeat
+          Inc(n);
+          Consume(tkIDENT);
+        until not NextIf(tkCOMMA);
+        Consume(tkCOLON);
+        ParseTypeDefinition();
+        D := nil;
+        if NextIf(tkEQ) or NextIf(tkASGN) then D := ParseExpression();
+        for k := 1 to n do Result += D;
+        if not NextIf(tkSEMI) then Break;
+      end;
+    finally
+      FPos := SavedPos;
+    end;
+  end;
+
   function InStrArr(const S: string; const A: TStringArray): Boolean;
   var k: Int32;
   begin
@@ -2737,6 +2903,8 @@ var
 
 var
   FullMName, SavedMods, SavedSelf, SavedInherit, SavedInheritParent, SavedStaticSelf: string;
+  NestedInMethod: Boolean;
+  SelfWith: XTree_With;
   j, SavedVars: Int32;
   SavedInheritArgs: TStringArray;
   SavedInheritSelf, LooseOverride, IsStatic, StubStatic, RecCtor: Boolean;
@@ -2744,6 +2912,7 @@ var
   CallArgs: XNodeArray;
   CtorCall: XTree_Invoke;
   CtorFn: XTree_Function;
+  StubDefs: XNodeArray;
   SavedGenParams: TStringArray;
   StaticOf: string;
   SplitMods: TStringArray;
@@ -2845,8 +3014,9 @@ begin
     while Current.Token <> tkRPARENTHESES do
     begin
       // Passing convention: var / out / constref by reference, const by value
-      IsRef := NextIf(tkKW_VAR) or NextIf(tkKW_REF) or NextIfIdent('out') or NextIfIdent('constref');
-      if NextIf(tkKW_CONST) then IsRef := False;
+      IsRef := NextIf(tkKW_VAR) or NextIf(tkKW_REF) or NextIfIdent('out');
+      // constref is read-only: passing it by value is the same, and lets calls convert
+      if NextIf(tkKW_CONST) or NextIfIdent('constref') then IsRef := False;
 
       SetLength(ParamIdents, 0);
       repeat
@@ -2874,6 +3044,20 @@ begin
     end;
     Consume(tkRPARENTHESES);
   end;
+
+  // a method whose header in the type body had defaults the body leaves out
+  if (TypePrefix <> '') and not HasDefaults then
+    for i := 0 to High(FStubParamNames) do
+      if FStubParamNames[i] = XprCase(TypePrefix + '.' + FuncName) then
+      begin
+        StubDefs := StubDefaults(FStubParamPos[i]);
+        if Length(StubDefs) = Length(ArgsNames) then
+        begin
+          ArgsDefaults := StubDefs;
+          HasDefaults := True;
+          Break;
+        end;
+      end;
 
   // Return type for functions (not for constructor/destructor)
   if (isOperator or isProperty) and (Current.Token = tkCOLON) then IsFunction := True;
@@ -2945,6 +3129,13 @@ begin
         StubStatic := True;
       end;
 
+  // a class's `class function`: static
+  if (TypePrefix <> '') and InStrArr(XprCase(TypePrefix + '.' + FuncName), FClassStatics) then
+  begin
+    IsStatic := True;
+    StubStatic := True;
+  end;
+
   // static type method: a free routine named '!T.M', reached through T.M or x.M
   StaticOf := '';
   if IsStatic and (TypePrefix <> '') and (StubStatic or not IsClassMethod(TypePrefix, FuncName)) then
@@ -3004,6 +3195,7 @@ begin
   SavedInheritArgs := FInheritArgs;
   SavedInheritSelf := FInheritSelf;
   FInheritTarget := '';
+  FInheritArgs := ArgsNames; // a bare `inherited` passes this routine's parameters
   SavedInheritParent := FInheritParent;
   FInheritParent := '';
   LooseOverride := False;
@@ -3064,6 +3256,9 @@ begin
   SavedStaticSelf := FStaticSelf;
   FSelfType := TypePrefix;
   FStaticSelf := '';
+  // a routine nested in a method sees Self's fields too (Self is captured)
+  NestedInMethod := (TypePrefix = '') and (StaticOf = '') and (SavedSelf <> '') and (SavedStaticSelf = '');
+  if NestedInMethod then FSelfType := SavedSelf;
   if StaticOf <> '' then
   begin
     FSelfType := StaticOf;
@@ -3110,14 +3305,17 @@ begin
       Break;
   end;
 
-  if TypePrefix <> '' then
-    Body.List += XTree_With.Create(
+  if (TypePrefix <> '') or NestedInMethod then
+  begin
+    SelfWith := XTree_With.Create(
                    [XTree_Identifier.Create('self', FContext, Doc)],
                    ParseBlock(),
                    FContext,
                    Doc
-                 )
-  else
+                 );
+    SelfWith.ImplicitSelf := True;
+    Body.List += SelfWith;
+  end else
     Body.List += ParseBlock();
   Consume(tkSEMI);
   finally
@@ -3164,7 +3362,7 @@ begin
      SpliceGenericMethod(TypePrefix, XTree_Function(Result)) then
     Exit(XTree_Pass.Create(FContext, Doc));
 
-  if RecCtor and (Body <> nil) then
+  if False then
   begin
     SetLength(CallArgs, Length(ArgsNames));
     for i := 0 to High(ArgsNames) do
@@ -3212,7 +3410,8 @@ var
     for k := 0 to High(Known) do
       if (Known[k] is XTree_Function) and (XprCase(XTree_Function(Known[k]).Name) = XprCase(N)) then
         Exit(True);
-    Result := False;
+    // a record's methods are known by their headers
+    Result := IsTypeMethod(ClsName, N);
   end;
 
   function SelfNode(): XTree_Node;
@@ -3266,7 +3465,7 @@ var
       if (Length(IdxNames) > 0) or IsMethodName(WriteName) then
       begin
         Inv := XTree_Invoke.Create(XTree_Identifier.Create(WriteName, FContext, Doc),
-                 IndexArgs() + [XTree_Identifier.Create('Value', FContext, Doc)], FContext, Doc);
+                 IndexArgs() + XTree_Node(XTree_Identifier.Create('Value', FContext, Doc)), FContext, Doc);
         Inv.SelfExpr := SelfNode();
         Get := Inv;
       end else
@@ -3344,6 +3543,7 @@ begin
     FContext.AddManagedType(SelfT);
   end;
 
+  FTypeProps += XprCase(ClsName + '.' + PropName);
   Emit(PropName);
   if IsDefault then Emit('__index__');
 end;
@@ -3363,6 +3563,20 @@ begin
       Fn.TypeParams       := nil;
       Fn.TypeConstraints  := nil;
       Fn.IsImplementation := False;
+      // a parameter or result typed by one of the record's own types (_TArr):
+      // that type itself, so the specialization substitutes in it
+      if i <= High(FGenericNested) then
+        for k := 0 to High(FGenericNested[i]) do
+          if FGenericNested[i][k] is XTree_TypeDecl then
+          begin
+            for Found := 0 to High(Fn.ArgTypes) do
+              if (Fn.ArgTypes[Found] <> nil) and (Fn.ArgTypes[Found].BaseType = xtUnknown) and
+                 (XprCase(Fn.ArgTypes[Found].Name) = XprCase(XTree_TypeDecl(FGenericNested[i][k]).Name)) then
+                Fn.ArgTypes[Found] := XTree_TypeDecl(FGenericNested[i][k]).TypeDef;
+            if (Fn.RetType <> nil) and (Fn.RetType.BaseType = xtUnknown) and
+               (XprCase(Fn.RetType.Name) = XprCase(XTree_TypeDecl(FGenericNested[i][k]).Name)) then
+              Fn.RetType := XTree_TypeDecl(FGenericNested[i][k]).TypeDef;
+          end;
       FGenericRecords[i].Methods += Fn;
       Exit(True);
     end;
@@ -3526,7 +3740,11 @@ begin
       // is a parameterless procedure call (e.g. `MyGreeter.SayHello;`).
       if Result is XTree_Identifier then
       begin
-        Result := XTree_Invoke.Create(Result, nil, FContext, Result.FDocPos);
+        // a bare Free in `with x do`: objects are reference counted
+        if (XprCase(XTree_Identifier(Result).Name) = 'free') and (Length(FWithTypes) > 0) then
+          Result := XTree_Pass.Create(FContext, Result.FDocPos)
+        else
+          Result := XTree_Invoke.Create(Result, nil, FContext, Result.FDocPos);
       end
       else if Result is XTree_Field then
       begin
@@ -3545,9 +3763,10 @@ begin
       else if Result is XTree_Invoke then
       begin
         inv := XTree_Invoke(Result);
+        // x.Free, and a bare Free in `with x do`: objects are reference counted
         if (inv.Method is XTree_Identifier) and
            (XprCase(XTree_Identifier(inv.Method).Name) = 'free') and
-           (inv.SelfExpr <> nil) then
+           ((inv.SelfExpr <> nil) or ((Length(inv.Args) = 0) and (Length(FWithTypes) > 0))) then
         begin
           Result := XTree_Pass.Create(FContext, Result.FDocPos);
         end
@@ -3605,6 +3824,16 @@ begin
         end;
       until not NextIf(tkCOMMA);
     Consume(tkRPARENTHESES);
+  end;
+  // WriteLn(StdErr, ..): Express has one output, so it goes to stdout
+  if (Length(Args) > 0) and (Args[0] is XTree_Identifier) and
+     ((XprCase(XTree_Identifier(Args[0]).Name) = 'stderr') or
+      (XprCase(XTree_Identifier(Args[0]).Name) = 'erroutput') or
+      (XprCase(XTree_Identifier(Args[0]).Name) = 'stdout') or
+      (XprCase(XTree_Identifier(Args[0]).Name) = 'output')) and
+     (FContext.TryGetVar(XTree_Identifier(Args[0]).Name).VarType = nil) then
+  begin
+    Delete(Args, 0, 1); Delete(Widths, 0, 1); Delete(Decs, 0, 1);
   end;
   W := XTree_Write.Create(Args, IsLn, FContext, Doc);
   W.Widths   := Widths;
@@ -4243,6 +4472,7 @@ end;
 
 function TPascalParser.SetConstType(Expr: XTree_Node): XType;
 var
+  V: TXprVar;
   First: XTree_Node;
   i: Int32;
   N: string;
@@ -4258,6 +4488,10 @@ begin
   for i := High(FEnumMemberNames) downto 0 do
     if FEnumMemberNames[i] = N then
       Exit(MakeSetType(FEnumMemberTypes[i], 0, 0));
+  // a member of an enum from a used unit
+  V := FContext.TryGetVar(XTree_Identifier(First).Name);
+  if V.VarType is XType_Enum then
+    Exit(MakeSetType(V.VarType, 0, 0));
 end;
 
 procedure TPascalParser.AddIntConst(const Name: string; V: Int64);
@@ -4589,6 +4823,14 @@ begin
   Result := XTree_Invoke.Create(XTree_Identifier.Create(TypeName, FContext, Doc), [Result], FContext, Doc);
 end;
 
+function InStrList(const S: string; const A: TStringArray): Boolean;
+var k: Int32;
+begin
+  for k := 0 to High(A) do
+    if A[k] = S then Exit(True);
+  Result := False;
+end;
+
 function TPascalParser.ParsePrimary(): XTree_Node;
 var
   Doc:     TDocPos;
@@ -4597,7 +4839,8 @@ var
   RetExpr: XTree_Node;
   LValue, Step: XTree_Node;
   IsInc, IsSys: Boolean;
-  S, S2:   string;
+  S, S2, InhName: string;
+  HadParens: Boolean;
   RangeHi: XNodeArray;
   HasRange: Boolean;
   PType:   XType;
@@ -4721,6 +4964,13 @@ begin
         FTokenizer.Tokens[FPos].Value := Current.Value + '1';
     end;
 
+    // FillByte(var x; count, value) fills x itself, as FillChar does
+    if (S = 'fillbyte') and (Peek(1).Token = tkLPARENTHESES) and (ArgCountAhead() = 3) then
+    begin
+      FTokenizer.Tokens[FPos].Value := 'FillChar';
+      S := 'fillchar';
+    end;
+
     // Ord(x)  ->  Int64(x): any ordinal (the system Ord only takes a Char)
     if (S = 'ord') and (Peek(1).Token = tkLPARENTHESES) then
     begin
@@ -4747,14 +4997,25 @@ begin
   begin
     Next(); // consume 'inherited'
     SetLength(Args, 0);
-    // Optional method name (consumed but not currently forwarded to the node)
-    // TODO
-    if (Current.Token = tkIDENT) and (Peek(1).Token = tkLPARENTHESES) then
-      Next(); // skip name for now - Express InheritedCall uses current method name
-    if NextIf(tkLPARENTHESES) then
+    // inherited Name(args) / inherited Name: the parent's method by name
+    InhName := '';
+    if (Current.Token = tkIDENT) and not (Peek(1).Token in [tkASGN, tkDOT]) then
+    begin
+      InhName := Current.Value;
+      Next();
+    end;
+    HadParens := NextIf(tkLPARENTHESES);
+    if HadParens then
     begin
       if Current.Token <> tkRPARENTHESES then Args := ParseExpressionList();
       Consume(tkRPARENTHESES);
+    end;
+    if (InhName <> '') and (FInheritParent = '') and
+       ((FInheritTarget = '') or (XprCase(InhName) <> XprCase(FInheritTarget))) then
+    begin
+      Result := XTree_InheritedCall.Create(Args, FContext, Doc);
+      XTree_InheritedCall(Result).InhMethod := InhName;
+      Exit;
     end;
     if FInheritParent <> '' then
     begin
@@ -4785,6 +5046,10 @@ begin
         Exit(XTree_ShadowedCall.Create(FInheritTarget, Args, XTree_Identifier.Create('Self', FContext, Doc), FContext, Doc));
       Exit(XTree_ShadowedCall.Create(FInheritTarget, Args, nil, FContext, Doc));
     end;
+    // a bare `inherited` passes this routine's own parameters
+    if (InhName = '') and (Length(Args) = 0) and not HadParens then
+      for i := 0 to High(FInheritArgs) do
+        Args += XTree_Identifier.Create(FInheritArgs[i], FContext, Doc);
     Exit(XTree_InheritedCall.Create(Args, FContext, Doc));
   end;
 
@@ -4825,6 +5090,10 @@ begin
               Exit(XTree_Identifier.Create(TypeConstFor(FWithTypes[i], S), FContext, Doc));
           if (FSelfType <> '') and (TypeConstFor(FSelfType, S) <> '') then
             Exit(XTree_Identifier.Create(TypeConstFor(FSelfType, S), FContext, Doc));
+          // a property of the same type, bare: Self's
+          if (FSelfType <> '') and (FStaticSelf = '') and (Current.Token <> tkLPARENTHESES) and
+             InStrList(XprCase(FSelfType + '.' + S), FTypeProps) then
+            Exit(XTree_Field.Create(XTree_Identifier.Create('Self', FContext, Doc), Result, FContext, Doc));
           // a method of the same type, called bare: it shadows a free routine (Inc())
           if (FSelfType <> '') and (FStaticSelf = '') and (Current.Token <> tkASGN) and
              IsTypeMethod(FSelfType, S) then

@@ -160,7 +160,17 @@ begin
 
           // 3. Compile the recursive call immediately.
           try
-            RecursiveDefaultCall.Compile(NullResVar, Flags);
+            Inc(GInternalFieldAccess); // default() resets private fields too
+            try
+              Inc(GInternalFieldAccess); // default() resets private fields too
+              try
+                RecursiveDefaultCall.Compile(NullResVar, Flags);
+              finally
+                Dec(GInternalFieldAccess);
+              end;
+            finally
+              Dec(GInternalFieldAccess);
+            end;
           finally
             // The invoke node owns its children, so freeing it cleans up everything.
             RecursiveDefaultCall.Free;
@@ -213,7 +223,17 @@ begin
               nil, [FieldNode], savedCtx, savedDocPos
             );
             try
-              RecursiveDefaultCall.Compile(NullResVar, Flags);
+              Inc(GInternalFieldAccess); // default() resets private fields too
+            try
+              Inc(GInternalFieldAccess); // default() resets private fields too
+              try
+                RecursiveDefaultCall.Compile(NullResVar, Flags);
+              finally
+                Dec(GInternalFieldAccess);
+              end;
+            finally
+              Dec(GInternalFieldAccess);
+            end;
             finally
               RecursiveDefaultCall.Free;
             end;

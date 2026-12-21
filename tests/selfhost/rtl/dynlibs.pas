@@ -9,7 +9,8 @@ type
 const
   NilHandle: TLibHandle = 0;
 
-function LoadLibrary(Name: PChar): TLibHandle;
+function LoadLibrary(Name: PChar): TLibHandle; overload;
+function LoadLibrary(const Name: string): TLibHandle; overload;
 function GetProcAddress(Lib: TLibHandle; ProcName: string): Pointer;
 function FreeLibrary(Lib: TLibHandle): Boolean;
 function UnloadLibrary(Lib: TLibHandle): Boolean;
@@ -19,6 +20,11 @@ implementation
 function LoadLibrary(Name: PChar): TLibHandle;
 begin
   Result := LoadLib(string(Name));
+end;
+
+function LoadLibrary(const Name: string): TLibHandle;
+begin
+  Result := LoadLib(Name);
 end;
 
 function GetProcAddress(Lib: TLibHandle; ProcName: string): Pointer;

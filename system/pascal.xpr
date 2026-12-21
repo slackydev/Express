@@ -355,3 +355,32 @@ func SarLongInt(x: Int32; n: Int): Int32
 
 func SarInt64(x: Int64; n: Int): Int64
   Result := x sar n
+
+// FPC's Interlocked*: the new value. Not atomic yet (Express has no atomic
+// add for user code), so only safe on one thread
+func InterlockedIncrement64(ref x: Int64): Int64
+  x += 1
+  Result := x
+
+func InterlockedDecrement64(ref x: Int64): Int64
+  x -= 1
+  Result := x
+
+func InterlockedIncrement(ref x: Int32): Int32
+  x += 1
+  Result := x
+
+func InterlockedDecrement(ref x: Int32): Int32
+  x -= 1
+  Result := x
+
+// FPC's BeginThread, on Express's ThreadSpawn
+type TThreadID = Int64
+type TThreadFunc = func(Pointer): Int64
+
+// the thread runs a procedure: the routine's result has nowhere to go
+func _BeginThreadRun(f: TThreadFunc; p: Pointer)
+  f(p)
+
+func BeginThread(f: TThreadFunc; p: Pointer): TThreadID
+  Result := ThreadSpawn(_BeginThreadRun, f, p)

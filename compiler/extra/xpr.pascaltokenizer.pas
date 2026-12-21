@@ -298,6 +298,7 @@ var
   // {$ELSE}/{$ENDIF} are passed on as directive tokens
   Deferred: array of Boolean;
   MacName, MacVal: string;
+  MacroExpansions: Int32;
   IncPath: string;
   Taken: array of Boolean;
   Cond: Boolean;
@@ -342,6 +343,7 @@ var
   end;
 
 begin
+  MacroExpansions := 0;
   Result.Data     := script + #0#0#0;
   Result.Pos      := 1;
   Result.LineStart := 1;
@@ -725,6 +727,18 @@ begin
           while Result.Current in ['a'..'z', 'A'..'Z', '0'..'9', '_'] do
             Inc(Result.Pos);
           identStr := Copy(Result.Data, startPos, Result.Pos - startPos);
+
+          // {$DEFINE NAME := text} ({$macro on}): the text in place of the name
+          if (Length(Macros) > 0) and (MacroExpansions < 100000) then
+          begin
+            MacVal := GetMacro(identStr);
+            if MacVal <> '' then
+            begin
+              Inc(MacroExpansions);
+              System.Insert(' ' + MacVal + ' ', Result.Data, Result.Pos);
+              Continue;
+            end;
+          end;
 
           if PascalKeywordMap.Get(XprCase(identStr), tok) then
             Result.Append(tok, identStr)
