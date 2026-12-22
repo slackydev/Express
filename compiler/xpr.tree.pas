@@ -12038,6 +12038,8 @@ end;
   record assignments (block moves), and managed type reference counting.
 *)
 function XTree_Assign.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+const
+  SLOT_BASE = -1; // see TargetPart
 var
   DefTarget, DefField: XTree_Node;
   LeftVar, RightVar, MethodField, TempVar: TXprVar;
@@ -12410,74 +12412,98 @@ var
   end;
 
   // `a[f()] += x` is parsed as Assign(a[f()], BinOp(a[f()], x)) with one
-  // shared target node, so f() ran twice. Evaluate impure indices along the
-  // target chain once, into temps, and swap VarStubs in. Saved entries are
-  // put back by RestoreIndices.
-  procedure HoistIndices(Node: XTree_Node; var Saved: array of XTree_Node; var Owners: array of XTree_Index; var Slots: array of Int32; var Count: Int32);
+  // shared target node, so f() ran twice. What has to run once along the target
+  // chain is an impure index, and a call the target is reached through:
+  // f().x, f()^, f()[0]. Is the part of Node at Slot such a one?
+  //   Slot >= 0: an index of a[..], SLOT_BASE: what Node is applied to
+  function TargetPart(Node: XTree_Node; Slot: Int32): XTree_Node;
+  begin
+    if Slot >= 0 then                      Result := XTree_Index(Node).Indices[Slot]
+    else if Node is XTree_Index then       Result := XTree_Index(Node).Expr
+    else if Node is XTree_Field then       Result := XTree_Field(Node).Left
+    else if Node is XTree_TypeCast then    Result := XTree_TypeCast(Node).Expression
+    else if (Node is XTree_UnaryOp) and (XTree_UnaryOp(Node).OP = op_DEREF) then
+      Result := XTree_UnaryOp(Node).Left
+    else
+      Result := nil;
+  end;
+
+  procedure SetTargetPart(Node: XTree_Node; Slot: Int32; Part: XTree_Node);
+  begin
+    if Slot >= 0 then                      XTree_Index(Node).Indices[Slot] := Part
+    else if Node is XTree_Index then       XTree_Index(Node).Expr := Part
+    else if Node is XTree_Field then       XTree_Field(Node).Left := Part
+    else if Node is XTree_TypeCast then    XTree_TypeCast(Node).Expression := Part
+    else                                   XTree_UnaryOp(Node).Left := Part;
+  end;
+
+  function RunsOnce(Node: XTree_Node; Slot: Int32): Boolean;
+  var Part: XTree_Node;
+  begin
+    Part := TargetPart(Node, Slot);
+    if Slot >= 0 then
+      Result := not IsPureIndexExpr(Part)
+    else
+      Result := (Part is XTree_Invoke) and (Part.ResType() <> nil) and
+                ((Part.ResType() is XType_Class) or (Part.ResType() is XType_Pointer));
+  end;
+
+  // Evaluates those parts, into temps, and swaps VarStubs in. The saved ones
+  // are put back after the assignment.
+  procedure HoistTarget(Node: XTree_Node; var Saved, Owners: array of XTree_Node; var Slots: array of Int32; var Count: Int32);
   var
-    k: Int32;
-    Idx: XTree_Index;
+    k, Last: Int32;
     Tmp: TXprVar;
+    Part: XTree_Node;
   begin
     while Node <> nil do
     begin
-      if Node is XTree_Index then
-      begin
-        Idx := XTree_Index(Node);
-        for k := 0 to High(Idx.Indices) do
-          if (Count <= High(Saved)) and not IsPureIndexExpr(Idx.Indices[k]) then
-          begin
-            Tmp := Idx.Indices[k].Compile(NullResVar, []).IfRefDeref(ctx);
-            Saved[Count]  := Idx.Indices[k];
-            Owners[Count] := Idx;
-            Slots[Count]  := k;
-            Inc(Count);
-            Idx.Indices[k] := XTree_VarStub.Create(Tmp, ctx, Idx.Indices[k].FDocPos);
-          end;
-        Node := Idx.Expr;
-      end
-      else if Node is XTree_Field then
-        Node := XTree_Field(Node).Left
-      else
-        Node := nil;
+      Last := SLOT_BASE;
+      if Node is XTree_Index then Last := High(XTree_Index(Node).Indices);
+      for k := SLOT_BASE to Last do
+        if (Count <= High(Saved)) and RunsOnce(Node, k) then
+        begin
+          Part := TargetPart(Node, k);
+          Tmp  := Part.Compile(NullResVar, []).IfRefDeref(ctx);
+          Saved[Count]  := Part;
+          Owners[Count] := Node;
+          Slots[Count]  := k;
+          Inc(Count);
+          SetTargetPart(Node, k, XTree_VarStub.Create(Tmp, ctx, Part.FDocPos));
+        end;
+      Node := TargetPart(Node, SLOT_BASE);
     end;
   end;
 
   function CompileCompoundOnce(): TXprVar;
   var
-    Saved: array[0..15] of XTree_Node;
-    Owners: array[0..15] of XTree_Index;
+    Saved, Owners: array[0..15] of XTree_Node;
     Slots: array[0..15] of Int32;
     Count, k: Int32;
   begin
     Count := 0;
-    HoistIndices(Left, Saved, Owners, Slots, Count);
+    HoistTarget(Left, Saved, Owners, Slots, Count);
     try
       Result := Self.Compile(Dest, Flags);
     finally
       for k := Count - 1 downto 0 do
       begin
-        Owners[k].Indices[Slots[k]].Free;
-        Owners[k].Indices[Slots[k]] := Saved[k];
+        TargetPart(Owners[k], Slots[k]).Free;
+        SetTargetPart(Owners[k], Slots[k], Saved[k]);
       end;
     end;
   end;
 
   function NeedsHoist(Node: XTree_Node): Boolean;
-  var k: Int32;
+  var k, Last: Int32;
   begin
     while Node <> nil do
     begin
-      if Node is XTree_Index then
-      begin
-        for k := 0 to High(XTree_Index(Node).Indices) do
-          if not IsPureIndexExpr(XTree_Index(Node).Indices[k]) then Exit(True);
-        Node := XTree_Index(Node).Expr;
-      end
-      else if Node is XTree_Field then
-        Node := XTree_Field(Node).Left
-      else
-        Node := nil;
+      Last := SLOT_BASE;
+      if Node is XTree_Index then Last := High(XTree_Index(Node).Indices);
+      for k := SLOT_BASE to Last do
+        if RunsOnce(Node, k) then Exit(True);
+      Node := TargetPart(Node, SLOT_BASE);
     end;
     Result := False;
   end;

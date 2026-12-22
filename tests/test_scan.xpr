@@ -343,6 +343,35 @@ func test_inner_initialiser()
   var sc_level := sc_level + 1
   sc_check(sc_level = 8, 'and with a global')
 
+// -- the target of a compound assignment runs once ------------
+type TScanCount = class
+  var x: Int
+  var a: array of Int
+var sc_calls: Int
+var sc_shared: TScanCount
+
+func sc_get(): TScanCount
+  ref sc_calls, sc_shared
+  sc_calls += 1
+  Result := sc_shared
+
+func sc_get_ptr(): ^Int
+  ref sc_calls, sc_shared
+  sc_calls += 1
+  Result := addr(sc_shared.x)
+
+func test_compound_once()
+  ref sc_calls, sc_shared
+  sc_shared := new TScanCount()
+  sc_shared.a := [1, 2]
+  sc_get().x += 5
+  sc_check((sc_calls = 1) and (sc_shared.x = 5), 'f().x += 5')
+  sc_get().a[1] += 5
+  sc_check((sc_calls = 2) and (sc_shared.a[1] = 7), 'f().a[1] += 5')
+  sc_get_ptr()^ *= 3
+  sc_check((sc_calls = 3) and (sc_shared.x = 15), 'f()^ *= 3')
+  sc_shared := nil
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
@@ -359,3 +388,4 @@ test_strtoint64()
 test_setlen_huge()
 test_comprehension_max()
 test_inner_initialiser()
+test_compound_once()
