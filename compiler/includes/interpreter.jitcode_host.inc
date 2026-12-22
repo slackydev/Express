@@ -43,14 +43,11 @@ type
   // (the frame it runs in, the first free byte of the VM stack)
   TJitHostFunc = function(Ctx: PJitContext; Op: PJitOp; Frame, Top: PByte): PtrInt;
 
-const
-  JIT_TRACE_MAX = 12; // call sites kept for the error's trace
-
 // The instruction at Loc raised, CurrentException and RunCode are set.
 function JitRaisedAt(I: PInterpreter; Loc: PBytecodeInstruction): PtrInt;
 begin
   I^.ProgramRawLocation := Loc;
-  I^.JitTraceCount := 0;
+  I^.TraceRaise(Loc);
   Result := JIT_RAISED;
 end;
 
@@ -145,8 +142,11 @@ end;
 
 // The callee raised: its call goes into the error's trace
 function JitCallRaised(Ctx: PJitContext; Op: PJitOp; Frame, Top: PByte): PtrInt;
+var I: PInterpreter;
 begin
-  PInterpreter(Ctx^.Interp)^.AddJitTrace(Op^.Loc);
+  I := Ctx^.Interp;
+  I^.TraceCall(Op^.Loc);
+  I^.ProgramRawLocation := Op^.Loc; // no RET_RAISE of the callee's: see TraceExit
   Result := JIT_RAISED;
 end;
 
@@ -178,8 +178,6 @@ begin
     I^.SoftStopPending := True;
   end;
   I^.RunCode := VM_RUNNING;
-  if Op^.Instr.Args[2].Data.Arg = 1 then
-    I^.JitTraceCount := 0; // caught. A cleanup passes it on.
   if Op^.Instr.Args[0].Data.Addr >= 0 then
     I^.ArgStack.Count := PSizeInt(Frame + Op^.Instr.Args[0].Data.Addr)^;
   Result := 0;
@@ -238,6 +236,7 @@ begin
   // Its RET lands on a RET without a caller, which halts Run. A RET_RAISE
   // must find a caller: without one it would halt as well.
   FillChar(Ending, SizeOf(Ending), 0);
+  Ending[0].Code := bcNOOP;
   Ending[1].Code := bcRET;
   I^.CallStack.Push(nil, I^.StackPtr, I^.BasePtr, 0);
   I^.CallStack.Push(@Ending[0], I^.StackPtr, I^.BasePtr, 0);
@@ -248,6 +247,7 @@ begin
   repeat
     try
       I^.Run(PBytecode(Ctx^.BC)^);
+      if not (I^.RunCode in [VM_RUNNING, VM_HALTED]) then I^.TraceExit();
     except
       on E: Exception do JitTranslate(I, E, I^.ProgramRawLocation);
     end;
@@ -260,6 +260,9 @@ begin
     Result := JIT_RAISED;
   until not I^.UnwindTo(SavedTryTop, PBytecode(Ctx^.BC)^);
 
+  if Result < 0 then
+    for First := I^.CallStack.Top downto SavedCallTop + 1 do
+      I^.TraceCall(I^.CallStack.Frames[First].ReturnAddress);
   I^.CallStack.Top  := SavedCallTop;
   I^.TryStack.Top   := SavedTryTop;
   I^.RecursionDepth := SavedDepth;

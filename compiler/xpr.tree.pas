@@ -5144,6 +5144,17 @@ var
   isNative: Boolean;
   nativeVal: Variant;
 
+  // What error traces call it: TNode.Get for a method
+  function TraceName(): string;
+  begin
+    Result := Name;
+    if Result = '' then Exit('lambda');
+    if TypeName <> '' then
+      Result := TypeName + '.' + Result
+    else if ((SelfType is XType_Record) or (SelfType is XType_Class)) and (SelfType.Name <> '') then
+      Result := SelfType.Name + '.' + Result;
+  end;
+
   function FFICall(): TXprVar;
   var
     nativeStr, libName, symName: string;
@@ -5210,7 +5221,7 @@ begin
   else
     ctx.SetFunction(MethodVar.Addr);
 
-  Self.Emit(GetInstr(icPASS, [ctx.RegConst(Name)]), Self.FDocPos);
+  Self.Emit(GetInstr(icPASS, [ctx.RegConst(TraceName())]), Self.FDocPos);
 
   ctx.PushCurrentMethod(Self.MethodVar.VarType);
   CreationCTX := ctx.GetMiniContext();

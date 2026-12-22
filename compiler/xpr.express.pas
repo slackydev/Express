@@ -318,6 +318,9 @@ end;
 
 destructor TExpress.Destroy;
 begin
+  // while its class is still there
+  ReleaseRunState();
+
   FBinder.Free;
   FContext.Free;
 

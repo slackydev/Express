@@ -40,6 +40,7 @@ const
   // 2MB fits the largest static array a frame may hold (1MB) with room to spare.
   THREAD_STACK_SIZE = 2 * 1024 * 1024;
   MAX_RECURSION_DEPTH = 10000;   // Recursion depth limit
+  MAX_ERROR_TRACE = 12;          // places shown for an error nobody caught
 
 // VM Execution States (RunCode)
 const
@@ -205,10 +206,12 @@ type
     JitFaults: array of TJitFault;      // see PublishFaults
     JitFaultCount: Int32;
     JitFaultTable: Pointer;
-    // The calls an exception came through that have no CallStack frame, as
-    // compiled code made them: from the innermost, for the error's trace
-    JitTrace: array[0..11] of PBytecodeInstruction;
-    JitTraceCount: Int32;
+    // Where the current error was raised, then the calls it has left since,
+    // innermost first. ErrorTraceOf is the exception it is about: raising that
+    // one again (after a finally, from a handler) does not start a new trace.
+    ErrorTrace: array[0..MAX_ERROR_TRACE-1] of PBytecodeInstruction;
+    ErrorTraceCount: Int32;   // all of them, also those there was no room for
+    ErrorTraceOf: Pointer;
     CodeChunks: array of record    // the memory the JIT's code is in, see NewCode
       Base: PByte;
       Size, Used: SizeInt;
@@ -287,7 +290,11 @@ type
     function GetCurrentExceptionString(): string;
     procedure WriteExceptionStr(ToExceptionClass: Pointer; Message: string);
 
-    procedure AddJitTrace(Loc: PBytecodeInstruction);
+    procedure TraceRaise(Loc: PBytecodeInstruction);
+    procedure TraceCall(Loc: PBytecodeInstruction);
+    procedure TraceExit();
+    function FunctionNameAt(const BC: TBytecode; pc: PtrInt): string;
+    procedure WriteErrorTrace(const BC: TBytecode);
     function UnwindTo(Floor: Int32; var BC: TBytecode): Boolean;
 
     // runtime
@@ -793,7 +800,8 @@ begin
   JitFaultTable := nil;
   JitFaultCount := 0;
   JitOpCount := 0;
-  JitTraceCount := 0;
+  ErrorTraceCount := 0;
+  ErrorTraceOf := nil;
 
   IsThread := False;
 
@@ -824,7 +832,8 @@ begin
   JitAltStack := nil;                  // a stack of its own, made on first Run
   JitInterpEntry := MainInterp.JitInterpEntry;
   JitFaultTable  := nil;               // the main interpreter's
-  JitTraceCount  := 0;
+  ErrorTraceCount := 0;
+  ErrorTraceOf    := nil;
 
   ProgramStart := EntryPC;
   ProgramBase  := MainInterp.ProgramBase;
@@ -1276,11 +1285,66 @@ begin
   end;
 end;
 
-procedure TInterpreter.AddJitTrace(Loc: PBytecodeInstruction);
+// CurrentException was raised at Loc
+procedure TInterpreter.TraceRaise(Loc: PBytecodeInstruction);
 begin
-  if JitTraceCount > High(JitTrace) then Exit;
-  JitTrace[JitTraceCount] := Loc;
-  Inc(JitTraceCount);
+  if (CurrentException <> nil) and (CurrentException = ErrorTraceOf) then Exit;
+  ErrorTraceOf    := CurrentException;
+  ErrorTrace[0]   := Loc;
+  ErrorTraceCount := 1;
+end;
+
+// ... and left the function called at Loc
+procedure TInterpreter.TraceCall(Loc: PBytecodeInstruction);
+begin
+  if (Loc = nil) or (Loc^.Code = bcNOOP) then Exit; // not a call in the script
+  if ErrorTraceCount <= High(ErrorTrace) then
+    ErrorTrace[ErrorTraceCount] := Loc;
+  Inc(ErrorTraceCount);
+end;
+
+// Run ended with an error: it raised, or left a function by its RET_RAISE,
+// which has popped the frame. (Not done in Run: a few more calls there made
+// scripts up to 15% slower.)
+procedure TInterpreter.TraceExit();
+begin
+  if (PBytecodeInstruction(ProgramRawLocation)^.Code = bcRET_RAISE) and (CallStack.Top + 1 <= High(CallStack.Frames)) then
+    TraceCall(CallStack.Frames[CallStack.Top + 1].ReturnAddress)
+  else
+    TraceRaise(ProgramRawLocation);
+end;
+
+// The function the instruction is in, '' for top-level code. Every function
+// starts with a NOOP that has its name, and all of them are behind the
+// top-level code.
+function TInterpreter.FunctionNameAt(const BC: TBytecode; pc: PtrInt): string;
+begin
+  Result := '';
+  while pc >= 0 do
+  begin
+    if (BC.Code.Data[pc].Code = bcNOOP) and (BC.Code.Data[pc].nArgs = 1) and
+       (BC.Code.Data[pc].Args[0].BaseType = xtString) then
+      Exit(BC.StringTable[BC.Code.Data[pc].Args[0].Data.Addr]);
+    Dec(pc);
+  end;
+end;
+
+procedure TInterpreter.WriteErrorTrace(const BC: TBytecode);
+var
+  i: Int32;
+  pc: PtrInt;
+  Name: string;
+begin
+  for i := 0 to Min(ErrorTraceCount, Length(ErrorTrace)) - 1 do
+  begin
+    pc   := (PtrUInt(ErrorTrace[i]) - PtrUInt(@BC.Code.Data[0])) div SizeOf(TBytecodeInstruction);
+    Name := FunctionNameAt(BC, pc);
+    if Name <> '' then Name += ' ';
+    if i = 0 then Write('from ') else Write('  at ');
+    WriteLn(Name, '(', BC.Docpos.Data[pc].ToString(), ') [pc=', pc, ']');
+  end;
+  if ErrorTraceCount > Length(ErrorTrace) then
+    WriteLn('  ... and ', ErrorTraceCount - Length(ErrorTrace), ' more calls');
 end;
 
 // For an interpreter that runs inside compiled code (JitRunInterpreted): makes
@@ -1299,12 +1363,10 @@ begin
         (BC.Code.Data[PtrUInt(TryFrame.ReturnAddress)].Code <> bcGET_EXCEPTION) or
         (Self.HaltRequested and (TryFrame.FunctionHeaderPC = 1));
 
-  AddJitTrace(Self.ProgramRawLocation);
   if (TryFrame.CallTop >= -1) and (TryFrame.CallTop < CallStack.Top) then
   begin
     for i := CallStack.Top downto TryFrame.CallTop + 1 do
-      if CallStack.Frames[i].ReturnAddress <> nil then
-        AddJitTrace(CallStack.Frames[i].ReturnAddress);
+      TraceCall(CallStack.Frames[i].ReturnAddress);
     Dec(RecursionDepth, CallStack.Top - TryFrame.CallTop);
     CallStack.Top := TryFrame.CallTop;
   end;
@@ -1358,6 +1420,7 @@ end;
 procedure TInterpreter.ReleaseException(var Obj: Pointer);
 begin
   if Obj = nil then Exit;
+  if Obj = ErrorTraceOf then ErrorTraceOf := nil; // handled
   if PSizeInt(Obj - 2*SizeOf(SizeInt))^ <= 1 then
     PAnsiString(Obj)^ := '';
   Self.DecRef(Obj, xtClass);
@@ -1775,8 +1838,6 @@ procedure TInterpreter.RunSafe(var BC: TBytecode; ResetExceptions:Boolean=True);
 var
   TryFrame: TCallFrame;
   IsFatal, WasSoftStop: Boolean;
-  FinalExceptionPC: Int32;
-  ExceptionStack: specialize TArrayList<Int32>;
 
   function UnhandledException(): Boolean;
   var
@@ -1806,16 +1867,6 @@ var
     end;
 
     TryFrame := TryStack.Pop();
-    ExceptionStack.Insert(ProgramCounter, 0);
-    if ExceptionStack.Size > 12 then
-      ExceptionStack.Pop();
-    for i := 0 to JitTraceCount - 1 do
-    begin
-      ExceptionStack.Insert((PtrUInt(JitTrace[i]) - PtrUInt(@BC.Code.Data[0])) div SizeOf(TBytecodeInstruction), 0);
-      if ExceptionStack.Size > 12 then
-        ExceptionStack.Pop();
-    end;
-    JitTraceCount := 0;
 
     if TryStack.Top = -1 then
       IsFatal := True;
@@ -1843,12 +1894,7 @@ var
     if (TryFrame.CallTop >= -1) and (TryFrame.CallTop < CallStack.Top) then
     begin
       for i := CallStack.Top downto TryFrame.CallTop + 1 do
-        if CallStack.Frames[i].ReturnAddress <> nil then
-        begin
-          ExceptionStack.Insert((PtrUInt(CallStack.Frames[i].ReturnAddress) - PtrUInt(@BC.Code.Data[0])) div SizeOf(TBytecodeInstruction), 0);
-          if ExceptionStack.Size > 12 then
-            ExceptionStack.Pop();
-        end;
+        TraceCall(CallStack.Frames[i].ReturnAddress);
       Dec(RecursionDepth, CallStack.Top - TryFrame.CallTop);
       CallStack.Top := TryFrame.CallTop;
     end;
@@ -1861,11 +1907,6 @@ var
   end;
 var
   OldMask: TFPUExceptionMask;
-  ei: Int32;
-const
-  E_AT: string   = '  at ';
-  E_FROM: string = 'from ';
-var
   PrevCtxInterp, PrevCtxBC: Pointer;
   SavedHostStack: PtrUInt;
   SavedAltStack: PByte;
@@ -1879,9 +1920,11 @@ begin
   XprGetCurrentContext(PrevCtxInterp, PrevCtxBC);
   XprSetCurrentContext(Self, BC);
   Self.UnhandledError := False;
-  ExceptionStack.Init([]);
+  Self.ErrorTraceCount := 0;
+  Self.ErrorTraceOf := nil;
   IsFatal := False;
   WasSoftStop := False;
+  Self.RunCode := VM_RUNNING;
   Self.SoftStopPending := False;
   Self.HaltRequested := False;
 
@@ -1907,8 +1950,9 @@ begin
       Self.Run(BC);
 
       if Self.RunCode in [VM_RUNNING, VM_HALTED] then
-        Break
-      else if (Self.RunCode in [VM_EXCEPTION, VM_SOFT_STOP]) and UnhandledException() then
+        Break;
+      TraceExit();
+      if (Self.RunCode in [VM_EXCEPTION, VM_SOFT_STOP]) and UnhandledException() then
         Break;
     except
       on E: Exception do // Catches BOTH native FPC errors and our VM raise
@@ -1933,6 +1977,7 @@ begin
         // still hold the exception of an enclosing except-block; replace it,
         // otherwise e.g. `1 div 0` inside a handler re-raises the old one.
         TranslateNativeException(E);
+        TraceRaise(Self.ProgramRawLocation);
 
         if UnhandledException() then
         begin
@@ -1951,19 +1996,12 @@ begin
   until False;
 
   // All try-stacks are exhausted, shows unhandled failure
-  if (not WasSoftStop) and (IsFatal and (ExceptionStack.Size <> 0)) then
+  if (not WasSoftStop) and (IsFatal and (ErrorTraceCount <> 0)) then
   begin
     Self.UnhandledError := True;
     Writeln('=== Fatal RuntimeError ====================');
     WriteLn(Self.GetCurrentExceptionString());
-    ei := 0;
-    while(ExceptionStack.Size > 0) do
-    begin
-      FinalExceptionPC := ExceptionStack.Pop();
-      if ei > 0 then Write(E_AT) else Write(E_FROM);
-      Writeln('(',BC.Docpos.Data[FinalExceptionPC].ToString() +') Code: ', BC.Code.Data[FinalExceptionPC].Code, ' [pc=',FinalExceptionPC,']');
-      Inc(ei);
-    end;
+    WriteErrorTrace(BC);
     Writeln();
     Writeln('=== Stacktrace ============================');
     WriteLn(Self.BuildStackTraceString(BC));
@@ -2221,7 +2259,7 @@ begin
       RaiseJitStackOverflow();
     if r < 0 then
     begin
-      AddJitTrace(pc);
+      TraceCall(pc);
       Exit(nil);
     end;
 

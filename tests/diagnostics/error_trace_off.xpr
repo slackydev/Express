@@ -1,0 +1,29 @@
+{$jit off}{$rangechecks on}{$hints off}
+// An error nobody catches: where it was raised, then the calls it left. It
+// passes a finally and a cleanup on the way, and an earlier one was caught.
+type TBox = class
+  var items: array of Int
+  func Get(i: Int): Int
+    Result := self.items[i]
+
+func sum(b: TBox; n: Int): Int
+  for var i: Int := 0; i < n; i += 1 do
+    Result += b.Get(i)
+
+func guarded(b: TBox; n: Int): Int
+  try
+    Result := sum(b, n)
+  finally
+    print 'cleanup'
+
+func work(n: Int): Int
+  var b := new TBox()
+  b.items.SetLen(3)
+  Result := guarded(b, n)
+
+try
+  print work(4)
+except on E: Exception do
+  print 'caught: ' + E.Message
+
+print work(5)
