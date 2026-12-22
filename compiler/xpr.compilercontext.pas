@@ -215,6 +215,7 @@ type
     NamespaceStack: XStringList;
     PrivateNamespace: string;
     GenericNS: string;
+    FunctionChain: array of Int32;
 
     destructor Destroy; override;
   end;
@@ -301,6 +302,13 @@ type
     FOwnFrom, FOwnTo: XTypeArray; // the own types of the generic record specialized now
     Generating: Int32;           // > 0 while something is generated
     GeneratedVars: array of Boolean;  // by index in Variables
+    // Nested routines are in the global scope like all routines, but only what
+    // is in the same function sees them. The functions being compiled, the
+    // innermost last, by a number of their own; and by index in Variables the
+    // number of the function that a nested routine is in, else 0
+    FunctionChain: array of Int32;
+    FunctionCount: Int32;
+    NestedVars: array of Int32;
     TypeUnits: TStringToIntDict;      // key in TypeDecl to unit, 0 for all
     GenericTypeUnits: TStringToIntDict; // the same for GenericTypeMap
     // Precompiled units (xpr.unitfile)
@@ -460,6 +468,8 @@ type
     procedure NoteUses(UnitID: Int32);
     procedure StartProgram();
     function UnitInSight(UnitID: Int32): Boolean;
+    function InFunction(Number: Int32): Boolean;
+    procedure NoteNested(Index: Int32);
     function VarInSight(Index: Int32): Boolean;
     function TypeInSight(const Key: string): Boolean;
     function DeclaringUnit(): Int32;
@@ -1350,9 +1360,27 @@ begin
   Result := (UnitID <= High(FSight)) and FSight[UnitID];
 end;
 
+// Is it one of the functions that are compiled now, one in the other?
+function TCompilerContext.InFunction(Number: Int32): Boolean;
+var i: Int32;
+begin
+  for i := High(FunctionChain) downto 0 do
+    if FunctionChain[i] = Number then Exit(True);
+  Result := False;
+end;
+
+procedure TCompilerContext.NoteNested(Index: Int32);
+begin
+  if Length(FunctionChain) = 0 then Exit;
+  if Index > High(NestedVars) then SetLength(NestedVars, Index * 2 + 64);
+  NestedVars[Index] := FunctionChain[High(FunctionChain)];
+end;
+
 // By index in Variables
 function TCompilerContext.VarInSight(Index: Int32): Boolean;
 begin
+  if (Index <= High(NestedVars)) and (NestedVars[Index] <> 0) and not InFunction(NestedVars[Index]) then
+    Exit(False);
   Result := (CurrentUnit <= 1) or (Index < FirstOwnVar) or
             not (Variables.Data[Index].MemPos in [mpLocal, mpGlobal]) or
             ((Index <= High(GeneratedVars)) and GeneratedVars[Index]) or
@@ -1382,7 +1410,7 @@ begin
   List  := VarDecl[GLOBAL_SCOPE].GetDef(Key, NULL_INT_LIST);
   if List.Data <> nil then
     for k := 0 to List.High do
-      if not VarInSight(DecodeVarIndex(List.Data[k]).Index) then
+      if not UnitInSight(UnitOfAddr(Variables.Data[DecodeVarIndex(List.Data[k]).Index].Addr)) then
         Owner := UnitOfAddr(Variables.Data[DecodeVarIndex(List.Data[k]).Index].Addr);
   if (Owner = 0) and not TypeInSight(Key) then
     Owner := TypeUnits.GetDef(Key, 0);
@@ -1915,6 +1943,7 @@ begin
   Result.NamespaceStack.Init(Self.FNamespaceStack.RawOfManaged());
   Result.PrivateNamespace := Self.PrivateNamespace;
   Result.GenericNS := Self.GenericNS;
+  Result.FunctionChain := System.Copy(Self.FunctionChain);
 
   Result.vars[GLOBAL_SCOPE]  := VarDecl[GLOBAL_SCOPE];
   Result.types[GLOBAL_SCOPE] := TypeDecl[GLOBAL_SCOPE];
@@ -1940,6 +1969,7 @@ begin
   Self.FNamespaceStack.Init(MCTX.NamespaceStack.RawOfManaged());
   Self.PrivateNamespace := MCTX.PrivateNamespace;
   Self.GenericNS := MCTX.GenericNS;
+  Self.FunctionChain := System.Copy(MCTX.FunctionChain);
 
   for i := Scope + 1 to oldScope do
   begin

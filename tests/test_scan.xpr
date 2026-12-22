@@ -508,6 +508,32 @@ func test_exception_freed()
   sc_freed := 0
   sc_check((sc_handler_loop() = 4) and (sc_freed = 4), 'break and continue do too')
 
+// -- nested functions of one name --------------------------
+func sc_walk_a(t: Int): Int
+  var steps := 0
+  func Walk(t: Int)
+    steps += 1
+    if t > 0 then Walk(t - 1)
+  Walk(t)
+  Result := steps
+
+func sc_walk_b(t: Int; p: Int): Int
+  func Walk(t: Int): Int
+    func Inner(t: Int): Int
+      Result := if (t = p) t * 10 else Walk(t + 1)
+    Result := Inner(t)
+  Result := Walk(t)
+
+func sc_walk_c(t: Int): Int
+  func Inner(t: Int): Int
+    Result := if (t = 0) 7 else Inner(t - 1)
+  Result := Inner(t)
+
+func test_nested_same_name()
+  sc_check(sc_walk_a(2) = 3, 'each calls its own nested function')
+  sc_check(sc_walk_b(1, 3) = 30, 'with a function of the same name in it')
+  sc_check(sc_walk_c(3) = 7, 'and not one that is deeper elsewhere')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
@@ -532,3 +558,4 @@ test_free_with_default()
 test_overload_sign()
 test_capture_after_block()
 test_exception_freed()
+test_nested_same_name()

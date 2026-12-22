@@ -5241,7 +5241,9 @@ begin
   // this variable will be pushed to a list for late resolution.
   methodVar := TXprVar.Create(method, 0);
   method.IsForward := IsForwardDecl;
-  ctx.RegMethod(Name, methodVar, FDocPos);
+  i := ctx.RegMethod(Name, methodVar, FDocPos);
+  if ctx.IsInsideFunction() and (SelfType = nil) and (ctx.Generating = 0) and (ctx.DetachedCompile = 0) then
+    ctx.NoteNested(i);
 
   // If this was a class method, we need to update the compile-time VMT entry
   // with the final, complete method type definition.
@@ -5363,6 +5365,9 @@ begin
   ctx.PushCurrentMethod(Self.MethodVar.VarType);
   CreationCTX := ctx.GetMiniContext();
   ctx.SetMiniContext(MiniCTX);
+  Inc(ctx.FunctionCount);
+  SetLength(ctx.FunctionChain, Length(ctx.FunctionChain) + 1);
+  ctx.FunctionChain[High(ctx.FunctionChain)] := ctx.FunctionCount;
   try
     // scoping
     ctx.IncScope();
