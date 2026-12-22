@@ -54,23 +54,43 @@ unit xpr.UnitFile;
 
   Raises EUnitFile for what cannot be written: the unit is then always
   compiled from source, and so is what imports it.
+
+  An exported unit (TUnitCache.ExportUnit) is one file with the files of the
+  unit and of all it imports, for Express programs that import it and for
+  Pascal programs that use it. It needs no source, so what is wrong with it is
+  an error (EExportedUnit). It has nothing of where it was made: strings in it
+  with ExportMark stand for something of the importer (TImporter):
+    mark                the name it is imported as
+    mark ::             the namespace that is
+    mark / file.xpr     a source file, now `<path>.xpu:file.xpr`
+    mark % number       the source file of a unit of the system library
 }
 {$I header.inc}
 
 interface
 
 uses
-  SysUtils, xpr.Types, xpr.Tokenizer, xpr.Dictionary, xpr.Intermediate,
+  SysUtils, TypInfo, xpr.Types, xpr.Tokenizer, xpr.Dictionary, xpr.Intermediate,
   xpr.CompilerContext;
 
 const
   // Raise this when the format, or what the compiler puts in it, changes
   UNIT_FILE_VERSION = 3;
   UNIT_FILE_MAGIC   = 'XPRUNIT';
+  EXPORT_FILE_MAGIC = 'XPREXPORT';
   UNIT_FILE_EXT     = '.xpu';
 
 type
   EUnitFile = class(Exception);
+  // An exported unit cannot be imported: there is no source instead
+  EExportedUnit = class(EUnitFile);
+
+  // What the marks in the file of an exported unit stand for
+  TImporter = record
+    ctx: TCompilerContext;     // nil: a file without marks
+    Alias, Namespace: string;
+    Path, Source: string;      // the file, and the name of the unit's source
+  end;
 
   TUnitDependency = record
     Import: TUnitImport;
@@ -79,6 +99,7 @@ type
 
   // A unit file that has been read and checked, not yet in a context
   TUnitData = class(TObject)
+    Importer: TImporter;
     Request: string;       // what it was made for (TUnitCache.RequestKey)
     SourceHash: UInt64;
     Included: TStringArray;
@@ -116,6 +137,14 @@ type
     end;
     FUsesOf: TStringToIntDict;  // source file to index in FUses
     FDirectory: string;
+    // while a unit is exported
+    FExported: array of record  // the files so far, in the order they are needed
+      Request, Bytes: string;
+    end;
+    FSources: array of record   // and their source files
+      Path, Mark: string;
+    end;
+    FSourceOf: TStringToIntDict;
     procedure Note(const Problem: string);
     function RequestKey(ctx: TCompilerContext; const Import: TUnitImport): string;
     function FileNameOf(const Import: TUnitImport; const Request: string): string;
@@ -123,9 +152,14 @@ type
     function RefusalSources(): TStringArray;
     function UsesOf(ctx: TCompilerContext; const Path: string): Int32;
     function FindGroup(ctx: TCompilerContext; const Import: TUnitImport): TUnitImportArray;
+    function Fetch(const Import: TUnitImport; const Request: string): string;
+    procedure Store(const Import: TUnitImport; const Request, Bytes: string);
+    procedure NoteSource(const Path, Mark: string);
+    procedure NoteSources(ctx: TCompilerContext);
+    function OpenExported(ctx: TCompilerContext; const Import: TUnitImport): TUnitData;
     function Open(ctx: TCompilerContext; const Import: TUnitImport; const Request: string): TUnitData;
     function Ensure(ctx: TCompilerContext; const Import: TUnitImport): TUnitData;
-    function Fits(ctx: TCompilerContext; Data: TUnitData): Boolean;
+    function Fits(ctx: TCompilerContext; Data: TUnitData; out Other: string): Boolean;
   public
     HostKey: string;            // the names and types the host adds
     OnBuild: TBuildUnitEvent;
@@ -136,12 +170,19 @@ type
     constructor Create(const ADirectory: string);
     destructor Destroy; override;
     procedure Reset();
-    function PreludeHash(ctx: TCompilerContext): UInt64;
+    function PreludeHash(ctx: TCompilerContext; Exported: Boolean = False): UInt64;
     // for TCompilerContext.OnLoadUnit
     function Load(ctx: TCompilerContext; const Import: TUnitImport; const DocPos: TDocPos): Int32;
+    // The unit and what it imports, as a part of an exported file. ctx is
+    // compiled up to the program. Raises EUnitFile.
+    function ExportUnit(ctx: TCompilerContext; const Path: string; UsesUnit: Boolean): string;
+    function IsExporting(): Boolean;
 
     property Directory: string read FDirectory;
   end;
+
+// The file of an exported unit, of the parts that ExportUnit made
+procedure SaveExported(const FileName, Source: string; const Parts: TStringArray);
 
 // The files of units of ctx, which was compiled with RecordUnits. More than
 // one: a group.
@@ -163,6 +204,7 @@ type
     procedure Put(V: Int64);        // small numbers take little space
     procedure PutHash(V: UInt64);
     procedure PutBool(V: Boolean);
+    procedure PutPart(const S: string);  // bytes, of another writer
     procedure PutStr(const S: string);
     procedure Append(var Other: TByteWriter);
     function Text(): string;
@@ -177,6 +219,7 @@ type
     function GetCount(): Int32;
     function GetHash(): UInt64;
     function GetBool(): Boolean;
+    function GetPart(): string;     // bytes, for another reader
     function GetStr(): string;
   end;
 
@@ -296,6 +339,16 @@ begin
   raise EUnitFile.Create('a unit file is damaged');
 end;
 
+var
+  // The unit that is exported now, and who the file that is read is for
+  Exporting: TUnitCache = nil;
+  ReadFor: TImporter;
+
+function ExportMark(): string;
+begin
+  Result := Chr(1) + 'xpu' + Chr(2);
+end;
+
 // addresses are multiples of 8 or 16
 function HashAddress(constref k: PtrUInt): UInt32;
 begin
@@ -345,6 +398,15 @@ begin
 end;
 
 procedure TByteWriter.PutStr(const S: string);
+var Known: SizeInt;
+begin
+  if (Exporting <> nil) and Exporting.FSourceOf.Get(S, Known) then
+    PutPart(Exporting.FSources[Known].Mark)
+  else
+    PutPart(S);
+end;
+
+procedure TByteWriter.PutPart(const S: string);
 var i, n: SizeInt;
 begin
   n := Length(S);
@@ -357,7 +419,7 @@ end;
 
 procedure TByteWriter.Append(var Other: TByteWriter);
 begin
-  PutStr(Other.Text());
+  PutPart(Other.Text());
 end;
 
 function TByteWriter.Text(): string;
@@ -419,12 +481,48 @@ begin
   Result := GetByte() <> 0;
 end;
 
-function TByteReader.GetStr(): string;
+function TByteReader.GetPart(): string;
 var n: Int32;
 begin
   n := GetCount();
   Result := Copy(Data, Pos + 1, n);
   Inc(Pos, n);
+end;
+
+function TByteReader.GetStr(): string;
+var
+  Mark: string;
+  i: Int32;
+begin
+  Result := GetPart();
+  if (ReadFor.ctx = nil) or (System.Pos(Chr(1), Result) = 0) then Exit;
+  Mark := ExportMark();
+  if Result.StartsWith(Mark + '%') then
+  begin
+    i := StrToIntDef(Copy(Result, Length(Mark) + 2, Length(Result)), 0);
+    if (i < 2) or (i > ReadFor.ctx.PreludeUnits) then Damaged();
+    Exit(ReadFor.ctx.Units[i].Name);
+  end;
+
+  if Exporting <> nil then
+  begin
+    // the marks stay, but the sources are looked at
+    for i := 0 to High(Exporting.FSources) do
+      if Exporting.FSources[i].Mark = Result then Exit(Exporting.FSources[i].Path);
+    Exit;
+  end;
+
+  if Result.StartsWith(Mark + '/') then
+  begin
+    Delete(Result, 1, Length(Mark) + 1);
+    if Result = ReadFor.Source then
+      Result := ReadFor.Path
+    else
+      Result := ReadFor.Path + ':' + Result;
+    Exit;
+  end;
+  Result := StringReplace(Result, Mark + '::', ReadFor.Namespace, [rfReplaceAll]);
+  Result := StringReplace(Result, Mark, ReadFor.Alias, [rfReplaceAll]);
 end;
 
 procedure PutSettings(var W: TByteWriter; const S: TCompilerSettings);
@@ -1316,6 +1414,17 @@ begin
   W.Put(n);
 end;
 
+// Text for people, which can name a source file: an exported unit keeps just
+// the file's name
+function WithoutFolders(const Text: string): string;
+var i: Int32;
+begin
+  Result := Text;
+  if Exporting = nil then Exit;
+  for i := 0 to High(Exporting.FSources) do
+    Result := StringReplace(Result, Exporting.FSources[i].Path, ExtractFileName(Exporting.FSources[i].Path), [rfReplaceAll]);
+end;
+
 procedure TUnitWriter.PutCode(var W: TByteWriter);
 var
   i, k: Int32;
@@ -1361,7 +1470,7 @@ begin
     if OfUnit(ctx.Diagnostics[i].DocPos.Document) then
     begin
       W.PutByte(Ord(ctx.Diagnostics[i].Kind));
-      W.PutStr(ctx.Diagnostics[i].Msg);
+      W.PutStr(WithoutFolders(ctx.Diagnostics[i].Msg));
       W.PutStr(ctx.Diagnostics[i].DocPos.Document);
       W.Put(ctx.Diagnostics[i].DocPos.Line);
       W.Put(ctx.Diagnostics[i].DocPos.Column);
@@ -1515,6 +1624,7 @@ var
   ID: SizeInt;
   Stamp: UInt64;
 begin
+  if Exporting <> nil then Exporting.NoteSources(ctx);
   ListPrelude(ctx);
   SetLength(Writers, Length(Group));
   SetLength(Bodies, Length(Group));
@@ -1846,7 +1956,7 @@ begin
     ctx.AddManagedType(Types[i]);
   end;
 
-  Bodies.Start(R.GetStr());
+  Bodies.Start(R.GetPart());
   for i := First to High(Types) do
     if IsMapped[i] then
     begin
@@ -1880,13 +1990,13 @@ begin
   GenericSettings.Start(Data.GenericSettings);
   Rest.Start(Data.Iface);
   GetUnits(Rest);
-  Pascal  := Rest.GetStr();
+  Pascal  := Rest.GetPart();
   TypeNames := Rest;
-  Rest.GetCount(); Rest.GetStr();
+  Rest.GetCount(); Rest.GetPart();
   Vars    := Rest;
-  Rest.GetCount(); Rest.GetStr();
+  Rest.GetCount(); Rest.GetPart();
   Classes := Rest;
-  Rest.GetCount(); Rest.GetStr();
+  Rest.GetCount(); Rest.GetPart();
   // Rest is at the types now, and later at the generics
 end;
 
@@ -1899,7 +2009,7 @@ var
   Generated: Boolean;
 begin
   n := TypeNames.GetCount();
-  List.Start(TypeNames.GetStr());
+  List.Start(TypeNames.GetPart());
   for i := 0 to n - 1 do
   begin
     Key       := List.GetStr();
@@ -1923,7 +2033,7 @@ var
   Name: string;
 begin
   n := R.GetCount();
-  List.Start(R.GetStr());
+  List.Start(R.GetPart());
   for i := 0 to n - 1 do
   begin
     Number := List.Get();
@@ -1947,7 +2057,7 @@ var
   Other: XType;
 begin
   n := R.GetCount();
-  Names.Start(R.GetStr());
+  Names.Start(R.GetPart());
   for i := 0 to n - 1 do
   begin
     Key       := Names.GetStr();
@@ -2011,7 +2121,7 @@ begin
   Source.Start(Pascal);
   At := TypeNames;
   n  := At.GetCount();
-  List.Start(At.GetStr());
+  List.Start(At.GetPart());
   Saved := ctx.FSettings;
   ctx.FileTypes := TStringToObject.Create(@HashStr);
   try
@@ -2068,7 +2178,7 @@ var
   Node: XTree_Node;
 begin
   n := R.GetCount();
-  List.Start(R.GetStr());
+  List.Start(R.GetPart());
   Saved := ctx.FSettings;
   try
     for i := 0 to n - 1 do
@@ -2227,7 +2337,7 @@ begin
     Docs[i] := R.GetStr();
 
   n := R.GetCount();
-  List.Start(R.GetStr());
+  List.Start(R.GetPart());
   First := Length(ctx.Sections);
   SetLength(ctx.Sections, First + n);
   for s := First to First + n - 1 do
@@ -2430,7 +2540,8 @@ begin
     At.Document := R.GetStr();
     At.Line     := Int32(R.Get());
     At.Column   := Int32(R.Get());
-    ctx.AddDiagnostic(Kind, Msg, At);
+    // (who imports an exported unit cannot do anything about them)
+    if (ReadFor.ctx = nil) or (Exporting <> nil) then ctx.AddDiagnostic(Kind, Msg, At);
   end;
 
   GetSections(R);
@@ -2464,10 +2575,11 @@ begin
     if R.GetStr() <> UNIT_FILE_MAGIC then Exit;
     if R.Get() <> UNIT_FILE_VERSION then Exit;
     Sum  := R.GetHash();
-    Head := R.GetStr();
+    Head := R.GetPart();
     if HashText(Head) <> Sum then Exit;
 
     Result := TUnitData.Create();
+    Result.Importer := ReadFor;
     R.Start(Head);
     Result.Request    := R.GetStr();
     Result.Refusal    := R.GetStr();
@@ -2480,7 +2592,7 @@ begin
       Result.Group[i].UsesUnit     := True;
     end;
     if Result.Group <> nil then Result.Stamp := R.GetHash();
-    R.Start(R.GetStr());
+    R.Start(R.GetPart());
     Result.SourceHash := R.GetHash();
     SetLength(Result.Included, R.GetCount());
     SetLength(Result.IncludedHash, Length(Result.Included));
@@ -2498,16 +2610,16 @@ begin
       Result.Imports[i].IfaceHash := R.GetHash();
     end;
     // each a list `units`, and what refers to it
-    Result.Iface     := R.GetStr();
-    Head             := R.GetStr();
+    Result.Iface     := R.GetPart();
+    Head             := R.GetPart();
     Result.IfaceHash := HashText(Head, HashText(Result.Iface));
     // what it imports shows through its types: that counts as well
     for i := 0 to High(Result.Imports) do
       Result.IfaceHash := HashText(IntToStr(Int64(Result.Imports[i].IfaceHash)), Result.IfaceHash);
     Result.Iface     := Result.Iface + Head;
-    Result.GenericSettings := R.GetStr();
-    Result.Code      := R.GetStr();
-    Result.Code      := Result.Code + R.GetStr();
+    Result.GenericSettings := R.GetPart();
+    Result.Code      := R.GetPart();
+    Result.Code      := Result.Code + R.GetPart();
   except
     on E: EUnitFile do
     begin
@@ -2556,7 +2668,7 @@ begin
     Units[k].InitUnits[i] := -1;
     if not Units[k].Data.IsMember(Import) then
     begin
-      ctx.ImportUnit(Import.Path, Import.Alias, NoDocPos, Import.UsesUnit);
+      ctx.ImportUnit(Import.Path, Import.Alias, NoDocPos, Import.UsesUnit, Import.ResolvedPath);
       Units[k].Inits[i] := ctx.ImportedInit;
       Continue;
     end;
@@ -2659,7 +2771,7 @@ var
 begin
   At := R.TypeNames;
   n  := At.GetCount();
-  List.Start(At.GetStr());
+  List.Start(At.GetPart());
   for i := 0 to n - 1 do
   begin
     Key := List.GetStr();
@@ -2801,10 +2913,11 @@ constructor TUnitCache.Create(const ADirectory: string);
 begin
   FDirectory := ADirectory;
   if FDirectory <> '' then FDirectory := IncludeTrailingPathDelimiter(FDirectory);
-  ForceDirectories(FDirectory);
+  if FDirectory <> '' then ForceDirectories(FDirectory);
   FKnown   := TStringToIntDict.Create(@HashStr);
   FRefused := TStringToIntDict.Create(@HashStr);
   FUsesOf  := TStringToIntDict.Create(@HashStr);
+  FSourceOf := TStringToIntDict.Create(@HashStr);
 end;
 
 destructor TUnitCache.Destroy;
@@ -2813,6 +2926,7 @@ begin
   FKnown.Free();
   FRefused.Free();
   FUsesOf.Free();
+  FSourceOf.Free();
   inherited;
 end;
 
@@ -2826,7 +2940,10 @@ begin
   FKnown.Clear();
   FRefused.Clear();
   FUsesOf.Clear();
+  FSourceOf.Clear();
   FUses     := nil;
+  FSources  := nil;
+  FExported := nil;
   FBuilding := nil;
   FTouched  := nil;
   Built  := 0;
@@ -2840,14 +2957,28 @@ begin
   Problems[High(Problems)] := Problem;
 end;
 
+// The compiler, for the files that others make: what its files are made of
+function CompilerKey(): string;
+var i: Int32;
+begin
+  Result := {$IFDEF WINDOWS}'windows'{$ELSE}{$IFDEF DARWIN}'darwin'{$ELSE}'unix'{$ENDIF}{$ENDIF} +
+            {$IFDEF CPUAARCH64}'-arm'{$ELSE}''{$ENDIF};
+  for i := 0 to Ord(High(EIntermediate)) do
+    Result += '|' + GetEnumName(TypeInfo(EIntermediate), i);
+  for i := 0 to Ord(High(EExpressBaseType)) do
+    Result += '|' + GetEnumName(TypeInfo(EExpressBaseType), i);
+end;
+
 // What a unit file refers to by number: the system library, the host's names,
-// and the compiler that makes the code
-function TUnitCache.PreludeHash(ctx: TCompilerContext): UInt64;
+// and the compiler that makes the code. In the folder that is only ever this
+// very compiler (Exported: any that is the same).
+function TUnitCache.PreludeHash(ctx: TCompilerContext; Exported: Boolean): UInt64;
 var
   i: Int32;
   S: string;
 begin
-  S := HostKey + '|' + IntToStr(SizeOf(Pointer)) + '|' + IntToStr(FileAge(ParamStr(0))) + '|' +
+  if Exported then S := CompilerKey() else S := IntToStr(FileAge(ParamStr(0)));
+  S := HostKey + '|' + IntToStr(SizeOf(Pointer)) + '|' + S + '|' +
        IntToStr(ctx.FirstOwnVar) + '|' + IntToStr(ctx.PreludeDeclared);
   for i := 2 to ctx.PreludeUnits do
     S += '|' + IntToStr(Int64(ctx.Units[i].SourceHash));
@@ -2860,6 +2991,9 @@ var
   W: TByteWriter;
   Path: string;
 begin
+  // a program gets one unit for a key, so an exported file has one
+  if IsExporting() then Exit(Import.Key);
+
   W.Clear();
   W.PutHash(PreludeHash(ctx));
   W.PutStr(Import.ResolvedPath);
@@ -2916,6 +3050,73 @@ begin
     on E: Exception do DeleteFile(Temp);
   end;
   F.Free();
+end;
+
+function TUnitCache.IsExporting(): Boolean;
+begin
+  Result := Exporting = Self;
+end;
+
+function TUnitCache.Fetch(const Import: TUnitImport; const Request: string): string;
+var i: Int32;
+begin
+  if not IsExporting() then Exit(ReadBytes(FileNameOf(Import, Request)));
+  for i := 0 to High(FExported) do
+    if FExported[i].Request = Request then Exit(FExported[i].Bytes);
+  Result := '';
+end;
+
+procedure TUnitCache.Store(const Import: TUnitImport; const Request, Bytes: string);
+var n: Int32;
+begin
+  if not IsExporting() then
+  begin
+    WriteBytes(FileNameOf(Import, Request), Bytes);
+    Exit;
+  end;
+  n := Length(FExported);
+  SetLength(FExported, n + 1);
+  FExported[n].Request := Request;
+  FExported[n].Bytes   := Bytes;
+end;
+
+// Mark '': its name, with a number if another file has that
+procedure TUnitCache.NoteSource(const Path, Mark: string);
+var
+  i, n: Int32;
+  Name: string;
+begin
+  if (Path = '') or FSourceOf.Contains(Path) then Exit;
+  Name := Mark;
+  n := 1;
+  while Name = '' do
+  begin
+    Name := ExportMark() + '/' + ExtractFileName(Path);
+    if n > 1 then Name := ExportMark() + '/' + IntToStr(n) + '/' + ExtractFileName(Path);
+    for i := 0 to High(FSources) do
+      if FSources[i].Mark = Name then Name := '';
+    Inc(n);
+  end;
+  n := Length(FSources);
+  SetLength(FSources, n + 1);
+  FSources[n].Path := Path;
+  FSources[n].Mark := Name;
+  FSourceOf[Path]  := n;
+end;
+
+procedure TUnitCache.NoteSources(ctx: TCompilerContext);
+var
+  i, k: Int32;
+  Mark: string;
+begin
+  for i := 2 to High(ctx.Units) do
+  begin
+    Mark := '';
+    if i <= ctx.PreludeUnits then Mark := ExportMark() + '%' + IntToStr(i);
+    NoteSource(ctx.Units[i].Name, Mark);
+    for k := 0 to High(ctx.Units[i].Included) do
+      NoteSource(ctx.Units[i].Included[k], Mark);
+  end;
 end;
 
 // Is it made from what is there now?
@@ -3005,7 +3206,7 @@ begin
   FUsesOf[Path] := Result;
 
   Ext := LowerCase(ExtractFileExt(Path));
-  if Ext = '.xpr' then Exit;
+  if (Ext = '.xpr') or (Ext = UNIT_FILE_EXT) then Exit;
   try
     Names := UsedUnits(TokenizePascal(Path, LoadFileContents(Path), ctx.IncludeSearchPaths(), nil), ctx);
   except
@@ -3097,17 +3298,148 @@ begin
       end;
 end;
 
+// The members of a group are there. What one of them declares shows through
+// the others.
+procedure Join(const Members: array of TUnitData);
+var
+  i, k: Int32;
+  Hash: UInt64;
+begin
+  Hash := 0;
+  for i := 0 to High(Members) do
+    Hash := HashText(IntToStr(Int64(Members[i].IfaceHash)), Hash);
+  for i := 0 to High(Members) do
+  begin
+    Members[i].IfaceHash := Hash;
+    SetLength(Members[i].Members, Length(Members));
+    for k := 0 to High(Members) do
+      Members[i].Members[k] := Members[k];
+  end;
+end;
+
+// The exported file that a source is in, or that is imported itself. '': it is
+// a source file.
+function ExportedFile(const Path: string): string;
+var i: Int32;
+begin
+  if LowerCase(ExtractFileExt(Path)) = UNIT_FILE_EXT then Exit(Path);
+  i := Pos(UNIT_FILE_EXT + ':', LowerCase(Path));
+  if i = 0 then Exit('');
+  Result := Copy(Path, 1, i + Length(UNIT_FILE_EXT) - 1);
+end;
+
+// The unit of an exported file, that it is named after. What it imports is
+// known after this, by path and key.
+function TUnitCache.OpenExported(ctx: TCompilerContext; const Import: TUnitImport): TUnitData;
+var
+  Bytes, Part: TByteReader;
+  Saved: TImporter;
+  i, k: Int32;
+  Known: SizeInt;
+  Hash: UInt64;
+  Found: Boolean;
+  Main: string;
+  All: TUnitDataArray;
+  Index: TStringToIntDict;
+
+  procedure Fail(const Why: string);
+  begin
+    raise EExportedUnit.Create('cannot import `' + Import.ResolvedPath + '`: ' + Why);
+  end;
+
+begin
+  Result := nil;
+  Saved  := ReadFor;
+  Index  := TStringToIntDict.Create(@HashStr);
+  ReadFor.ctx       := ctx;
+  ReadFor.Path      := Import.ResolvedPath;
+  ReadFor.Alias     := Import.Alias;
+  ReadFor.Namespace := Import.NS;
+  if Import.Alias <> '' then ReadFor.Namespace := Import.Alias + '::';
+  try
+    try
+      Bytes.Start(ReadBytes(Import.ResolvedPath));
+      if Copy(Bytes.Data, 2, Length(EXPORT_FILE_MAGIC)) <> EXPORT_FILE_MAGIC then
+        Fail('it is not an exported unit');
+      Bytes.GetPart();
+      if Bytes.Get() <> UNIT_FILE_VERSION then
+        Fail('it was exported by another version of Express');
+      ReadFor.Source := Bytes.GetPart();
+
+      Hash := PreludeHash(ctx, True);
+      Found := False;
+      for i := 1 to Bytes.GetCount() do
+        if not Found then
+        begin
+          Part.Start(Bytes.GetPart());
+          Found := Part.GetHash() = Hash;
+        end;
+      if not Found then
+        Fail('it was exported by another version of Express, on another platform, by a host that has other names, or only for the other language');
+
+      Main := Part.GetStr();
+      if Import.UsesUnit <> Main.StartsWith('#uses:') then
+        Fail('a Pascal program can only name it with `uses`, and an Express program with `import`');
+      if Import.UsesUnit and (Main <> Import.Key) then
+        Fail('its name is `' + AliasOf(Main) + '`');
+
+      SetLength(All, Part.GetCount());
+      for i := 0 to High(All) do
+      begin
+        All[i] := ReadHead(Part.GetPart());
+        if All[i] = nil then Fail('the file is damaged');
+        SetLength(FUnits, Length(FUnits) + 1);
+        FUnits[High(FUnits)] := All[i];
+        Index[All[i].Request] := i;
+        if All[i].Request = Main then
+        begin
+          Result := All[i];
+          FKnown[Import.ResolvedPath + '|' + Import.Key] := High(FUnits);
+        end
+        // (one that is the same for each who imports the file can be there)
+        else if not FKnown.Contains(Import.ResolvedPath + '|' + All[i].Request) then
+          FKnown[Import.ResolvedPath + '|' + All[i].Request] := High(FUnits);
+      end;
+      if Result = nil then Damaged();
+
+      for i := 0 to High(All) do
+      begin
+        if All[i].Members <> nil then Continue;
+        if Length(All[i].Group) <= 1 then
+        begin
+          SetLength(All[i].Group, 1); // the import: see Ensure
+          SetLength(All[i].Members, 1);
+          All[i].Members[0] := All[i];
+          Continue;
+        end;
+        SetLength(All[i].Members, Length(All[i].Group));
+        for k := 0 to High(All[i].Group) do
+        begin
+          if not Index.Get(All[i].Group[k].Key, Known) then Damaged();
+          All[i].Members[k] := All[Known];
+        end;
+        Join(All[i].Members);
+      end;
+    except
+      on E: EExportedUnit do raise;
+      on E: EUnitFile do Fail('the file is damaged');
+    end;
+  finally
+    ReadFor := Saved;
+    Index.Free();
+  end;
+end;
+
 // The unit's file and those of its group, if they are there and up to date
 function TUnitCache.Open(ctx: TCompilerContext; const Import: TUnitImport; const Request: string): TUnitData;
 var
   Import2: TUnitImport;
   Imports: TUnitImportArray;
   Requests: TStringArray;
-  Hash: UInt64;
   i, k: Int32;
   OK: Boolean;
 begin
-  Result := ReadHead(ReadBytes(FileNameOf(Import, Request)));
+  Result := ReadHead(Fetch(Import, Request));
   if Result = nil then Exit;
   SetLength(Result.Members, 1);
   Result.Members[0] := Result;
@@ -3134,7 +3466,7 @@ begin
     if Import2.Key = Import.Key then
       Result.Members[i] := Result
     else
-      Result.Members[i] := ReadHead(ReadBytes(FileNameOf(Import2, Requests[i])));
+      Result.Members[i] := ReadHead(Fetch(Import2, Requests[i]));
     OK := OK and (Result.Members[i] <> nil) and (Result.Members[i].Stamp = Result.Stamp);
   end;
   for i := 0 to High(Result.Members) do
@@ -3157,15 +3489,10 @@ begin
     Exit(nil);
   end;
 
-  // what one of them declares shows through the others
-  Hash := 0;
-  for i := 0 to High(Result.Members) do
-    Hash := HashText(IntToStr(Int64(Result.Members[i].IfaceHash)), Hash);
+  Join(Result.Members);
   for i := 0 to High(Result.Members) do
   begin
-    Result.Members[i].IfaceHash := Hash;
     if Result.Members[i] = Result then Continue;
-    Result.Members[i].Members := Result.Members;
     k := Length(FUnits);
     SetLength(FUnits, k + 1);
     FUnits[k] := Result.Members[i];
@@ -3186,6 +3513,17 @@ begin
   // (for the unit that is being built, and imports this one)
   SetLength(FTouched, Length(FTouched) + 1);
   FTouched[High(FTouched)] := Import.ResolvedPath;
+
+  if ExportedFile(Import.ResolvedPath) <> '' then
+  begin
+    if IsExporting() then Refuse('it imports ' + Import.ResolvedPath + ', which has no source');
+    if FKnown.Get(ExportedFile(Import.ResolvedPath) + '|' + Import.Key, Known) then
+      Result := FUnits[Known]
+    else
+      Result := OpenExported(ctx, Import);
+    if Length(Result.Group) = 1 then Result.Group[0] := Import;
+    Exit;
+  end;
 
   // whatever it is asked for with, what stood in the way still does
   if FRefused.Contains(Import.ResolvedPath) then Exit(nil);
@@ -3226,7 +3564,10 @@ begin
         // an error in the source: compiling it in its place says so
         on E: Exception do
         begin
-          Note(Import.ResolvedPath + ': ' + E.Message);
+          if IsExporting() then
+            Note(E.Message)
+          else
+            Note(Import.ResolvedPath + ': ' + E.Message);
           Exit(nil);
         end;
       end;
@@ -3237,7 +3578,7 @@ begin
       FTouched := Outer;
     end;
     for i := 0 to High(Group) do
-      WriteBytes(FileNameOf(Group[i], Requests[i]), Files[i]);
+      Store(Group[i], Requests[i], Files[i]);
     Result := Open(ctx, Import, Request);
     if Result = nil then Exit;
   end;
@@ -3254,27 +3595,31 @@ begin
 end;
 
 // Are the units it was compiled with the ones the context has? The first
-// import of a unit decides with what settings it is compiled.
-function TUnitCache.Fits(ctx: TCompilerContext; Data: TUnitData): Boolean;
+// import of a unit decides with what settings it is compiled. Other: the one
+// that is not
+function TUnitCache.Fits(ctx: TCompilerContext; Data: TUnitData; out Other: string): Boolean;
 var
   i, m: Int32;
   Known: SizeInt;
   Unit_: TUnitData;
 begin
+  Other := '';
   if Data = nil then Exit(False);
   for m := 0 to High(Data.Members) do
   begin
     Unit_ := Data.Members[m];
     // (one of the group is compiled from source)
+    Other := Data.Group[m].Path;
     if (Length(Data.Members) > 1) and ctx.UnitIDs.Contains(Data.Group[m].Key) then Exit(False);
     for i := 0 to High(Unit_.Imports) do
     begin
       if Data.IsMember(Unit_.Imports[i].Import) then Continue;
       if ctx.UnitIDs.Get(Unit_.Imports[i].Import.Key, Known) then
       begin
+        Other := Unit_.Imports[i].Import.Path;
         if ctx.Units[Known].FileHash <> Unit_.Imports[i].IfaceHash then Exit(False);
       end
-      else if not Fits(ctx, Ensure(ctx, Unit_.Imports[i].Import)) then
+      else if not Fits(ctx, Ensure(ctx, Unit_.Imports[i].Import), Other) then
         Exit(False);
     end;
   end;
@@ -3285,15 +3630,28 @@ function TUnitCache.Load(ctx: TCompilerContext; const Import: TUnitImport; const
 var
   Data: TUnitData;
   i: Int32;
+  Exported: Boolean;
+  Other: string;
+  Saved: TImporter;
 begin
+  Exported := ExportedFile(Import.ResolvedPath) <> '';
+  if (FDirectory = '') and not Exported and not IsExporting() then Exit(0);
+
   // the program of OnBuild imports just the unit that is to be compiled, or
   // the first of a group
   if ctx.RecordUnits and (ctx.CurrentUnit = 1) then Exit(0);
   for i := 0 to High(ctx.LinkedUnits) do
     if ctx.LinkedUnits[i].Key = Import.Key then Exit(0);
 
-  Data := Ensure(ctx, Import);
-  if (Data <> nil) and not Fits(ctx, Data) then
+  try
+    Data := Ensure(ctx, Import);
+    if Exported and not Fits(ctx, Data, Other) then
+      raise EExportedUnit.Create('cannot import `' + Import.ResolvedPath + '`: it was exported with a `' + Other +
+        '` of its own, and there is another one here. Import it before that.');
+  except
+    on E: EExportedUnit do ctx.RaiseException(E.Message, DocPos);
+  end;
+  if (Data <> nil) and not Fits(ctx, Data, Other) then
   begin
     Note(Import.ResolvedPath + ': it imports a unit that is there already, with other settings');
     Data := nil;
@@ -3305,8 +3663,80 @@ begin
       Refuse('it imports ' + Import.ResolvedPath + ', which has no file');
     Exit(0);
   end;
-  Result := ReadUnit(ctx, Data, Import);
+  Saved   := ReadFor;
+  ReadFor := Data.Importer;
+  try
+    Result := ReadUnit(ctx, Data, Import);
+  finally
+    ReadFor := Saved;
+  end;
+  // the directives of who imports it were not known to it
+  if Exported then ctx.Units[Result].EndSettings := Import.Settings;
   if not ctx.RecordUnits then Inc(Loaded, Length(Data.Members));
+end;
+
+// It is made as any unit file is, but the files stay in memory
+function TUnitCache.ExportUnit(ctx: TCompilerContext; const Path: string; UsesUnit: Boolean): string;
+var
+  W: TByteWriter;
+  Import: TUnitImport;
+  Saved: TImporter;
+  i: Int32;
+begin
+  Reset();
+  Import := Default(TUnitImport);
+  Import.Path         := ExtractFileName(Path);
+  Import.UsesUnit     := UsesUnit;
+  Import.Settings     := ctx.FSettings;
+  Import.ResolvedPath := Path;
+  Import.InitSection  := -1;
+  if UsesUnit then
+  begin
+    Import.Path  := ChangeFileExt(Import.Path, '');
+    Import.Alias := XprCase(Import.Path);
+    Import.Key   := '#uses:' + Import.Alias;
+  end else
+  begin
+    Import.Alias := ExportMark();
+    Import.Key   := Import.Path + ':' + Import.Alias;
+  end;
+
+  Saved := ReadFor;
+  ReadFor     := Default(TImporter);
+  ReadFor.ctx := ctx;
+  Exporting   := Self;
+  try
+    NoteSource(Path, ''); // first, so that it has its plain name (TImporter.Source)
+    if Ensure(ctx, Import) = nil then Refuse(Problems[0]);
+    W.Clear();
+    W.PutHash(PreludeHash(ctx, True));
+    W.PutStr(Import.Key);
+    W.Put(Length(FExported));
+    for i := 0 to High(FExported) do
+      W.PutPart(FExported[i].Bytes);
+    Result := W.Text();
+  finally
+    Exporting := nil;
+    ReadFor   := Saved;
+  end;
+end;
+
+procedure SaveExported(const FileName, Source: string; const Parts: TStringArray);
+var
+  W: TByteWriter;
+  i: Int32;
+begin
+  W.Clear();
+  W.PutStr(EXPORT_FILE_MAGIC);
+  W.Put(UNIT_FILE_VERSION);
+  W.PutStr(ExtractFileName(Source));
+  W.Put(Length(Parts));
+  for i := 0 to High(Parts) do
+    W.PutPart(Parts[i]);
+  ForceDirectories(ExtractFileDir(FileName));
+  WriteBytes(FileName, W.Text());
+  if ReadBytes(FileName) <> W.Text() then
+    raise EUnitFile.Create('cannot write `' + FileName + '`');
 end;
 
 end.

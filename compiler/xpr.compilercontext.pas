@@ -304,6 +304,7 @@ type
     GenericTypeUnits: TStringToIntDict; // the same for GenericTypeMap
     // Precompiled units (xpr.unitfile)
     OnLoadUnit: TLoadUnitEvent;
+    ExportsUnit: Boolean;        // the file is for others
     PreludeUnits: Int32;         // units up to here were there before the program
     LinkedUnits: TUnitImportArray; // the group compiled now for its files, or nil
     RecordUnits: Boolean;        // keep Declared and Templates, to write a file
@@ -453,7 +454,7 @@ type
     procedure NoteUsedNS(const UnitAlias: string);
     function UnitInInterface(): Boolean;
     procedure DeferUnitRest(Rest: TUnitRestProc; Flags: TCompilerFlags; const Names: XStringList);
-    procedure ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean = False);
+    procedure ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean = False; ResolvedPath: string = '');
     procedure NoteUses(UnitID: Int32);
     procedure StartProgram();
     function UnitInSight(UnitID: Int32): Boolean;
@@ -1269,8 +1270,11 @@ function TCompilerContext.MakeClassUID(const Name: string): string;
 var n: SizeInt;
 begin
   Result := Name;
+  if ExportsUnit and (CurrentUnit > 1) and (Generating = 0) then
+    // (there is no path in what is exported)
+    Result += '@' + Units[CurrentUnit].Key
   // (the program's own are never in a file: no need to say whose they are)
-  if (CurrentUnit > 1) and (Generating = 0) then
+  else if (CurrentUnit > 1) and (Generating = 0) then
     Result += '@' + IntToStr(HashText(Units[CurrentUnit].Name + '|' + Units[CurrentUnit].Key) and $FFFFFFFF);
   n := ClassUIDs.GetDef(Result, 0) + 1;
   ClassUIDs[Result] := n;
@@ -1664,13 +1668,23 @@ begin
         Result := ResolveUnitPath(LowerCase(UnitPath) + Ext, ImportingFileDir, Self.LibrarySearchPaths);
       if Result <> '' then Break;
     end;
+  // no source: an exported unit (xpr.unitfile)
+  if Result = '' then
+  begin
+    Ext := UnitPath;
+    if LowerCase(ExtractFileExt(UnitPath)) = '.xpr' then Ext := ChangeFileExt(UnitPath, '');
+    Result := ResolveUnitPath(Ext + '.xpu', ImportingFileDir, Self.LibrarySearchPaths);
+    if Result = '' then
+      Result := ResolveUnitPath(LowerCase(Ext) + '.xpu', ImportingFileDir, Self.LibrarySearchPaths);
+  end;
   Self.LibrarySearchPaths.Pop();
 end;
 
-procedure TCompilerContext.ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean);
+// ResolvedPath: when it is known (what a unit from a file imports)
+procedure TCompilerContext.ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean; ResolvedPath: string);
 var
   UnitAST: XTree_Node;
-  LangExt, UnitCode, ResolvedPath, ImportingFileDir, SavedPrivate, CacheKey: string;
+  LangExt, UnitCode, ImportingFileDir, SavedPrivate, CacheKey: string;
   Import: TUnitImport;
   UnitTokenizer: TTokenizer;
   i, UnitID: Int32;
@@ -1687,8 +1701,10 @@ begin
     else
       ImportingFileDir := IncludeTrailingBackslash(GetCurrentDir) + ExtractFileDir(DocPos.Document);
 
-  ResolvedPath := FindUnitFile(UnitPath, ImportingFileDir, UsesUnit);
   if ResolvedPath = '' then
+    ResolvedPath := FindUnitFile(UnitPath, ImportingFileDir, UsesUnit);
+  // (an exported unit brings those it uses, and they can be used then)
+  if (ResolvedPath = '') and not (UsesUnit and FUnitASTCache.Contains('#uses:' + UnitAlias)) then
     RaiseExceptionFmt('Cannot find unit file: `%s`', [UnitPath], DocPos);
 
   for i := 0 to FCompilingStack.High do
@@ -4648,6 +4664,8 @@ begin
   // hints can come many to a file: read it once
   if Document = FSourceCacheName then
     Exit(FSourceCacheText);
+  if LowerCase(ExtractFileExt(Document)) = '.xpu' then
+    Exit('');
   try
     Result := LoadFileContents(Document);
   except
@@ -4659,11 +4677,13 @@ end;
 
 // The line DocPos points into, with a caret under the token
 function TCompilerContext.GetLineString(DocPos: TDocPos): string;
+var Text: string;
 begin
   Result := '';
   if isNoDocPos(DocPos) or (DocPos.Line < 1) then Exit;
-  Result := SourceSnippet(SourceLine(GetSourceText(DocPos.Document), DocPos.Line),
-                          DocPos.Line, DocPos.Column);
+  Text := GetSourceText(DocPos.Document);
+  if Text = '' then Exit; // it is not there
+  Result := SourceSnippet(SourceLine(Text, DocPos.Line), DocPos.Line, DocPos.Column);
 end;
 
 // `file:line:col: error: Msg`, then the source line with a caret

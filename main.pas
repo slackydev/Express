@@ -28,6 +28,8 @@ var
   SearchPaths: array of string;
   // where compiled units are kept (--unit-cache=<dir>)
   UnitCacheDir: string = '';
+  // write the unit there instead of running a script (--export=<dir>)
+  ExportDir: string = '';
 
   MemTracking: record
     Enabled: Boolean;
@@ -148,6 +150,23 @@ begin
   //XprNativeBenchmark.Scimark();
 end;
 
+procedure ExportUnit();
+var Script: TExpress;
+begin
+  Script := TExpress.Create;
+  try
+    AddSearchPaths(Script);
+    WriteLn('Exported ', Script.ExportUnit(ScriptArg, ExportDir));
+  except
+    on E: Exception do
+    begin
+      WriteLn(E.Message);
+      ExitCode := 1;
+    end;
+  end;
+  Script.Free;
+end;
+
 procedure RunPascalScript();
 var
   Script: TExpress;
@@ -203,6 +222,9 @@ begin
   WriteLn('  --unit-cache=<dir>');
   WriteLn('             keep imported units compiled in <dir>, and read them from there');
   WriteLn('             for as long as their source stays the same');
+  WriteLn('  --export=<dir>');
+  WriteLn('             write the unit given in place of a script to <dir>, as one .xpu');
+  WriteLn('             file that programs can import without its source');
   WriteLn('  -p         run as the Pascal test (default script tests/pascal-test.pas)');
   WriteLn('  -h         this text');
   WriteLn('With no script, tests/run_tests.xpr runs.');
@@ -233,6 +255,8 @@ begin
       AddSearchPathList(Copy(Arg, Length('--unit-path=') + 1, MaxInt))
     else if Arg.StartsWith('--unit-cache=') then
       UnitCacheDir := Copy(Arg, Length('--unit-cache=') + 1, MaxInt)
+    else if Arg.StartsWith('--export=') then
+      ExportDir := Copy(Arg, Length('--export=') + 1, MaxInt)
     else if Arg.StartsWith('-Fu') then
       AddSearchPathList(Copy(Arg, 4, MaxInt))
     else if Arg.StartsWith('-u') then
@@ -332,7 +356,9 @@ begin
     Exit;
   end;
 
-  if PascalMode then
+  if ExportDir <> '' then
+    ExportUnit()
+  else if PascalMode then
     RunPascalScript()
   else
     RunTests();

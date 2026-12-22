@@ -183,6 +183,25 @@ its own, and a change in one compiles all of them again.
 A unit that can't be kept in a file is compiled from source each time, and so are
 the units that import it. `UnitCache.Problems` lists them.
 
+#### Exported units
+
+`main --export=<dir> mylib.xpr`, or `ExportUnit` of `TExpress` in a host, writes
+`mylib.xpu`: one file with the unit and all it imports, to import without the
+source. `import 'mylib.xpr' as L` and `uses mylib` take it from the same places
+as the source, and only where that is not there.
+
+- It works with the same version of Express, on the same platform, in a host that
+  adds the same names. Anything else is an error that says so.
+- An Express program can `import` it, and a Pascal program can name it in `uses`.
+  What it uses itself can come after it in the same `uses`.
+- It is compiled with the default directives, not those of who imports it.
+- A program has one of each unit that is named in `uses`. If the file and the
+  program have different ones of the same name, name the exported unit first.
+- Generics are in the file as their tokens, and so are the declarations of a
+  Pascal unit that has any. Other code is not, nor are comments or the folders it
+  was made in.
+- A unit that imports an exported one cannot be exported itself.
+
 
 ### Field visibility
 

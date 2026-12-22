@@ -124,6 +124,7 @@ type
 
     procedure Compile(const ACode: string; const ASourceName: string = '__main__'; ALanguage: EExpressLanguage = xlExpress);
     procedure CompileFile(const AFileName: string);
+    function ExportUnit(const FileName, Dir: string): string;
     function CompileTime: Double;
     procedure Run(FromPosition: PtrUInt = 0);
 
@@ -453,10 +454,11 @@ end;
 procedure TExpress.SetUnitCacheDir(const Value: string);
 begin
   if FOwnsUnitCache then FUnitCache.Free;
-  FUnitCache     := nil;
-  FOwnsUnitCache := Value <> '';
-  if Value = '' then Exit;
-  FUnitCache := TUnitCache.Create(ExpandFileName(Value));
+  FOwnsUnitCache := True;
+  if Value = '' then
+    FUnitCache := TUnitCache.Create('') // only reads exported units
+  else
+    FUnitCache := TUnitCache.Create(ExpandFileName(Value));
   FUnitCache.OnBuild := @Self.BuildUnit;
 end;
 
@@ -472,8 +474,8 @@ begin
   EnsureSystemImported;
   if ALanguage = xlPascal then
     ImportPascalCompatModules(FContext);
-  if FUnitCache <> nil then
-    FContext.OnLoadUnit := @FUnitCache.Load;
+  if FUnitCache = nil then SetUnitCacheDir('');
+  FContext.OnLoadUnit := @FUnitCache.Load;
 end;
 
 // Not yet: a unit's hints are in its file, and said when it is loaded
@@ -512,6 +514,7 @@ begin
 
     Builder.FContext.RecordUnits  := True;
     Builder.FContext.KeepUnits    := True;
+    Builder.FContext.ExportsUnit  := FUnitCache.IsExporting();
     if Length(Group) > 1 then Builder.FContext.LinkedUnits := Group;
     Builder.FContext.OnDiagnostic := @Self.HoldDiagnostic;
     if Import.NS <> '' then
@@ -535,6 +538,61 @@ begin
   end;
 end;
 
+// By the extension
+function LanguageOf(const FileName: string): EExpressLanguage;
+var Ext: string;
+begin
+  Ext := LowerCase(ExtractFileExt(FileName));
+  if (Ext = '.pas') or (Ext = '.simba') or (Ext = '.pp') or (Ext = '.inc') then
+    Result := xlPascal
+  else
+    Result := xlExpress;
+end;
+
+// Writes Dir/name.xpu, to import or use the unit without its source (see
+// xpr.unitfile), and returns that path. Like Compile, it takes the place of the
+// program that was compiled. Raises EUnitFile when it cannot be exported.
+function TExpress.ExportUnit(const FileName, Dir: string): string;
+var
+  Exporter, Kept: TUnitCache;
+  Source: string;
+  Parts: TStringArray;
+  First, Language: EExpressLanguage;
+begin
+  Source := ExpandFileName(FileName);
+  if not FileExists(Source) then
+    raise EUnitFile.CreateFmt('Cannot find unit file: `%s`', [FileName]);
+  First := LanguageOf(Source);
+  Parts := nil;
+  Kept  := FUnitCache;
+  Exporter := TUnitCache.Create('');
+  Exporter.OnBuild := @Self.BuildUnit;
+  FUnitCache := Exporter;
+  try
+    // for programs in its own language, and in the other if it compiles there
+    for Language in [xlExpress, xlPascal] do
+    try
+      FLanguage := Language;
+      StartContext(LoadFileContents(Source), Source, Language);
+      CompilePrelude(FContext);
+      Exporter.HostKey := IntToStr(Ord(Language)) + '|' + FBinder.Signature();
+      SetLength(Parts, Length(Parts) + 1);
+      Parts[High(Parts)] := Exporter.ExportUnit(FContext, Source, Language = xlPascal);
+    except
+      on E: EUnitFile do
+      begin
+        if Language = First then raise;
+        SetLength(Parts, High(Parts));
+      end;
+    end;
+  finally
+    FUnitCache := Kept;
+    Exporter.Free();
+  end;
+  Result := IncludeTrailingPathDelimiter(ExpandFileName(Dir)) + ChangeFileExt(ExtractFileName(Source), UNIT_FILE_EXT);
+  SaveExported(Result, Source, Parts);
+end;
+
 procedure TExpress.Compile(const ACode: string; const ASourceName: string; ALanguage: EExpressLanguage);
 var
   tokens: TTokenizer;
@@ -544,11 +602,8 @@ var
 begin
   FLanguage := ALanguage;
   StartContext(ACode, ASourceName, ALanguage);
-  if FUnitCache <> nil then
-  begin
-    FUnitCache.Reset();
-    FUnitCache.HostKey := IntToStr(Ord(ALanguage)) + '|' + FBinder.Signature();
-  end;
+  FUnitCache.Reset();
+  FUnitCache.HostKey := IntToStr(Ord(ALanguage)) + '|' + FBinder.Signature();
 
   StartHeapUsed := GetFPCHeapStatus().CurrHeapUsed;
 
@@ -586,18 +641,8 @@ begin
 end;
 
 procedure TExpress.CompileFile(const AFileName: string);
-var
-  Ext: string;
-  Lang: EExpressLanguage;
 begin
-  // Auto-detect language from file extension
-  Ext := LowerCase(ExtractFileExt(AFileName));
-  if (Ext = '.pas') or (Ext = '.simba') or (Ext = '.pp') or (Ext = '.inc') then
-    Lang := xlPascal
-  else
-    Lang := xlExpress;
-
-  Compile(LoadFileContents(AFileName), AFileName, Lang);
+  Compile(LoadFileContents(AFileName), AFileName, LanguageOf(AFileName));
 end;
 
 function TExpress.CompileTime(): Double;
