@@ -323,6 +323,26 @@ func test_comprehension_max()
   var d := [for var i := x to y do i]
   sc_check((d.Len() = 256) and (d[255] = 127), 'comprehension over all of Int8')
 
+// -- the value of an inner variable named as an outer one -----
+var sc_level: Int := 7
+
+func sc_inner_param(x: Int): Int
+  if True then
+    var x := x * 2
+    x += 1
+    Result := x
+  Result += x
+
+func test_inner_initialiser()
+  var x := 5
+  if True then
+    var x := x + 1
+    sc_check(x = 6, 'var x := x + 1 reads the outer x')
+  sc_check(x = 5, 'and leaves it alone')
+  sc_check(sc_inner_param(10) = 31, 'the same with a parameter')
+  var sc_level := sc_level + 1
+  sc_check(sc_level = 8, 'and with a global')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
@@ -338,3 +358,4 @@ test_generic_type_args()
 test_strtoint64()
 test_setlen_huge()
 test_comprehension_max()
+test_inner_initialiser()

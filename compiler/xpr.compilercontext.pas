@@ -427,6 +427,7 @@ type
     procedure PushNameScope();
     procedure PopNameScope();
     procedure TrackNameScope(AVarScope: Int32; const AName: string);
+    procedure SetVarSight(const Name: string; Index: Int32; InSight: Boolean);
 
     procedure PushLoopScope();
     procedure PopLoopScope();
@@ -1015,6 +1016,38 @@ begin
 
   NameScopeStack[NameScopeDepth].Init([]);
   Dec(NameScopeDepth);
+end;
+
+// Takes a variable just registered out of sight, and brings it back
+procedure TCompilerContext.SetVarSight(const Name: string; Index: Int32; InSight: Boolean);
+var
+  List: ^XIntList;
+  LName: string;
+
+  procedure SetDepth();
+  var k, Depth: Int32;
+  begin
+    if List = nil then Exit;
+    if InSight then Depth := NameScopeDepth else Depth := MaxInt;
+    for k := 0 to List^.High do
+      if DecodeVarIndex(List^.Data[k]).Index = Index then
+        List^.Data[k] := EncodeVarIndex(Depth, Index);
+  end;
+
+begin
+  LName := XprCase(Name);
+  List := Self.VarDecl[Scope].GetRef(LName);
+  SetDepth();
+  if PrivateNamespace <> '' then
+  begin
+    List := Self.VarDecl[Scope].GetRef(XprCase(PrivateNamespace) + LName);
+    SetDepth();
+  end;
+  if CurrentNamespace <> '' then
+  begin
+    List := Self.VarDecl[Scope].GetRef(XprCase(CurrentNamespace) + LName);
+    SetDepth();
+  end;
 end;
 
 procedure TCompilerContext.TrackNameScope(AVarScope: Int32; const AName: string);

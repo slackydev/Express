@@ -3031,6 +3031,7 @@ var
   CreatedIndices: array of Int32;
   stub: XTree_VarStub;
   nek: ENativeErrorKind;
+  Hidden: Boolean;
 begin
   if (VarType <> nil) and ((Self.VarType.BaseType = xtUnknown) or (IsTypeOf)) then
   begin
@@ -3090,6 +3091,19 @@ begin
     begin
       varidx := CreatedIndices[i];
 
+      // `var x := x + 1` where another x is in sight: that one is meant. A
+      // function's own name stays in sight in its body.
+      Hidden := not ((Self.Expr is XTree_ClosureFunction) or (Self.Expr is XTree_Function));
+      if Hidden then
+      begin
+        ctx.SetVarSight(Self.Variables.Data[i].Name, varidx, False);
+        if ctx.TryGetVar(Self.Variables.Data[i].Name) = NullResVar then
+        begin
+          ctx.SetVarSight(Self.Variables.Data[i].Name, varidx, True);
+          Hidden := False;
+        end;
+      end;
+
       // Use VarStub so we write directly to the exact memory slot we just allocated,
       // completely bypassing identifier name lookup to prevent overload cross-talk.
       stub := XTree_VarStub.Create(ctx.Variables.Data[varidx], ctx, Self.FDocPos);
@@ -3103,6 +3117,7 @@ begin
           if Self.Variables.Data[i].Name = NATIVE_ERROR_TEMPLATES[nek] then
             Self.Emit(GetInstr(icSET_ERRHANDLER, [ctx.Variables.Data[varidx], Immediate(Ord(nek))]), FDocPos);
       finally
+        if Hidden then ctx.SetVarSight(Self.Variables.Data[i].Name, varidx, True);
         stub.Free();
         Free();
       end;
