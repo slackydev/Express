@@ -3715,6 +3715,7 @@ begin
     NewClassType := XType_Class.Create(nil, FieldNames, FieldTypes, FieldInfo);
     NewClassType.Name := ClassDeclName;
     NewClassType.IsForwardShell := True;
+    NewClassType.ManualFree := FSettings.PascalInts; // until its parent is known
     ctx.AddClass(ClassDeclName, NewClassType);
     Exit(NullResVar);
   end;
@@ -3753,7 +3754,9 @@ begin
   // A class without a parent descends from TObject, as in Pascal.
   if (ParentType = nil) and (XprCase(ClassDeclName) <> 'tobject') then
   begin
-    typ := ctx.GetType('tobject');
+    typ := nil;
+    if FSettings.PascalInts then typ := ctx.GetType(PASCAL_ROOT_CLASS);
+    if typ = nil then typ := ctx.GetType('tobject');
     if typ is XType_Class then
       ParentType := typ as XType_Class;
   end;
@@ -3850,7 +3853,10 @@ begin
   end else
     NewClassType := XType_Class.Create(ParentType, FieldNames, FieldTypes, FieldInfo);
   NewClassType.Name := ClassDeclName;
-  NewClassType.ManualFree := FSettings.PascalInts or ((ParentType <> nil) and ParentType.ManualFree);
+  // Pascal's root class passes it on. A Pascal class with an Express class as
+  // ancestor (Exception) is counted, as that one is.
+  NewClassType.ManualFree := (XprCase(ClassDeclName) = PASCAL_ROOT_CLASS) or
+                             ((ParentType <> nil) and ParentType.ManualFree);
   ctx.ResolveToFinalType(XType(NewClassType));
   ctx.AddClass(ClassDeclName, NewClassType);
   // now that the class exists: its fields typed as itself, and the fields of
@@ -5230,7 +5236,12 @@ begin
           end;
         end else
         begin
-          Self.Emit(GetInstr(icPOP, [Immediate(arg.VarType.Size), arg]), FDocPos);
+          // a new thread holds its counted arguments by the type here
+          // (TransferArgsFromInterp):
+          // a Pascal object is not one of those
+          tmpVar := arg;
+          if arg.VarType.BaseType = xtClass then tmpVar.VarType := ctx.GetType(xtPointer);
+          Self.Emit(GetInstr(icPOP, [Immediate(arg.VarType.Size), tmpVar]), FDocPos);
           InitStaticSlot(Self, arg);
         end;
       end;
@@ -7827,6 +7838,13 @@ begin
   end;
 
   if GivesUpReference() then Exit;
+
+  // x.Destroy on a Pascal object also gives its memory back, as Free does.
+  // (Not on Self: that is Free itself calling it.)
+  if (SelfExpr <> nil) and (Length(Args) = 0) and (Method is XTree_Identifier) and
+     (XprCase(XTree_Identifier(Method).Name) = 'destroy') and (not IsSelf(SelfExpr)) and
+     (SelfExpr.ResType() is XType_Class) and XType_Class(SelfExpr.ResType()).ManualFree then
+    XTree_Identifier(Method).Name := 'Free';
 
   debug_name_id := NullVar;
 
@@ -12086,14 +12104,14 @@ var
   procedure ManageMemory(LeftVar, RightVar: TXprVar; IsEqual: Boolean);
   begin
     // records with managed types should be elementwise assigned to active refcount
-    if (LeftVar.VarType.BaseType in XprRefcountedTypes) and (not IsEqual) and
+    if LeftVar.VarType.IsRefcounted() and (not IsEqual) and
        (RightVar.VarType.BaseType in XprRefcountedTypes) then
     begin
       Self.Emit(GetInstr(icINCLOCK, [RightVar]), FDocPos);
       // any decrement will be handled by collect
     end;
 
-    if (LeftVar.VarType.BaseType in XprRefcountedTypes) and (not(cfNoCollect in Flags)) then
+    if LeftVar.VarType.IsRefcounted() and (not(cfNoCollect in Flags)) then
       ctx.EmitCollect(LeftVar);
   end;
 

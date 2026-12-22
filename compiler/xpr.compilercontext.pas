@@ -58,6 +58,7 @@ type
     function ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType; virtual;
     function Equals(Other: XType): Boolean;  virtual; reintroduce;
     function ToString(): string; override;
+    function IsRefcounted(): Boolean;
     function IsManagedType(ctx: TCompilerContext): Boolean; inline;
   end;
   XTypeArray = array of XType;
@@ -2019,6 +2020,7 @@ begin
 
   Result := TVirtualMethodTable.Create(ClassTyp.ClassID, ParentID);
   if ClassTyp.Name <> '' then Result.Name := ClassTyp.Name else Result.Name := Name;
+  if XprCase(Result.Name) = PASCAL_ROOT_CLASS then Result.Name := 'TObject'; // what the source says
 
   // not needed
   if ClassTyp.Parent <> nil then
@@ -2059,7 +2061,7 @@ var
       for k := 0 to Rec.FieldTypes.High do
         AddManaged(Rec.FieldTypes.Data[k], Offset + Rec.FieldOffset(Rec.FieldNames.Data[k]));
     end
-    else if (Typ <> nil) and (Typ.BaseType in XprRefcountedTypes) then
+    else if (Typ <> nil) and Typ.IsRefcounted() then
     begin
       n := Length(Types);
       SetLength(Types, n + 1);
@@ -2332,7 +2334,11 @@ begin
       for i := declList.High downto 0 do
         with Self.Variables.Data[DecodeVarIndex(declList.Data[i]).Index] do
           if (VarType is XType_Method) and XType_Method(VarType).IsForward and
-             VarType.Equals(Value.VarType) then
+             VarType.Equals(Value.VarType) and
+             // (Equals passes over the class of a virtual method: another
+             // class's body is not this header's)
+             ((not XType_Method(VarType).ClassMethod) or
+              XType_Method(VarType).Params[0].Equals(XType_Method(Value.VarType).Params[0])) then
           begin
             // Pascal puts the defaults on the header only: the body keeps them
             InheritDefaults(XType_Method(Value.VarType), XType_Method(VarType));
@@ -2859,7 +2865,7 @@ begin
   begin
     if Rec.FieldTypes.Data[i] = nil then Continue; // Skip nil fields
 
-    if Rec.FieldTypes.Data[i].BaseType in XprRefcountedTypes then
+    if Rec.FieldTypes.Data[i].IsRefcounted() then
       Result := True
     else if Rec.FieldTypes.Data[i] is XType_Record then
       Result := Self.IsManagedRecord(Rec.FieldTypes.Data[i]);
@@ -4626,10 +4632,18 @@ begin
   Result := Self.BaseType = Other.BaseType;
 end;
 
+// A reference that is counted. One to a Pascal object is not: like FPC, that
+// object lives until Free, and nothing may touch its count after that.
+function XType.IsRefcounted(): Boolean;
+begin
+  Result := (Self.BaseType in XprRefcountedTypes) and
+            not ((Self.BaseType = xtClass) and (Self is XType_Class) and XType_Class(Self).ManualFree);
+end;
+
 function XType.IsManagedType(ctx: TCompilerContext): Boolean;
 begin
   System.Assert(Self <> nil, 'XType.IsManagedType: It should be impossible');
-  Result := ((Self.BaseType in XprRefcountedTypes)) or
+  Result := Self.IsRefcounted() or
             ((Self is XType_Record) and ctx.IsManagedRecord(Self));
 end;
 
@@ -4691,7 +4705,7 @@ function TXprVar.IsManaged(ctx: TCompilerContext): Boolean;
 begin
   if Self.IsTemporary then Exit(False);
 
-  Result := ((Self.VarType.BaseType in XprRefcountedTypes)) or
+  Result := Self.VarType.IsRefcounted() or
             ((Self.VarType is XType_Record) and ctx.IsManagedRecord(Self.VarType));
 end;
 

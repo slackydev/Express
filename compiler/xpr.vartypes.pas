@@ -246,9 +246,8 @@ type
     // FinalFieldCount-1 fields and FinalParent as parent: a new walk is a no-op
     FinalFieldCount: Int32;
     FinalParent: XType_Class;
-    // a class declared in Pascal source: like FPC, it lives until it is freed
-    // by hand. Releasing the last reference does not free it (a leak, never a
-    // too early free where Pascal code keeps a reference the counts miss)
+    // a class declared in Pascal source: as in FPC, references to it are not
+    // counted, and its objects live until Free (system/pascal.xpr)
     ManualFree: Boolean;
 
     constructor Create(AParent: XType_Class; AFieldNames: XStringList; AFieldTypes: XTypeList;AFieldInfo: XFieldInfoList); reintroduce; virtual;

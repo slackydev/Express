@@ -193,6 +193,7 @@ begin
       // frees the object (finalizing its fields) only when it was the last
       // one. Resetting the fields here instead wiped objects that are still
       // shared, e.g. one taken out of an array that was disposed.
+      if ThisClass.IsRefcounted() then
       begin
         RecursiveDefaultCall := XTree_Invoke.Create(
           XTree_Identifier.Create('Collect', savedCtx, savedDocPos), [], savedCtx, savedDocPos);

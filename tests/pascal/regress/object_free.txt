@@ -1,0 +1,29 @@
+tree
+  node root
+  node kid
+  base kid (TNode)
+  base leaf (TBase)
+  base root (TNode)
+nil
+as TObject, and Destroy
+  True obj
+  node obj
+  base obj (TNode)
+  base destroyed (TBase)
+from a method, a with, a call and a record
+  base finish (TBase)
+  base with (TBase)
+  base call (TBase)
+  box
+  base boxed (TBase)
+generic
+  holder 3
+stale references
+  holder 0
+  holder 0
+exceptions
+  mine 7
+  mine 7
+freed by a thread
+  300
+  TObject

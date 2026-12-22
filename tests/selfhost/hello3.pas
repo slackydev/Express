@@ -8,6 +8,7 @@ begin
   X := TExpress.Create();
   X.Compile(src, '__main__');
   X.Run();
+  X.Free;
 end;
 begin
   T('print 7');

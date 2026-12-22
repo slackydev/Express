@@ -345,6 +345,11 @@ begin
   for i := 0 to High(PascalPlatformDefines()) do
     FDefines += XprCase(PascalPlatformDefines()[i]);
   Preprocess();
+  // TObject is Pascal's own here: its objects are not reference counted
+  if FContext.GetType(PASCAL_ROOT_CLASS) <> nil then
+    for i := 0 to High(FTokenizer.Tokens) do
+      if (FTokenizer.Tokens[i].Token = tkIDENT) and (XprCase(FTokenizer.Tokens[i].Value) = 'tobject') then
+        FTokenizer.Tokens[i].Value := PASCAL_ROOT_CLASS;
   SkipNewlines();
 end;
 
@@ -3173,7 +3178,7 @@ begin
       // TObject's and Exception's virtuals (Destroy, ToString, ...) are not
       // all Express's: overriding one that is not there declares it
       if (ModName = 'override') and (ClsName <> '') and
-         ((FClassParent = '') or (FClassParent = 'tobject') or (FClassParent = 'exception')) then
+         ((FClassParent = '') or (FClassParent = PASCAL_ROOT_CLASS) or (FClassParent = 'tobject') or (FClassParent = 'exception')) then
         AddAnnot('override_rtl', nil);
     end
     else if ModName = 'reintroduce' then
@@ -3831,38 +3836,19 @@ begin
       // is a parameterless procedure call (e.g. `MyGreeter.SayHello;`).
       if Result is XTree_Identifier then
       begin
-        // a bare Free in `with x do`: objects are reference counted
-        if (XprCase(XTree_Identifier(Result).Name) = 'free') and (Length(FWithTypes) > 0) then
-          Result := XTree_Pass.Create(FContext, Result.FDocPos)
-        else
-          Result := XTree_Invoke.Create(Result, nil, FContext, Result.FDocPos);
+        Result := XTree_Invoke.Create(Result, nil, FContext, Result.FDocPos);
       end
       else if Result is XTree_Field then
       begin
-        if (XTree_Field(Result).Right is XTree_Identifier) and
-           (XprCase(XTree_Identifier(XTree_Field(Result).Right).Name) = 'free') then
-        begin
-          Result := XTree_Pass.Create(FContext, Result.FDocPos);
-        end
-        else
-        begin
-          inv := XTree_Invoke.Create(XTree_Field(Result).Right, nil, FContext, Result.FDocPos);
-          inv.SelfExpr := XTree_Field(Result).Left;
-          Result := inv;
-        end;
+        inv := XTree_Invoke.Create(XTree_Field(Result).Right, nil, FContext, Result.FDocPos);
+        inv.SelfExpr := XTree_Field(Result).Left;
+        Result := inv;
       end
       else if Result is XTree_Invoke then
       begin
         inv := XTree_Invoke(Result);
-        // x.Free, and a bare Free in `with x do`: objects are reference counted
-        if (inv.Method is XTree_Identifier) and
-           (XprCase(XTree_Identifier(inv.Method).Name) = 'free') and
-           ((inv.SelfExpr <> nil) or ((Length(inv.Args) = 0) and (Length(FWithTypes) > 0))) then
-        begin
-          Result := XTree_Pass.Create(FContext, Result.FDocPos);
-        end
         // FillMem(buf, ...) on a static array fills its items, not the array's handle
-        else if (inv.Method is XTree_Identifier) and (inv.SelfExpr = nil) and
+        if (inv.Method is XTree_Identifier) and (inv.SelfExpr = nil) and
            ((XprCase(XTree_Identifier(inv.Method).Name) = 'fillmem') or
             (XprCase(XTree_Identifier(inv.Method).Name) = 'fillchar')) and
            (Length(inv.Args) > 0) and (Length(StaticDimsOf(StaticTypeOf(inv.Args[0]))) > 0) then
