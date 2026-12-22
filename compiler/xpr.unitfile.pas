@@ -906,6 +906,16 @@ begin
   end;
 end;
 
+// How many arguments to keep: some are set past nArgs (NEWFRAME: the frame)
+function UsedArgs(const P: TInstruction): Int32;
+var k: Int32;
+begin
+  Result := Min(P.nArgs, Length(P.Args));
+  for k := Result to High(P.Args) do
+    if (P.Args[k].Arg <> 0) or (P.Args[k].Pos <> EMemPos(0)) then
+      Result := k + 1;
+end;
+
 procedure TUnitWriter.PutArg(var W: TByteWriter; const Arg: TInstructionData);
 var
   Flags: Int32;
@@ -950,7 +960,7 @@ end;
 
 procedure TUnitWriter.PutSections(var W: TByteWriter);
 var
-  s, i, k, n, Line, Doc, Setting, Target: Int32;
+  s, i, k, n, Line, Doc, Setting, Target, Used: Int32;
   Numbers: array of Int32;      // the unit's sections, from 0; -1 for others
   Settings: array of TCompilerSettings;
   Docs: TStringArray;
@@ -1066,7 +1076,8 @@ begin
       Pos := @ctx.Sections[s].DocPos.Data[i];
       k := DocNumber(Pos^.Document);
       n := SettingNumber(ctx.Sections[s].Settings.Data[i]);
-      Out_.PutByte(Ord(k <> Doc) or (Ord(n <> Setting) shl 1));
+      Used := UsedArgs(P^);
+      Out_.PutByte(Ord(k <> Doc) or (Ord(n <> Setting) shl 1) or (Used shl 2));
       if k <> Doc     then Out_.Put(k);
       if n <> Setting then Out_.Put(n);
       Doc     := k;
@@ -1075,7 +1086,7 @@ begin
       Out_.Put(Pos^.Column);
       Line := Pos^.Line;
 
-      for k := 0 to Min(P^.nArgs, Length(P^.Args)) - 1 do
+      for k := 0 to Used - 1 do
         if k = ClassArg(P^.Code) then
           PutClass(P^.Args[k].Arg)
         else if (P^.Code = icSECTION) and (k = 0) then
@@ -1973,7 +1984,8 @@ begin
       Sec^.DocPos.Data[i].Column   := Int32(List.Get());
       Sec^.Settings.Data[i]        := Settings[Setting];
 
-      for k := 0 to Min(P^.nArgs, Length(P^.Args)) - 1 do
+      if (What shr 2) > Length(P^.Args) then Damaged();
+      for k := 0 to (What shr 2) - 1 do
         if k = ClassArg(P^.Code) then
         begin
           P^.Args[k].Pos := mpImm;

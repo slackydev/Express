@@ -1,0 +1,10 @@
+cleanup
+caught: Out of range: Index=3 for Array[0..2]
+cleanup
+=== Fatal RuntimeError ====================
+Out of range: Index=3 for Array[0..2]
+from TBox.Get (tests/diagnostics/error_trace_max.xpr:7:25)
+  at sum (tests/diagnostics/error_trace_max.xpr:11:17)
+  at guarded (tests/diagnostics/error_trace_max.xpr:15:15)
+  at work (tests/diagnostics/error_trace_max.xpr:22:13)
+  at (tests/diagnostics/error_trace_max.xpr:29:7)

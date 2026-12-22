@@ -284,6 +284,40 @@ begin
       '4', 2, 2, 0, xlPascal);
 end;
 
+// The bytecode is the same as from the source, down to each operand
+procedure TestSameCode();
+var
+  Scripts: array[0..1] of TExpress;
+  i, k: Int32;
+  Same: Boolean;
+begin
+  Write('code.xpr', [
+    'func Fib(n: Int): Int',
+    '  var s: String',
+    '  if n < 2 then return n',
+    '  s := ''x''',
+    '  Result := Fib(n - 1) + Fib(n - 2)']);
+  for i := 0 to 1 do
+  begin
+    Scripts[i] := TExpress.Create();
+    Scripts[i].Context.LibrarySearchPaths.Add('../../');
+    if i = 1 then Scripts[i].UnitCacheDir := CacheDir;
+    Scripts[i].Compile('import ''code.xpr'' as C' + LineEnding + 'var Result := C::Fib(9)', Folder + 'program.xpr');
+  end;
+
+  Same := (Scripts[1].UnitCache.Loaded = 1) and (Scripts[0].BC.Code.Size = Scripts[1].BC.Code.Size);
+  if Same then
+    for i := 0 to Scripts[0].BC.Code.High do
+    begin
+      Same := Same and (Scripts[0].BC.Code.Data[i].Code = Scripts[1].BC.Code.Data[i].Code);
+      for k := 0 to High(Scripts[0].BC.Code.Data[i].Args) do
+        Same := Same and (Scripts[0].BC.Code.Data[i].Args[k].Data.Arg = Scripts[1].BC.Code.Data[i].Args[k].Data.Arg);
+    end;
+  Check(Same, 'the same bytecode as from the source');
+  Scripts[0].Free();
+  Scripts[1].Free();
+end;
+
 function RunUnitCacheTests(): Int32;
 begin
   Failed   := 0;
@@ -296,6 +330,7 @@ begin
     TestErrors();
     TestHost();
     TestPascal();
+    TestSameCode();
   finally
     Clear(CacheDir);
     RemoveDir(CacheDir);

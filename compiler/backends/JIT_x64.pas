@@ -232,7 +232,10 @@ type
     function  Evict(Exclude: TXMMRegSet = []): EXMMReg;
   public
     procedure Init(AEmitter: PJitEmitter);
-    procedure AnalyzeTrace(CodeList: PBytecodeInstruction; Count: Integer; Settings: PCompilerSettings);
+    procedure AnalyzeTrace(CodeList: PBytecodeInstruction; Count: Integer; Settings: PCompilerSettings; const Aliased: TFrameRanges);
+    procedure SpillAliased(const Aliased: TFrameRanges);
+    procedure ForgetAliased(const Aliased: TFrameRanges);
+    function  DirtyLocal(Reg: EXMMReg; out Local: TOperand): Boolean;
     function  FindReg(Offset: PtrInt; out Reg: EXMMReg): Boolean;
     function  Take(Offset: PtrInt; out Reg: EXMMReg): Boolean;
     function  GetFreeScratch(MarkAsUsed: Boolean = False; Exclude: TXMMRegSet = []): EXMMReg;
@@ -270,7 +273,10 @@ type
     function  AllocSlot(ExclMask: Byte): Integer;
   public
     procedure Init(AEmitter: PJitEmitter);
-    procedure AnalyzeTrace(CodeList: PBytecodeInstruction; Count: Integer; Settings: PCompilerSettings);
+    procedure AnalyzeTrace(CodeList: PBytecodeInstruction; Count: Integer; Settings: PCompilerSettings; const Aliased: TFrameRanges);
+    procedure SpillAliased(const Aliased: TFrameRanges);
+    procedure ForgetAliased(const Aliased: TFrameRanges);
+    function  DirtyLocal(Idx: Int32; out Reg: EReg; out Local: TOperand): Boolean;
     function  GetReg(const arg: TOperand; ExclMask: Byte = 0): EReg;
     function  GetResultReg(const dest: TOperand; ExclMask: Byte = 0): EReg;
     function  GetScratch(ExclMask: Byte = 0): EReg;
@@ -303,8 +309,6 @@ const
   {$ELSE}
   JIT_CTX_SLOT = 48;
   {$ENDIF}
-  // Returned by a block when a native call in it overflowed a stack.
-  JIT_STACK_OVERFLOW = -1;
 
 function BaseJITType(BaseType: EExpressBaseType): EExpressBaseType;
 function AllocateExecutableMemory(Size: SizeInt): Pointer;
@@ -1050,7 +1054,36 @@ begin
 end;
 
 
-procedure TXMMRegisterAllocator.AnalyzeTrace(CodeList: PBytecodeInstruction; Count: Integer; Settings: PCompilerSettings);
+// Writes back what a pointer may be about to read
+procedure TXMMRegisterAllocator.SpillAliased(const Aliased: TFrameRanges);
+var i: EXMMReg;
+begin
+  if Length(Aliased) = 0 then Exit;
+  for i := Low(EXMMReg) to High(EXMMReg) do
+    if Regs[i].IsDirty and InFrameRanges(Aliased, Regs[i].VarArg.Data.Addr) then Spill(i);
+end;
+
+// ... and forgets what one may have written. None of them is a VIP.
+procedure TXMMRegisterAllocator.ForgetAliased(const Aliased: TFrameRanges);
+var i: EXMMReg;
+begin
+  if Length(Aliased) = 0 then Exit;
+  for i := Low(EXMMReg) to High(EXMMReg) do
+    if (Regs[i].VarArg.Pos = mpLocal) and InFrameRanges(Aliased, Regs[i].VarArg.Data.Addr) then
+    begin
+      Unset(i);
+      Regs[i].IsDirty := False;
+    end;
+end;
+
+// The variable Reg holds, if memory does not have its value yet
+function TXMMRegisterAllocator.DirtyLocal(Reg: EXMMReg; out Local: TOperand): Boolean;
+begin
+  Local  := Regs[Reg].VarArg;
+  Result := Regs[Reg].IsDirty and Isset(Reg) and (Local.Pos = mpLocal) and (Local.Data.Addr >= 0);
+end;
+
+procedure TXMMRegisterAllocator.AnalyzeTrace(CodeList: PBytecodeInstruction; Count: Integer; Settings: PCompilerSettings; const Aliased: TFrameRanges);
 type TFreqEntry = record Addr: PtrInt; Pos: EMemPos; Freq: Integer; VarInfo: TOperand; end;
 const
   MAX_F = 64;
@@ -1085,7 +1118,8 @@ begin
       if ((bc.Code in [bcDREF, bcDREF32, bcDREF64]) and (j = 1)) or
          ((bc.Code in [bcSTORE..bcSTOREF64_f64]) and (j = 0)) or
          ((bc.Code = bcADDR) and (j = 0)) then Continue;
-         
+      if InFrameRanges(Aliased, arg.Data.Addr) then Continue;
+
       found := False;
       for k := 0 to FC-1 do 
         if (FM[k].Addr = arg.Data.Addr) and (FM[k].Pos = arg.Pos) then begin 

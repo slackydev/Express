@@ -1,0 +1,2 @@
+// tests/test_jit_whole.xpr as a unit, and nothing else in the program
+import 'tests/test_jit_whole.xpr'

@@ -1211,7 +1211,7 @@ begin
         StaticAddrCache := nil;
     end;
     Result := Node.ctx.GetTempVar(Node.ctx.GetType(xtPointer));
-    Node.Emit(GetInstr(icADDR, [Result, A]), Node.FDocPos);
+    Node.Emit(GetInstr(icADDR, [Result, A, Immediate(V.VarType.Size()), Immediate(-Shift)]), Node.FDocPos);
     with Node.ctx do
     begin
       SetLength(StaticAddrCache, Length(StaticAddrCache) + 1);
@@ -1345,7 +1345,8 @@ begin
   T := XType_StaticArray(V.VarType);
   A := V;
   A.Addr := V.Addr - T.Lo * T.ItemType.Size();
-  Node.Emit(GetInstr(icADDR, [StaticSlotVar(Node.ctx, V), A]), Node.FDocPos);
+  // (the operands past the second: see FindAliases)
+  Node.Emit(GetInstr(icADDR, [StaticSlotVar(Node.ctx, V), A, Immediate(T.Size()), Immediate(V.Addr - A.Addr)]), Node.FDocPos);
   with Node.ctx do
   begin
     SetLength(StaticSlots, Length(StaticSlots) + 1);
@@ -5219,6 +5220,17 @@ var
   isNative: Boolean;
   nativeVal: Variant;
 
+  // What error traces call it: TNode.Get for a method
+  function TraceName(): string;
+  begin
+    Result := Name;
+    if Result = '' then Exit('lambda');
+    if TypeName <> '' then
+      Result := TypeName + '.' + Result
+    else if ((SelfType is XType_Record) or (SelfType is XType_Class)) and (SelfType.Name <> '') then
+      Result := SelfType.Name + '.' + Result;
+  end;
+
   function FFICall(): TXprVar;
   var
     nativeStr, libName, symName: string;
@@ -5286,7 +5298,7 @@ begin
   else
     ctx.SetFunction(MethodVar.Addr);
 
-  Self.Emit(GetInstr(icPASS, [ctx.RegConst(Name)]), Self.FDocPos);
+  Self.Emit(GetInstr(icPASS, [ctx.RegConst(TraceName())]), Self.FDocPos);
 
   ctx.PushCurrentMethod(Self.MethodVar.VarType);
   CreationCTX := ctx.GetMiniContext();
@@ -8374,7 +8386,7 @@ begin
   Self.Emit(GetInstr(icMOV, [H, ctx.RegConst(Int64(T.Count - 1))]), FDocPos);
 
   Result := ctx.GetTempVar(Self.ResType());
-  Self.Emit(GetInstr(icADDR, [Result, V]), FDocPos);
+  Self.Emit(GetInstr(icADDR, [Result, V, Immediate(T.Size)]), FDocPos);
   if Dest <> NullResVar then
   begin
     Self.Emit(GetInstr(icMOV, [Dest, Result]), FDocPos);

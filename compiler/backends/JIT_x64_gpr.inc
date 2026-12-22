@@ -153,7 +153,36 @@ begin
   for i := 0 to 4 do ClearSlotAt(i);
 end;
 
-procedure TGPRRegAllocator.AnalyzeTrace(CodeList: PBytecodeInstruction; Count: Integer; Settings: PCompilerSettings);
+// See TXMMRegisterAllocator for these three
+procedure TGPRRegAllocator.SpillAliased(const Aliased: TFrameRanges);
+var i: Integer;
+begin
+  if Length(Aliased) = 0 then Exit;
+  for i := 0 to 4 do
+    if Slots[i].IsSet and Slots[i].IsDirty and (Slots[i].Pos = mpLocal) and
+       InFrameRanges(Aliased, Slots[i].Offset) then SpillSlot(i);
+end;
+
+procedure TGPRRegAllocator.ForgetAliased(const Aliased: TFrameRanges);
+var i: Integer;
+begin
+  if Length(Aliased) = 0 then Exit;
+  for i := 0 to 4 do
+    if Slots[i].IsSet and (Slots[i].Pos = mpLocal) and InFrameRanges(Aliased, Slots[i].Offset) then
+      ClearSlotAt(i);
+end;
+
+function TGPRRegAllocator.DirtyLocal(Idx: Int32; out Reg: EReg; out Local: TOperand): Boolean;
+begin
+  FillChar(Local, SizeOf(Local), 0);
+  Reg             := GPR_POOL[Idx];
+  Local.Pos       := Slots[Idx].Pos;
+  Local.Data.Addr := Slots[Idx].Offset;
+  Local.BaseType  := Slots[Idx].BType;
+  Result := Slots[Idx].IsSet and Slots[Idx].IsDirty and (Local.Pos = mpLocal) and (Local.Data.Addr >= 0);
+end;
+
+procedure TGPRRegAllocator.AnalyzeTrace(CodeList: PBytecodeInstruction; Count: Integer; Settings: PCompilerSettings; const Aliased: TFrameRanges);
 type
   TFreqEntry = record
     Offset: Int64;
@@ -162,7 +191,6 @@ type
     Cnt: UInt64;
     FirstUseIsWrite: Boolean;
     FirstAt: Int32;       // the instruction of the first use
-    AddrTaken: Boolean;   // its address is taken: aliased
     Mixed: Boolean;       // used at more than one width or sign
   end;
 const
@@ -215,20 +243,9 @@ begin
     for j := 0 to instr.nArgs-1 do begin
       arg := instr.Args[j];
 
-      if instr.Code = bcADDR then
-      begin
-        // Args[1] is the slot whose address is being taken
-        for k := 0 to FC-1 do
-          if (FM[k].Offset = instr.Args[1].Data.Addr) and
-             (FM[k].Pos = instr.Args[1].Pos) then
-          begin
-            FM[k].AddrTaken := True;
-            Break;
-          end;
-      end;
-
       if (arg.Pos <> mpLocal) then Continue;
       if (arg.Data.Addr < 0)  then Continue;
+      if InFrameRanges(Aliased, arg.Data.Addr) then Continue; // a pointer may point at it
       bt := BaseJITType(arg.BaseType);
       if IsAddressArg(instr.Code, j) then bt := xtInt64;
 
@@ -270,8 +287,6 @@ begin
   VIPCount := 0;
   for i := 0 to Min(1, FC-1) do begin
     if FM[i].Cnt < 2 then Break;
-    // (the flags travel with the entry: the sort above reorders them)
-    if FM[i].AddrTaken then Continue; // aliased.. skip
     // a slot read as a byte and as 8 bytes (a variant record's arms): a
     // register preloaded at one width would serve the other wrongly
     if FM[i].Mixed then Continue;
@@ -512,8 +527,8 @@ var i: Integer;
 begin
   RestoreVIPs;
   SpillAll;
-  for i := 0 to GPR_VIP_IDX_START-1 do ClearSlotAt(i);
-//for i := 0 to 4 do ClearSlotAt(i);
+  for i := 0 to High(Slots) do
+    if not IsVIPReg(GPR_POOL[i]) then ClearSlotAt(i);
 end;
 
 procedure TGPRRegAllocator.InvalidateAllIncludingVIP;
@@ -521,12 +536,14 @@ var
   i: Integer;
   preload: TOperand;
 begin
-  // Spill and clear non-VIP volatile slots as normal
-  for i := 0 to GPR_VIP_IDX_START - 1 do
-  begin
-    SpillSlot(i);
-    ClearSlotAt(i);
-  end;
+  // Spill and clear non-VIP volatile slots as normal. With fewer VIPs than
+  // registers for them the rest are such slots too.
+  for i := 0 to High(Slots) do
+    if not IsVIPReg(GPR_POOL[i]) then
+    begin
+      SpillSlot(i);
+      ClearSlotAt(i);
+    end;
 
   // VIP slots: reload each from memory into its own register, writing back
   // anything a borrowed register still holds first.
