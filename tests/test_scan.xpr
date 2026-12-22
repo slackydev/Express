@@ -439,6 +439,21 @@ func test_free_with_default()
   o.Free(5, 2)
   sc_check(sc_freed = 10, 'but can be called')
 
+// -- an overload for an integer of the same sign --------------
+func sc_over(x: Int64): String
+  Result := 'i64 ' + x.ToStr()
+func sc_over(x: UInt64): String
+  Result := 'u64 ' + x.ToStr()
+func sc_over_float(x: UInt64): String
+  Result := 'u64'
+func sc_over_float(x: Double): String
+  Result := 'float ' + (x < 0.0).ToStr()
+
+func test_overload_sign()
+  sc_check(sc_over(Int8(-1)) = 'i64 -1', 'Int8 goes to Int64')
+  sc_check(sc_over(UInt8(200)) = 'u64 200', 'UInt8 goes to UInt64')
+  sc_check(sc_over_float(Int8(-1)) = 'float True', 'and a negative to a float before UInt64')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
@@ -460,3 +475,4 @@ test_record_from_itself()
 test_destructure_swap()
 test_array_default()
 test_free_with_default()
+test_overload_sign()

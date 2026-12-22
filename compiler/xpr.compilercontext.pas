@@ -4053,12 +4053,20 @@ begin
   // --- Integer widening ---
   if (FromType.BaseType in XprIntTypes) and (ToType.BaseType in XprIntTypes) and
      (FromType.Size < ToType.Size) then
-    Exit(10);
+  begin
+    if (FromType.BaseType in XprSignedInts) = (ToType.BaseType in XprSignedInts) then Exit(10);
+    if ToType.BaseType in XprSignedInts then Exit(11);
+    Exit(150); // a negative value does not fit: after Int -> Float
+  end;
 
   // --- Float widening ---
   if (FromType.BaseType in XprFloatTypes) and (ToType.BaseType in XprFloatTypes) and
      (FromType.Size < ToType.Size) then
     Exit(10);
+
+  // --- UInt64 → Int64: only a float loses digits ---
+  if (FromType.BaseType = xtUInt64) and (ToType.BaseType = xtInt64) then
+    Exit(90);
 
   // --- Int → Float ---
   if (FromType.BaseType in XprIntTypes) and (ToType.BaseType in XprFloatTypes) then
