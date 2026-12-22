@@ -1,0 +1,11 @@
+// a lambda in a block of a unit
+if True then
+  var block := 4
+  var f: lambda(): Int := lambda(): Int => block
+  if f() != 4 then
+    raise Exception('a lambda in a block of a unit')
+  var add: lambda(Int): Int := lambda(n: Int): Int
+    block += n
+    Result := block
+  if add(3) + block != 14 then
+    raise Exception('a lambda that writes to a variable of a block of a unit')
