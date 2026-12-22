@@ -172,14 +172,20 @@ begin
       ClearSlotAt(i);
 end;
 
-function TGPRRegAllocator.DirtyLocal(Idx: Int32; out Reg: EReg; out Local: TOperand): Boolean;
+// The variable register Idx of the pool holds, whether memory has its value or not
+function TGPRRegAllocator.CachedLocal(Idx: Int32; out Reg: EReg; out Local: TOperand): Boolean;
 begin
   FillChar(Local, SizeOf(Local), 0);
   Reg             := GPR_POOL[Idx];
   Local.Pos       := Slots[Idx].Pos;
   Local.Data.Addr := Slots[Idx].Offset;
   Local.BaseType  := Slots[Idx].BType;
-  Result := Slots[Idx].IsSet and Slots[Idx].IsDirty and (Local.Pos = mpLocal) and (Local.Data.Addr >= 0);
+  Result := Slots[Idx].IsSet and (Local.Pos = mpLocal) and (Local.Data.Addr >= 0);
+end;
+
+function TGPRRegAllocator.DirtyLocal(Idx: Int32; out Reg: EReg; out Local: TOperand): Boolean;
+begin
+  Result := CachedLocal(Idx, Reg, Local) and Slots[Idx].IsDirty;
 end;
 
 procedure TGPRRegAllocator.AnalyzeTrace(CodeList: PBytecodeInstruction; Count: Integer; Settings: PCompilerSettings; const Aliased: TFrameRanges);
