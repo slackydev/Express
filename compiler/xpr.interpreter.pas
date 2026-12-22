@@ -201,11 +201,12 @@ type
     JitUsesCtx: Boolean;    // ... and calls that need JitCtx
     JitTryBase: PtrInt;     // where the frame of the body being compiled has its try slots
     JitThunk, JitInterpEntry, JitGrowThunk: Pointer;  // see BuildJitThunks
-    JitOps: array of Pointer;           // the PJitOps in compiled code
-    JitOpCount: Int32;
+    JitOps: array of Pointer;           // the TJitOps in compiled code, JIT_OPS_CHUNK in each
+    JitOpCount, JitOpsKept: Int32;      // all of them, those of finished blocks
     JitFaults: array of TJitFault;      // see PublishFaults
     JitFaultCount: Int32;
     JitFaultTable: Pointer;
+    JitHeapUsed: SizeInt;               // what the compiled code keeps on the heap
     // Where the current error was raised, then the calls it has left since,
     // innermost first. ErrorTraceOf is the exception it is about: raising that
     // one again (after a finally, from a handler) does not start a new trace.
@@ -254,6 +255,8 @@ type
     function  NewCode(MaxSize: SizeInt): Pointer;
     procedure KeepCode(CodeSize: SizeInt);
     procedure SealCode();
+    procedure BeginJIT();
+    procedure EndJIT();
     procedure FreeJIT(var BC: TBytecode);
     function EmitCodeBlock(CodeList: PBytecodeInstruction; Translation: TTranslateArray; Count: Int32; var TotalSize: SizeInt): Pointer;
     function EmitJITBlock(CodeList: PBytecodeInstruction; Count: Int32; var TotalSize: SizeInt; Settings:PCompilerSettings; CanJMP:Boolean=False;
@@ -800,6 +803,8 @@ begin
   JitFaultTable := nil;
   JitFaultCount := 0;
   JitOpCount := 0;
+  JitOpsKept := 0;
+  JitHeapUsed := 0;
   ErrorTraceCount := 0;
   ErrorTraceOf := nil;
 
@@ -2378,6 +2383,7 @@ begin
   {$IFNDEF xpr_DisableJIT}
   if (not Self.HasCreatedJIT) then
   begin
+    BeginJIT();
     {$IFNDEF xpr_DisableLowJIT}
     {$i interpreter.super.bc2lb.inc}
     {$ENDIF}
@@ -2393,6 +2399,7 @@ begin
     {$IFNDEF EXPRESS}
     PublishFaults();
     {$ENDIF}
+    EndJIT();
     Self.HasCreatedJIT := True;
     {$IFDEF VERBOSE}
     WriteLn('JIT compilation successful');

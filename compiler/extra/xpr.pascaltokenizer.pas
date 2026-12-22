@@ -165,6 +165,8 @@ begin
   Result := ['EXPRESS', 'LAPE'];                                            // We are express, and speak Lape
   {$IFDEF AARCH32}  Result := Result + ['ARM32', 'AARCH32']; {$ENDIF}      // ARM-32
   {$IFDEF AARCH64}  Result := Result + ['ARM64', 'AARCH64']; {$ENDIF}      // ARM-64
+  {$IFDEF CPUARM}   Result := Result + ['CPUARM', 'ARM32', 'AARCH32']; {$ENDIF}       // ARM-32, FPC's name
+  {$IFDEF CPUAARCH64}Result := Result + ['CPUAARCH64', 'ARM64', 'AARCH64']; {$ENDIF}  // ARM-64, FPC's name
   {$IFDEF CPU386}   Result := Result + ['CPU386']; {$ENDIF}                // x86
   {$IFDEF CPUX64}   Result := Result + ['CPUX64']; {$ENDIF}                // x86-64
   {$IFDEF CPUX86_64}Result := Result + ['CPUX86_64', 'CPUAMD64']; {$ENDIF}  // x86-64, FPC's names

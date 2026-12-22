@@ -128,6 +128,7 @@ begin
 
   WriteFancy('Executed in %.3f ms', [exec_t]);
   WriteFancy('Memory spilled in execution: %d bytes', [Script.MemorySpilled]);
+  WriteFancy('Memory held with the JIT code: %d KB', [Script.JitMemoryUsed div 1024]);
   if TrackMemoryAllocCount then
     WriteFancy('Memory allocation calls in execution: %d', [MemTracking.Count]);
 

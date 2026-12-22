@@ -10,7 +10,8 @@ uses
   xpr.Utils,
   xpr.Types,
   xpr.Express,
-  testunitcache;
+  testunitcache,
+  testselfhost;
 
 // CacheDir: where compiled units are kept, '' to compile all from source
 procedure RunScript(const FileName: string; const CacheDir: string = '');
@@ -49,6 +50,10 @@ begin
   RunScript('../run_tests.xpr');
   // by itself: it is compiled differently in a program with the JIT off somewhere
   RunScript('../test_jit_whole.xpr');
+
+  WriteLn('---- Express compiled by Express ------------------------------');
+  if RunSelfHostTests() > 0 then
+    ExitCode := 1;
 
   // the same with precompiled units: made, then read
   WriteLn('---- Unit files -----------------------------------------------');

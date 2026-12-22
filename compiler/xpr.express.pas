@@ -95,6 +95,7 @@ type
     FBytecodeEmitTimeMs: Double;
     FCompileMemUsed: Double;
     FRunMemorySpilled: SizeInt;
+    FJitMemoryUsed: SizeInt;
     
     procedure EnsureSystemImported;
     function GetVarInfo(const AName: string; out Ptr: Pointer; out Typ: EExpressBaseType): Boolean;
@@ -143,7 +144,8 @@ type
     property BytecodeEmitTimeMs: Double read FBytecodeEmitTimeMs;
     property TotalCompileTimeMs: Double read CompileTime;
     property CompileMemoryUsedMB: Double read FCompileMemUsed;
-    property MemorySpilled: SizeInt read FRunMemorySpilled;
+    property MemorySpilled: SizeInt read FRunMemorySpilled; // without the JIT's own:
+    property JitMemoryUsed: SizeInt read FJitMemoryUsed;    // kept with the code until the script is freed
     property AST: XTree_Node read FTree;
     property IR: TIntermediateCode read FIntermediate;
     property BC: TBytecode read FEmitter.Bytecode;
@@ -617,7 +619,10 @@ begin
       // again after a find: it may have held more through objects not listed
       while TCycleHeap(FContext.Intermediate.CycleHeap).Collect() > 0 do;
     //FInterpreter.Free(FEmitter.Bytecode);
-    FRunMemorySpilled := GetFPCHeapStatus().CurrHeapUsed - StartHeapUsed;
+    // The JIT is built on the first run, and its code lives as long as the
+    // program: that is no memory of the script's
+    FJitMemoryUsed    := FInterpreter.JitHeapUsed;
+    FRunMemorySpilled := GetFPCHeapStatus().CurrHeapUsed - StartHeapUsed - FJitMemoryUsed;
   end;
 end;
 

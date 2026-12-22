@@ -33,15 +33,21 @@ type
   PJitContext = ^TJitContext;
 
   // An instruction for the routines below. A copy: compiling overwrites the
-  // first instruction of every block.
+  // first instruction of every block. A routine that only has to know where it
+  // is gets that instead: most places in the code are of that kind.
   PJitOp = ^TJitOp;
   TJitOp = record
     Instr: TBytecodeInstruction;
     Loc: PBytecodeInstruction;  // where it is in the program
   end;
 
+const
+  JIT_OPS_CHUNK = 256;  // see TInterpreter.JitOps
+
+type
   // (the frame it runs in, the first free byte of the VM stack)
   TJitHostFunc = function(Ctx: PJitContext; Op: PJitOp; Frame, Top: PByte): PtrInt;
+  TJitLocFunc  = function(Ctx: PJitContext; Loc: PBytecodeInstruction; Frame, Top: PByte): PtrInt;
 
 // The instruction at Loc raised, CurrentException and RunCode are set.
 function JitRaisedAt(I: PInterpreter; Loc: PBytecodeInstruction): PtrInt;
@@ -122,31 +128,31 @@ begin
 end;
 
 // A bad pointer: the fault map sent the code here (see JitRedirectFault)
-function JitFaulted(Ctx: PJitContext; Op: PJitOp; Frame, Top: PByte): PtrInt;
+function JitFaulted(Ctx: PJitContext; Loc: PBytecodeInstruction; Frame, Top: PByte): PtrInt;
 var E: Exception;
 begin
   E := EAccessViolation.Create(SAccessViolation);
-  Result := JitTranslate(Ctx^.Interp, E, Op^.Loc);
+  Result := JitTranslate(Ctx^.Interp, E, Loc);
   E.Free;
 end;
 
 // A native call has no room left for its frame
-function JitOverflow(Ctx: PJitContext; Op: PJitOp; Frame, Top: PByte): PtrInt;
+function JitOverflow(Ctx: PJitContext; Loc: PBytecodeInstruction; Frame, Top: PByte): PtrInt;
 var E: Exception;
 begin
   E := EXprStackOverflow.CreateFmt('Stack overflow in JIT compiled calls (stack size %d KB)',
     [Length(PInterpreter(Ctx^.Interp)^.Data) div 1024]);
-  Result := JitTranslate(Ctx^.Interp, E, Op^.Loc);
+  Result := JitTranslate(Ctx^.Interp, E, Loc);
   E.Free;
 end;
 
 // The callee raised: its call goes into the error's trace
-function JitCallRaised(Ctx: PJitContext; Op: PJitOp; Frame, Top: PByte): PtrInt;
+function JitCallRaised(Ctx: PJitContext; Loc: PBytecodeInstruction; Frame, Top: PByte): PtrInt;
 var I: PInterpreter;
 begin
   I := Ctx^.Interp;
-  I^.TraceCall(Op^.Loc);
-  I^.ProgramRawLocation := Op^.Loc; // no RET_RAISE of the callee's: see TraceExit
+  I^.TraceCall(Loc);
+  I^.ProgramRawLocation := Loc; // no RET_RAISE of the callee's: see TraceExit
   Result := JIT_RAISED;
 end;
 

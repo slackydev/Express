@@ -58,6 +58,27 @@ begin
     SetMemoryExecutable(CodeChunks[n].Base, CodeChunks[n].Size);
 end;
 
+// Around building the JIT: what it leaves on the heap belongs to the code, not
+// to the script (see TExpress.Run). What only the build needs goes.
+procedure TInterpreter.BeginJIT();
+begin
+  JitHeapUsed := -SizeInt(GetFPCHeapStatus().CurrHeapUsed);
+end;
+
+procedure TInterpreter.EndJIT();
+begin
+  NativeCallOK := nil;
+  FnIndex    := nil;
+  GlobalSlot := nil;
+  HostCall   := nil;
+  TryNode    := nil;
+  TryNodes   := nil;
+  ForceHost  := nil;
+  AliasOf    := nil;
+  Aliases    := nil;
+  JitHeapUsed := JitHeapUsed + SizeInt(GetFPCHeapStatus().CurrHeapUsed);
+end;
+
 procedure TInterpreter.FreeJIT(var BC: TBytecode);
 var i: Int32;
 begin
@@ -68,10 +89,11 @@ begin
   if not IsThread then
   begin
     RetractFaults();
-    for i := 0 to JitOpCount - 1 do
-      Dispose(PJitOp(JitOps[i]));
+    for i := 0 to High(JitOps) do
+      FreeMem(JitOps[i]);
     JitOps     := nil;
     JitOpCount := 0;
+    JitOpsKept := 0;
   end;
   {$ENDIF}
   for i := 0 to High(CodeChunks) do
