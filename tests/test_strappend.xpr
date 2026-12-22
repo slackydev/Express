@@ -1,0 +1,108 @@
+// ============================================================
+// s := s + x and s += x append to the string where it is.
+// Nothing else that holds the string may see it change.
+// Every check prints passed/FAIL.
+// ============================================================
+
+func sa_check(cond: Bool; lbl: string)
+  if (cond) then
+    print 'passed: ' + lbl
+  else
+    print 'FAIL: ' + lbl
+    raise Exception('test_strappend failed: ' + lbl)
+
+type TSaRec = record a: Int64; s: String
+type TSaObj = class
+  var buf: String
+
+func sa_literal(): String
+  var s: String = 'lit'
+  s += 'x'
+  return s
+
+func sa_byref(ref s: String)
+  s += 'a'
+  s := s + 'b' + 'c'
+
+func sa_byval(s: String): String
+  s += '!'
+  return s
+
+func sa_raises(): String
+  raise Exception('no value')
+
+var sa_items: array of String = ['', '']
+var sa_junk: array of String
+
+func sa_change_item(): String
+  sa_items[0] += 'M'
+  for (var i := 0; i < 50; i += 1) do
+    sa_junk.Append('zzzz' + IntToStr(1000 + i))
+  return 'r'
+
+func test_strappend()
+  sa_check(sa_literal() = 'litx', 'append to a literal')
+  sa_check(sa_literal() = 'litx', 'the literal itself is unchanged')
+
+  var s := 'n' + IntToStr(1)
+  var t := s
+  s += 'x'
+  sa_check((s = 'n1x') and (t = 'n1'), 'a shared string is copied')
+  t := s
+  s := s + s
+  sa_check((s = 'n1xn1x') and (t = 'n1x'), 's := s + s, shared')
+  s += s
+  sa_check(s = 'n1xn1xn1xn1x', 's += s')
+
+  s := 'n' + IntToStr(2)
+  s := s + IntToStr(3) + ',' + s
+  sa_check(s = 'n23,n2', 's := s + f() + b + s')
+  s := '<' + s
+  sa_check(s = '<n23,n2', 's := x + s is no append')
+
+  var e: String
+  e += 'c'
+  e := e + 'd'
+  sa_check(e = 'cd', 'append chars to an empty string')
+
+  s := 'n' + IntToStr(4)
+  sa_byref(s)
+  sa_check(s = 'n4abc', 'through a ref parameter')
+  sa_check((sa_byval(s) = 'n4abc!') and (s = 'n4abc'), 'a value parameter leaves the string of the caller')
+
+  try
+    s += sa_raises()
+  except
+    s += '.'
+  sa_check(s = 'n4abc.', 'the value raises: s is as it was')
+
+  var r: TSaRec
+  r.s := 'r' + IntToStr(5)
+  var r2 := r
+  r.s += 'x'
+  r.s := r.s + 'y' + 'z'
+  r.s += r.s
+  sa_check((r.s = 'r5xyzr5xyz') and (r2.s = 'r5'), 'a record field')
+
+  var o := new TSaObj()
+  var o2 := o
+  o.buf += 'k'
+  o.buf := o.buf + 'l'
+  sa_check(o2.buf = 'kl', 'a class field')
+
+  var a: array of String = ['a', 'b']
+  a[1] += a[0]
+  a[0] += a[1] + '!'
+  sa_check((a[0] = 'aba!') and (a[1] = 'ba'), 'array items')
+
+  // the old value was read before the call, which freed it
+  sa_items[0] := 'heap' + IntToStr(1234)
+  sa_items[0] += sa_change_item()
+  sa_check(sa_items[0] = 'heap1234Mr', 'the value changes the item it is added to')
+
+  s := ''
+  for (var i := 0; i < 200000; i += 1) do
+    s := s + IntToStr(i % 10) + ','
+  sa_check((s.Len() = 400000), '200000 appends')
+
+test_strappend()

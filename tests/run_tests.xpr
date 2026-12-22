@@ -77,3 +77,6 @@ import 'tests/test_scan.xpr'
 
 print 'Running test_raise_temps:'
 import 'tests/test_raise_temps.xpr'
+
+print 'Running test_strappend:'
+import 'tests/test_strappend.xpr'
