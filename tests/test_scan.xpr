@@ -454,6 +454,33 @@ func test_overload_sign()
   sc_check(sc_over(UInt8(200)) = 'u64 200', 'UInt8 goes to UInt64')
   sc_check(sc_over_float(Int8(-1)) = 'float True', 'and a negative to a float before UInt64')
 
+// -- a nested function that declares a name in a block, then uses the outer one
+func test_capture_after_block()
+  var x := 1
+  func in_if(): Int
+    if True then
+      var x := 20
+      x += 1
+    Result := x
+  func in_loops(): Int
+    for var x in [5, 6] do pass
+    var list := [for var x in [5, 6] do x]
+    Result := x + list.Len()
+  func in_handler(): Int
+    try
+      raise Exception('mine')
+    except on x: Exception do
+      Result := x.Message.Len()
+    Result += x
+  func in_value(): Int
+    if True then
+      var x := x + 5
+      Result := x
+  sc_check(in_if() = 1, 'the outer x after a block with its own')
+  sc_check(in_loops() = 3, 'after loops with their own')
+  sc_check(in_handler() = 5, 'after a handler with its own')
+  sc_check(in_value() = 6, 'and in the value of an inner x')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
@@ -476,3 +503,4 @@ test_destructure_swap()
 test_array_default()
 test_free_with_default()
 test_overload_sign()
+test_capture_after_block()

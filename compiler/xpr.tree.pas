@@ -14752,10 +14752,14 @@ var
 
     // -- Container nodes ------------------------------------------------------
 
+    // (what a block declares is gone at its end: a later use of the name is
+    // the outer variable's)
     if Node is XTree_ExprList then
     begin
+      l := Length(Declared.Items);
       for i := 0 to High(XTree_ExprList(Node).List) do
         Scan(XTree_ExprList(Node).List[i]);
+      SetLength(Declared.Items, l);
       Exit;
     end;
 
@@ -14845,6 +14849,7 @@ var
     if Node is XTree_ForIn then
     begin
       Scan(XTree_ForIn(Node).Collection);
+      l := Length(Declared.Items);
       if XTree_ForIn(Node).DeclareIdent > 0 then
       begin
         // The item var is declared - add to scope before scanning body
@@ -14859,6 +14864,7 @@ var
       end else
         Scan(XTree_ForIn(Node).ItemVar); // pre-existing variable being assigned into
       Scan(XTree_ForIn(Node).Body);
+      SetLength(Declared.Items, l);
       Exit;
     end;
 
@@ -14874,8 +14880,10 @@ var
       Scan(XTree_Try(Node).TryBody);
       for i := 0 to High(XTree_Try(Node).Handlers) do
       begin
+        l := Length(Declared.Items);
         Declared.Include(XprCase(XTree_Try(Node).Handlers[i].VarName));
         Scan(XTree_Try(Node).Handlers[i].Body);
+        SetLength(Declared.Items, l);
       end;
       Scan(XTree_Try(Node).ElseBody);
       Exit;
@@ -14991,11 +14999,13 @@ var
       Scan(XTree_ForTo(Node).StartExpr);
       Scan(XTree_ForTo(Node).EndExpr);
       Scan(XTree_ForTo(Node).StepExpr);
+      l := Length(Declared.Items);
       if XTree_ForTo(Node).DeclareIdent and (XTree_ForTo(Node).LoopVar is XTree_Identifier) then
         Declared.Include(XprCase(XTree_Identifier(XTree_ForTo(Node).LoopVar).Name))
       else
         Scan(XTree_ForTo(Node).LoopVar);
       Scan(XTree_ForTo(Node).Body);
+      SetLength(Declared.Items, l);
       Exit;
     end;
 
@@ -15012,6 +15022,7 @@ var
       Scan(XTree_ListComp(Node).Collection);
       Scan(XTree_ListComp(Node).StartExpr);
       Scan(XTree_ListComp(Node).EndExpr);
+      l := Length(Declared.Items);
       if XTree_ListComp(Node).DeclareVar then
       begin
         if XTree_ListComp(Node).ItemVar is XTree_Identifier then
@@ -15025,6 +15036,7 @@ var
         Scan(XTree_ListComp(Node).ItemVar);
       Scan(XTree_ListComp(Node).FilterExpr);
       Scan(XTree_ListComp(Node).YieldExpr);
+      SetLength(Declared.Items, l);
       Exit;
     end;
 
