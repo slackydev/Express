@@ -9,6 +9,9 @@ import 'tests/test_bitwise.xpr'
 print 'Running test_fieldinvoke:'
 import 'tests/test_fieldinvoke.xpr'
 
+print 'Running test_lambda_copies:'
+import 'tests/test_lambda_copies.xpr'
+
 print 'Running test_for_in:'
 import 'tests/test_for_in.xpr'
 
@@ -68,6 +71,3 @@ import 'tests/test_free.xpr'
 
 print 'Running test_scan:'
 import 'tests/test_scan.xpr'
-
-print 'Running test_lambda_copies:'
-import 'tests/test_lambda_copies.xpr'
