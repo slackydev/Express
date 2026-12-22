@@ -5277,6 +5277,7 @@ var
   tmpVar: TXprVar;
   tryExceptPatch, handlerStart, decTryIdx: SizeInt;
   firstVar: Int32;
+  SavedTemps: array of Int32;
 
   // FFI state
   isNative: Boolean;
@@ -5365,6 +5366,8 @@ begin
   ctx.PushCurrentMethod(Self.MethodVar.VarType);
   CreationCTX := ctx.GetMiniContext();
   ctx.SetMiniContext(MiniCTX);
+  SavedTemps := ctx.StatementTemps;
+  ctx.StatementTemps := nil;
   Inc(ctx.FunctionCount);
   SetLength(ctx.FunctionChain, Length(ctx.FunctionChain) + 1);
   ctx.FunctionChain[High(ctx.FunctionChain)] := ctx.FunctionCount;
@@ -5451,7 +5454,10 @@ begin
     ctx.PatchArg(tryExceptPatch, ia1, ctx.CodeSize());
     handlerStart := ctx.CodeSize();
     if not (cfNoCollect in Flags) then
+    begin
       ctx.EmitFinalizeScope(Flags);
+      ctx.EmitRaisedTempCleanup(firstVar);
+    end;
 
     // Nothing to clean up: the function needs no try frame of its own. An
     // exception then unwinds straight to the caller's handler, which cuts
@@ -5478,6 +5484,7 @@ begin
     ctx.DecScope();
     ctx.SetMiniContext(CreationCTX);
     CreationCTX.Free();
+    ctx.StatementTemps := SavedTemps;
     ctx.PopCurrentMethod();
     ctx.CloseSection();
     Self.PopCompilerSetting();
@@ -9873,7 +9880,11 @@ begin
   for i := hwm to ctx.Variables.High do
   begin
     V := ctx.Variables.Data[i];
-    if (V.MemPos = ExceptionVar.MemPos) and (V.Addr = ExceptionVar.Addr) then Continue;
+    if (V.MemPos = ExceptionVar.MemPos) and (V.Addr = ExceptionVar.Addr) then
+    begin
+      ctx.Variables.Data[i].IsBorrowedRef := True; // nor is it this function's after that
+      Continue;
+    end;
     if (not V.IsTemporary) or V.Reference or V.IsBorrowedRef then Continue;
     if (V.VarType = nil) or not V.VarType.IsManagedType(ctx) then Continue;
     ctx.EmitCollect(V);
@@ -9956,6 +9967,8 @@ begin
 
   ExceptionTempVar := ErrorIdent.Compile(NullResVar, Flags);
   Self.Emit(GetInstr(icGET_EXCEPTION, [ExceptionTempVar]), FDocPos);
+  if not (cfNoCollect in Flags) then
+    ctx.EmitRaisedTempCleanup(Unwind.FirstVar);
 
   SetLength(Conditions, Max(1, Length(Self.Handlers)));
   SetLength(Bodys,      Max(1, Length(Self.Handlers)));

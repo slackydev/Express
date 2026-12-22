@@ -306,6 +306,9 @@ type
     // is in the same function sees them. The functions being compiled, the
     // innermost last, by a number of their own; and by index in Variables the
     // number of the function that a nested routine is in, else 0
+    // The temps of this function that a statement releases at its end (by index
+    // in Variables): when it raises, the handler does
+    StatementTemps: array of Int32;
     FunctionChain: array of Int32;
     FunctionCount: Int32;
     NestedVars: array of Int32;
@@ -544,6 +547,7 @@ type
       assignment (i.e. IsTemporary is still True).
       Call this immediately after compiling each statement. }
     procedure EmitAbandonedTempCleanup(HighWater: Int32);
+    procedure EmitRaisedTempCleanup(HighWater: Int32);
     procedure EmitLeaveCleanup(Kind: EUnwindKind);
     procedure CompileFinally(const Item: TUnwindInfo; Flags: TCompilerFlags);
     procedure EmitHandlerDone(const ExceptionVar: TXprVar);
@@ -3533,9 +3537,30 @@ begin
     if not V.VarType.IsManagedType(Self) then Continue;
 
     Self.EmitCollect(V);
+    // a handler finds nothing here: see EmitRaisedTempCleanup
+    Self.Emit(GetInstr(icFILL, [V, Immediate(V.VarType.Size()), Immediate(0)]), CurrentDocPos(), FSettings);
+    SetLength(StatementTemps, Length(StatementTemps) + 1);
+    StatementTemps[High(StatementTemps)] := i;
 
     { Mark as borrowed so parent statements don't collect it again }
     Self.Variables.Data[i].IsBorrowedRef := True;
+  end;
+end;
+
+// In a handler: releases what the statements since HighWater made and had not
+// released when one of them raised, `f(new TNode())`.
+procedure TCompilerContext.EmitRaisedTempCleanup(HighWater: Int32);
+var
+  i, n: Int32;
+  V: TXprVar;
+begin
+  n := Length(StatementTemps);
+  for i := 0 to n - 1 do
+  begin
+    if StatementTemps[i] < HighWater then Continue;
+    V := Self.Variables.Data[StatementTemps[i]];
+    Self.EmitCollect(V);
+    Self.Emit(GetInstr(icFILL, [V, Immediate(V.VarType.Size()), Immediate(0)]), CurrentDocPos(), FSettings);
   end;
 end;
 
