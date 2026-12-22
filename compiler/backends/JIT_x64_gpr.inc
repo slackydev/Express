@@ -23,6 +23,10 @@
 //   idx 2 = rdx  (Scratch 2 - Hardcoded required for DIV/MUL)
 //   idx 3 = rsi  (VIP 0)
 //   idx 4 = rdi  (VIP 1)
+//   idx 5 = r14  (VIP 2)
+//   idx 6 = r15  (VIP 3)
+// The VIPs are callee-saved, or the Preamble saves them. r8 to r11 are left to
+// the code around calls, which uses them without asking.
 // ===========================================================================
 
 function TGPRRegAllocator.IdxOf(Reg: EReg): Integer;
@@ -33,6 +37,8 @@ begin
     rdx: Result := 2;
     rsi: Result := 3;
     rdi: Result := 4;
+    r14: Result := 5;
+    r15: Result := 6;
   else
     Result := -1;
   end;
@@ -62,7 +68,7 @@ end;
 function TGPRRegAllocator.FindCached(Offset: Int64; APos: EMemPos): Integer;
 var i: Integer;
 begin
-  for i := 0 to 4 do
+  for i := 0 to GPR_POOL_HIGH do
     if Slots[i].IsSet and (Slots[i].Offset = Offset) and (Slots[i].Pos = APos) then Exit(i);
   Result := -1;
 end;
@@ -132,12 +138,12 @@ var i: Integer;
 begin
   for i := 0 to GPR_VIP_IDX_START-1 do
     if ((Byte(1 shl i) and ExclMask) = 0) and not Slots[i].IsSet then Exit(i);
-  for i := GPR_VIP_IDX_START to 4 do
+  for i := GPR_VIP_IDX_START to GPR_POOL_HIGH do
     if ((Byte(1 shl i) and ExclMask) = 0) and not Slots[i].IsSet then Exit(i);
   for i := 0 to GPR_VIP_IDX_START-1 do
     if (Byte(1 shl i) and ExclMask) = 0 then
     begin SpillSlot(i); ClearSlotAt(i); Exit(i); end;
-  for i := GPR_VIP_IDX_START to 4 do
+  for i := GPR_VIP_IDX_START to GPR_POOL_HIGH do
     if (Byte(1 shl i) and ExclMask) = 0 then
     begin SpillSlot(i); ClearSlotAt(i); Exit(i); end;
   SpillSlot(0); ClearSlotAt(0); Result := 0;
@@ -150,7 +156,7 @@ var i: Integer;
 begin
   Emitter  := AEmitter;
   VIPCount := 0;
-  for i := 0 to 4 do ClearSlotAt(i);
+  for i := 0 to GPR_POOL_HIGH do ClearSlotAt(i);
 end;
 
 // See TXMMRegisterAllocator for these three
@@ -158,7 +164,7 @@ procedure TGPRRegAllocator.SpillAliased(const Aliased: TFrameRanges);
 var i: Integer;
 begin
   if Length(Aliased) = 0 then Exit;
-  for i := 0 to 4 do
+  for i := 0 to GPR_POOL_HIGH do
     if Slots[i].IsSet and Slots[i].IsDirty and (Slots[i].Pos = mpLocal) and
        InFrameRanges(Aliased, Slots[i].Offset) then SpillSlot(i);
 end;
@@ -167,7 +173,7 @@ procedure TGPRRegAllocator.ForgetAliased(const Aliased: TFrameRanges);
 var i: Integer;
 begin
   if Length(Aliased) = 0 then Exit;
-  for i := 0 to 4 do
+  for i := 0 to GPR_POOL_HIGH do
     if Slots[i].IsSet and (Slots[i].Pos = mpLocal) and InFrameRanges(Aliased, Slots[i].Offset) then
       ClearSlotAt(i);
 end;
@@ -200,7 +206,7 @@ type
     Mixed: Boolean;       // used at more than one width or sign
   end;
 const
-  MAX_VARS = 32;
+  MAX_VARS = 512; // a block can be a whole function: its inner loops come late in it
   LOOP_WEIGHT: array[0..6] of Integer = (1, 10, 100, 1000, 10000, 100000, 1000000);
 var
   FM: array[0..MAX_VARS-1] of TFreqEntry;
@@ -291,8 +297,8 @@ begin
       begin tmp := FM[i]; FM[i] := FM[j]; FM[j] := tmp; end;
 
   VIPCount := 0;
-  for i := 0 to Min(1, FC-1) do begin
-    if FM[i].Cnt < 2 then Break;
+  for i := 0 to FC-1 do begin
+    if (VIPCount = GPR_MAX_VIPS) or (FM[i].Cnt < 2) then Break;
     // a slot read as a byte and as 8 bytes (a variant record's arms): a
     // register preloaded at one width would serve the other wrongly
     if FM[i].Mixed then Continue;
@@ -415,12 +421,12 @@ var i: Integer;
 begin
   for i := 0 to GPR_VIP_IDX_START-1 do
     if ((Byte(1 shl i) and ExclMask) = 0) and not Slots[i].IsSet then Exit(GPR_POOL[i]);
-  for i := GPR_VIP_IDX_START to 4 do
+  for i := GPR_VIP_IDX_START to GPR_POOL_HIGH do
     if ((Byte(1 shl i) and ExclMask) = 0) and not Slots[i].IsSet then Exit(GPR_POOL[i]);
   for i := 0 to GPR_VIP_IDX_START-1 do
     if (Byte(1 shl i) and ExclMask) = 0 then
     begin SpillSlot(i); ClearSlotAt(i); Exit(GPR_POOL[i]); end;
-  for i := GPR_VIP_IDX_START to 4 do
+  for i := GPR_VIP_IDX_START to GPR_POOL_HIGH do
     if (Byte(1 shl i) and ExclMask) = 0 then
     begin SpillSlot(i); ClearSlotAt(i); Exit(GPR_POOL[i]); end;
   SpillSlot(0); ClearSlotAt(0); Result := rax;
@@ -456,7 +462,7 @@ begin
   // keep narrow integers at their declared width in the register
   if not Extended then Emitter^.Normalize_Int_Reg(GPR_POOL[fi], bt);
 
-  for i := 0 to 4 do
+  for i := 0 to GPR_POOL_HIGH do
     if (i <> fi) and Slots[i].IsSet and (Slots[i].Offset = dest.Data.Addr) and (Slots[i].Pos = dest.Pos) then
       ClearSlotAt(i);
 
@@ -470,7 +476,7 @@ end;
 procedure TGPRRegAllocator.SpillAll;
 var i: Integer;
 begin
-  for i := 0 to 4 do SpillSlot(i);
+  for i := 0 to GPR_POOL_HIGH do SpillSlot(i);
 end;
 
 // Put every borrowed VIP register back. Block boundaries assume the VIPs
@@ -533,7 +539,7 @@ procedure TGPRRegAllocator.ForgetLocalRange(Offset, Size: Int64);
 var i: Integer; vipHit: Boolean;
 begin
   vipHit := False;
-  for i := 0 to 4 do
+  for i := 0 to GPR_POOL_HIGH do
     if Slots[i].IsSet and (Slots[i].Pos = mpLocal) and
        (Slots[i].Offset < Offset + Size) and (Slots[i].Offset + 8 > Offset) then
     begin

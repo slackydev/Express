@@ -32,6 +32,10 @@ uses
   xpr.Types,
   xpr.Bytecode;
 
+const
+  GPR_POOL_HIGH = 6;  // last index of GPR_POOL. The allocator's masks are a byte
+  GPR_MAX_VIPS  = 4;  // how many of them can hold one variable for the whole block
+
 type
   EJccCondition = (
     jo, jno, jb, jae, je, jne, jbe, ja, js, jns, jp, jnp, jl, jge, jle, jg
@@ -43,7 +47,8 @@ type
   );
 
   EReg = (
-    rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi {,r8..r15}
+    rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi,
+    r8, r9, r10, r11, r12, r13, r14, r15
   );
 
   EXMMReg = (
@@ -79,6 +84,9 @@ type
     procedure EmitRex(Reg, RM: EReg; W, Is8Bit: Boolean);
     procedure EmitModRM(Reg, RM: EReg; Disp32: Boolean);
     procedure EmitMem(Reg, Base: EReg; Offset: Int32);
+
+    procedure Enc(Pre: Byte; W: Boolean; const Opc: array of Byte; Mode, Reg, RM: Byte; Offset: Int64);
+    function  RexIndexed(W: Boolean; Reg: Byte; BaseReg, IndexReg: EReg): Byte;
 
     procedure RET;
     procedure NOP;
@@ -267,11 +275,11 @@ type
 
   TGPRRegAllocator = record
   private
-    Slots     : array[0..4] of TGPRSlot;
+    Slots     : array[0..GPR_POOL_HIGH] of TGPRSlot;
     VIPCount  : Integer;
-    VIPOffsets: array[0..1] of Int64;
-    VIPPos    : array[0..1] of EMemPos;
-    VIPBTypes : array[0..1] of EExpressBaseType;
+    VIPOffsets: array[0..GPR_MAX_VIPS-1] of Int64;
+    VIPPos    : array[0..GPR_MAX_VIPS-1] of EMemPos;
+    VIPBTypes : array[0..GPR_MAX_VIPS-1] of EExpressBaseType;
     Emitter   : PJitEmitter;
 
     function  IdxOf(Reg: EReg): Integer; inline;
@@ -335,7 +343,7 @@ uses
   {$IFDEF UNIX}, BaseUnix, SysCall {$ENDIF};
 
 const
-  GPR_POOL: array[0..4] of EReg = (rax, rcx, rdx, rsi, rdi);
+  GPR_POOL: array[0..GPR_POOL_HIGH] of EReg = (rax, rcx, rdx, rsi, rdi, r14, r15);
   GPR_VIP_IDX_START = 3;
 
 // ---------------------------------------------------------------------------
@@ -451,9 +459,9 @@ begin
   // The first slot is the one the epilogue skips: it holds the second
   // argument (the interpreter's JitCtx) for native calls, at JIT_CTX_SLOT.
   {$IFDEF WINDOWS}
-  WriteBytes([$52,$51,$52,$53,$55,$56,$57]);  // Push 7 regs (56 bytes) ctx(rdx), rcx, rdx, rbx, rbp, rsi, rdi
+  WriteBytes([$52,$41,$56,$41,$57,$53,$55,$56,$57]);  // Push 7 regs (56 bytes) ctx(rdx), r14, r15, rbx, rbp, rsi, rdi
   {$ELSE}
-  WriteBytes([$56,$51,$52,$53,$55,$56,$57]);  // Push 7 regs (56 bytes) ctx(rsi), rcx, rdx, rbx, rbp, rsi, rdi
+  WriteBytes([$56,$41,$56,$41,$57,$53,$55,$56,$57]);  // Push 7 regs (56 bytes) ctx(rsi), r14, r15, rbx, rbp, rsi, rdi
   {$ENDIF}
   {$IFDEF WINDOWS}
   WriteBytes([$48, $83, $EC, $40]);           // sub rsp, 64 (32 for XMM + 32 shadow)
@@ -493,17 +501,13 @@ begin
   WriteBytes([$0F, $28, $7C, $24, $30]);   // movaps xmm7, [rsp+48]
   WriteBytes([$48, $83, $C4, $40]);        // add rsp, 64
   {$ENDIF}
-  WriteBytes([$5F,$5E,$5D,$5B,$5A,$59]);   // pop rdi,rsi,rbp,rbx,rdx,rcx  (no pop rax)
+  WriteBytes([$5F,$5E,$5D,$5B,$41,$5F,$41,$5E]);   // pop rdi,rsi,rbp,rbx,r15,r14  (no pop rax)
   WriteBytes([$48,$83,$C4,$08]);           // add rsp, 8  (skip the pushed rax slot)
   WriteBytes([$C3]);                       // ret
 end;
 
 
-(*
-  The JIT currently does not really support REX, it's on the todo - but I have
-  neglected it as using REX registers are usually more costly - requires
-  smarter handling, and a whole set of tests once more.
-*)
+// The REX prefix of an instruction with the registers Reg and RM, if it needs one
 procedure TJitEmitter.EmitRex(Reg, RM: EReg; W: Boolean; Is8Bit: Boolean);
 var rex: Byte; need: Boolean;
 begin
@@ -534,14 +538,44 @@ end;
 procedure TJitEmitter.RET; begin WriteBytes([$C3]); end;
 procedure TJitEmitter.NOP; begin WriteBytes([$90]); end;
 
+// An instruction with a ModRM operand: legacy prefix (0: none), REX, opcode,
+// ModRM. Mode 3 is a register, 2 is [RM + Offset], 0 is [RM].
+procedure TJitEmitter.Enc(Pre: Byte; W: Boolean; const Opc: array of Byte; Mode, Reg, RM: Byte; Offset: Int64);
+var rex: Byte;
+begin
+  if Pre <> 0 then WriteBytes([Pre]);
+  rex := $40;
+  if W then rex := rex or $08;
+  if Reg >= 8 then rex := rex or $04;
+  if RM  >= 8 then rex := rex or $01;
+  if rex <> $40 then WriteBytes([rex]);
+  WriteBytes(Opc);
+  // rbp and r13 have no [RM] without an offset, rsp and r12 need a SIB byte
+  if (Mode = 0) and ((RM and 7) = 5) then begin Mode := 2; Offset := 0; end;
+  WriteBytes([(Mode shl 6) or ((Reg and 7) shl 3) or (RM and 7)]);
+  if Mode = 3 then Exit;
+  if (RM and 7) = 4 then WriteBytes([$24]);
+  if Mode = 2 then WriteBytes(@Offset, 4);
+end;
+
+// The REX prefix of an instruction with an operand of EmitIndexed's
+function TJitEmitter.RexIndexed(W: Boolean; Reg: Byte; BaseReg, IndexReg: EReg): Byte;
+begin
+  Result := $40;
+  if W then Result := Result or $08;
+  if Reg >= 8 then Result := Result or $04;
+  if Ord(IndexReg) >= 8 then Result := Result or $02;
+  if Ord(BaseReg)  >= 8 then Result := Result or $01;
+end;
+
 procedure TJitEmitter.MOV_Reg_Imm64(Reg: EReg; Value: Int64);
-begin WriteBytes([$48, $B8+Ord(Reg)]); WriteBytes(@Value, 8); end;
+begin WriteBytes([$48 or Ord(Ord(Reg) >= 8), $B8+(Ord(Reg) and 7)]); WriteBytes(@Value, 8); end;
 
 procedure TJitEmitter.MOV_Reg_Imm32(Reg: EReg; Value: Int32);
-begin WriteBytes([$B8+Ord(Reg)]); WriteBytes(@Value, 4); end;
+begin if Ord(Reg) >= 8 then WriteBytes([$41]); WriteBytes([$B8+(Ord(Reg) and 7)]); WriteBytes(@Value, 4); end;
 
 procedure TJitEmitter.MOV_Reg_Reg(DestReg, SourceReg: EReg);
-begin WriteBytes([$48,$89, $C0+(Ord(SourceReg) shl 3)+Ord(DestReg)]); end;
+begin Enc(0, True, [$89], 3, Ord(SourceReg), Ord(DestReg), 0); end;
 
 procedure TJitEmitter.MOV_Reg_Mem_i8(Reg, BaseReg: EReg; Offset: Int64);
 begin
@@ -551,28 +585,28 @@ begin
 end;
 
 procedure TJitEmitter.MOVZX_Reg_Mem_i8(Reg, BaseReg: EReg; Offset: Int64);
-begin WriteBytes([$48,$0F,$B6, $80+(Ord(Reg) shl 3)+Ord(BaseReg)]); WriteBytes(@Offset,4); end;
+begin Enc(0, True, [$0F,$B6], 2, Ord(Reg), Ord(BaseReg), Offset); end;
 
 procedure TJitEmitter.MOVZX_Reg_Mem_i16(Reg, BaseReg: EReg; Offset: Int64);
-begin WriteBytes([$48,$0F,$B7, $80+(Ord(Reg) shl 3)+Ord(BaseReg)]); WriteBytes(@Offset,4); end;
+begin Enc(0, True, [$0F,$B7], 2, Ord(Reg), Ord(BaseReg), Offset); end;
 
 procedure TJitEmitter.MOVSX_Reg_Mem_i8(Reg, BaseReg: EReg; Offset: Int64);
-begin WriteBytes([$48,$0F,$BE, $80+(Ord(Reg) shl 3)+Ord(BaseReg)]); WriteBytes(@Offset,4); end;
+begin Enc(0, True, [$0F,$BE], 2, Ord(Reg), Ord(BaseReg), Offset); end;
 
 procedure TJitEmitter.MOVSX_Reg_Mem_i16(Reg, BaseReg: EReg; Offset: Int64);
-begin WriteBytes([$48,$0F,$BF, $80+(Ord(Reg) shl 3)+Ord(BaseReg)]); WriteBytes(@Offset,4); end;
+begin Enc(0, True, [$0F,$BF], 2, Ord(Reg), Ord(BaseReg), Offset); end;
 
 procedure TJitEmitter.MOVZX_Reg_Reg_u8(DestReg: EReg);
-begin WriteBytes([$48,$0F,$B6, $C0+(Ord(DestReg) shl 3)+Ord(DestReg)]); end;
+begin Enc(0, True, [$0F,$B6], 3, Ord(DestReg), Ord(DestReg), 0); end;
 
 procedure TJitEmitter.MOV_Reg_Mem_i32(Reg, BaseReg: EReg; Offset: Int64);
-begin WriteBytes([$8B, $80+(Ord(Reg) shl 3)+Ord(BaseReg)]); WriteBytes(@Offset,4); end;
+begin Enc(0, False, [$8B], 2, Ord(Reg), Ord(BaseReg), Offset); end;
 
 procedure TJitEmitter.MOV_Reg_Mem_i64(Reg, BaseReg: EReg; Offset: Int64);
-begin WriteBytes([$48,$8B, $80+(Ord(Reg) shl 3)+Ord(BaseReg)]); WriteBytes(@Offset,4); end;
+begin Enc(0, True, [$8B], 2, Ord(Reg), Ord(BaseReg), Offset); end;
 
 procedure TJitEmitter.MOVSXD_Reg_Mem_i32(Reg, BaseReg: EReg; Offset: Int64);
-begin WriteBytes([$48,$63, $80+(Ord(Reg) shl 3)+Ord(BaseReg)]); WriteBytes(@Offset,4); end;
+begin Enc(0, True, [$63], 2, Ord(Reg), Ord(BaseReg), Offset); end;
 
 procedure TJitEmitter.MOV_Mem_Reg_i8(BaseReg: EReg; Offset: Int64; Reg: EReg);
 begin
@@ -582,130 +616,108 @@ begin
 end;
 
 procedure TJitEmitter.MOV_Mem_Reg_i16(BaseReg: EReg; Offset: Int64; Reg: EReg);
-var rex: Byte;
-begin
-  rex := $40;
-  if Ord(Reg) >= 8 then rex := rex or $04;
-  if Ord(BaseReg) >= 8 then rex := rex or $01;
-  if rex <> $40 then WriteBytes([rex]);
-  WriteBytes([$66, $89, $80 or ((Ord(Reg) and 7) shl 3) or (Ord(BaseReg) and 7)]);
-  WriteBytes(@Offset, 4);
-end;
+begin Enc($66, False, [$89], 2, Ord(Reg), Ord(BaseReg), Offset); end;
 
 procedure TJitEmitter.MOV_Mem_Reg_i32(BaseReg: EReg; Offset: Int64; Reg: EReg);
-var rex: Byte;
-begin
-  rex := $40;
-  if Ord(Reg) >= 8 then rex := rex or $04;
-  if Ord(BaseReg) >= 8 then rex := rex or $01;
-  if rex <> $40 then WriteBytes([rex]);
-  WriteBytes([$89, $80 or ((Ord(Reg) and 7) shl 3) or (Ord(BaseReg) and 7)]);
-  WriteBytes(@Offset, 4);
-end;
+begin Enc(0, False, [$89], 2, Ord(Reg), Ord(BaseReg), Offset); end;
 
 procedure TJitEmitter.MOV_Mem_Reg_i64(BaseReg: EReg; Offset: Int64; Reg: EReg);
-var rex: Byte;
-begin
-  rex := $48; // W=1
-  if Ord(Reg) >= 8 then rex := rex or $04;
-  if Ord(BaseReg) >= 8 then rex := rex or $01;
-  WriteBytes([rex]);
-  WriteBytes([$89, $80+(Ord(Reg) shl 3)+Ord(BaseReg)]);
-  WriteBytes(@Offset, 4);
-end;
+begin Enc(0, True, [$89], 2, Ord(Reg), Ord(BaseReg), Offset); end;
 
 procedure TJitEmitter.MOV_RegAddr_Reg_i8(AddrReg, SourceReg: EReg);
-begin WriteBytes([$40, $88, $00+(Ord(SourceReg) shl 3)+Ord(AddrReg)]); end;
+begin
+  EmitRex(SourceReg, AddrReg, False, True);
+  WriteBytes([$88]);
+  EmitModRM(SourceReg, AddrReg, False);
+end;
 
 procedure TJitEmitter.MOV_RegAddr_Reg_i16(AddrReg, SourceReg: EReg);
-begin WriteBytes([$66,$89, $00+(Ord(SourceReg) shl 3)+Ord(AddrReg)]); end;
+begin Enc($66, False, [$89], 0, Ord(SourceReg), Ord(AddrReg), 0); end;
 
 procedure TJitEmitter.MOV_RegAddr_Reg_i32(AddrReg, SourceReg: EReg);
-begin WriteBytes([$89, $00+(Ord(SourceReg) shl 3)+Ord(AddrReg)]); end;
+begin Enc(0, False, [$89], 0, Ord(SourceReg), Ord(AddrReg), 0); end;
 
 procedure TJitEmitter.MOV_RegAddr_Reg_i64(AddrReg, SourceReg: EReg);
-begin WriteBytes([$48,$89, $00+(Ord(SourceReg) shl 3)+Ord(AddrReg)]); end;
+begin Enc(0, True, [$89], 0, Ord(SourceReg), Ord(AddrReg), 0); end;
 
 procedure TJitEmitter.CQO; begin WriteBytes([$48,$99]); end;
 
 procedure TJitEmitter.INC_Mem8(BaseReg: EReg; Offset: Int64);
-begin WriteBytes([$FE, $80+Ord(BaseReg)]); WriteBytes(@Offset,4); end;
+begin Enc(0, False, [$FE], 2, 0, Ord(BaseReg), Offset); end;
 
 procedure TJitEmitter.INC_Mem16(BaseReg: EReg; Offset: Int64);
-begin WriteBytes([$66,$FF, $80+Ord(BaseReg)]); WriteBytes(@Offset,4); end;
+begin Enc($66, False, [$FF], 2, 0, Ord(BaseReg), Offset); end;
 
 procedure TJitEmitter.INC_Mem32(BaseReg: EReg; Offset: Int64);
-begin WriteBytes([$FF, $80+Ord(BaseReg)]); WriteBytes(@Offset,4); end;
+begin Enc(0, False, [$FF], 2, 0, Ord(BaseReg), Offset); end;
 
 procedure TJitEmitter.INC_Mem64(BaseReg: EReg; Offset: Int64);
-begin WriteBytes([$48,$FF, $80+Ord(BaseReg)]); WriteBytes(@Offset,4); end;
+begin Enc(0, True, [$FF], 2, 0, Ord(BaseReg), Offset); end;
 
 procedure TJitEmitter.INC_Reg(Reg: EReg);
-begin WriteBytes([$48,$FF, $C0+Ord(Reg)]); end;
+begin Enc(0, True, [$FF], 3, 0, Ord(Reg), 0); end;
 
 procedure TJitEmitter.ADD_Reg_Reg(DestReg, SourceReg: EReg);
-begin WriteBytes([$48,$01, $C0+(Ord(SourceReg) shl 3)+Ord(DestReg)]); end;
+begin Enc(0, True, [$01], 3, Ord(SourceReg), Ord(DestReg), 0); end;
 
 procedure TJitEmitter.ADD_Reg_Imm32(Reg: EReg; Value: Int32);
 begin
   if (Value >= -128) and (Value <= 127) then
-    WriteBytes([$48,$83, $C0+Ord(Reg), Byte(Int8(Value))])
+    begin Enc(0, True, [$83], 3, 0, Ord(Reg), 0); WriteBytes([Byte(Int8(Value))]); end
   else if Reg = rax then
     begin WriteBytes([$48,$05]); WriteBytes(@Value,4); end
   else
-    begin WriteBytes([$48,$81, $C0+Ord(Reg)]); WriteBytes(@Value,4); end;
+    begin Enc(0, True, [$81], 3, 0, Ord(Reg), 0); WriteBytes(@Value,4); end;
 end;
 
 procedure TJitEmitter.IMUL_Reg_Reg(DestReg, SourceReg: EReg);
-begin WriteBytes([$48,$0F,$AF, $C0+(Ord(DestReg) shl 3)+Ord(SourceReg)]); end;
+begin Enc(0, True, [$0F,$AF], 3, Ord(DestReg), Ord(SourceReg), 0); end;
 
 procedure TJitEmitter.IMUL_Reg_Reg_Imm32(DestReg, SourceReg: EReg; Value: Int32);
-begin WriteBytes([$48,$69, $C0+(Ord(DestReg) shl 3)+Ord(SourceReg)]); WriteBytes(@Value,4); end;
+begin Enc(0, True, [$69], 3, Ord(DestReg), Ord(SourceReg), 0); WriteBytes(@Value, 4); end;
 
 procedure TJitEmitter.SUB_Reg_Reg(DestReg, SourceReg: EReg);
-begin WriteBytes([$48,$29, $C0+(Ord(SourceReg) shl 3)+Ord(DestReg)]); end;
+begin Enc(0, True, [$29], 3, Ord(SourceReg), Ord(DestReg), 0); end;
 
 procedure TJitEmitter.IDIV_Reg(SourceReg: EReg);
-begin WriteBytes([$48,$F7, $F8+Ord(SourceReg)]); end;
+begin Enc(0, True, [$F7], 3, 7, Ord(SourceReg), 0); end;
 
 procedure TJitEmitter.DIV_Reg(SourceReg: EReg);
-begin WriteBytes([$48,$F7, $F0+Ord(SourceReg)]); end;
+begin Enc(0, True, [$F7], 3, 6, Ord(SourceReg), 0); end;
 
 procedure TJitEmitter.AND_Reg_Reg(DestReg, SourceReg: EReg);
-begin WriteBytes([$48,$21, $C0+(Ord(SourceReg) shl 3)+Ord(DestReg)]); end;
+begin Enc(0, True, [$21], 3, Ord(SourceReg), Ord(DestReg), 0); end;
 
 procedure TJitEmitter.OR_Reg_Reg(DestReg, SourceReg: EReg);
-begin WriteBytes([$48,$09, $C0+(Ord(SourceReg) shl 3)+Ord(DestReg)]); end;
+begin Enc(0, True, [$09], 3, Ord(SourceReg), Ord(DestReg), 0); end;
 
 procedure TJitEmitter.XOR_Reg_Reg(DestReg, SourceReg: EReg);
-begin WriteBytes([$48,$31, $C0+(Ord(SourceReg) shl 3)+Ord(DestReg)]); end;
+begin Enc(0, True, [$31], 3, Ord(SourceReg), Ord(DestReg), 0); end;
 
-procedure TJitEmitter.SHL_Reg_CL(DestReg: EReg); begin WriteBytes([$48,$D3,$E0+Ord(DestReg)]); end;
-procedure TJitEmitter.SHR_Reg_CL(DestReg: EReg); begin WriteBytes([$48,$D3,$E8+Ord(DestReg)]); end;
-procedure TJitEmitter.SAR_Reg_CL(DestReg: EReg); begin WriteBytes([$48,$D3,$F8+Ord(DestReg)]); end;
-procedure TJitEmitter.NEG_Reg(Reg: EReg); begin WriteBytes([$48,$F7,$D8+Ord(Reg)]); end;
+procedure TJitEmitter.SHL_Reg_CL(DestReg: EReg); begin Enc(0, True, [$D3], 3, 4, Ord(DestReg), 0); end;
+procedure TJitEmitter.SHR_Reg_CL(DestReg: EReg); begin Enc(0, True, [$D3], 3, 5, Ord(DestReg), 0); end;
+procedure TJitEmitter.SAR_Reg_CL(DestReg: EReg); begin Enc(0, True, [$D3], 3, 7, Ord(DestReg), 0); end;
+procedure TJitEmitter.NEG_Reg(Reg: EReg); begin Enc(0, True, [$F7], 3, 3, Ord(Reg), 0); end;
 
 // 32-bit shifts: the CPU masks the count to 5 bits, as the interpreter's
 // 8/16/32-bit shifts do, and the upper half of the register is cleared.
-procedure TJitEmitter.SHL_Reg32_CL(DestReg: EReg); begin WriteBytes([$D3,$E0+Ord(DestReg)]); end;
-procedure TJitEmitter.SHR_Reg32_CL(DestReg: EReg); begin WriteBytes([$D3,$E8+Ord(DestReg)]); end;
-procedure TJitEmitter.SAR_Reg32_CL(DestReg: EReg); begin WriteBytes([$D3,$F8+Ord(DestReg)]); end;
+procedure TJitEmitter.SHL_Reg32_CL(DestReg: EReg); begin Enc(0, False, [$D3], 3, 4, Ord(DestReg), 0); end;
+procedure TJitEmitter.SHR_Reg32_CL(DestReg: EReg); begin Enc(0, False, [$D3], 3, 5, Ord(DestReg), 0); end;
+procedure TJitEmitter.SAR_Reg32_CL(DestReg: EReg); begin Enc(0, False, [$D3], 3, 7, Ord(DestReg), 0); end;
 
 // Bring a register back to the canonical form Load_Int_Operand gives a value
 // of this type: sign-extended for signed, zero-extended for unsigned. Results
 // are computed at 64 bits, so without this an Int32 that overflowed, or a
 // UInt8 that wrapped, keeps its extra high bits in the register.
 procedure TJitEmitter.Normalize_Int_Reg(Reg: EReg; BaseType: EExpressBaseType);
-var m: Byte;
 begin
-  m := $C0 + (Ord(Reg) shl 3) + Ord(Reg);
   case BaseJITType(BaseType) of
-    xtInt8:   WriteBytes([$48,$0F,$BE, m]); // movsx  r64, r8
-    xtInt16:  WriteBytes([$48,$0F,$BF, m]); // movsx  r64, r16
-    xtInt32:  WriteBytes([$48,$63, m]);     // movsxd r64, r32
-    xtUInt8:  WriteBytes([$48,$0F,$B6, m]); // movzx  r64, r8
-    xtUInt16: WriteBytes([$48,$0F,$B7, m]); // movzx  r64, r16
-    xtUInt32: WriteBytes([$89, m]);         // mov    r32, r32
+    xtInt8:   Enc(0, True, [$0F,$BE], 3, Ord(Reg), Ord(Reg), 0); // movsx  r64, r8
+    xtInt16:  Enc(0, True, [$0F,$BF], 3, Ord(Reg), Ord(Reg), 0); // movsx  r64, r16
+    xtInt32:  Enc(0, True, [$63], 3, Ord(Reg), Ord(Reg), 0);     // movsxd r64, r32
+    xtUInt8:  Enc(0, True, [$0F,$B6], 3, Ord(Reg), Ord(Reg), 0); // movzx  r64, r8
+    xtUInt16: Enc(0, True, [$0F,$B7], 3, Ord(Reg), Ord(Reg), 0); // movzx  r64, r16
+    xtUInt32: Enc(0, False, [$89], 3, Ord(Reg), Ord(Reg), 0);         // mov    r32, r32
   end;
 end;
 
@@ -722,120 +734,121 @@ function TJitEmitter.JumpIfInFrame(AddrReg: EReg; Offset, Size: Int32): PInt32;
 begin
   Offset := Offset + 7;
   Size   := Size + 7;
-  WriteBytes([$4C,$8D,$98+Ord(AddrReg)]); WriteBytes(@Offset, 4); // lea r11, [AddrReg+Offset]
+  WriteBytes([$4C or Ord(Ord(AddrReg) >= 8),$8D,$98+(Ord(AddrReg) and 7)]); WriteBytes(@Offset, 4); // lea r11, [AddrReg+Offset]
   WriteBytes([$49,$29,$DB]);                            // sub r11, rbx
   WriteBytes([$49,$81,$FB]); WriteBytes(@Size, 4);      // cmp r11, Size
   Result := Jcc_Rel32(jb);
 end;
 
 procedure TJitEmitter.LEA_Reg_Mem(DestReg, BaseReg, IndexReg: EReg; Scale: Byte);
-var sb: Byte;
 begin
-  case Scale of 1:sb:=0; 2:sb:=1; 4:sb:=2; 8:sb:=3;
-  else raise Exception.Create('Invalid LEA scale');
-  end;
-  WriteBytes([$48,$8D, $04+(Ord(DestReg) shl 3),
-              (sb shl 6)+(Ord(IndexReg) shl 3)+Ord(BaseReg)]);
+  LEA_Indexed(DestReg, BaseReg, IndexReg, Scale, 0);
 end;
 
-// The operand [BaseReg + IndexReg*Scale + Offset], of the low eight registers
+// The operand [BaseReg + IndexReg*Scale + Offset]; the opcode and its REX come before it
 procedure TJitEmitter.EmitIndexed(Reg: Byte; BaseReg, IndexReg: EReg; Scale: Byte; Offset: Int32);
 var sb: Byte;
 begin
   case Scale of 1:sb:=0; 2:sb:=1; 4:sb:=2; 8:sb:=3;
   else raise Exception.Create('Invalid index scale');
   end;
+  Reg := Reg and 7;
+  sb  := (sb shl 6) + ((Ord(IndexReg) and 7) shl 3) + (Ord(BaseReg) and 7);
   if (Offset >= -128) and (Offset <= 127) then
-    WriteBytes([$44+(Reg shl 3), (sb shl 6)+(Ord(IndexReg) shl 3)+Ord(BaseReg), Byte(Offset and $FF)])
+    WriteBytes([$44+(Reg shl 3), sb, Byte(Offset and $FF)])
   else begin
-    WriteBytes([$84+(Reg shl 3), (sb shl 6)+(Ord(IndexReg) shl 3)+Ord(BaseReg)]);
+    WriteBytes([$84+(Reg shl 3), sb]);
     WriteBytes(@Offset, 4);
   end;
 end;
 
 procedure TJitEmitter.LEA_Indexed(DestReg, BaseReg, IndexReg: EReg; Scale: Byte; Offset: Int32);
 begin
-  WriteBytes([$48,$8D]);
+  WriteBytes([RexIndexed(True, Ord(DestReg), BaseReg, IndexReg),$8D]);
   EmitIndexed(Ord(DestReg), BaseReg, IndexReg, Scale, Offset);
 end;
 
 procedure TJitEmitter.Load_Int_Indexed(BaseType: EExpressBaseType; DestReg, BaseReg, IndexReg: EReg; Scale: Byte; Offset: Int32);
+var rex: Byte;
 begin
+  rex := RexIndexed(BaseJITType(BaseType) <> xtUInt32, Ord(DestReg), BaseReg, IndexReg);
   case BaseJITType(BaseType) of
-    xtInt8:   WriteBytes([$48,$0F,$BE]);
-    xtInt16:  WriteBytes([$48,$0F,$BF]);
-    xtInt32:  WriteBytes([$48,$63]);
-    xtUInt8:  WriteBytes([$48,$0F,$B6]);
-    xtUInt16: WriteBytes([$48,$0F,$B7]);
-    xtUInt32: WriteBytes([$8B]);
-    else      WriteBytes([$48,$8B]);
+    xtInt8:   WriteBytes([rex,$0F,$BE]);
+    xtInt16:  WriteBytes([rex,$0F,$BF]);
+    xtInt32:  WriteBytes([rex,$63]);
+    xtUInt8:  WriteBytes([rex,$0F,$B6]);
+    xtUInt16: WriteBytes([rex,$0F,$B7]);
+    else      WriteBytes([rex,$8B]);
   end;
   EmitIndexed(Ord(DestReg), BaseReg, IndexReg, Scale, Offset);
 end;
 
 procedure TJitEmitter.Load_Float_Indexed(BaseType: EExpressBaseType; DestReg: EXMMReg; BaseReg, IndexReg: EReg; Scale: Byte; Offset: Int32);
 begin
-  if BaseType = xtSingle then WriteBytes([$F3,$0F,$10]) else WriteBytes([$F2,$0F,$10]);
+  if BaseType = xtSingle then WriteBytes([$F3]) else WriteBytes([$F2]);
+  if (Ord(BaseReg) >= 8) or (Ord(IndexReg) >= 8) then
+    WriteBytes([RexIndexed(False, 0, BaseReg, IndexReg)]);
+  WriteBytes([$0F,$10]);
   EmitIndexed(Ord(DestReg), BaseReg, IndexReg, Scale, Offset);
 end;
 
 procedure TJitEmitter.MOVSD_XMM_XMM(DestReg, SourceReg: EXMMReg);
-begin WriteBytes([$F2,$0F,$10, $C0+(Ord(DestReg) shl 3)+Ord(SourceReg)]); end;
+begin Enc($F2, False, [$0F,$10], 3, Ord(DestReg), Ord(SourceReg), 0); end;
 
 procedure TJitEmitter.MOVSS_XMM_XMM(DestReg, SourceReg: EXMMReg);
-begin WriteBytes([$F3,$0F,$10, $C0+(Ord(DestReg) shl 3)+Ord(SourceReg)]); end;
+begin Enc($F3, False, [$0F,$10], 3, Ord(DestReg), Ord(SourceReg), 0); end;
 
 procedure TJitEmitter.MOVSD_XMM_Mem(DestReg: EXMMReg; BaseReg: EReg; Offset: Int64);
-begin WriteBytes([$F2,$0F,$10, $80+(Ord(DestReg) shl 3)+Ord(BaseReg)]); WriteBytes(@Offset,4); end;
+begin Enc($F2, False, [$0F,$10], 2, Ord(DestReg), Ord(BaseReg), Offset); end;
 
 procedure TJitEmitter.MOVSS_XMM_Mem(DestReg: EXMMReg; BaseReg: EReg; Offset: Int64);
-begin WriteBytes([$F3,$0F,$10, $80+(Ord(DestReg) shl 3)+Ord(BaseReg)]); WriteBytes(@Offset,4); end;
+begin Enc($F3, False, [$0F,$10], 2, Ord(DestReg), Ord(BaseReg), Offset); end;
 
 procedure TJitEmitter.MOVSD_Mem_XMM(BaseReg: EReg; Offset: Int64; SourceReg: EXMMReg);
-begin WriteBytes([$F2,$0F,$11, $80+(Ord(SourceReg) shl 3)+Ord(BaseReg)]); WriteBytes(@Offset,4); end;
+begin Enc($F2, False, [$0F,$11], 2, Ord(SourceReg), Ord(BaseReg), Offset); end;
 
 procedure TJitEmitter.MOVSS_Mem_XMM(BaseReg: EReg; Offset: Int64; SourceReg: EXMMReg);
-begin WriteBytes([$F3,$0F,$11, $80+(Ord(SourceReg) shl 3)+Ord(BaseReg)]); WriteBytes(@Offset,4); end;
+begin Enc($F3, False, [$0F,$11], 2, Ord(SourceReg), Ord(BaseReg), Offset); end;
 
 procedure TJitEmitter.MOVSD_RegAddr_XMM(AddrReg: EReg; SourceReg: EXMMReg);
-begin WriteBytes([$F2,$0F,$11, $00+(Ord(SourceReg) shl 3)+Ord(AddrReg)]); end;
+begin Enc($F2, False, [$0F,$11], 0, Ord(SourceReg), Ord(AddrReg), 0); end;
 
 procedure TJitEmitter.MOVSS_RegAddr_XMM(AddrReg: EReg; SourceReg: EXMMReg);
-begin WriteBytes([$F3,$0F,$11, $00+(Ord(SourceReg) shl 3)+Ord(AddrReg)]); end;
+begin Enc($F3, False, [$0F,$11], 0, Ord(SourceReg), Ord(AddrReg), 0); end;
 
 procedure TJitEmitter.CVTSS2SD_XMM_XMM(DestReg, SourceReg: EXMMReg);
-begin WriteBytes([$F3,$0F,$5A, $C0+(Ord(DestReg) shl 3)+Ord(SourceReg)]); end;
+begin Enc($F3, False, [$0F,$5A], 3, Ord(DestReg), Ord(SourceReg), 0); end;
 
 procedure TJitEmitter.CVTSD2SS_XMM_XMM(DestReg, SourceReg: EXMMReg);
-begin WriteBytes([$F2,$0F,$5A, $C0+(Ord(DestReg) shl 3)+Ord(SourceReg)]); end;
+begin Enc($F2, False, [$0F,$5A], 3, Ord(DestReg), Ord(SourceReg), 0); end;
 
-procedure TJitEmitter.ADDSD_XMM_XMM(D,S: EXMMReg); begin WriteBytes([$F2,$0F,$58,$C0+(Ord(D) shl 3)+Ord(S)]); end;
-procedure TJitEmitter.MULSD_XMM_XMM(D,S: EXMMReg); begin WriteBytes([$F2,$0F,$59,$C0+(Ord(D) shl 3)+Ord(S)]); end;
-procedure TJitEmitter.SUBSD_XMM_XMM(D,S: EXMMReg); begin WriteBytes([$F2,$0F,$5C,$C0+(Ord(D) shl 3)+Ord(S)]); end;
-procedure TJitEmitter.DIVSD_XMM_XMM(D,S: EXMMReg); begin WriteBytes([$F2,$0F,$5E,$C0+(Ord(D) shl 3)+Ord(S)]); end;
+procedure TJitEmitter.ADDSD_XMM_XMM(D,S: EXMMReg); begin Enc($F2, False, [$0F,$58], 3, Ord(D), Ord(S), 0); end;
+procedure TJitEmitter.MULSD_XMM_XMM(D,S: EXMMReg); begin Enc($F2, False, [$0F,$59], 3, Ord(D), Ord(S), 0); end;
+procedure TJitEmitter.SUBSD_XMM_XMM(D,S: EXMMReg); begin Enc($F2, False, [$0F,$5C], 3, Ord(D), Ord(S), 0); end;
+procedure TJitEmitter.DIVSD_XMM_XMM(D,S: EXMMReg); begin Enc($F2, False, [$0F,$5E], 3, Ord(D), Ord(S), 0); end;
 
 procedure TJitEmitter.ADDSD_XMM_Mem(D: EXMMReg; B: EReg; O: Int64);
-begin WriteBytes([$F2,$0F,$58,$80+(Ord(D) shl 3)+Ord(B)]); WriteBytes(@O,4); end;
+begin Enc($F2, False, [$0F,$58], 2, Ord(D), Ord(B), O); end;
 procedure TJitEmitter.MULSD_XMM_Mem(D: EXMMReg; B: EReg; O: Int64);
-begin WriteBytes([$F2,$0F,$59,$80+(Ord(D) shl 3)+Ord(B)]); WriteBytes(@O,4); end;
+begin Enc($F2, False, [$0F,$59], 2, Ord(D), Ord(B), O); end;
 procedure TJitEmitter.SUBSD_XMM_Mem(D: EXMMReg; B: EReg; O: Int64);
-begin WriteBytes([$F2,$0F,$5C,$80+(Ord(D) shl 3)+Ord(B)]); WriteBytes(@O,4); end;
+begin Enc($F2, False, [$0F,$5C], 2, Ord(D), Ord(B), O); end;
 procedure TJitEmitter.DIVSD_XMM_Mem(D: EXMMReg; B: EReg; O: Int64);
-begin WriteBytes([$F2,$0F,$5E,$80+(Ord(D) shl 3)+Ord(B)]); WriteBytes(@O,4); end;
+begin Enc($F2, False, [$0F,$5E], 2, Ord(D), Ord(B), O); end;
 
-procedure TJitEmitter.ADDSS_XMM_XMM(D,S: EXMMReg); begin WriteBytes([$F3,$0F,$58,$C0+(Ord(D) shl 3)+Ord(S)]); end;
-procedure TJitEmitter.MULSS_XMM_XMM(D,S: EXMMReg); begin WriteBytes([$F3,$0F,$59,$C0+(Ord(D) shl 3)+Ord(S)]); end;
-procedure TJitEmitter.SUBSS_XMM_XMM(D,S: EXMMReg); begin WriteBytes([$F3,$0F,$5C,$C0+(Ord(D) shl 3)+Ord(S)]); end;
-procedure TJitEmitter.DIVSS_XMM_XMM(D,S: EXMMReg); begin WriteBytes([$F3,$0F,$5E,$C0+(Ord(D) shl 3)+Ord(S)]); end;
+procedure TJitEmitter.ADDSS_XMM_XMM(D,S: EXMMReg); begin Enc($F3, False, [$0F,$58], 3, Ord(D), Ord(S), 0); end;
+procedure TJitEmitter.MULSS_XMM_XMM(D,S: EXMMReg); begin Enc($F3, False, [$0F,$59], 3, Ord(D), Ord(S), 0); end;
+procedure TJitEmitter.SUBSS_XMM_XMM(D,S: EXMMReg); begin Enc($F3, False, [$0F,$5C], 3, Ord(D), Ord(S), 0); end;
+procedure TJitEmitter.DIVSS_XMM_XMM(D,S: EXMMReg); begin Enc($F3, False, [$0F,$5E], 3, Ord(D), Ord(S), 0); end;
 
 procedure TJitEmitter.ADDSS_XMM_Mem(D: EXMMReg; B: EReg; O: Int64);
-begin WriteBytes([$F3,$0F,$58,$80+(Ord(D) shl 3)+Ord(B)]); WriteBytes(@O,4); end;
+begin Enc($F3, False, [$0F,$58], 2, Ord(D), Ord(B), O); end;
 procedure TJitEmitter.MULSS_XMM_Mem(D: EXMMReg; B: EReg; O: Int64);
-begin WriteBytes([$F3,$0F,$59,$80+(Ord(D) shl 3)+Ord(B)]); WriteBytes(@O,4); end;
+begin Enc($F3, False, [$0F,$59], 2, Ord(D), Ord(B), O); end;
 procedure TJitEmitter.SUBSS_XMM_Mem(D: EXMMReg; B: EReg; O: Int64);
-begin WriteBytes([$F3,$0F,$5C,$80+(Ord(D) shl 3)+Ord(B)]); WriteBytes(@O,4); end;
+begin Enc($F3, False, [$0F,$5C], 2, Ord(D), Ord(B), O); end;
 procedure TJitEmitter.DIVSS_XMM_Mem(D: EXMMReg; B: EReg; O: Int64);
-begin WriteBytes([$F3,$0F,$5E,$80+(Ord(D) shl 3)+Ord(B)]); WriteBytes(@O,4); end;
+begin Enc($F3, False, [$0F,$5E], 2, Ord(D), Ord(B), O); end;
 
 procedure TJitEmitter.ADDSX_XMM_XMM(D,S: EXMMReg; T: EExpressBaseType);
 begin if T=xtSingle then ADDSS_XMM_XMM(D,S) else ADDSD_XMM_XMM(D,S); end;
@@ -856,16 +869,16 @@ procedure TJitEmitter.DIVSX_XMM_Mem(D: EXMMReg; B: EReg; O: Int64; T: EExpressBa
 begin if T=xtSingle then DIVSS_XMM_Mem(D,B,O) else DIVSD_XMM_Mem(D,B,O); end;
 
 procedure TJitEmitter.XORPS_XMM_XMM(D,S: EXMMReg);
-begin WriteBytes([$0F,$57,$C0+(Ord(D) shl 3)+Ord(S)]); end;
+begin Enc(0, False, [$0F,$57], 3, Ord(D), Ord(S), 0); end;
 
 procedure TJitEmitter.UCOMISD_XMM_XMM(Reg1, Reg2: EXMMReg);
-begin WriteBytes([$66,$0F,$2E,$C0+(Ord(Reg1) shl 3)+Ord(Reg2)]); end;
+begin Enc($66, False, [$0F,$2E], 3, Ord(Reg1), Ord(Reg2), 0); end;
 
 procedure TJitEmitter.UCOMISS_XMM_XMM(Reg1, Reg2: EXMMReg);
-begin WriteBytes([$0F,$2E,$C0+(Ord(Reg1) shl 3)+Ord(Reg2)]); end;
+begin Enc(0, False, [$0F,$2E], 3, Ord(Reg1), Ord(Reg2), 0); end;
 
 procedure TJitEmitter.CVTSI2SD_XMM_Reg(DestReg: EXMMReg; SourceReg: EReg);
-begin WriteBytes([$F2,$48,$0F,$2A,$C0+(Ord(DestReg) shl 3)+Ord(SourceReg)]); end;
+begin Enc($F2, True, [$0F,$2A], 3, Ord(DestReg), Ord(SourceReg), 0); end;
 
 // Unsigned 64-bit integer to float. Values below 2^63 convert directly; for
 // larger ones, halve (keeping the low bit so rounding stays right), convert
@@ -881,9 +894,9 @@ begin
   jDone := JMP_Rel32;
   jBig^ := Int32(PtrInt(p) - PtrInt(jBig) - 4);
   MOV_Reg_Reg(Tmp1, SourceReg);
-  WriteBytes([$48,$D1,$E8+Ord(Tmp1)]);            // shr Tmp1, 1
+  Enc(0, True, [$D1], 3, 5, Ord(Tmp1), 0);            // shr Tmp1, 1
   MOV_Reg_Reg(Tmp2, SourceReg);
-  WriteBytes([$48,$83,$E0+Ord(Tmp2),$01]);        // and Tmp2, 1
+  Enc(0, True, [$83], 3, 4, Ord(Tmp2), 0); WriteBytes([$01]);        // and Tmp2, 1
   OR_Reg_Reg(Tmp1, Tmp2);
   if IsSingle then
   begin
@@ -898,18 +911,18 @@ begin
 end;
 
 procedure TJitEmitter.CVTSI2SS_XMM_Reg32(DestReg: EXMMReg; SourceReg: EReg);
-begin WriteBytes([$F3,$0F,$2A,$C0+(Ord(DestReg) shl 3)+Ord(SourceReg)]); end;
+begin Enc($F3, False, [$0F,$2A], 3, Ord(DestReg), Ord(SourceReg), 0); end;
 
 procedure TJitEmitter.CVTSI2SS_XMM_Reg64(DestReg: EXMMReg; SourceReg: EReg);
-begin WriteBytes([$F3,$48,$0F,$2A,$C0+(Ord(DestReg) shl 3)+Ord(SourceReg)]); end;
+begin Enc($F3, True, [$0F,$2A], 3, Ord(DestReg), Ord(SourceReg), 0); end;
 
 procedure TJitEmitter.TEST_Reg_Reg(Reg1, Reg2: EReg);
-begin WriteBytes([$48,$85,$C0+(Ord(Reg2) shl 3)+Ord(Reg1)]); end;
+begin Enc(0, True, [$85], 3, Ord(Reg2), Ord(Reg1), 0); end;
 
 procedure TJitEmitter.TEST_Reg8_Reg8(Reg: EReg);
 begin
   // REX prefix to access sil/dil/spl/bpl as 8-bit
-  if Ord(Reg) >= 4 then WriteBytes([$40]);
+  EmitRex(Reg, Reg, False, True);
   WriteBytes([$84, $C0 + (Ord(Reg) and 7) * 9]);
 end;
 
@@ -927,15 +940,15 @@ end;
 
 procedure TJitEmitter.CMP_Reg_Imm32(Reg: EReg; Value: Int32);
 begin
-  if Reg = rax then WriteBytes([$48,$3D]) else WriteBytes([$48,$81,$F8+Ord(Reg)]);
+  if Reg = rax then WriteBytes([$48,$3D]) else Enc(0, True, [$81], 3, 7, Ord(Reg), 0);
   WriteBytes(@Value,4);
 end;
 
 procedure TJitEmitter.CMP_Reg_Reg(Reg1, Reg2: EReg);
-begin WriteBytes([$48,$39,$C0+(Ord(Reg2) shl 3)+Ord(Reg1)]); end;
+begin Enc(0, True, [$39], 3, Ord(Reg2), Ord(Reg1), 0); end;
 
 procedure TJitEmitter.SETcc(Condition: ESetccCondition; DestReg: EReg);
-begin WriteBytes([$40, $0F,$90+Ord(Condition),$C0+Ord(DestReg)]); end;
+begin WriteBytes([$40 or Ord(Ord(DestReg) >= 8), $0F,$90+Ord(Condition),$C0+(Ord(DestReg) and 7)]); end;
 
 procedure TJitEmitter.Load_Int_Operand(const arg: TOperand; Reg: EReg);
 var ConstVal: Int64;
@@ -990,19 +1003,19 @@ begin
     if BaseJITType(arg.BaseType) = xtSingle then begin
       ConstVal32 := PInt32(ConstBase + arg.Data.Addr)^;
       MOV_Reg_Imm32(TmpReg, ConstVal32);
-      WriteBytes([$66,$0F,$6E,$C0+(Ord(Reg) shl 3)+Ord(TmpReg)]);
+      Enc($66, False, [$0F,$6E], 3, Ord(Reg), Ord(TmpReg), 0);
     end else begin
       ConstVal := PInt64(ConstBase + arg.Data.Addr)^;
       MOV_Reg_Imm64(TmpReg, ConstVal);
-      WriteBytes([$66,$48,$0F,$6E,$C0+(Ord(Reg) shl 3)+Ord(TmpReg)]);
+      Enc($66, True, [$0F,$6E], 3, Ord(Reg), Ord(TmpReg), 0);
     end;
   end else if arg.Pos = mpImm then begin
     if BaseJITType(arg.BaseType) = xtSingle then begin
       MOV_Reg_Imm32(TmpReg, arg.Data.i32);
-      WriteBytes([$66,$0F,$6E,$C0+(Ord(Reg) shl 3)+Ord(TmpReg)]);
+      Enc($66, False, [$0F,$6E], 3, Ord(Reg), Ord(TmpReg), 0);
     end else begin
       MOV_Reg_Imm64(TmpReg, arg.Data.arg);
-      WriteBytes([$66,$48,$0F,$6E,$C0+(Ord(Reg) shl 3)+Ord(TmpReg)]);
+      Enc($66, True, [$0F,$6E], 3, Ord(Reg), Ord(TmpReg), 0);
     end;
   end;
 end;

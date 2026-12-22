@@ -185,7 +185,7 @@ const
   // Upper bounds of an instruction's code: any, one that calls the host (or
   // fills, or copies a record), a native call, a parameter of one, and what
   // an instruction can have in the cold section
-  OP_CODE          = 100;
+  OP_CODE          = 140;
   HOST_OP_CODE     = 400;
   NATIVE_CALL_CODE = 512;
   PARAM_CODE       = 160;
@@ -369,6 +369,7 @@ var
   inMemory    : TFrameRanges;
   OwnCode     : array of TBytecodeInstruction; // CodeList, from CollectLocals on
   Shown       : array of TBytecodeInstruction; // see HideTemps
+  Threaded    : array of TBytecodeInstruction; // see ThreadConditions
   Locals      : TBlockLocals;
   HasTemps    : Boolean;          // see FindTemps
   CaseTables  : array of record Lea: PInt32; At: Int32; end; // jump tables to place
@@ -432,9 +433,9 @@ var
     r: EReg;
   begin
     n := 0;
-    SetLength(Colds[C].Spills, 5 + Ord(High(EXMMReg)) + 1);
+    SetLength(Colds[C].Spills, GPR_POOL_HIGH + 1 + Ord(High(EXMMReg)) + 1);
     FillChar(s, SizeOf(s), 0);
-    for k := 0 to 4 do
+    for k := 0 to GPR_POOL_HIGH do
       if GPRAlloc.CachedLocal(k, s.Gpr, s.Local) then
       begin
         s.Dirty := GPRAlloc.DirtyLocal(k, r, other);
@@ -485,7 +486,7 @@ var
   begin
     if (LocalsEnd = 0) or not HasCase then Exit(False);
     n := 0;
-    for k := 0 to 4 do
+    for k := 0 to GPR_POOL_HIGH do
       if GPRAlloc.CachedLocal(k, r, held) then Inc(n);
     for x := Low(EXMMReg) to High(EXMMReg) do
       if XMMAlloc.CachedLocal(x, held) then Inc(n);
@@ -951,7 +952,7 @@ var
     if Op.Pos = mpLocal then
     begin
       if IsRef then
-        Emitter.WriteBytes([$49, $89, $C0 or (Ord(g) shl 3)]) // mov r8, g
+        Emitter.MOV_Reg_Reg(r8, g)
       else begin
         d := Op.Data.Addr;
         Emitter.WriteBytes([$4C, $8D, $83]);                // lea r8, [rbx+d]
@@ -1511,7 +1512,7 @@ var
     Emitter.TEST_Reg_Reg(rax, rax);
     AddCold(ckCallRaised, Emitter.Jcc_Rel32(js));
 
-    // the callee wrote into this frame (its result), and rsi/rdi were used
+    // the callee wrote into this frame (its result), and the VIPs' registers were used
     // for the call: reload what the registers are expected to hold
     ReloadAll();
     Result := True;
@@ -2138,7 +2139,7 @@ var
   var k, t: Int32; offset: Int64; x: EXMMReg; held: TOperand;
   begin
     if not HasTemps then Exit;
-    for k := 0 to 4 do
+    for k := 0 to GPR_POOL_HIGH do
       if GPRAlloc.HeldLocal(k, offset) then
       begin
         t := Locals.Find(offset);
@@ -2194,13 +2195,88 @@ var
     Result := False;
     if not HasTemps or (Arg.Pos <> mpLocal) then Exit;
     k := 0;
-    while (k <= 4) and (GPRAlloc.MaskOf(Reg) <> 1 shl k) do Inc(k);
-    if (k > 4) or not GPRAlloc.HeldLocal(k, offset) or (offset <> Arg.Data.Addr) then Exit;
+    while (k <= GPR_POOL_HIGH) and (GPRAlloc.MaskOf(Reg) <> 1 shl k) do Inc(k);
+    if (k > GPR_POOL_HIGH) or not GPRAlloc.HeldLocal(k, offset) or (offset <> Arg.Data.Addr) then Exit;
     t := Locals.Find(offset);
     if (t < 0) or not Locals.Items[t].IsTemp or (Locals.Items[t].LastUse > i) then Exit;
     GPRAlloc.Drop(k);
     Excl   := Excl and not GPRAlloc.MaskOf(Reg);
     Result := True;
+  end;
+
+  // `A and B` as a condition stores A in a flag that the end of the condition
+  // tests again. Moves each comparison next to its jump, as the flag itself,
+  // and sends the jump where the second test would.
+  procedure ThreadConditions();
+  var
+    at, k, t, n: Int32;
+    IsTarget: array of Boolean;
+    moved: TBytecodeInstruction;
+
+    function SameLocal(const A, B: TOperand): Boolean;
+    begin
+      Result := (A.Pos = mpLocal) and (B.Pos = mpLocal) and (A.Data.Addr = B.Data.Addr);
+    end;
+
+    function UsesOf(Addr: PtrInt): Int32;
+    var m, a: Int32;
+    begin
+      Result := 0;
+      for m := 0 to Count - 1 do
+        for a := 0 to Min(Threaded[m].nArgs, Length(Threaded[m].Args)) - 1 do
+          if (Threaded[m].Args[a].Pos = mpLocal) and (Abs(Threaded[m].Args[a].Data.Addr - Addr) < 8) then
+            Inc(Result);
+    end;
+
+  begin
+    SetLength(Threaded, Count);
+    SetLength(IsTarget, Count + 1);
+    for at := 0 to Count do IsTarget[at] := False;
+    for at := 0 to Count - 1 do
+    begin
+      Threaded[at] := (CodeList+at)^;
+      t := -1;
+      case Threaded[at].Code of
+        bcJZ, bcJNZ, bcJNIL: t := at + Threaded[at].Args[1].Data.i32 + 1;
+        bcRELJMP:            t := at + Threaded[at].Args[0].Data.i32 + 1;
+        bcIncTry:            t := Threaded[at].Args[0].Data.i32 - First;
+      end;
+      if (t >= 0) and (t <= Count) then IsTarget[t] := True;
+    end;
+    CodeList := @Threaded[0];
+
+    for at := 1 to Count - 2 do
+      if (Threaded[at].Code = bcMOV8) and (Threaded[at + 1].Code in [bcJZ, bcJNZ]) and
+         (Threaded[at - 1].Code in [bcEQ..bcLTE, bcEQ_i32..bcLTE_f64]) and
+         (Host[at - 1] = hoNone) and (Host[at] = hoNone) and (Host[at + 1] = hoNone) and
+         not IsTarget[at] and not IsTarget[at + 1] and
+         SameLocal(Threaded[at - 1].Args[2], Threaded[at].Args[1]) and
+         SameLocal(Threaded[at].Args[0], Threaded[at + 1].Args[0]) and
+         (Threaded[at].Args[0].BaseType = Threaded[at - 1].Args[2].BaseType) and
+         not HasGlobals(Threaded[at - 1]) and // (GlobalSlot goes by the instruction's index)
+         not InFrameRanges(AliasList, Threaded[at].Args[1].Data.Addr) and
+         (UsesOf(Threaded[at].Args[1].Data.Addr) = 2) then
+      begin
+        moved              := Threaded[at - 1];
+        moved.Args[2]      := Threaded[at].Args[0];
+        Threaded[at]       := moved;
+        Threaded[at - 1].Code  := bcNOOP;
+        Threaded[at - 1].nArgs := 0;
+      end;
+
+    for at := 0 to Count - 1 do
+      if (Threaded[at].Code in [bcJZ, bcJNZ]) and (Threaded[at].Args[0].Pos = mpLocal) then
+        for n := 1 to 16 do
+        begin
+          t := at + Threaded[at].Args[1].Data.i32 + 1;
+          if (t < 0) or (t >= Count) or (t = at) or not (Threaded[t].Code in [bcJZ, bcJNZ]) or
+             not SameLocal(Threaded[t].Args[0], Threaded[at].Args[0]) or
+             (Threaded[t].Args[0].BaseType <> Threaded[at].Args[0].BaseType) then Break;
+          if Threaded[t].Code = Threaded[at].Code then k := t + Threaded[t].Args[1].Data.i32 + 1
+          else                                         k := t + 1;
+          if (k < 0) or (k >= Count) then Break;
+          Threaded[at].Args[1].Data.i32 := k - at - 1;
+        end;
   end;
 
   // An integer constant that fits an instruction
@@ -2308,6 +2384,8 @@ begin
   usesCtx    := usesCtx or hasCalls;
   saveArgs   := saveArgs or hasCalls;
   JitUsesCtx := usesCtx;
+
+  if isBody and (First >= 0) then ThreadConditions();
 
   MaxSize := CodeBound();
   ExecMem := NewCode(MaxSize);
@@ -2572,7 +2650,7 @@ begin
       // each slot's target as an offset from the table:
       //   mov rax, subject; sub rax, low; cmp rax, count; jae default
       //   lea rcx, [rip+table]; movsxd rax, [rcx+rax*4]; add rax, rcx; jmp rax
-      // rsi/rdi are VIPs: only rax, rcx, after everything is written back
+      // rsi, rdi, r14 and r15 are VIPs: only rax, rcx, after everything is written back
       GPRAlloc.RestoreVIPs;
       gA   := GPRAlloc.GetReg(bc.Args[0]);
       excl := 0;
