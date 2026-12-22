@@ -1,3 +1,5 @@
+{$jit max}
+
 func fibonacci(n: Int): Int;
   Result := if(n <= 1) n else fibonacci(n-2) + fibonacci(n-1)
 

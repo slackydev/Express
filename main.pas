@@ -65,6 +65,15 @@ begin
   // last, the folder of this executable: system/ is found from anywhere
   // when the host sits in the repository root
   Script.Context.LibrarySearchPaths.Add(ExtractFilePath(ExpandFileName(ParamStr(0))));
+
+  // these are added here for now to test selfhosting readyness
+  Script.Context.LibrarySearchPaths.Add('compiler/');
+  Script.Context.LibrarySearchPaths.Add('tests/selfhost/rtl');
+  Script.Context.LibrarySearchPaths.Add('compiler/includes');
+  Script.Context.LibrarySearchPaths.Add('compiler/imports');
+  Script.Context.LibrarySearchPaths.Add('compiler/ffi');
+  Script.Context.LibrarySearchPaths.Add('compiler/extra');
+  Script.Context.LibrarySearchPaths.Add('compiler/backends');
 end;
 
 procedure RunScript(const AFileName: string);
@@ -89,7 +98,7 @@ begin
   Script.CompileFile(AFileName);
   MemTracking.Enabled := False;
 
-  WriteFancy(Script.BC.ToString(True));
+  //WriteFancy(Script.BC.ToString(True));
 
   // After compiling, read the stats from the properties.
   WriteFancy('Parsed source in %.3f ms', [Script.ParseTimeMs]);
@@ -129,7 +138,7 @@ begin
   WriteLn();
   WriteLn('Native: ');
   //XprNativeBenchmark.ShellSort();
-  //XprNativeBenchmark.SplitTPA();
+  XprNativeBenchmark.SplitTPA();
   //XprNativeBenchmark.Pidigits();
   //XprNativeBenchmark.DotProduct();
   //XprNativeBenchmark.Scimark();
