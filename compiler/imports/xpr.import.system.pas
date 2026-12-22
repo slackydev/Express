@@ -469,6 +469,8 @@ begin
     Free();
   end;
 
+  ctx.AddType('!ClosureOwner', ctx.GetType('TObject'));
+
   // Everything with exception handling needs this!
   // This uses refcounted classes, so it needs the above!
   with XTree_ImportUnit.Create('system/exception.xpr', '', ctx, DocPos) do

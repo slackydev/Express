@@ -1847,8 +1847,6 @@ var
   ExplicitTypes: XTypeArray;
   i: Int32;
   IsFunc, IsRef, OfObject: Boolean;
-  LFields: XStringList;
-  LTypes: XTypeList;
   ArgTypes: XTypeArray;
   ArgPass: TPassArgsBy;
   RetType, PType: XType;
@@ -2043,12 +2041,7 @@ begin
     end;
     FContext.AddManagedType(Result);
     if OfObject then
-    begin
-      LFields.Init(['method', 'size', 'args']);
-      LTypes.Init([Result, FContext.GetType(xtInt), FContext.GetType('!ClosureArray')]);
-      Result := XType_Lambda.Create(LFields, LTypes);
-      FContext.AddManagedType(Result);
-    end;
+      Result := FContext.NewLambdaType(Result);
   end
   else if Current.Token = tkIDENT then
   begin

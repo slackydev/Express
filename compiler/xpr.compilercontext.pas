@@ -424,6 +424,7 @@ type
 
     // memory management
     procedure AddManagedType(Typ: XType);
+    function NewLambdaType(Method: XType): XType;
     procedure AddManagedNode(Node: XTree_Node);
     procedure RemoveManagedNode(Node: XTree_Node);
 
@@ -2173,6 +2174,23 @@ begin
 
   if Manage then
     Self.AddManagedType(Typ);
+end;
+
+// The type of a closure (Pascal's `of object`): the function, the number of
+// hidden arguments, and a pointer to each. Owner keeps alive what those point
+// to, where that is not a variable: the box of a bound method (object.xpr).
+function TCompilerContext.NewLambdaType(Method: XType): XType;
+var
+  Names: XStringList;
+  Types: XTypeList;
+  Owner: XType;
+begin
+  Owner := Self.GetType('!ClosureOwner');
+  if Owner = nil then Owner := Self.GetType(xtPointer); // before object.xpr
+  Names.Init(['method', 'size', 'args', 'owner']);
+  Types.Init([Method, Self.GetType(xtInt), Self.GetType('!ClosureArray'), Owner]);
+  Result := XType_Lambda.Create(Names, Types);
+  Self.AddManagedType(Result);
 end;
 
 procedure TCompilerContext.AddManagedType(Typ: XType);
@@ -4248,9 +4266,6 @@ end;
 // ----------------------------------------------------------------------------
 //
 procedure TCompilerContext.RegisterInternals;
-var
-  _lambdafields: XStringList;
-  _lambdatypes: XTypeList;
 begin
   AddType(BT2S(xtBool),        XType_Bool.Create(xtBool), True);
   AddType(BT2S(xtAnsiChar),    XType_Char.Create(xtAnsiChar), True);
@@ -4286,10 +4301,7 @@ begin
   (* complex and special internals *)
   AddType('!ClosureArray',   XType_Array.Create(self.GetType(xtPointer)), True);
 
-  // 2. Build the field list for the closure record.
-  _lambdafields.Init(['method', 'size', 'args']);
-  _lambdatypes.Init([GetType(xtPointer), GetType(xtInt), GetType('!closurearray')]);
-  AddType('!ClosureRec',     XType_Lambda.Create(_lambdafields,_lambdatypes), True);
+  AddType('!ClosureRec',     NewLambdaType(GetType(xtPointer)));
 
   // record
   AddType('!AnonRecord', XType.Create(xtRecord), True);

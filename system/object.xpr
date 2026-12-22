@@ -9,3 +9,9 @@ type
     func ClassName(): String
       Result := __class_name_of(Pointer(self))
 
+
+// Holds the object, or the copy of a record, that a method was bound to
+// (@x.Method). The closure counts it through its hidden `owner`.
+type
+  TClosureBox<T> = class
+    var Item: T

@@ -2,3 +2,18 @@ first 1
 first 2
 made in a function 3
 40
+a 4
+gone a
+after nil
+gone b
+plain 5
+record holds c 6
+gone c
+d1 7
+gone d1
+gone d2
+one left
+gone d0
+e 8
+gone e
+end

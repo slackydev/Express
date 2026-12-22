@@ -884,8 +884,6 @@ var
   Expr:        XTree_Node;
   kwLine:      Int32;
   recParentIndent: Int32;
-  LFields: XStringList;
-  LTypes:  XTypeList;
   // enum parsing
   EnumNames:   TStringArray;
   EnumValues:  array of Int64;
@@ -1147,13 +1145,10 @@ begin
 
         if isLambda then
         begin
-          LFields.Init(['method', 'size', 'args']);
-          LTypes.Init([Result as XType,
-                       FContext.GetType(xtInt),
-                       FContext.GetType('!ClosureArray')]);
-          Result := XType_Lambda.Create(LFields, LTypes);
-        end;
-        FContext.AddManagedType(Result);
+          FContext.AddManagedType(Result);
+          Result := FContext.NewLambdaType(Result);
+        end else
+          FContext.AddManagedType(Result);
       end;
 
   else
