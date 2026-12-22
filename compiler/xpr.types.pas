@@ -300,7 +300,8 @@ var
   TokenToOperatorArr: array [ETokenKind] of EOperator;
   NULL_INT_LIST: XIntList = (FTop: 0; Data: nil);
 
-function Xprcase(s: string): string; {$ifdef xinline}inline;{$endif}
+function Xprcase(const s: string): string;
+function SameXprName(const a, b: string): Boolean;
 function BaseTypeToStr(typ: EExpressBaseType): string; {$ifdef xinline}inline;{$endif}
 function BT2S(typ: EExpressBaseType): string; {$ifdef xinline}inline;{$endif}
 function BT2SM(typ: EExpressBaseType): string; {$ifdef xinline}inline;{$endif}
@@ -375,14 +376,34 @@ begin
     Self.Methods[i] := -1;
 end;
 
-function Xprcase(s: string): string;
+function Xprcase(const s: string): string;
 var i: SizeInt;
 begin
+  Result := s;
   // most names are lowercase already: no new string for them
   for i := 1 to Length(s) do
-    if s[i] in ['A'..'Z'] then
-      Exit(Lowercase(s));
-  Result := s;
+    if (s[i] >= 'A') and (s[i] <= 'Z') then
+      Result[i] := Chr(Ord(s[i]) + 32);
+end;
+
+// Xprcase(a) = Xprcase(b), without making either string
+function SameXprName(const a, b: string): Boolean;
+var
+  i: SizeInt;
+  x, y: Byte;
+begin
+  Result := False;
+  if Length(a) <> Length(b) then Exit;
+  for i := 1 to Length(a) do
+  begin
+    x := Ord(a[i]);
+    y := Ord(b[i]);
+    if x = y then Continue;
+    if (x >= 65) and (x <= 90) then x := x + 32;
+    if (y >= 65) and (y <= 90) then y := y + 32;
+    if x <> y then Exit;
+  end;
+  Result := True;
 end;
 
 function BaseTypeToStr(typ:EExpressBaseType): string;

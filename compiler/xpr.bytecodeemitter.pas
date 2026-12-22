@@ -1967,9 +1967,14 @@ begin
       Self.Intermediate.Code.Data[Sites[k].CSI].Code := icERROR;
     end;
 
+    // sized once, with room for the lists to grow after
     NewCode.Init([]);
     NewDocPos.Init([]);
     NewSettings.Init([]);
+    SetLength(NewCode.Data, OldSz + Extra + 32);
+    SetLength(NewDocPos.Data, OldSz + Extra + 32);
+    SetLength(NewSettings.Data, OldSz + Extra + 32);
+    j := 0;
     site := 0;
     for i := 0 to OldSz - 1 do
     begin
@@ -1977,16 +1982,21 @@ begin
       begin
         for k := 0 to Sites[site].Body.Size - 1 do
         begin
-          NewCode.Add(Sites[site].Body.Data[k]);
-          NewDocPos.Add(Self.Intermediate.DocPos.Data[i]);
-          NewSettings.Add(Self.Intermediate.Settings.Data[i]);
+          NewCode.Data[j]     := Sites[site].Body.Data[k];
+          NewDocPos.Data[j]   := Self.Intermediate.DocPos.Data[i];
+          NewSettings.Data[j] := Self.Intermediate.Settings.Data[i];
+          Inc(j);
         end;
         Inc(site);
       end;
-      NewCode.Add(Self.Intermediate.Code.Data[i]);
-      NewDocPos.Add(Self.Intermediate.DocPos.Data[i]);
-      NewSettings.Add(Self.Intermediate.Settings.Data[i]);
+      NewCode.Data[j]     := Self.Intermediate.Code.Data[i];
+      NewDocPos.Data[j]   := Self.Intermediate.DocPos.Data[i];
+      NewSettings.Data[j] := Self.Intermediate.Settings.Data[i];
+      Inc(j);
     end;
+    NewCode.FTop     := j - 1;
+    NewDocPos.FTop   := j - 1;
+    NewSettings.FTop := j - 1;
 
     Self.Intermediate.Code     := NewCode;
     Self.Intermediate.DocPos   := NewDocPos;

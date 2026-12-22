@@ -107,6 +107,7 @@ type
     FResType: XType;
     FResTypeHint: XType;
     FSettings: TCompilerSettings;
+    FManagedIndex: Int32; // where the context's ManagedNodes holds it
 
     constructor Create(ACTX: TCompilerContext; DocPos: TDocPos); virtual;
     destructor Destroy; override;
@@ -136,7 +137,6 @@ type
   XTypeList  = specialize TArrayList<XType>;
 
   TGenericMethods = specialize TDictionary<string, XTree_Node>;
-  TNodeMemManagement = specialize TDictionary<PtrUInt, XTree_Node>;
   TTypeMemManagement = specialize TDictionary<PtrUInt, XType>;
 
 
@@ -243,6 +243,11 @@ type
     // these relate to current scope
     VarDecl:  TScopedVars;
     TypeDecl: TScopedTypes;
+    // Every name VarDecl and TypeDecl ever had (without its namespace), and
+    // whether at global scope (1), in a routine (2) or both (3). Most lookups
+    // are for names of neither (a field, tried as a routine first): one look
+    // here saves one in each scope and in each used unit.
+    DeclaredVars, DeclaredTypes: TStringToIntDict;
     StackPosArr: array of SizeInt;
 
     // unwind and withstack
@@ -300,6 +305,7 @@ type
 
     //
     GenericMap:     TGenericMethods;
+    NotIntrinsic:   TStringToIntDict; // names GenerateIntrinsics was asked for in vain (lowercase)
     GenericTypeMap: TGenericMethods;  // template storage for generic types/classes
     //
     TypeIntrinsics: TIntrinsics;
@@ -323,7 +329,8 @@ type
 
     // auto managed memory
     ManagedTypes: TTypeMemManagement;
-    ManagedNodes: TNodeMemManagement;
+    ManagedNodes: XNodeArray;    // every live node, freed with the context
+    ManagedNodeCount: Int32;     // how many of ManagedNodes are in use
 
   {methods}
     constructor Create(FileContents: string='');
@@ -380,7 +387,7 @@ type
     // ir code generation
     function CodeSize(): SizeInt;     {$ifdef xinline}inline;{$endif}
 
-    function  Emit(Opcode: TInstruction; Pos: TDocPos; Setting: TCompilerSettings): PtrInt;
+    function  Emit(const Opcode: TInstruction; const Pos: TDocPos; const Setting: TCompilerSettings): PtrInt;
     procedure PatchArg(Pos: SizeInt; ArgID:EInstructionArg; NewArg: PtrInt);
     procedure PatchJump(Addr: PtrInt; NewAddr: PtrInt=0);
     function  RelAddr(Addr: PtrInt): TXprVar;
@@ -414,8 +421,11 @@ type
     // memory management
     procedure AddManagedType(Typ: XType);
     procedure AddManagedNode(Node: XTree_Node);
+    procedure RemoveManagedNode(Node: XTree_Node);
 
     // ------------------------------------------------------
+    procedure NoteDeclared(Names: TStringToIntDict; const Key: string; AScope: SizeInt);
+    function WhereDeclared(Names: TStringToIntDict; const Key: string): SizeInt;
     function TryGetLocalVar(Name: string): TXprVar;
     function TryGetGlobalVar(Name: string): TXprVar;
 
@@ -423,7 +433,8 @@ type
     function TryGetVar(Name: string): TXprVar;
     function IsBlockScopedGlobal(Name: string): Boolean;
 
-    function GetVarList(Name: string): TXprVarList;
+    function GetVarList(Name: string; ForCall: Boolean = False; HasSelf: Boolean = False; First: XType = nil; ArgCount: Int32 = 0): TXprVarList;
+    function CanBeCalled(T: XType; HasSelf: Boolean; First: XType; ArgCount: Int32): Boolean;
     function GetTempVar(Typ: XType): TXprVar;
 
     // ------------------------------------------------------
@@ -758,15 +769,19 @@ begin
   WithStack.Init([]);
   DelayedNodes :=[];
 
-  ManagedNodes := TNodeMemManagement.Create(@HashPointer);
+  ManagedNodes := nil;
+  ManagedNodeCount := 0;
   NameSpelling := TNameSpelling.Create(@HashStr);
   ManagedTypes := TTypeMemManagement.Create(@HashPointer);
 
+  DeclaredVars  := TStringToIntDict.Create(@HashStr);
+  DeclaredTypes := TStringToIntDict.Create(@HashStr);
   StringConstMap := TStringToIntDict.Create(@HashStr); // Create the map
   SetLength(Intermediate.StringTable, 0); // Initialize the array
 
   Self.TypeIntrinsics := TTypeIntrinsics.Create(Self, NoDocPos);
   Self.GenericMap     := TGenericMethods.Create(@HashStr);
+  Self.NotIntrinsic   := TStringToIntDict.Create(@HashStr);
   Self.GenericTypeMap := TGenericMethods.Create(@HashStr);
 
   FNamespaceStack.Init([]);
@@ -790,10 +805,13 @@ var
 begin
   DecScope();
   GenericMap.Free;
+  NotIntrinsic.Free;
   NameSpelling.Free;
   GenericTypeMap.Free;
   TypeIntrinsics.Free;
   StringConstMap.Free;
+  DeclaredVars.Free;
+  DeclaredTypes.Free;
   FUnitASTCache.Free;
   FUnitDelayedDone.Free;
 
@@ -810,14 +828,15 @@ begin
 
   DelayedNodes :=[];
 
-  for i := 0 to ManagedNodes.RealSize - 1 do
-    for j := 0 to High(ManagedNodes.Items[i]) do
-    begin
-      node := ManagedNodes.Items[i][j].val;
-      node.FContext := nil;  // prevents Remove() call in Destroy, which would corrupt iteration
-      node.Free;
-    end;
-  ManagedNodes.Free;
+  // from the end: a node that frees others takes them off the list itself
+  while ManagedNodeCount > 0 do
+  begin
+    Dec(ManagedNodeCount);
+    node := ManagedNodes[ManagedNodeCount];
+    node.FContext := nil;  // off the list already
+    node.Free;
+  end;
+  ManagedNodes := nil;
 end;
 
 procedure TCompilerContext.PushNameScope();
@@ -1338,7 +1357,8 @@ begin
   end else
   begin
     VarDecl[Scope]  := TVarDeclDictionary.Create(@HashStr);
-    TypeDecl[Scope] := TypeDecl[Scope-1].Copy();
+    // its own types only: GetType goes on to the enclosing scopes
+    TypeDecl[Scope] := TStringToObject.Create(@HashStr);
   end;
 end;
 
@@ -1408,7 +1428,7 @@ begin
   Result := Intermediate.Code.Size;
 end;
 
-function TCompilerContext.Emit(Opcode: TInstruction; Pos: TDocPos; Setting: TCompilerSettings): PtrInt;
+function TCompilerContext.Emit(const Opcode: TInstruction; const Pos: TDocPos; const Setting: TCompilerSettings): PtrInt;
 begin
   if Opcode.Code = icNOOP then RaiseException('Tried to emit `NO_OPCODE`', Pos);
 
@@ -1489,6 +1509,35 @@ end;
 
 // ----------------------------------------------------------------------------
 // All getters prefer local with namespace before it looks outside namespace
+
+// The name of a VarDecl or TypeDecl key without its namespaces (`unit::name`)
+function BareName(const Key: string): string;
+var i: SizeInt;
+begin
+  for i := Length(Key) downto 1 do
+    if Key[i] = ':' then
+      Exit(Copy(Key, i + 1, Length(Key)));
+  Result := Key;
+end;
+
+procedure TCompilerContext.NoteDeclared(Names: TStringToIntDict; const Key: string; AScope: SizeInt);
+var
+  Bare: string;
+  Where: SizeInt;
+begin
+  Bare  := BareName(Key);
+  Where := Names.GetDef(Bare, 0);
+  if AScope = GLOBAL_SCOPE then
+    Names[Bare] := Where or 1
+  else
+    Names[Bare] := Where or 2;
+end;
+
+// 0: nowhere, bit 1: at global scope, bit 2: in some routine
+function TCompilerContext.WhereDeclared(Names: TStringToIntDict; const Key: string): SizeInt;
+begin
+  Result := Names.GetDef(BareName(Key), 0);
+end;
 
 function TCompilerContext.TryGetLocalVar(Name: string): TXprVar;
 var
@@ -1595,86 +1644,71 @@ end;
 
 function TCompilerContext.GetVar(Name: string; Pos:TDocPos): TXprVar;
 var
-  idx: XIntList;
-  i, k: Int32;
-  PrefixedName, NS: string;
-  Decoded: TEncodedVar;
-begin
-  Result := NullResVar;
-  PrefixedName := CurrentNamespace + Name;
+  i: Int32;
+  Where: SizeInt;
+  LName, LPrefixed, LPrivate, NS: string;
+  PList: ^XIntList;
 
-  // Search scopes from the inside out (current scope -> parent -> ... -> global)
-  for i := Self.Scope downto GLOBAL_SCOPE do
+  // the first variable of the key in scope i that is in sight
+  function Find(const Key: string; var V: TXprVar): Boolean;
+  var
+    k: Int32;
+    List: ^XIntList;
+    Decoded: TEncodedVar;
   begin
-    // the unit's private names first
-    if PrivateNamespace <> '' then
+    Result := False;
+    List := Self.VarDecl[i].GetRef(Key);
+    if List = nil then Exit;
+    for k := 0 to List^.High do
     begin
-      idx := Self.VarDecl[i].GetDef(XprCase(PrivateNamespace + Name), NULL_INT_LIST);
-      if (idx.Data <> nil) then
-        for k := 0 to idx.High do
-        begin
-          Decoded := DecodeVarIndex(idx.Data[k]);
-          if Decoded.Depth <= NameScopeDepth then
-          begin
-            Result := Self.Variables.Data[Decoded.Index];
-            Result.NestingLevel := Self.Scope - i;
-            if (not IsInsideFunction(i)) then
-              Result.IsGlobal := True;
-            Exit;
-          end;
-        end;
-    end;
-
-    // prefer local w/ namespace
-    if CurrentNamespace <> '' then
-    begin
-      idx := Self.VarDecl[i].GetDef(XprCase(PrefixedName), NULL_INT_LIST);
-      if (idx.Data <> nil) then
+      Decoded := DecodeVarIndex(List^.Data[k]);
+      if Decoded.Depth <= NameScopeDepth then
       begin
-        for k := 0 to idx.High do
-        begin
-          Decoded := DecodeVarIndex(idx.Data[k]);
-          if Decoded.Depth <= NameScopeDepth then
-          begin
-            Result := Self.Variables.Data[Decoded.Index];
-            Result.NestingLevel := Self.Scope - i;
-            if (not IsInsideFunction(i)) then
-              Result.IsGlobal := True;
-            Exit;
-          end;
-        end;
-      end;
-    end;
-
-    idx := Self.VarDecl[i].GetDef(XprCase(Name), NULL_INT_LIST);
-    if (idx.Data <> nil)  then
-    begin
-      for k := 0 to idx.High do
-      begin
-        Decoded := DecodeVarIndex(idx.Data[k]);
-        if Decoded.Depth <= NameScopeDepth then
-        begin
-          Result := Self.Variables.Data[Decoded.Index];
-          Result.NestingLevel := Self.Scope - i;
-          if (not IsInsideFunction(i)) then
-            Result.IsGlobal := True;
-          Exit;
-        end;
+        V := Self.Variables.Data[Decoded.Index];
+        V.NestingLevel := Self.Scope - i;
+        if (not IsInsideFunction(i)) then
+          V.IsGlobal := True;
+        Exit(True);
       end;
     end;
   end;
 
-  // then the used units, the last used first
-  for NS in UsedNamespacesLower() do
+begin
+  Result := NullResVar;
+  LName := XprCase(Name);
+  Where := WhereDeclared(DeclaredVars, LName);
+
+  if Where <> 0 then
   begin
-    idx := Self.VarDecl[GLOBAL_SCOPE].GetDef(NS + XprCase(Name), NULL_INT_LIST);
-    if idx.Data <> nil then
+    // the keys, lowered once (not per scope)
+    LPrivate := '';
+    if PrivateNamespace <> '' then LPrivate := XprCase(PrivateNamespace) + LName;
+    LPrefixed := '';
+    if CurrentNamespace <> '' then LPrefixed := XprCase(CurrentNamespace) + LName;
+
+    // Search scopes from the inside out (current scope -> parent -> ... -> global)
+    for i := Self.Scope downto GLOBAL_SCOPE do
     begin
-      Result := Self.Variables.Data[DecodeVarIndex(idx.Data[0]).Index];
-      Result.NestingLevel := Self.Scope - GLOBAL_SCOPE;
-      Result.IsGlobal := True;
-      Exit;
+      if (i <> GLOBAL_SCOPE) and (Where and 2 = 0) then Continue;
+      // the unit's private names first, then local w/ namespace
+      if (LPrivate <> '') and Find(LPrivate, Result) then Exit;
+      if (LPrefixed <> '') and Find(LPrefixed, Result) then Exit;
+      if Find(LName, Result) then Exit;
     end;
+
+    // then the used units, the last used first
+    if Where and 1 <> 0 then
+      for NS in UsedNamespacesLower() do
+      begin
+        PList := Self.VarDecl[GLOBAL_SCOPE].GetRef(NS + LName);
+        if (PList <> nil) and (PList^.Data <> nil) then
+        begin
+          Result := Self.Variables.Data[DecodeVarIndex(PList^.Data[0]).Index];
+          Result.NestingLevel := Self.Scope - GLOBAL_SCOPE;
+          Result.IsGlobal := True;
+          Exit;
+        end;
+      end;
   end;
 
   // NoDocPos = No raise, we have no where to raise this..
@@ -1713,11 +1747,17 @@ end;
 
 // Generates a priority list from every scope.
 // XXX: Functions are not truely scoped, keep in mind for now
-function TCompilerContext.GetVarList(Name: string): TXprVarList;
+// With ForCall only the routines ResolveMethod could pick for a call with
+// ArgCount arguments (self is one, if HasSelf), the first of type First (nil:
+// not known). A name like Collect has an overload for each managed type, and
+// nearly all of them fall away here.
+function TCompilerContext.GetVarList(Name: string; ForCall: Boolean = False; HasSelf: Boolean = False; First: XType = nil; ArgCount: Int32 = 0): TXprVarList;
 var
+  Found: Boolean;
   IndexList: XIntList;
   i, Penalty: Int32;
-  PrefixedName, NS, LName, LPrefixed, LPrivate: string;
+  NS, LName, LPrefixed, LPrivate: string;
+  Where: SizeInt;
   PList: ^XIntList;
 
   procedure AddVarsFromIndexList(const IndexList: XIntList; IsGlobal: Boolean; CostDistance: Int32);
@@ -1733,9 +1773,13 @@ var
         Decoded := DecodeVarIndex(IndexList.Data[j]);
         if Decoded.Depth <= NameScopeDepth then
         begin
+          Found := True;
+          if ForCall and not CanBeCalled(Self.Variables.Data[Decoded.Index].VarType, HasSelf, First, ArgCount) then
+            Continue;
           temp := Self.Variables.Data[Decoded.Index];
           temp.NestingLevel := CostDistance;
           if IsGlobal then temp.IsGlobal := True;
+          if Result.Data = nil then SetLength(Result.Data, 4); // Add grows it
           Result.Add(temp);
         end;
       end;
@@ -1743,17 +1787,21 @@ var
   end;
 
 begin
-  Result.Init([]);
-  PrefixedName := CurrentNamespace + Name;
+  Result.FTop := -1;     // no memory until something is found
+  Result.Data := nil;
+  Found := False;
   // the keys, lowered once (not per scope)
   LName := XprCase(Name);
-  LPrefixed := XprCase(PrefixedName);
+  Where := WhereDeclared(DeclaredVars, LName);
+  if Where = 0 then Exit;
+  LPrefixed := XprCase(CurrentNamespace) + LName;
   LPrivate := '';
-  if PrivateNamespace <> '' then LPrivate := XprCase(PrivateNamespace + Name);
+  if PrivateNamespace <> '' then LPrivate := XprCase(PrivateNamespace) + LName;
 
   // Search scopes from the inside out (current scope -> parent -> ... -> global)
   for i := Self.Scope downto GLOBAL_SCOPE do
   begin
+    if (i <> GLOBAL_SCOPE) and (Where and 2 = 0) then Continue;
     // in a unit its private names come first, then the namespace, then the rest
     Penalty := 0;
     if PrivateNamespace <> '' then
@@ -1789,12 +1837,45 @@ begin
   end;
 
   // SysUtils.Now (Pascal), where the unit has no Now: Express's own Now
-  if (Result.Size = 0) and (Pos('::', Name) > 0) and FSettings.PascalInts then
+  if (not Found) and (Pos('::', Name) > 0) and FSettings.PascalInts then
   begin
     i := Pos('::', Name);
     IndexList := Self.VarDecl[GLOBAL_SCOPE].GetDef(XprCase(Copy(Name, i + 2, Length(Name))), NULL_INT_LIST);
     AddVarsFromIndexList(IndexList, True, Penalty);
   end;
+end;
+
+// The checks of ResolveMethod that need no list of arguments. False means
+// ResolveMethod would pass this one over, True that it has to look closer.
+function TCompilerContext.CanBeCalled(T: XType; HasSelf: Boolean; First: XType; ArgCount: Int32): Boolean;
+var
+  M: XType_Method;
+  P: XType;
+begin
+  Result := False;
+  // (only an XType_Method has this base type: quicker than `is`)
+  if (T.BaseType = xtMethod) or (T is XType_Method) then
+    M := XType_Method(T)
+  else if T is XType_Lambda then
+    M := XType_Lambda(T).FieldTypes.Data[0] as XType_Method
+  else
+    Exit;
+
+  if M.TypeMethod <> HasSelf then Exit;
+  if ArgCount > M.RealParamcount then Exit;
+
+  if (First <> nil) and (M.Passing[0] = pbRef) then
+  begin
+    P := M.Params[0];
+    if First = P then Exit(True);
+    // a class or an array is never one of another kind
+    if (First.BaseType <> P.BaseType) and
+       ((First.BaseType in [xtClass, xtArray]) or (P.BaseType in [xtClass, xtArray])) then Exit;
+    if not First.Equals(P) and
+       not ((First is XType_Class) and (P is XType_Class) and P.CanAssign(First)) then
+      Exit;
+  end;
+  Result := True;
 end;
 
 function TCompilerContext.GetTempVar(Typ: XType): TXprVar;
@@ -1820,45 +1901,54 @@ end;
 function TCompilerContext.GetType(Name: string): XType;
 var
   i: Int32;
-  PrefixedName, NS: string;
+  Where: SizeInt;
+  LName, LPrefixed, LPrivate, NS: string;
 begin
-  if (scope < 0) or (scope >= Length(TypeDecl)) then
-    Exit(nil);
+  Result := nil;
+  if (scope < 0) or (scope >= Length(TypeDecl)) then Exit;
 
-  PrefixedName := CurrentNamespace + Name;
+  LName := XprCase(Name);
+  Where := WhereDeclared(DeclaredTypes, LName);
+  if Where = 0 then Exit;
+
+  LPrivate := '';
+  if PrivateNamespace <> '' then LPrivate := XprCase(PrivateNamespace) + LName;
+  LPrefixed := '';
+  if CurrentNamespace <> '' then LPrefixed := XprCase(CurrentNamespace) + LName;
 
   for i := Scope downto GLOBAL_SCOPE do
   begin
     if TypeDecl[i] = nil then Continue;
+    if (i <> GLOBAL_SCOPE) and (Where and 2 = 0) then Continue;
 
     // a routine's own types are declared without a prefix: they come first
     if i > GLOBAL_SCOPE then
     begin
-      Result := TypeDecl[i].GetDef(XprCase(Name), nil);
+      Result := TypeDecl[i].GetDef(LName, nil);
       if Result <> nil then Exit;
     end;
 
-    if PrivateNamespace <> '' then
+    if LPrivate <> '' then
     begin
-      Result := TypeDecl[i].GetDef(XprCase(PrivateNamespace + Name), nil);
+      Result := TypeDecl[i].GetDef(LPrivate, nil);
       if Result <> nil then Exit;
     end;
 
-    if CurrentNamespace <> '' then
+    if LPrefixed <> '' then
     begin
-      Result := TypeDecl[i].GetDef(XprCase(PrefixedName), nil);
+      Result := TypeDecl[i].GetDef(LPrefixed, nil);
       if Result <> nil then Exit;
     end;
 
-    Result := TypeDecl[i].GetDef(XprCase(Name), nil);
+    Result := TypeDecl[i].GetDef(LName, nil);
     if Result <> nil then Exit;
   end;
 
   // then the used units, the last used first
-  if TypeDecl[GLOBAL_SCOPE] <> nil then
+  if (Where and 1 <> 0) and (TypeDecl[GLOBAL_SCOPE] <> nil) then
     for NS in UsedNamespacesLower() do
     begin
-      Result := TypeDecl[GLOBAL_SCOPE].GetDef(NS + XprCase(Name), nil);
+      Result := TypeDecl[GLOBAL_SCOPE].GetDef(NS + LName, nil);
       if Result <> nil then Exit;
     end;
 
@@ -1872,6 +1962,11 @@ begin
     RaiseException(Format(eUndefinedType, [Name]) + PrivateNote(Name) + DidYouMean(Name, VisibleTypeNames()), Pos);
 end;
 
+var
+  // the names of the base types, lowercase (see the initialization)
+  BaseTypeKeyOf: EExpressBaseType;
+  BaseTypeKeys: array[EExpressBaseType] of string;
+
 function TCompilerContext.GetType(BaseType: EExpressBaseType): XType;
 var i: Int32;
 begin
@@ -1879,7 +1974,7 @@ begin
   for i := Scope downto GLOBAL_SCOPE do
   begin
     if TypeDecl[i] = nil then Continue;
-    Result := TypeDecl[i].GetDef(XprCase(BT2S(BaseType)), nil);
+    Result := TypeDecl[i].GetDef(BaseTypeKeys[BaseType], nil);
     if Result <> nil then Exit;
   end;
   Result := nil;
@@ -2055,6 +2150,7 @@ begin
 
   NoteSpelling(Name);
   TypeDecl[targetScope][XprCase(Name)] := Typ;
+  NoteDeclared(DeclaredTypes, XprCase(Name), targetScope);
 
   if Manage then
     Self.AddManagedType(Typ);
@@ -2068,7 +2164,21 @@ end;
 
 procedure TCompilerContext.AddManagedNode(Node: XTree_Node);
 begin
-  ManagedNodes.Add(PtrUInt(Node), Node);
+  if ManagedNodeCount >= Length(ManagedNodes) then
+    SetLength(ManagedNodes, 2 * ManagedNodeCount + 256);
+  ManagedNodes[ManagedNodeCount] := Node;
+  Node.FManagedIndex := ManagedNodeCount;
+  Inc(ManagedNodeCount);
+end;
+
+// Takes a node that is being freed off the list: the last one takes its place
+procedure TCompilerContext.RemoveManagedNode(Node: XTree_Node);
+var Last: XTree_Node;
+begin
+  Dec(ManagedNodeCount);
+  Last := ManagedNodes[ManagedNodeCount];
+  ManagedNodes[Node.FManagedIndex] := Last;
+  Last.FManagedIndex := Node.FManagedIndex;
 end;
 
 
@@ -2148,6 +2258,7 @@ begin
     declList.Init([EncodeVarIndex(NameScopeDepth, Result)]);
 
   Self.VarDecl[scope][XprCase(Name)] := declList;
+  NoteDeclared(DeclaredVars, XprCase(Name), scope);
   Self.TrackNameScope(scope, XprCase(Name));
 end;
 
@@ -2229,6 +2340,7 @@ begin
     end else
       declList.Init([EncodeVarIndex(varDepth, Result)]);
     Self.VarDecl[GLOBAL_SCOPE][XprCase(PrefixedName)] := declList;
+    NoteDeclared(DeclaredVars, XprCase(PrefixedName), GLOBAL_SCOPE);
     Self.TrackNameScope(GLOBAL_SCOPE, XprCase(PrefixedName));
   end else
   begin
@@ -2242,6 +2354,7 @@ begin
     end else
       declList.Init([EncodeVarIndex(varDepth, Result)]);
     Self.VarDecl[varScope][XprCase(PrefixedName)] := declList;
+    NoteDeclared(DeclaredVars, XprCase(PrefixedName), varScope);
     Self.TrackNameScope(varScope, XprCase(PrefixedName));
   end;
 
@@ -2374,6 +2487,7 @@ begin
     declList.Init([EncodeVarIndex(NameScopeDepth, Self.Variables.Add(Result))]);
 
   Self.VarDecl[scope][Xprcase(Name)] := declList;
+  NoteDeclared(DeclaredVars, Xprcase(Name), scope);
   Self.TrackNameScope(scope, Xprcase(Name));
 end;
 
@@ -2417,6 +2531,7 @@ begin
     declList.Init([EncodeVarIndex(NameScopeDepth, Self.Variables.Add(Result))]);
 
   Self.VarDecl[scope][XprCase(Name)] := declList;
+  NoteDeclared(DeclaredVars, XprCase(Name), scope);
   Self.TrackNameScope(scope, XprCase(Name));
 end;
 
@@ -3119,7 +3234,7 @@ var
     if FInAutocast then Exit;
     FInAutocast := True;
     try
-      castCandidate := Self.ResolveMethod(OperatorFuncName(op_Asgn), [ToType, FromType], nil, nil, [], NoDocPos);
+      castCandidate := Self.ResolveMethod('__asgn__', [ToType, FromType], nil, nil, [], NoDocPos);
     finally
       FInAutocast := False;
     end;
@@ -3240,7 +3355,7 @@ begin
   if SelfType is XType_Set then
     Result := (TypeIntrinsics as TTypeIntrinsics).GenerateSetOp(Name, SelfType, Arguments);
   if Result = nil then
-  case Lowercase(Name) of
+  case XprCase(Name) of
     // Core
     '_refcnt': Result := (TypeIntrinsics as TTypeIntrinsics).GenerateRefcount(SelfType, Arguments);
     'high'   : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateHigh(SelfType, Arguments);
@@ -3301,6 +3416,8 @@ begin
     'variance'   : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateVariance(SelfType, Arguments);
     'stddev'     : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateStdDev(SelfType, Arguments);
     'median'     : Result := (TypeIntrinsics as TTypeIntrinsics).GenerateMedian(SelfType, Arguments);
+    else
+      NotIntrinsic[XprCase(Name)] := 1;
   end;
 
   if (Result <> nil) then
@@ -3391,7 +3508,7 @@ const
     Result := True;
   end;
 
-  function Resolve(CandidateList: TXprVarList): TXprVar;
+  function Resolve(const CandidateList: TXprVarList): TXprVar;
   var
     i, j: Int32;
     BestScore, CurrentScore, TotalScore: Int32;
@@ -3403,6 +3520,8 @@ const
     Ambiguous: Boolean;
     AllHaveDefaults: Boolean;
   begin
+    if CandidateList.Size = 0 then Exit(NullVar);
+
     EffectiveArgs :=[];
     BestCandidate := NullVar;
     BestScore := MaxInt;
@@ -3556,17 +3675,27 @@ const
 var
   Func: XTree_Function;
   CURRENT_SCOPE, i: Int32;
+  First: XType;
+  LName: string;
 begin
-  Result := Resolve(Self.GetVarList(Name));
+  // the first argument, which goes in the first parameter unless it is named
+  First := SelfType;
+  if (First = nil) and (Length(Arguments) > 0) and
+     ((Length(ArgNames) = 0) or (ArgNames[0] = '')) then
+    First := Arguments[0];
+  Result := Resolve(Self.GetVarList(Name, True, SelfType <> nil, First, Length(Arguments) + Ord(SelfType <> nil)));
 
   // ConcreteOnly: look up what is declared, never instantiate an intrinsic or generic
   if (Result = NullVar) and not ConcreteOnly then
   begin
-    intrinsic := Self.GenerateIntrinsics(name, arguments, selftype);
+    intrinsic := nil;
+    LName := XprCase(Name);
+    if (SelfType is XType_Set) or not Self.NotIntrinsic.Contains(LName) then
+      intrinsic := Self.GenerateIntrinsics(name, arguments, selftype);
 
     if intrinsic <> nil then
       Result := XTree_Function(intrinsic).MethodVar
-    else if Self.GenericMap.Get(XprCase(Name), generics) and
+    else if Self.GenericMap.Get(LName, generics) and
             not (SkipFreeGenerics and (XTree_GenericFunction(generics).GenericFunction.SelfType = nil)) then
     begin
       generics := XTree_GenericFunction(generics).OverloadForArgs(SelfType, Arguments);
@@ -4321,7 +4450,7 @@ end;
 destructor XTree_Node.Destroy;
 begin
   if FContext <> nil then
-    FContext.ManagedNodes.Remove(PtrUInt(Self));
+    FContext.RemoveManagedNode(Self);
   inherited;
 end;
 
@@ -5043,6 +5172,8 @@ end;
 
 initialization
   InitCriticalSection(LiteralPoolLock);
+  for BaseTypeKeyOf := Low(EExpressBaseType) to High(EExpressBaseType) do
+    BaseTypeKeys[BaseTypeKeyOf] := XprCase(BT2S(BaseTypeKeyOf));
 
 finalization
   FreeLiteralPool();
