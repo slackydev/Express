@@ -6109,8 +6109,6 @@ var
   Params: XTypeArray;
   Pass: TPassArgsBy;
   i: Int32;
-  LFields: XStringList;
-  LTypes: XTypeList;
 begin
   if FResType = nil then
   begin
@@ -6127,10 +6125,7 @@ begin
     end;
     Sig := XType_Method.Create('', Params, Pass, M.ReturnType, False);
     ctx.AddManagedType(Sig);
-    LFields.Init(['method', 'size', 'args']);
-    LTypes.Init([Sig as XType, ctx.GetType(xtInt), ctx.GetType('!ClosureArray')]);
-    FResType := XType_Lambda.Create(LFields, LTypes);
-    ctx.AddManagedType(FResType);
+    FResType := ctx.NewLambdaType(Sig);
   end;
   Result := FResType;
 end;
@@ -6148,9 +6143,7 @@ var
   Fwd: XTree_Function;
   FwdVar, closure: TXprVar;
   closure_node: XTree_VarStub;
-  BoxName: string;
   i, n, CURRENT_SCOPE: Int32;
-  ArgsField: XTree_Field;
   SetLenCall: XTree_Invoke;
 
   procedure Put(L, R: XTree_Node);
@@ -6162,6 +6155,11 @@ var
     finally
       Free();
     end;
+  end;
+
+  function ClosureField(const Name: string): XTree_Node;
+  begin
+    Result := XTree_Field.Create(closure_node, XTree_Identifier.Create(Name, ctx, FDocPos), ctx, FDocPos);
   end;
 
 begin
@@ -6206,6 +6204,8 @@ begin
   Inc(ctx.DetachedCompile);
   try
     FwdVar := Fwd.Compile(NullResVar, []);
+    // one box class per type; types live as long as the context
+    BoxT := ctx.SpecializeType('TClosureBox', '!ClosureBox' + IntToHex(PtrUInt(T), 1), [T], FDocPos);
   finally
     Dec(ctx.DetachedCompile);
   end;
@@ -6218,42 +6218,30 @@ begin
   XType_Method(FwdVar.VarType).RealParamcount := n;
   FForwarder := FwdVar;
 
-  // 2. the closure record: method, size = 1, args[0] = a heap copy of obj
+  // 2. the closure record: method, size = 1, args[0] = a copy of obj
   closure := ctx.GetTempVar(Self.ResType());
   Self.Emit(GetInstr(icFILL, [closure, Immediate(closure.VarType.Size()), Immediate(0)]), FDocPos);
   closure_node := XTree_VarStub.Create(closure, ctx, FDocPos);
+  closure_node.VarDecl.IsTemporary := False; // what its fields get is counted
 
   FwdVar.MemPos := mpGlobal;
   Self.Emit(GetInstr(icCOPY_GLOBAL, [closure, FwdVar]), FDocPos);
 
-  Put(XTree_Field.Create(closure_node, XTree_Identifier.Create('size', ctx, FDocPos), ctx, FDocPos),
-      XTree_Int.Create('1', ctx, FDocPos));
+  Put(ClosureField('size'), XTree_Int.Create('1', ctx, FDocPos));
 
-  ArgsField := XTree_Field.Create(closure_node, XTree_Identifier.Create('args', ctx, FDocPos), ctx, FDocPos);
   SetLenCall := XTree_Invoke.Create(XTree_Identifier.Create('SetLen', ctx, FDocPos),
                                     [XTree_Int.Create('1', ctx, FDocPos)], ctx, FDocPos);
-  SetLenCall.SelfExpr := ArgsField;
+  SetLenCall.SelfExpr := ClosureField('args');
   SetLenCall.FSettings := Self.FSettings;
   SetLenCall.Compile(NullResVar, Flags);
 
-  // the copy lives on the heap, so the closure may outlive this scope
-  BoxT := XType_Pointer.Create(T);
-  ctx.AddManagedType(BoxT);
-  BoxName := '__bbox' + IntToStr(BoundMethodCount);
-  with XTree_VarDecl.Create(BoxName,
-         XTree_Invoke.Create(XTree_Identifier.Create('AllocMem', ctx, FDocPos),
-                             [XTree_Int.Create(IntToStr(T.Size()), ctx, FDocPos)], ctx, FDocPos),
-         BoxT, False, ctx, FDocPos) do
-  try
-    FSettings := ctx.CurrentSetting(Self.FSettings);
-    Compile(NullResVar, Flags);
-  finally
-    Free();
-  end;
-  Put(XTree_UnaryOp.Create(op_DEREF, XTree_Identifier.Create(BoxName, ctx, FDocPos), ctx, FDocPos), Obj);
-  Put(XTree_Index.Create(XTree_Field.Create(closure_node, XTree_Identifier.Create('args', ctx, FDocPos), ctx, FDocPos),
-                         XTree_Int.Create('0', ctx, FDocPos), ctx, FDocPos),
-      XTree_Identifier.Create(BoxName, ctx, FDocPos));
+  // the copy lives in an object the closure owns: it may outlive this scope,
+  // and goes with the last copy of the closure
+  Put(ClosureField('owner'), XTree_ClassCreate.Create(BoxT, [], ctx, FDocPos));
+  Put(XTree_Field.Create(XTree_TypeCast.Create(BoxT, ClosureField('owner'), ctx, FDocPos),
+                         XTree_Identifier.Create('Item', ctx, FDocPos), ctx, FDocPos), Obj);
+  Put(XTree_Index.Create(ClosureField('args'), XTree_Int.Create('0', ctx, FDocPos), ctx, FDocPos),
+      XTree_TypeCast.Create(ctx.GetType(xtPointer), ClosureField('owner'), ctx, FDocPos)); // Item is the first field
 
   Result := closure;
   if Dest <> NullResVar then
@@ -6284,35 +6272,16 @@ end;
 
 function XTree_ClosureFunction.ResType(): XType;
 var
-  FieldNames: XStringList;
-  FieldTypes: XTypeList;
   method: XType_Method;
-  i: Int32;
 begin
   if Self.FResType = nil then
   begin
-    // 1. Get the underlying function's signature.
+    // the underlying function's signature
     // XXX: This is sketchy but should hopefully not cause compilation in the wrong location
     // FIX
     method := (Self.ClosureFunction as XTree_Function).Compile(NullResVar, []).VarType as XType_Method;
 
-    // 2. Build the field list for the closure record.
-    FieldNames.Init([]);
-    FieldTypes.Init([]);
-
-    // Field 0 is always the method pointer.
-    FieldNames.Add('method');
-    FieldTypes.Add(method);
-
-    FieldNames.Add('size');
-    FieldTypes.Add(ctx.GetType(xtInt));
-
-    FieldNames.Add('args');
-    FieldTypes.Add(ctx.GetType('!closurearray'));
-
-    // 3. Create and return the new anonymous record type.
-    FResType := XType_Lambda.Create(FieldNames, FieldTypes);
-    ctx.AddManagedType(FResType);
+    FResType := ctx.NewLambdaType(method);
   end;
 
   Result := FResType;
@@ -11884,7 +11853,7 @@ end;
 function XTree_Assign.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
   DefTarget, DefField: XTree_Node;
-  LeftVar, RightVar, TempVar: TXprVar;
+  LeftVar, RightVar, MethodField, TempVar: TXprVar;
   OldLeftValueVar: TXprVar;
   Instr: EIntermediate;
   StartBlockID: Int32;
@@ -12587,36 +12556,29 @@ begin
     Exit(NullResVar);
   end;
 
-  // -- lambda := func ---------------------------------------------------------
-  if (Left.ResType() is XType_Lambda) and
-     (Right.ResType() is XType_Method) and
-     not (Right.ResType() is XType_Lambda) then
+  // -- lambda := func, lambda := nil -------------------------------------------
+  // a closure without hidden arguments, built in a temp and assigned as a
+  // record: what the old closure held is given up
+  if (Left.ResType() is XType_Lambda) and not (Right.ResType() is XType_Lambda) and
+     ((Right.ResType() is XType_Method) or
+      ((Right.ResType() is XType_Pointer) and (XType_Pointer(Right.ResType()).ItemType = nil))) then
   begin
     RightVar := Right.Compile(NullResVar, Flags).IfRefDeref(ctx);
     LeftVar  := Left.CompileLValue(NullResVar);
 
-    if not LeftVar.Reference then
-    begin
-      // Build the zero-capture lambda struct directly into LeftVar
-      // 1. Zero fill the whole struct
-      Self.Emit(GetInstr(icFILL, [LeftVar,
-        Immediate(LeftVar.VarType.Size()), Immediate(0)]), FDocPos);
-
-      // 2. Copy the function address into the method field (offset 0)
-      RightVar.MemPos := mpGlobal;
-      Self.Emit(GetInstr(icCOPY_GLOBAL, [LeftVar, RightVar]), FDocPos);
-
-      // 3. size field = 0, args = nil
-      Exit(NullResVar);
-    end;
-
-    // LeftVar holds an address (a `ref` parameter, or `Result`): build the
-    // struct in a temp, then store it through the pointer as a record.
     TempVar := ctx.GetTempVar(LeftVar.VarType);
     Self.Emit(GetInstr(icFILL, [TempVar,
       Immediate(TempVar.VarType.Size()), Immediate(0)]), FDocPos);
-    RightVar.MemPos := mpGlobal;
-    Self.Emit(GetInstr(icCOPY_GLOBAL, [TempVar, RightVar]), FDocPos);
+    if Right.ResType() is XType_Method then
+    begin
+      RightVar.MemPos := mpGlobal;
+      Self.Emit(GetInstr(icCOPY_GLOBAL, [TempVar, RightVar]), FDocPos);
+    end else
+    begin
+      MethodField := TempVar; // the first field
+      MethodField.VarType := ctx.GetType(xtPointer);
+      Self.Emit(GetInstr(icMOV, [MethodField, RightVar]), FDocPos);
+    end;
 
     with XTree_Assign.Create(op_Asgn,
            XTree_VarStub.Create(LeftVar, ctx, Left.FDocPos),
@@ -12628,23 +12590,6 @@ begin
     finally
       Free;
     end;
-    Exit(NullResVar);
-  end;
-
-  // -- lambda := nil ----------------------------------------------------------
-  if (Left.ResType() is XType_Lambda) and
-     (Right.ResType() is XType_Pointer) and
-     (XType_Pointer(Right.ResType()).ItemType = nil) then
-  begin
-    RightVar := Right.Compile(NullResVar, Flags).IfRefDeref(ctx);
-    with XTree_Field.Create(Left, XTree_Identifier.Create('method', ctx, FDocPos), ctx, FDocPos) do
-    try
-      LeftVar := CompileLValue(Dest);
-    finally
-      Free();
-    end;
-
-    Self.Emit(STORE_FAST(LeftVar, RightVar, LeftVar.Reference), FDocPos);
     Exit(NullResVar);
   end;
 

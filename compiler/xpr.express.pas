@@ -484,7 +484,8 @@ begin
     FInterpreter.RunSafe(FEmitter.Bytecode);
   finally
     if FContext.Intermediate.CycleHeap <> nil then
-      TCycleHeap(FContext.Intermediate.CycleHeap).Collect();
+      // again after a find: it may have held more through objects not listed
+      while TCycleHeap(FContext.Intermediate.CycleHeap).Collect() > 0 do;
     //FInterpreter.Free(FEmitter.Bytecode);
     FRunMemorySpilled := GetFPCHeapStatus().CurrHeapUsed - StartHeapUsed;
   end;

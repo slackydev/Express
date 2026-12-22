@@ -9,8 +9,8 @@ unit xpr.Cycles;
   more references than that is held from outside: a variable, a temporary, an
   object that is not listed. It stays, with all it reaches. The rest is freed.
 
-  A reference the walk does not see (from a raw pointer, a Pascal object)
-  counts as one from outside, so not seeing one keeps an object, never frees it.
+  A reference the walk does not see (from a raw pointer) counts as one from
+  outside, so not seeing one keeps an object, never frees it.
 
   Nothing is collected while another thread is inside the VM, whoever started
   it: a script, the host or a native callback. Threads count themselves through
@@ -165,8 +165,14 @@ var
 
 begin
   Result := 0;
-  if (Count = 0) or (GActiveVMTs = nil) then Exit;
+  if GActiveVMTs = nil then Exit;
   EnterCriticalSection(Lock);
+  if Count = 0 then
+  begin
+    Objs := nil;
+    LeaveCriticalSection(Lock);
+    Exit;
+  end;
   if XprVMThreads > Ord(Depth > 0) then
   begin
     LeaveCriticalSection(Lock);
