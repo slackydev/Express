@@ -1,0 +1,105 @@
+// What a statement makes for itself is released when it raises: f(new TNode())
+var rt_live := 0
+
+func rt_check(cond: Bool; lbl: String)
+  if cond then
+    print 'passed: ' + lbl
+  else
+    print 'FAIL: ' + lbl
+    raise Exception('test_raise_temps failed: ' + lbl)
+
+type TRtItem = class
+  var name: String
+  var next: TRtItem
+  func Free()
+    ref rt_live
+    rt_live -= 1
+
+func rt_item(name: String): TRtItem
+  ref rt_live
+  rt_live += 1
+  Result := new TRtItem()
+  Result.name := name
+
+func rt_boom(o: TRtItem; raises: Bool): TRtItem
+  if raises then raise Exception(o.name)
+  Result := o
+
+func TRtItem.Go(o: TRtItem; raises: Bool): TRtItem
+  if raises then raise Exception(self.name + o.name)
+  Result := self
+
+// the function that raises is left
+func rt_left(raises: Bool): String
+  Result := rt_boom(rt_item('a'), raises).name + 'x'
+
+// it goes on after its own handler, again and again
+func rt_loop(n: Int): Int
+  for var i := 0; i < n; i += 1 do
+    try
+      rt_boom(rt_item('b' + i.ToStr()), i % 2 = 0)
+    except on E: Exception do
+      Result += 1
+
+func rt_chain(raises: Bool): String
+  Result := rt_item('c').Go(rt_item('d'), False).Go(rt_item('e'), raises).name
+
+func rt_condition(raises: Bool): Int
+  if (rt_item('f') != nil) and (rt_boom(rt_item('g'), raises).name = 'g') then
+    Result := 1
+
+func rt_finally(raises: Bool): Int
+  try
+    var kept := rt_item('h')
+    rt_boom(rt_item('i'), raises)
+  finally
+    Result := 2
+
+func rt_array(raises: Bool): Int
+  Result := [rt_item('j'), rt_item('k'), rt_boom(rt_item('l'), raises)].Len()
+
+func rt_nested(raises: Bool): Int
+  try
+    try
+      rt_boom(rt_boom(rt_item('m'), False), raises)
+      Result := 3
+    except on E: ERangeError do
+      Result := 4
+  except on E: Exception do
+    rt_boom(rt_item('n'), False)
+    Result := 5
+
+func test_raise_temps()
+  ref rt_live
+  for var k := 0; k < 3; k += 1 do
+    var raises := k != 1
+    var raised := 0
+    try
+      rt_left(raises)
+    except on E: Exception do raised += 1
+    try
+      rt_chain(raises)
+    except on E: Exception do raised += 1
+    try
+      rt_condition(raises)
+    except on E: Exception do raised += 1
+    try
+      rt_finally(raises)
+    except on E: Exception do raised += 1
+    try
+      rt_array(raises)
+    except on E: Exception do raised += 1
+    rt_check(raised = if (raises) 5 else 0, 'raised or not, pass ' + k.ToStr())
+    rt_check(rt_nested(raises) = if (raises) 5 else 3, 'a handler in a handler')
+    rt_check(rt_live = 0, 'all is freed')
+
+  rt_check(rt_loop(11) = 6, 'a loop with a handler')
+  rt_check(rt_live = 0, 'each pass is freed')
+
+test_raise_temps()
+
+for var i := 0; i < 4; i += 1 do
+  try
+    rt_boom(rt_item('p'), True)
+  except pass
+rt_check(rt_live = 0, 'in the program itself')

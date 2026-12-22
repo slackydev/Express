@@ -71,3 +71,6 @@ import 'tests/test_free.xpr'
 
 print 'Running test_scan:'
 import 'tests/test_scan.xpr'
+
+print 'Running test_raise_temps:'
+import 'tests/test_raise_temps.xpr'
