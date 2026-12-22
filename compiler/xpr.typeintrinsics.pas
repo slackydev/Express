@@ -333,10 +333,16 @@ const
     '    Result := self[i]'                  + LineEnding +
     'return Result'                          + LineEnding;
 
+  // summed as Double: Sum is of the item type and may overflow
   SRC_MEAN =
     'if(self = nil) then return 0.0'                            + LineEnding +
     'if(self.Len() = 0) then return 0.0'                        + LineEnding +
-    'return Double(self.Sum()) / Double(self.Len())'            + LineEnding;
+    'var sum := 0.0'                                            + LineEnding +
+    'var h := self.High()'                                      + LineEnding +
+    JIT_RC_STATE                                                + LineEnding +
+    'for(var i := 0; i <= h; i += 1) do'                        + LineEnding +
+    '  sum += Double(self[i])'                                  + LineEnding +
+    'return sum / Double(self.Len())'                           + LineEnding;
 
   SRC_VARIANCE =
     'if(self = nil) then return 0.0'                + LineEnding +

@@ -243,6 +243,14 @@ func test_short_weights()
   a.Sort(w)
   sc_check(a = [1, 5, 4, 3, 2], 'more weights than items')
 
+// -- the mean of small integers -------------------------------
+func test_mean_small()
+  var a: array of UInt8 := [200, 200, 230]
+  sc_check(a.Mean() = 210.0, 'mean of UInt8')
+  sc_check(a.Variance() = 200.0, 'variance of UInt8')
+  var b: array of Int32 := [2000000000, 2000000000]
+  sc_check((b.Mean() = 2000000000.0) and (b.StdDev() = 0.0), 'mean of Int32')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
@@ -252,3 +260,4 @@ test_sort_managed()
 test_insert()
 test_sort_user_min()
 test_short_weights()
+test_mean_small()
