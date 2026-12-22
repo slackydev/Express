@@ -199,6 +199,9 @@ type
     TypeConstraints: TStringArray;
     // methods of a generic record (Pascal): each specialization gets a copy
     Methods: XNodeArray;
+    // and the types of its body that depend on the parameters: each
+    // specialization has its own
+    OwnTypes: XNodeArray;
     GenericNS: string; // the namespace a generic was declared in: its bodies see that unit's uses
 
     constructor Create(AName:String; ATypeDef: XType; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
@@ -2771,6 +2774,7 @@ begin
   clone.TypeParams      := Self.TypeParams;
   clone.TypeConstraints := Self.TypeConstraints;
   clone.Methods         := Self.Methods; // templates: specialization copies each
+  clone.OwnTypes        := Self.OwnTypes;
   clone.FSettings       := Self.FSettings;
   Result := clone;
 end;
