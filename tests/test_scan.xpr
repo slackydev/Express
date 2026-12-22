@@ -284,6 +284,12 @@ func test_generic_type_args()
   sc_check((sc_box_size(Int64(1)) = 8) and (sc_box_size(Int16(1)) = 2), 'a type parameter of a class')
   sc_check((sc_same(Int8(1)) = 1) and (sc_same(Int32(300)) = 300), 'an argument is not cut to an earlier type')
 
+// -- numbers over 32 bits from a string -----------------------
+func test_strtoint64()
+  sc_check(StrToInt64('5000000000') = 5000000000, 'StrToInt64 over 32 bits')
+  sc_check(StrToInt('-5000000000') = -5000000000, 'StrToInt returns an Int, 64 bits here')
+  sc_check(StrToInt('12 items') = 0, 'not a number')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
@@ -296,3 +302,4 @@ test_short_weights()
 test_mean_small()
 test_delete_shared()
 test_generic_type_args()
+test_strtoint64()
