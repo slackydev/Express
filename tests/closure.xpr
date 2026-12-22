@@ -13,10 +13,10 @@ func closure()
     local1 += 1
   
   print test(10)
-  print local1, local1 = 11
+  print local1, local1 = 10 // the lambda has its own copy
   
   example(test)
-  print local1, local1 = 12
+  print local1, local1 = 10
   
   // none capturing regular function
   example(sqr) 

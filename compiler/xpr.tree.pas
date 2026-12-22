@@ -484,6 +484,7 @@ type
     RetType:  XType;
     ProgramBlock: XTree_ExprList;
     IsNested: Boolean;
+    IsLambda: Boolean; // the function of a lambda
     MiniCTX: TMiniContext;
     SingleExpression: Boolean;
     isProperty: Boolean;
@@ -584,6 +585,7 @@ type
 
   XTree_ClosureFunction = class(XTree_Node)
     ClosureFunction: XTree_Function;
+    AssignedTo: string; // the variable it is assigned to: in the lambda that is the lambda
 
     constructor Create(AMethod: XTree_Function; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     function ResType(): XType; override;
@@ -1088,7 +1090,7 @@ function StaticRangeCount(P: Pointer): Int64;
 
 operator + (left: XNodeArray; Right: XTree_Node): XNodeArray;
 function NodeArray(Arr: array of XTree_Node): XNodeArray;
-function ScanFunctionCaptures(Func: XTree_Function; ctx: TCompilerContext): TStringArray;
+function ScanFunctionCaptures(Func: XTree_Function; ctx: TCompilerContext; Hints: Boolean = False): TStringArray;
 procedure ListGenerics(Node: XTree_Node; var List: XNodeArray; AndTypes: Boolean = False);
 
 var
@@ -3108,6 +3110,9 @@ begin
       // Use VarStub so we write directly to the exact memory slot we just allocated,
       // completely bypassing identifier name lookup to prevent overload cross-talk.
       stub := XTree_VarStub.Create(ctx.Variables.Data[varidx], ctx, Self.FDocPos);
+      if Self.Expr is XTree_ClosureFunction then
+        XTree_ClosureFunction(Self.Expr).AssignedTo := Self.Variables.Data[i].Name;
+
       with XTree_Assign.Create(op_Asgn, stub, Self.Expr, ctx, Self.Expr.FDocPos) do
       try
         FSettings := ctx.CurrentSetting(Self.FSettings);
@@ -5069,7 +5074,7 @@ var
     capturedVar: TXprVar;
     i, oldLen: Int32;
   begin
-    capturedNames := ScanFunctionCaptures(Self, ctx);
+    capturedNames := ScanFunctionCaptures(Self, ctx, IsLambda);
 
     oldLen := Length(ArgTypes);
     SetLength(ArgTypes, oldLen + Length(capturedNames));
@@ -6455,6 +6460,7 @@ begin
   inherited Create(ACTX, DocPos);
 
   Self.ClosureFunction := AMethod;
+  Self.ClosureFunction.IsLambda := True;
 end;
 
 function XTree_ClosureFunction.ResType(): XType;
@@ -6479,15 +6485,43 @@ var
   MethodPtrVar, closure: TXprVar;
   closure_node: XTree_VarStub;
   method: XType_Method;
-  argName: string;
-  i, NumCaptured: Int32;
-  ArgsFieldNode, SizeFieldNode: XTree_Field;
+  i, NumCaptured, CURRENT_SCOPE: Int32;
   SetLenCall: XTree_Invoke;
+  Names: XStringList;
+  Types: XTypeList;
+  CopiesT, BoxT: XType;
+  Name: string;
+
+  procedure Put(L, R: XTree_Node);
+  begin
+    with XTree_Assign.Create(op_Asgn, L, R, ctx, FDocPos) do
+    try
+      FSettings := ctx.CurrentSetting(Self.FSettings);
+      Compile(NullResVar, Flags);
+    finally
+      Free();
+    end;
+  end;
+
+  function ClosureField(const Name: string): XTree_Node;
+  begin
+    Result := XTree_Field.Create(closure_node, XTree_Identifier.Create(Name, ctx, FDocPos), ctx, FDocPos);
+  end;
+
+  // the lambda's own copy of captured variable n
+  function CopyField(n: Int32): XTree_Node;
+  begin
+    Result := XTree_Field.Create(
+      XTree_Field.Create(XTree_TypeCast.Create(BoxT, ClosureField('owner'), ctx, FDocPos),
+                         XTree_Identifier.Create('Item', ctx, FDocPos), ctx, FDocPos),
+      XTree_Identifier.Create('v' + IntToStr(n), ctx, FDocPos), ctx, FDocPos);
+  end;
 
 begin
   closure := ctx.GetTempVar(Self.ResType());
   Self.Emit(GetInstr(icFILL, [closure, Immediate(closure.VarType.Size()), Immediate(0)]), FDocPos);
   closure_node := XTree_VarStub.Create(closure, FContext, FDocPos);
+  closure_node.VarDecl.IsTemporary := False; // what its fields get is counted
 
   // write the function into the closurenode
   MethodPtrVar := Self.ClosureFunction.Compile(NullResVar, Flags);
@@ -6499,57 +6533,56 @@ begin
 
   // second arg is always the number of hidden elements (size)
   // for dynamic invoke
-  with XTree_Assign.Create(op_Asgn, nil, nil, Ctx, Fdocpos) do
-  try
-    FSettings := ctx.CurrentSetting(Self.FSettings);
-    Left  := XTree_Field.Create(closure_node, XTree_Identifier.Create('size', FContext, FDocPos), FContext, FDocPos);
-    Right := XTree_Int.Create(IntToStr(Length(Method.Params)-Method.RealParamcount), FContext, FDocPos);
+  NumCaptured := Length(Method.Params) - Method.RealParamcount;
+  Put(ClosureField('size'), XTree_Int.Create(IntToStr(NumCaptured), ctx, FDocPos));
 
-    Compile(NullResVar, Flags);
-  finally
-    Free();
-  end;
-
-  // lift the varpointers into the record field named args
-  // This is an array
-  // 1) SetLen(__size)
-  // 2) Add args
-  NumCaptured := Length(Method.Params)-Method.RealParamcount;
   if NumCaptured > 0 then
   begin
-    // A. Get a node representing the '__args' field itself.
-    ArgsFieldNode := XTree_Field.Create(closure_node, XTree_Identifier.Create('args', FContext, FDocPos), FContext, FDocPos);
-    SizeFieldNode := XTree_Field.Create(closure_node, XTree_Identifier.Create('size', FContext, FDocPos), FContext, FDocPos);
+    SetLenCall := XTree_Invoke.Create(XTree_Identifier.Create('SetLen', ctx, FDocPos),
+                                      [XTree_Int.Create(IntToStr(NumCaptured), ctx, FDocPos)], ctx, FDocPos);
+    SetLenCall.SelfExpr := ClosureField('args');
+    SetLenCall.FSettings := Self.FSettings;
+    SetLenCall.Compile(NullResVar, Flags);
 
-    // B. Generate code to set the length of the array: closure.__args.SetLen(size)
-    SetLenCall := XTree_Invoke.Create(
-      XTree_Identifier.Create('SetLen', FContext, FDocPos),
-      [XTree_VarStub.Create(SizeFieldNode.Compile(NullResVar, Flags), ctx, FDocPos)], // Pass the __size field as the argument
-      ctx, FDocPos
-    );
-    SetLenCall.SelfExpr := ArgsFieldNode; // The array we are calling SetLen on
-    try
-      SetLenCall.Compile(NullResVar, Flags);
-    finally
-      SetLenCall.Free;
-    end;
-
-    // C. Loop through the captured variables and assign their addresses to the array elements.
+    // The lambda may outlive the variables it uses: it gets copies, in an object
+    // that goes with the last copy of the closure. The hidden arguments point
+    // to those.
+    Names.Init([]);
+    Types.Init([]);
     for i := 0 to NumCaptured - 1 do
     begin
-      argName := method.ParamNames[method.RealParamcount + i];
+      Names.Add('v' + IntToStr(i));
+      Types.Add(method.Params[method.RealParamcount + i]);
+    end;
+    CopiesT := XType_Record.Create(Names, Types);
+    ctx.AddManagedType(CopiesT);
 
-      // Create and compile the assignment.
-      with XTree_Assign.Create(op_Asgn, nil, nil, ctx, FDocPos) do
-      try
-        FSettings := ctx.CurrentSetting(Self.FSettings);
-        Left  := XTree_Index.Create(ArgsFieldNode, XTree_Int.Create(IntToStr(i), FContext, FDocPos), FContext, FDocPos);
-        Right := XTree_UnaryOp.Create(op_ADDR, XTree_Identifier.Create(argName, FContext, FDocPos), FContext, FDocPos);
+    // compiled at global scope, like a generic instance
+    CURRENT_SCOPE := ctx.Scope;
+    if not ctx.IsInsideFunction(CURRENT_SCOPE) then
+      ctx.SyncStackPosMax(GLOBAL_SCOPE, CURRENT_SCOPE);
+    ctx.Scope := GLOBAL_SCOPE;
+    Inc(ctx.DetachedCompile);
+    try
+      BoxT := ctx.SpecializeType('TClosureBox', '!ClosureBox' + CopiesT.Hash(), [CopiesT], FDocPos);
+    finally
+      Dec(ctx.DetachedCompile);
+    end;
+    ctx.Scope := CURRENT_SCOPE;
+    if not ctx.IsInsideFunction(CURRENT_SCOPE) then
+      for i := 1 to CURRENT_SCOPE do
+        ctx.SyncStackPosMax(i, GLOBAL_SCOPE);
 
-        Compile(NullResVar, Flags);
-      finally
-        Free;
-      end;
+    Put(ClosureField('owner'), XTree_ClassCreate.Create(BoxT, [], ctx, FDocPos));
+    for i := 0 to NumCaptured - 1 do
+    begin
+      Name := method.ParamNames[method.RealParamcount + i];
+      if (Self.AssignedTo <> '') and (XprCase(Name) = XprCase(Self.AssignedTo)) then
+        Put(CopyField(i), closure_node) // it calls itself: the variable doesn't hold it yet
+      else
+        Put(CopyField(i), XTree_Identifier.Create(Name, ctx, FDocPos));
+      Put(XTree_Index.Create(ClosureField('args'), XTree_Int.Create(IntToStr(i), ctx, FDocPos), ctx, FDocPos),
+          XTree_UnaryOp.Create(op_ADDR, CopyField(i), ctx, FDocPos));
     end;
   end;
 
@@ -12657,6 +12690,9 @@ begin
      (XTree_BinaryOp(Right).Left = Left) and NeedsHoist(Left) then
     Exit(CompileCompoundOnce());
 
+  if (Right is XTree_ClosureFunction) and (Left is XTree_Identifier) then
+    XTree_ClosureFunction(Right).AssignedTo := XTree_Identifier(Left).Name;
+
   // Force a manual sync of the stack pos from local up to global BEFORE
   // the right-hand side evaluates any potential closure functions or global hints.
   if not ctx.IsInsideFunction() then
@@ -14682,10 +14718,20 @@ begin
   Result := False;
 end;
 
-function ScanFunctionCaptures(Func: XTree_Function; ctx: TCompilerContext): TStringArray;
+function ScanFunctionCaptures(Func: XTree_Function; ctx: TCompilerContext; Hints: Boolean = False): TStringArray;
 var
   Declared: TCaptureNameSet;
   Captured: TCaptureNameSet;
+
+  procedure HintOwnCopy(Target: XTree_Node);
+  var cased: string;
+  begin
+    if (not Hints) or not (Target is XTree_Identifier) then Exit;
+    cased := XprCase(XTree_Identifier(Target).Name);
+    if Captured.Contains(cased) and not Declared.Contains(cased) then
+      Target.Hint('A lambda has its own copy of `' + XTree_Identifier(Target).Name +
+                  '`: this does not change the variable outside it');
+  end;
 
   procedure Scan(Node: XTree_Node);
   var
@@ -14814,6 +14860,7 @@ var
     begin
       Scan(XTree_BinaryOp(Node).Left);
       Scan(XTree_BinaryOp(Node).Right);
+      if Node is XTree_Assign then HintOwnCopy(XTree_Assign(Node).Left);
       Exit;
     end;
 
@@ -14988,6 +15035,7 @@ var
     begin
       Scan(XTree_AddAssign(Node).Left);
       Scan(XTree_AddAssign(Node).Right);
+      HintOwnCopy(XTree_AddAssign(Node).Left);
       Exit;
     end;
     if Node is XTree_InRanges then

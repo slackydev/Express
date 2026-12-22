@@ -1,0 +1,151 @@
+// A lambda has its own copy of the locals it uses: it can outlive them
+import 'tests/units/lambda_block.xpr' as LcBlock
+
+type TLcInt  = lambda(): Int
+type TLcStr  = lambda(): String
+type TLcCall = lambda(Int): Int
+
+func lc_check(cond: Bool; lbl: String)
+  if cond then
+    print 'passed: ' + lbl
+  else
+    print 'FAIL: ' + lbl
+    raise Exception('test_lambda_copies failed: ' + lbl)
+
+var lc_live := 0
+type TLcItem = class
+  var n: Int
+  func Free()
+    ref lc_live
+    lc_live -= 1
+
+type TLcRec = record
+  n: Int
+  s: String
+
+func lc_item(n: Int): TLcItem
+  ref lc_live
+  lc_live += 1
+  Result := new TLcItem()
+  Result.n := n
+
+func TLcItem.Getter(add: Int): TLcInt
+  Result := lambda(): Int => self.n + add
+
+func lc_number(k: Int): TLcInt
+  var n := k * 5
+  Result := lambda(): Int => n + k
+
+func lc_text(k: Int): TLcStr
+  var s := 'text ' + k.ToStr()
+  var list := ['a', 'b' + k.ToStr()]
+  var r: TLcRec
+  r.n := k
+  r.s := 'rec' + k.ToStr()
+  Result := lambda(): String => s + list[1] + r.s + r.n.ToStr()
+
+func lc_object(k: Int): TLcInt
+  var o := lc_item(k)
+  Result := lambda(): Int => o.n
+
+func lc_nested(k: Int): TLcCall
+  var n := k
+  Result := lambda(x: Int): Int
+    var m := n * 10
+    var inner: TLcInt := lambda(): Int => m + n + x
+    Result := inner()
+
+func lc_counter(): TLcInt
+  var n := 0
+  Result := lambda(): Int
+    n += 1
+    Result := n
+
+func lc_small(): TLcInt
+  var a: Int8 := -3
+  var b: UInt8 := 200
+  var c := 2.5
+  var d := [1, 2, 3]
+  Result := lambda(): Int => a + Int(b) + Trunc(c * 2) + d.Len()
+
+func lc_ref(ref x: Int): TLcInt
+  Result := lambda(): Int => x * 2
+
+func lc_noise(n: Int): Int
+  var a, b, c, d: Int
+  a := n; b := n; c := n; d := n
+  Result := a + b + c + d
+  if n > 0 then Result += lc_noise(n - 1)
+
+type TLcRecur = lambda(Int): Int
+
+// one that calls itself
+func lc_recursive(k: Int): TLcRecur
+  var o := lc_item(k)
+  var fib: TLcRecur := lambda(n: Int): Int
+    Result := if (n < 2) n * o.n else fib(n-1) + fib(n-2)
+  Result := fib
+
+func lc_recursive2(): TLcRecur
+  var fac: TLcRecur
+  fac := lambda(n: Int): Int => if (n < 2) 1 else n * fac(n-1)
+  Result := fac
+
+func lc_objects()
+  ref lc_live
+  var f := lc_object(7)
+  var g := f
+  lc_noise(9)
+  lc_check((f() = 7) and (g() = 7) and (lc_live = 1), 'an object')
+  f := lc_object(8)
+  lc_check((f() = 8) and (g() = 7) and (lc_live = 2), 'another one, the first has another user')
+  g := f
+  lc_check(lc_live = 1, 'freed with the last lambda that uses it')
+  var m := lc_item(3).Getter(4)
+  lc_check(m() = 7, 'the self of a method')
+
+func test_lambda_copies()
+  ref lc_live
+  var f := lc_number(1)
+  var g := lc_number(2)
+  lc_noise(9)
+  lc_check((f() = 6) and (g() = 12) and (f() = 6), 'a number and a parameter')
+
+  var s := lc_text(1)
+  var t := lc_text(2)
+  lc_noise(9)
+  lc_check((s() = 'text 1b1rec11') and (t() = 'text 2b2rec22'), 'a string, an array and a record')
+  lc_check(lc_nested(3)(4) = 37, 'a lambda in a lambda')
+  lc_check(lc_small()() = 205, 'small types')
+
+  lc_objects()
+  lc_check(lc_live = 0, 'all is freed')
+
+  var c := lc_counter()
+  var e := lc_counter()
+  c()
+  c()
+  lc_check((c() = 3) and (e() = 1), 'each lambda keeps what it writes')
+
+  var n := 5
+  var h: TLcInt := lambda(): Int => n
+  n := 6
+  lc_check((h() = 5) and (n = 6), 'the value is that of when it was made')
+  var r := lc_ref(n)
+  n := 9
+  lc_check(r() = 12, 'a ref parameter')
+
+  lc_check((lc_recursive(2)(10) = 110) and (lc_recursive2()(5) = 120), 'one that calls itself')
+
+  var all: array of TLcInt
+  for var i := 0; i < 3; i += 1 do
+    all += lambda(): Int => i * 10
+  lc_check((all[0]() = 0) and (all[1]() = 10) and (all[2]() = 20), 'one for each pass of a loop')
+
+test_lambda_copies()
+
+if True then
+  var block := 4
+  var f: TLcInt := lambda(): Int => block
+  block := 5
+  lc_check(f() = 4, 'in a block of the program')
