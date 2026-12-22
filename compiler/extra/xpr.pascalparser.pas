@@ -80,7 +80,6 @@ type
     FExternalLib, FExternalName: string; // the last `external 'lib' name 'X'` ('' when none)
     FSystemQualified: Boolean;           // the name just read was written System.Name
     FGenericRecords: array of XTree_TypeDecl;  // generic records of this file: their methods go into them
-    FGenericNested:  array of XNodeArray;      // and the types declared in each one's body
     FGenericClasses: array of XTree_ClassDecl; // generic classes of this file: their method bodies go into them
     FEnumMemberNames: array of string;   // enum members, and their enum (an untyped [a, b] const is a set of it)
     FEnumMemberTypes: array of XType;
@@ -1776,18 +1775,14 @@ begin
       FRecordName := TypeName;
       BaseType := ParseTypeDefinition();
       FRecordName := '';
-      // a field typed by a type of the record's own (public type _TArr =
-      // array of T): the type itself, so a specialization substitutes T in it
-      if BaseType is XType_Record then
-        for i := 0 to XType_Record(BaseType).FieldTypes.High do
-          for j := 0 to High(FPendingTypes) do
-            if (FPendingTypes[j] is XTree_TypeDecl) and
-               (XType_Record(BaseType).FieldTypes.Data[i] <> nil) and
-               (XType_Record(BaseType).FieldTypes.Data[i].BaseType = xtUnknown) and
-               (XprCase(XType_Record(BaseType).FieldTypes.Data[i].Name) = XprCase(XTree_TypeDecl(FPendingTypes[j]).Name)) then
-              XType_Record(BaseType).FieldTypes.Data[i] := XTree_TypeDecl(FPendingTypes[j]).TypeDef;
-      Nested := FPendingTypes;
-      Result += FPendingTypes; FPendingTypes := nil;
+      // of its own types, those that depend on the parameters are declared by
+      // each specialization only
+      Nested := FContext.DependentTypes(FPendingTypes, GenericParams.Split(','));
+      j := 0;
+      for i := 0 to High(FPendingTypes) do
+        if (j <= High(Nested)) and (Nested[j] = FPendingTypes[i]) then Inc(j)
+        else Result += FPendingTypes[i];
+      FPendingTypes := nil;
       Result += FPendingSpecs; FPendingSpecs := nil;
       GenericType := XTree_TypeDecl.Create(TypeName, BaseType, FContext, Doc);
       GenericType.TypeParams := GenericParams.Split(',');
@@ -1795,9 +1790,8 @@ begin
       Result += GenericType;
       if BaseType is XType_Record then
       begin
+        GenericType.OwnTypes := Nested;
         Insert(GenericType, FGenericRecords, Length(FGenericRecords));
-        SetLength(FGenericNested, Length(FGenericRecords));
-        FGenericNested[High(FGenericNested)] := Nested;
       end;
     end else
     begin
@@ -3804,20 +3798,6 @@ begin
       Fn.TypeParams       := nil;
       Fn.TypeConstraints  := nil;
       Fn.IsImplementation := False;
-      // a parameter or result typed by one of the record's own types (_TArr):
-      // that type itself, so the specialization substitutes in it
-      if i <= High(FGenericNested) then
-        for k := 0 to High(FGenericNested[i]) do
-          if FGenericNested[i][k] is XTree_TypeDecl then
-          begin
-            for Found := 0 to High(Fn.ArgTypes) do
-              if (Fn.ArgTypes[Found] <> nil) and (Fn.ArgTypes[Found].BaseType = xtUnknown) and
-                 (XprCase(Fn.ArgTypes[Found].Name) = XprCase(XTree_TypeDecl(FGenericNested[i][k]).Name)) then
-                Fn.ArgTypes[Found] := XTree_TypeDecl(FGenericNested[i][k]).TypeDef;
-            if (Fn.RetType <> nil) and (Fn.RetType.BaseType = xtUnknown) and
-               (XprCase(Fn.RetType.Name) = XprCase(XTree_TypeDecl(FGenericNested[i][k]).Name)) then
-              Fn.RetType := XTree_TypeDecl(FGenericNested[i][k]).TypeDef;
-          end;
       FGenericRecords[i].Methods += Fn;
       Exit(True);
     end;

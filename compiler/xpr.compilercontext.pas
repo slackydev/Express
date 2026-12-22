@@ -297,6 +297,7 @@ type
     // host's names, the system library), and what is generated for a type or
     // from a generic, which belongs to no one unit.
     FirstOwnVar: Int32;          // Variables from here on are the program's
+    FOwnFrom, FOwnTo: XTypeArray; // the own types of the generic record specialized now
     Generating: Int32;           // > 0 while something is generated
     GeneratedVars: array of Boolean;  // by index in Variables
     TypeUnits: TStringToIntDict;      // key in TypeDecl to unit, 0 for all
@@ -616,6 +617,8 @@ type
                             ExplicitParams: XTypeArray; DocPos: TDocPos): XType;
     // Recursively substitute type params in a type structure, creating new objects.
     // Avoids mutating shared type references between specializations.
+    function NamesTypeParam(T: XType; const Params: TStringArray): Boolean;
+    function DependentTypes(const Decls: XNodeArray; const Params: TStringArray): XNodeArray;
     function SubstTypeParams(T: XType; const Params: TStringArray;
                              const Concretes: XTypeArray): XType;
     procedure ResolveToFinalType(var PseudoType: XType);
@@ -5472,6 +5475,82 @@ begin
 end;
 
 // ============================================================================
+// Whether SubstTypeParams would change the type: it refers to a type parameter,
+// or to a type that is this specialization's own. It may refer to itself.
+function TCompilerContext.NamesTypeParam(T: XType; const Params: TStringArray): Boolean;
+var
+  Seen: XTypeArray;
+
+  function Walk(T: XType): Boolean;
+  var i: Int32;
+  begin
+    Result := False;
+    if T = nil then Exit;
+    for i := 0 to High(FOwnFrom) do
+      if FOwnFrom[i] = T then Exit(True);
+    if T.BaseType = xtUnknown then
+    begin
+      for i := 0 to High(Params) do
+        if XprCase(T.Name) = XprCase(Params[i]) then Exit(True);
+      Exit;
+    end;
+    for i := 0 to High(Seen) do
+      if Seen[i] = T then Exit;
+    Seen += T;
+
+    if T.BaseType = xtPointer then
+      Result := Walk(XType_Pointer(T).ItemType)
+    else if T is XType_Record then
+    begin
+      for i := 0 to XType_Record(T).FieldTypes.High do
+        if Walk(XType_Record(T).FieldTypes.Data[i]) then Exit(True);
+    end
+    else if T is XType_StaticArray then
+      Result := Walk(XType_StaticArray(T).ItemType)
+    else if T is XType_Array then
+      Result := Walk(XType_Array(T).ItemType)
+    else if T is XType_Method then
+    begin
+      for i := 0 to High(XType_Method(T).Params) do
+        if Walk(XType_Method(T).Params[i]) then Exit(True);
+      Result := Walk(XType_Method(T).ReturnType);
+    end;
+  end;
+
+begin
+  Seen := nil;
+  Result := Walk(T);
+end;
+
+// Of the types declared in a generic's body, those that depend on its type
+// parameters. One that refers to such a type does too, in any order.
+function TCompilerContext.DependentTypes(const Decls: XNodeArray; const Params: TStringArray): XNodeArray;
+var
+  Names: TStringArray;
+  Open: array of Boolean;
+  i: Int32;
+  Found: Boolean;
+begin
+  Result := nil;
+  Names  := Copy(Params);
+  Open   := nil;
+  SetLength(Open, Length(Decls));
+  repeat
+    Found := False;
+    for i := 0 to High(Decls) do
+      if (not Open[i]) and (Decls[i] is XTree_TypeDecl) and
+         NamesTypeParam(XTree_TypeDecl(Decls[i]).TypeDef, Names) then
+      begin
+        Open[i] := True;
+        Found   := True;
+        Names   += XTree_TypeDecl(Decls[i]).Name;
+      end;
+  until not Found;
+
+  for i := 0 to High(Decls) do
+    if Open[i] then Result += Decls[i];
+end;
+
 // SubstTypeParams
 // Walks a type tree and replaces xtUnknown type-param placeholders with their
 // concrete types, creating NEW type objects (never mutating shared originals).
@@ -5492,6 +5571,9 @@ begin
   /// XXX Todo E2 presevation
   if T = nil then Exit(nil);
 
+  for i := 0 to High(FOwnFrom) do
+    if T = FOwnFrom[i] then Exit(FOwnTo[i]);
+
   // Direct type param placeholder: T, K, V, U ...
   if T.BaseType = xtUnknown then
   begin
@@ -5503,6 +5585,8 @@ begin
 
   if (T.BaseType = xtPointer) and (XType_Pointer(T).ItemType <> nil) then
   begin
+    // PNode = ^TNode, and TNode holds a PNode
+    if not NamesTypeParam(T, Params) then Exit(T);
     inner := SubstTypeParams(XType_Pointer(T).ItemType, Params, Concretes);
     if inner <> XType_Pointer(T).ItemType then
     begin
@@ -5625,6 +5709,40 @@ var
   nested: Int32;
   typNode: XTree_TypeDecl;
   SavedGenNS: string;
+  SavedFrom, SavedTo: XTypeArray;
+
+  // The types declared in a generic's body are bound like its type parameters:
+  // each specialization has its own, in its fields and its methods.
+  procedure BindOwnTypes(const Own: XNodeArray);
+  var
+    i: Int32;
+    T: XType;
+    Pointers: XTypeArray;
+  begin
+    Pointers := nil;
+    for i := 0 to High(Own) do
+    begin
+      T := XTree_TypeDecl(Own[i]).TypeDef;
+      if (T.BaseType = xtPointer) and (XType_Pointer(T).ItemType <> nil) then
+      begin
+        // PNode = ^TNode comes before TNode, which can hold a PNode: what it
+        // points to is filled in when all are there
+        T := XType_Pointer.Create(XType_Pointer(T).ItemType);
+        Self.AddManagedType(T);
+        Pointers += T;
+      end else
+        T := SubstTypeParams(T, TypeParams, ExplicitParams);
+      FOwnFrom       += XTree_TypeDecl(Own[i]).TypeDef;
+      FOwnTo         += T;
+      TypeParams     += XTree_TypeDecl(Own[i]).Name;
+      ExplicitParams += T;
+    end;
+
+    for i := 0 to High(Pointers) do
+      XType_Pointer(Pointers[i]).ItemType :=
+        SubstTypeParams(XType_Pointer(Pointers[i]).ItemType, TypeParams, ExplicitParams);
+  end;
+
 begin
   // Look up the template first - needed for constraint validation regardless of cache
   if not Self.GenericTypeMap.Get(XprCase(SourceName), template) or
@@ -5681,6 +5799,11 @@ begin
     Exit(cached);
   clone := template.Copy();
 
+  SavedFrom := FOwnFrom;
+  SavedTo   := FOwnTo;
+  FOwnFrom  := nil;
+  FOwnTo    := nil;
+  try
   if clone is XTree_ClassDecl then
   begin
     cloneClass := XTree_ClassDecl(clone);
@@ -5699,6 +5822,8 @@ begin
     SetLength(ExplicitParams, oldLen + 1);
     TypeParams[oldLen] := SourceName;
     ExplicitParams[oldLen] := selfTyp;      // "TSet_Int64" --> "TSet"
+
+    BindOwnTypes(DependentTypes(cloneClass.TypeDecls, TypeParams));
 
     // Parent can be generic placeholders as well - Resolve
     for i := 0 to High(cloneClass.ParentExplicitTypes) do
@@ -5805,6 +5930,10 @@ begin
     // Simple type alias: e.g. type TArray<T> = array of T
     // Use SubstTypeParams to build a FRESH type structure without mutating
     // the template's TypeDef (which would corrupt subsequent specializations).
+    j := Length(TypeParams);
+    BindOwnTypes(XTree_TypeDecl(template).OwnTypes);
+    for i := j to High(ExplicitParams) do
+      Self.ResolveToFinalType(ExplicitParams[i]);
     templateDef := XTree_TypeDecl(template).TypeDef;
     resolvedDef := SubstTypeParams(templateDef, TypeParams, ExplicitParams);
     // Resolve any remaining xtUnknown references (e.g. named types not in params)
@@ -5848,6 +5977,11 @@ begin
         end;
       end;
     end;
+  end;
+
+  finally
+    FOwnFrom := SavedFrom;
+    FOwnTo   := SavedTo;
   end;
 
   if Result = nil then
