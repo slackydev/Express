@@ -436,9 +436,8 @@ function XType_Record.VisibilityOf(FieldName: string): EFieldVisibility;
 var i: Int32;
 begin
   Result := fvPublic;
-  FieldName := XprCase(FieldName);
   for i := 0 to FieldNames.High do
-    if (i <= High(FieldVisibility)) and (XprCase(FieldNames.Data[i]) = FieldName) then
+    if (i <= High(FieldVisibility)) and SameXprName(FieldNames.Data[i], FieldName) then
       Exit(FieldVisibility[i]);
 end;
 
@@ -448,11 +447,16 @@ var
   FieldEnd: SizeInt;
 begin
   Result := 0;
-  for i := 0 to Self.FieldTypes.High do
-  begin
-    FieldEnd := Self.FieldOffsetAt(i) + Self.FieldTypes.Data[i].Size();
-    if FieldEnd > Result then Result := FieldEnd;
-  end;
+  i := Self.FieldTypes.High;
+  if (Length(Self.FieldArm) = 0) and (i >= 0) then
+    // no variant part: the last field ends the record
+    Result := Self.FieldOffsetAt(i) + Self.FieldTypes.Data[i].Size()
+  else
+    for i := 0 to Self.FieldTypes.High do
+    begin
+      FieldEnd := Self.FieldOffsetAt(i) + Self.FieldTypes.Data[i].Size();
+      if FieldEnd > Result then Result := FieldEnd;
+    end;
 
   if Self.Aligned then
     Result := AlignOffset(Result, Self.Alignment());
@@ -539,9 +543,8 @@ function XType_Record.FieldType(FieldName: string): XType;
 var i:Int32;
 begin
   Result := nil;
-  FieldName := Xprcase(FieldName);
   for i:=0 to Self.FieldNames.High do
-    if Xprcase(Self.FieldNames.Data[i]) = FieldName then
+    if SameXprName(Self.FieldNames.Data[i], FieldName) then
       Exit(Self.FieldTypes.Data[i]);
 end;
 
@@ -549,9 +552,8 @@ function XType_Record.FieldOffset(FieldName: string): PtrInt;
 var
   i: Int32;
 begin
-  FieldName := Xprcase(FieldName);
   for i := 0 to Self.FieldNames.High do
-    if Xprcase(Self.FieldNames.Data[i]) = FieldName then
+    if SameXprName(Self.FieldNames.Data[i], FieldName) then
       Exit(Self.FieldOffsetAt(i));
   Result := -1;
 end;
@@ -1442,7 +1444,6 @@ var
   CurrentClass: XType_Class;
 begin
   Result := nil;
-  FieldName := XprCase(FieldName);
   CurrentClass := Self;
 
   // Walk up the inheritance chain from self to the base class.
@@ -1450,7 +1451,7 @@ begin
   begin
     // Search for the field in the current class's local fields.
     for i:=0 to CurrentClass.FieldNames.High do
-      if XprCase(CurrentClass.FieldNames.Data[i]) = FieldName then
+      if SameXprName(CurrentClass.FieldNames.Data[i], FieldName) then
         Exit(CurrentClass.FieldTypes.Data[i]);
 
     // If not found, move to the parent class.
@@ -1463,12 +1464,11 @@ var i: Int32;
 begin
   Result := False;
   Info := Default(TFieldInfo);
-  FieldName := XprCase(FieldName);
   Owner := Self;
   while Owner <> nil do
   begin
     for i := 0 to Owner.FieldNames.High do
-      if XprCase(Owner.FieldNames.Data[i]) = FieldName then
+      if SameXprName(Owner.FieldNames.Data[i], FieldName) then
       begin
         if i <= Owner.FieldInfo.High then Info := Owner.FieldInfo.Data[i];
         Exit(True);
@@ -1483,7 +1483,6 @@ var
   CurrentClass: XType_Class;
 begin
   Result := True;
-  FieldName := XprCase(FieldName);
   CurrentClass := Self;
 
   // Walk up the inheritance chain from self to the base class.
@@ -1491,7 +1490,7 @@ begin
   begin
     // Search for the field in the current class's local fields.
     for i:=0 to CurrentClass.FieldNames.High do
-      if XprCase(CurrentClass.FieldNames.Data[i]) = FieldName then
+      if SameXprName(CurrentClass.FieldNames.Data[i], FieldName) then
         Exit(CurrentClass.FieldInfo.Data[i].IsWritable);
 
     // If not found, move to the parent class.
@@ -1526,7 +1525,6 @@ var
 
 begin
   Result := -1; // Return -1 if not found
-  FieldName := XprCase(FieldName);
   CurrentClass := Self;
 
   // Walk up the inheritance chain to find which class defines the field.
@@ -1536,7 +1534,7 @@ begin
     Result := 0;
     for i := 0 to CurrentClass.FieldNames.High do
     begin
-      if XprCase(CurrentClass.FieldNames.Data[i]) = FieldName then
+      if SameXprName(CurrentClass.FieldNames.Data[i], FieldName) then
       begin
         // We found the field. Its final offset is the size of all parent classes
         // plus its local offset within this class definition.
