@@ -307,6 +307,22 @@ func test_setlen_huge()
   sc_check(sc_setlen_huge(s) = 'out of memory', 'SetLen of a huge length, strings')
   sc_check((a = [1, 2]) and (s[1] = 'b'), 'the arrays are as they were')
 
+// -- a list comprehension up to the last value of a type ------
+func test_comprehension_max()
+  var lo: UInt8 := 250
+  var hi: UInt8 := 255
+  var a := [for var i := lo to hi do i]
+  sc_check((a.Len() = 6) and (a[0] = 250) and (a[5] = 255), 'comprehension up to 255')
+  var top: Int64 := $7FFFFFFFFFFFFFFF
+  var b := [for var i := top - 1 to top do where(i = top) i]
+  sc_check((b.Len() = 1) and (b[0] = top), 'comprehension up to the last Int64')
+  var c := [for var i := hi to lo do i]
+  sc_check(c.Len() = 0, 'comprehension over nothing')
+  var x: Int8 := -128
+  var y: Int8 := 127
+  var d := [for var i := x to y do i]
+  sc_check((d.Len() = 256) and (d[255] = 127), 'comprehension over all of Int8')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
@@ -321,3 +337,4 @@ test_delete_shared()
 test_generic_type_args()
 test_strtoint64()
 test_setlen_huge()
+test_comprehension_max()

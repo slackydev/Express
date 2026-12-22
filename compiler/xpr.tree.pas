@@ -13030,8 +13030,8 @@ var
   ifGuard:       XTree_If;
   forNode:       XTree_Node;
   yieldBody:     XTree_ExprList;
-  colVarName, startVarName, endVarName, varName, uniqueSuffix, resultName, idxName, highVarName, indexVarName: string;
-  colVarDecl, startVarDecl, highVarDecl, indexVarDecl, idxVarDecl, endVarDecl: XTree_VarDecl;
+  colVarName, startVarName, endVarName, varName, uniqueSuffix, resultName, idxName, highVarName, indexVarName, leftVarName: string;
+  colVarDecl, startVarDecl, highVarDecl, indexVarDecl, idxVarDecl, endVarDecl, leftVarDecl: XTree_VarDecl;
   loopCond, loopInc, loopInit, itemAssign, yieldAssign: XTree_Node;
   idxInc, capacityExpr: XTree_Node;
   itemType: XType;
@@ -13061,7 +13061,7 @@ begin
       endVarDecl.Compile(NullResVar, Flags);
       endVarDecl.Free;
 
-      // capacity = if (!end >= !start) (!end - !start + 1) else 0
+      // capacity = if (!end >= !start) (Int(!end) - Int(!start) + 1) else 0
       capacityExpr := XTree_IfExpr.Create(
         XTree_BinaryOp.Create(
           op_GTE,
@@ -13072,13 +13072,23 @@ begin
           op_ADD,
           XTree_BinaryOp.Create(
             op_SUB,
-            XTree_Identifier.Create(endVarName, ctx, FDocPos),
-            XTree_Identifier.Create(startVarName, ctx, FDocPos),
+            XTree_TypeCast.Create(ctx.GetType(xtInt), XTree_Identifier.Create(endVarName, ctx, FDocPos), ctx, FDocPos),
+            XTree_TypeCast.Create(ctx.GetType(xtInt), XTree_Identifier.Create(startVarName, ctx, FDocPos), ctx, FDocPos),
             ctx, FDocPos),
           XTree_Int.Create('1', ctx, FDocPos),
           ctx, FDocPos),
         XTree_Int.Create('0', ctx, FDocPos),
         ctx, FDocPos);
+
+      // var !left := capacity: the loop counts it down. The loop variable can
+      // not tell the end, where that is the highest value of its type.
+      leftVarName := '!left' + uniqueSuffix;
+      leftVarDecl := XTree_VarDecl.Create(
+        leftVarName, capacityExpr, ctx.GetType(xtInt), False, ctx, FDocPos);
+      leftVarDecl.FSettings := ctx.CurrentSetting(Self.FSettings);
+      leftVarDecl.Compile(NullResVar, Flags);
+      leftVarDecl.Free;
+      capacityExpr := XTree_Identifier.Create(leftVarName, ctx, FDocPos);
     end
     else
     begin
@@ -13193,9 +13203,9 @@ begin
           ctx, FDocPos);
 
       loopCond := XTree_BinaryOp.Create(
-        op_LTE,
-        XTree_Identifier.Create(varName, ctx, FDocPos),
-        XTree_Identifier.Create(endVarName, ctx, FDocPos),
+        op_GT,
+        XTree_Identifier.Create(leftVarName, ctx, FDocPos),
+        XTree_Int.Create('0', ctx, FDocPos),
         ctx, FDocPos);
 
       loopInc := XTree_Assign.Create(op_Asgn,
@@ -13206,6 +13216,15 @@ begin
           XTree_Int.Create('1', ctx, FDocPos),
           ctx, FDocPos),
         ctx, FDocPos);
+      loopInc := XTree_ExprList.Create([loopInc,
+        XTree_Assign.Create(op_Asgn,
+          XTree_Identifier.Create(leftVarName, ctx, FDocPos),
+          XTree_BinaryOp.Create(
+            op_SUB,
+            XTree_Identifier.Create(leftVarName, ctx, FDocPos),
+            XTree_Int.Create('1', ctx, FDocPos),
+            ctx, FDocPos),
+          ctx, FDocPos)], ctx, FDocPos);
 
       forNode := XTree_For.Create(loopInit, loopCond, loopInc, loopBody, ctx, FDocPos);
       forNode.FSettings := ctx.CurrentSetting(Self.FSettings);
