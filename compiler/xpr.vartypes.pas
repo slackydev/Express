@@ -502,10 +502,38 @@ begin
   Result := Cur;
 end;
 
+var
+  // The records that Hash, ToString and Equals are in now (with, for Equals,
+  // what they are compared to): one that comes back to itself ends there
+  RecordsOpen, RecordsWith: array of XType;
+  RecordsOpenCount: Int32 = 0;
+
+// How many records back, 0: it is not
+function RecordOpen(T, Other: XType): Int32;
+var i: Int32;
+begin
+  for i := RecordsOpenCount - 1 downto 0 do
+    if (RecordsOpen[i] = T) and (RecordsWith[i] = Other) then Exit(RecordsOpenCount - i);
+  Result := 0;
+end;
+
+procedure OpenRecord(T, Other: XType);
+begin
+  if RecordsOpenCount = Length(RecordsOpen) then
+  begin
+    SetLength(RecordsOpen, RecordsOpenCount * 2 + 16);
+    SetLength(RecordsWith, RecordsOpenCount * 2 + 16);
+  end;
+  RecordsOpen[RecordsOpenCount] := T;
+  RecordsWith[RecordsOpenCount] := Other;
+  Inc(RecordsOpenCount);
+end;
+
 procedure XType_Record.Assert();
 var
   i: Int32;
 begin
+  // (what is behind an array or a pointer is not looked at)
   for i := 0 to Self.FieldTypes.High do
   begin
     if (Self.FieldTypes.Data[i] = nil) then
@@ -522,6 +550,7 @@ var i: Int32;
 begin
   if (not (Other is XType_Record)) or (XType_Record(Other).FieldTypes.Size <> Self.FieldTypes.Size) then
     Exit(False);
+  if Other = Self then Exit(True);
 
   Result := True;
   for i:=0 to Self.FieldTypes.High do
@@ -571,22 +600,28 @@ begin
     Result := Self.Name;
     Exit;
   end;
+  if RecordOpen(Self, nil) > 0 then Exit('record'); // refers to itself
+  OpenRecord(Self, nil);
   Result := 'record(';
   for i:=0 to Self.FieldNames.High do
   begin
     Result += Self.FieldNames.Data[i]+': '+ Self.FieldTypes.Data[i].ToString();
     if i <> Self.FieldNames.High then Result += '; ';
   end;
+  Dec(RecordsOpenCount);
   Result += ')';
 end;
 
 function XType_Record.Equals(Other: XType): Boolean;
 var i: Int32;
 begin
+  if Other = Self then Exit(True);
   Result := (Other.BaseType = xtRecord) and (Other is XType_Record);
 
   if Result = True then
   begin
+    // back at the two that are compared: equal, if the rest is
+    if RecordOpen(Self, Other) > 0 then Exit(True);
     // even though packed can be equal to aligned record we simply say inequal
     if XType_Record(Other).Aligned <> Self.Aligned then
       Exit(False);
@@ -594,19 +629,22 @@ begin
     if XType_Record(Other).FieldNames.Size <> XType_Record(Self).FieldNames.Size then
       Exit(False);
 
+    OpenRecord(Self, Other);
     for i:=0 to Self.FieldNames.High do
-    begin
-      if not Self.FieldTypes.Data[i].Equals(XType_Record(Other).FieldTypes.Data[i]) then
-        Exit(False);
-    end;
+      if Result and not Self.FieldTypes.Data[i].Equals(XType_Record(Other).FieldTypes.Data[i]) then
+        Result := False;
+    Dec(RecordsOpenCount);
   end;
 end;
 
 function XType_Record.Hash(): string;
 var
-  i: Int32;
+  i, Back: Int32;
 begin
   // A record's hash is its structure: R{field1:type1_hash;field2:type2_hash}
+  Back := RecordOpen(Self, nil);
+  if Back > 0 then Exit('rec{' + IntToStr(Back) + '}'); // refers to itself
+  OpenRecord(Self, nil);
   Result := 'rec{';
   for i := 0 to Self.FieldNames.High do
   begin
@@ -615,6 +653,7 @@ begin
       Result := Result + '@' + IntToStr(Self.FieldArm[i]);
     if i < Self.FieldNames.High then Result := Result + ';';
   end;
+  Dec(RecordsOpenCount);
   Result := Result + '}';
 end;
 

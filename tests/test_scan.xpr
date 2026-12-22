@@ -508,6 +508,86 @@ func test_exception_freed()
   sc_freed := 0
   sc_check((sc_handler_loop() = 4) and (sc_freed = 4), 'break and continue do too')
 
+// -- a record that refers to itself -------------------------
+var sc_leafs := 0
+type TScLeaf = class
+  func Free()
+    ref sc_leafs
+    sc_leafs -= 1
+
+type TScTree = record
+  kids: array of TScTree
+  name: String
+  leaf: TScLeaf
+  v: Int
+
+type TScTree2 = record
+  kids: array of TScTree2
+  name: String
+  leaf: TScLeaf
+  v: Int
+
+type PScNode = ^TScNode
+type TScNode = record
+  next: PScNode
+  v: Int
+
+type TScA = record
+  bs: array of TScB
+  v: Int
+type TScB = record
+  list: array of TScA
+  v: Int
+
+func sc_tree(v: Int): TScTree
+  ref sc_leafs
+  sc_leafs += 1
+  Result.v := v
+  Result.name := 'n' + v.ToStr()
+  Result.leaf := new TScLeaf()
+
+func sc_sum(t: TScTree): Int
+  Result := t.v
+  for var k in t.kids do Result += sc_sum(k)
+
+func sc_tree_work()
+  var t := sc_tree(1)
+  t.kids += sc_tree(2)
+  t.kids += sc_tree(3)
+  t.kids[1].kids += sc_tree(4)
+  sc_check(sc_sum(t) = 10, 'a tree of records')
+  var u: TScTree
+  u := t.kids[1]
+  sc_check((u.v = 3) and (u.kids[0].name = 'n4'), 'a branch is copied')
+  sc_check((t = t) and (t != u), 'trees are compared')
+  var other: TScTree2
+  other := t
+  sc_check(other.kids[1].kids[0].v = 4, 'to another type with the same fields')
+  var all: array of TScTree = [t, u, sc_tree(9)]
+  sc_check(sc_sum(all[0]) + sc_sum(all[2]) = 19, 'an array of trees')
+  t := sc_tree(5)
+  sc_check((sc_sum(t) = 5) and (sc_sum(all[0]) = 10), 'the tree is replaced')
+
+func test_recursive_records()
+  ref sc_leafs
+  sc_tree_work()
+  sc_check(sc_leafs = 0, 'all that was in the trees is freed')
+
+  var a, b: TScNode
+  a.v := 4
+  b.next := addr(a)
+  sc_check(b.next^.v = 4, 'a node points to another')
+  b := b.next^
+  sc_check((b.v = 4) and (b.next = nil), 'and is replaced by it')
+
+  var x: TScA
+  var y: TScB
+  y.v := 6
+  y.list += x
+  x.bs += y
+  y := x.bs[0]
+  sc_check((y.v = 6) and (y.list.Len() = 1), 'two records that refer to each other')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
@@ -532,3 +612,4 @@ test_free_with_default()
 test_overload_sign()
 test_capture_after_block()
 test_exception_freed()
+test_recursive_records()
