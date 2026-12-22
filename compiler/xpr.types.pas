@@ -208,6 +208,7 @@ const
 type
   TIntArray    = array of Int32;
   TStringArray = array of string;
+  PStringArray = ^TStringArray;
 
   generic TArrayList<T> = record
   public type

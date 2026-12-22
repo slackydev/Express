@@ -149,7 +149,8 @@ type
   // globals before the linker has placed them.
   ESectionKind = (
     skInit,     // top-level code, run where the unit is imported
-    skFinish,   // finalization sections, release of globals: at program exit
+    skFinish,   // a finalization section, at program exit
+    skRelease,  // the release of the unit's globals, after those
     skFunction  // the body of one function
   );
 
@@ -165,14 +166,33 @@ type
   end;
   TCodeSectionArray = array of TCodeSection;
 
+  // An import as it was asked for: enough to do it again
+  TUnitImport = record
+    Path, Alias: string;
+    UsesUnit: Boolean;          // Pascal `uses`
+    NS: string;                 // the namespace of the importer
+    Settings: TCompilerSettings; // in force there: the unit starts with them
+    Key: string;                // see TCodeUnit.Key
+    ResolvedPath: string;
+    InitSection: Int32;         // from a file: what this import runs, or -1
+  end;
+
   TCodeUnit = record
     Name: string;       // the file it came from
+    Ident: string;      // what it calls itself: `unit Ident`
     FrameTop: Int64;    // end of its globals, a unit address
     Constants: TConstantList;
     StringTable: TStringArray;
     StringMap: TStringToIntDict;
     FrameVars: array of TFrameVarArray;
     UsesUnits: array of Int32;  // the units it imports
+    Key: string;        // of the import that made it (TCompilerContext.UnitIDs)
+    Imports: array of TUnitImport; // all it imports, in order
+    SourceHash: UInt64;
+    Included: TStringArray;        // files its source includes (Pascal)
+    EndSettings: TCompilerSettings; // in force after its import
+    ReleaseSection: Int32; // read from a file (xpr.unitfile): its skRelease, else -1
+    FileHash: UInt64;      // and what its importers depend on, else 0
   end;
   TCodeUnitArray = array of TCodeUnit;
 

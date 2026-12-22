@@ -1,0 +1,100 @@
+// What a unit can offer to those who import it, for tests/test_library.xpr:
+// each kind of type, defaults, generics, inlining, classes to inherit from.
+unit Library
+
+interface
+import 'tests/units/shared.xpr' as Sh
+
+const NAME  := 'library'
+const RATIO := 1.5
+const FIRST := 'f'
+
+type ELevel  = enum(Low = 2, Mid, High = 9)
+type TGrid   = array[1..3] of Int
+type TPoint  = record x, y: Int
+type TPoints = array of TPoint
+type TOp     = lambda(Int): Int
+type TBag<T> = array of T
+
+type TShape = class
+  var Name: String
+  protected var sides: Int
+  constructor Create(AName: String; ASides: Int = 4)
+    self.Name  := AName
+    self.sides := ASides
+  @virtual
+  func Area(): Double
+    Result := 0
+  func Describe(): String
+    Result := self.Name + '/' + self.sides.ToStr() + '/' + self.Area().ToStr()
+  func Free()
+    ref Freed
+    Freed += 1
+
+type TSquare = class(TShape)
+  var w: Double
+  constructor Create(AW: Double)
+    inherited('square')
+    self.w := AW
+  @override
+  func Area(): Double
+    Result := self.w * self.w
+
+type TCell<T> = class
+  var value: T
+  constructor Create(v: T)
+    self.value := v
+  func Get(): T
+    Result := self.value
+
+var Freed: Int
+var Origin: TPoint
+var Grid: TGrid
+
+func TPoint.Sum(): Int
+  Result := self.x + self.y
+func TBag<T>.Last(): T
+  Result := self[self.High()]
+func Pick<T>(a, b: T; second: Bool): T
+  Result := a
+  if second then Result := b
+
+func Scale(x: Int; by: Int = 3): Int
+func Scale(x: Double; by: Int = 3): Double
+func AddBoth(n, x: Int): Int
+func Apply(f: TOp; x: Int): Int
+func Text(level: ELevel): String
+func Fail(msg: String)
+
+@inline
+func Quick(x: Int): Int
+  Result := x * 2 + 1
+
+implementation
+
+func Scale(x: Int; by: Int): Int
+  Result := x * by
+func Scale(x: Double; by: Int): Double
+  ref RATIO
+  Result := x * by * RATIO
+
+func AddBoth(n, x: Int): Int
+  Result := Apply(lambda(x: Int): Int => x + n, x)
+
+func Apply(f: TOp; x: Int): Int
+  Result := f(x)
+
+func Text(level: ELevel): String
+  switch level of
+    case ELevel.Low:  Result := 'low'
+    case ELevel.Mid:  Result := 'mid'
+    case ELevel.High: Result := 'high'
+
+func Fail(msg: String)
+  ref NAME
+  raise Exception(NAME + ': ' + msg)
+
+initialization
+Origin.x := 4
+Origin.y := Sh::LIMIT
+Grid[1] := 10; Grid[2] := 20; Grid[3] := 30

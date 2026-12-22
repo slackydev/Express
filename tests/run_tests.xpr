@@ -39,6 +39,9 @@ import 'tests/test_exceptions.xpr'
 print 'Running test_units:'
 import 'tests/test_units.xpr'
 
+print 'Running test_library:'
+import 'tests/test_library.xpr'
+
 print 'Running test_visibility:'
 import 'tests/test_visibility.xpr'
 

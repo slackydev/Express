@@ -28,7 +28,7 @@ uses
 
 // SearchPaths: more folders for {$I file}, after PascalIncludePaths (the
 // unit search paths of the context that compiles the file)
-function TokenizePascal(filename, script: string; const SearchPaths: TStringArray = nil): TTokenizer;
+function TokenizePascal(filename, script: string; const SearchPaths: TStringArray = nil; IncludedFiles: PStringArray = nil): TTokenizer;
 // the defines every Pascal file starts with: EXPRESS, LAPE and the platform's
 function PascalPlatformDefines(): TStringArray;
 
@@ -177,7 +177,7 @@ begin
   {$IFDEF DARWIN}   Result := Result + ['DARWIN', 'MACOS']; {$ENDIF}       // MACOS
 end;
 
-function TokenizePascal(filename, script: string; const SearchPaths: TStringArray = nil): TTokenizer;
+function TokenizePascal(filename, script: string; const SearchPaths: TStringArray = nil; IncludedFiles: PStringArray = nil): TTokenizer;
 var
   Defines, Included: TStringArray;
   Macros: TMacroDefs;
@@ -188,6 +188,7 @@ begin
   Macros[0].Value := '''f79e177''';
   Included := nil;
   Result := TokenizePascalWith(filename, script, Defines, Macros, Included, 0, SearchPaths);
+  if IncludedFiles <> nil then IncludedFiles^ := Included;
 end;
 
 { Evaluates a {$IF} made of defined(X), not, and, or, parentheses, true and

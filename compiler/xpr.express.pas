@@ -28,7 +28,8 @@ uses
   xpr.BytecodeEmitter,
   xpr.Interpreter,
   xpr.Intermediate,
-  xpr.Bytecode;
+  xpr.Bytecode,
+  xpr.UnitFile;
 
 type
   EExpressLanguage = (xlExpress, xlPascal);
@@ -62,6 +63,7 @@ type
     procedure Apply(const B: TExpressBinding);
     procedure Replay(OldContext: TCompilerContext);
     procedure ApplyValueVars;
+    function Signature(): string;
   public
     function AddVar(const AName: string; const AValue: Variant): TExpressBinder;
     function AddVar(const AName: string; APointer: Pointer; AType: XType): TExpressBinder; overload; // External var
@@ -83,6 +85,9 @@ type
     FIntermediate: TIntermediateCode;
     FBytecode: TBytecode;
     FTree: XTree_Node;
+    FUnitCache: TUnitCache;  // precompiled units, nil: compile from source
+    FOwnsUnitCache: Boolean;
+    FLanguage: EExpressLanguage;
 
     // --- Statistics ---
     FParseTimeMs: Double;
@@ -98,6 +103,11 @@ type
     procedure ClearCompilation;
     procedure CacheTypes;
     procedure RenewContext;
+    procedure SetUnitCacheDir(const Value: string);
+    function GetUnitCacheDir: string;
+    procedure StartContext(const ACode, ASourceName: string; ALanguage: EExpressLanguage);
+    procedure HoldDiagnostic(const Diag: TDiagnostic);
+    function BuildUnit(ctx: TCompilerContext; const Import: TUnitImport; const Request: string): string;
 
   public
     constructor Create;
@@ -105,6 +115,11 @@ type
 
     property Context: TCompilerContext read FContext;
     property Bind: TExpressBinder read FBinder;
+
+    // Where compiled units are kept, so that the next compile that imports
+    // them need not compile them (xpr.unitfile). '', the default: nowhere.
+    property UnitCacheDir: string read GetUnitCacheDir write SetUnitCacheDir;
+    property UnitCache: TUnitCache read FUnitCache;
 
     procedure Compile(const ACode: string; const ASourceName: string = '__main__'; ALanguage: EExpressLanguage = xlExpress);
     procedure CompileFile(const AFileName: string);
@@ -220,6 +235,32 @@ begin
       Apply(FBindings[i]);
 end;
 
+// The names and types that are bound: what compiled units depend on
+function TExpressBinder.Signature(): string;
+var
+  i, j: Int32;
+  T: XType;
+
+  function TypeName(Typ: XType): string;
+  begin
+    if Typ = nil then Exit('nil');
+    Result := Typ.Hash();
+  end;
+
+begin
+  Result := '';
+  for i := 0 to High(FBindings) do
+  begin
+    T := FBindings[i].Typ;
+    if FBindings[i].Kind = bkVarValue then
+      T := FExpress.XprTypeFromVariant(FBindings[i].Value);
+    Result += FBindings[i].Name + ':' + IntToStr(Ord(FBindings[i].Kind)) + ':' + TypeName(T) + '(';
+    for j := 0 to High(FBindings[i].Params) do
+      Result += IntToStr(Ord(FBindings[i].PassBy[j])) + TypeName(FBindings[i].Params[j]) + ',';
+    Result += ')';
+  end;
+end;
+
 function TExpressBinder.AddVar(const AName: string; const AValue: Variant): TExpressBinder;
 var
   B: TExpressBinding;
@@ -320,6 +361,7 @@ destructor TExpress.Destroy;
 begin
   FBinder.Free;
   FContext.Free;
+  if FOwnsUnitCache then FUnitCache.Free;
 
   // no data, no free - inidactes compile failure
   if Length(FInterpreter.Data) <> 0 then
@@ -397,12 +439,24 @@ begin
   FSystemImported := True;
 end;
 
-procedure TExpress.Compile(const ACode: string; const ASourceName: string; ALanguage: EExpressLanguage);
-var
-  tokens: TTokenizer;
-  t, ast_t, emit_t: Double;
-  StartHeapUsed: SizeInt;
-  err: EExpressError;
+function TExpress.GetUnitCacheDir: string;
+begin
+  Result := '';
+  if FUnitCache <> nil then Result := FUnitCache.Directory;
+end;
+
+procedure TExpress.SetUnitCacheDir(const Value: string);
+begin
+  if FOwnsUnitCache then FUnitCache.Free;
+  FUnitCache     := nil;
+  FOwnsUnitCache := Value <> '';
+  if Value = '' then Exit;
+  FUnitCache := TUnitCache.Create(ExpandFileName(Value));
+  FUnitCache.OnBuild := @Self.BuildUnit;
+end;
+
+// A context with all that is there before the program
+procedure TExpress.StartContext(const ACode, ASourceName: string; ALanguage: EExpressLanguage);
 begin
   ClearCompilation;
   if FContextUsed then RenewContext;
@@ -411,6 +465,79 @@ begin
   FContext.MainFileName := ASourceName;
   FBinder.ApplyValueVars;
   EnsureSystemImported;
+  if ALanguage = xlPascal then
+    ImportPascalCompatModules(FContext);
+  if FUnitCache <> nil then
+    FContext.OnLoadUnit := @FUnitCache.Load;
+end;
+
+// Not yet: a unit's hints are in its file, and said when it is loaded
+procedure TExpress.HoldDiagnostic(const Diag: TDiagnostic);
+begin
+end;
+
+// Compiles one unit alone, in a compiler of its own, to write its file. It has
+// the same host and settings, and its own imports come from their files.
+function TExpress.BuildUnit(ctx: TCompilerContext; const Import: TUnitImport; const Request: string): string;
+var
+  Builder: TExpress;
+  Node: XTree_ImportUnit;
+  Importer: TDocPos;
+  i: Int32;
+begin
+  Builder := TExpress.Create;
+  try
+    Builder.FUnitCache := FUnitCache;
+    Builder.FBinder.FBindings := System.Copy(FBinder.FBindings);
+    Builder.FBinder.Replay(FContext);
+    for i := 0 to ctx.LibrarySearchPaths.High do
+      if ctx.LibrarySearchPaths.Data[i] <> 'system' then
+        Builder.FContext.LibrarySearchPaths.Add(ctx.LibrarySearchPaths.Data[i]);
+    Builder.StartContext(ctx.MainFileContents, ctx.MainFileName, FLanguage);
+    CompilePrelude(Builder.FContext);
+    // names the host put in the context itself (not with Bind) are not there
+    if FUnitCache.PreludeHash(Builder.FContext) <> FUnitCache.PreludeHash(ctx) then
+      raise EUnitFile.Create('the host has names of its own in the context');
+
+    Builder.FContext.RecordUnits  := True;
+    Builder.FContext.KeepUnits    := True;
+    Builder.FContext.OnDiagnostic := @Self.HoldDiagnostic;
+    if Import.NS <> '' then
+      Builder.FContext.FNamespaceStack.Init([Import.NS]);
+    Builder.FContext.FSettings := Import.Settings;
+    // imported by the same file, as its folder is where the unit is looked for
+    Importer := NoDocPos;
+    Importer.Document := ctx.MainFileName;
+    if ctx.FCompilingStack.High >= 0 then
+      Importer.Document := ctx.FCompilingStack.Data[ctx.FCompilingStack.High];
+    Node := XTree_ImportUnit.Create(Import.Path, Import.Alias, Builder.FContext, Importer);
+    Node.UsesUnit := Import.UsesUnit;
+    CompileAST(XTree_ExprList.Create(Node, Builder.FContext, NoDocPos), False);
+
+    i := Builder.FContext.UnitIDs.GetDef(Import.Key, 0);
+    if i = 0 then
+      raise EUnitFile.Create('it has another name on its own');
+    Result := WriteUnit(Builder.FContext, i, Request);
+  finally
+    Builder.Free;
+    CacheTypes;   // the builder has set them to its own
+  end;
+end;
+
+procedure TExpress.Compile(const ACode: string; const ASourceName: string; ALanguage: EExpressLanguage);
+var
+  tokens: TTokenizer;
+  t, ast_t, emit_t: Double;
+  StartHeapUsed: SizeInt;
+  err: EExpressError;
+begin
+  FLanguage := ALanguage;
+  StartContext(ACode, ASourceName, ALanguage);
+  if FUnitCache <> nil then
+  begin
+    FUnitCache.Reset();
+    FUnitCache.HostKey := IntToStr(Ord(ALanguage)) + '|' + FBinder.Signature();
+  end;
 
   StartHeapUsed := GetFPCHeapStatus().CurrHeapUsed;
 
@@ -419,14 +546,13 @@ begin
   // Route to the correct pipeline based on requested language
   if ALanguage = xlPascal then
   begin
-    ImportPascalCompatModules(FContext);
-    FContext.StartProgram();
+    CompilePrelude(FContext);
     tokens := TokenizePascal(ASourceName, ACode, FContext.IncludeSearchPaths());
     FTree := ParsePascal(tokens, FContext);
   end
   else
   begin
-    FContext.StartProgram();
+    CompilePrelude(FContext);
     tokens := Tokenize(ASourceName, ACode);
     FTree := Parse(tokens, FContext);
   end;

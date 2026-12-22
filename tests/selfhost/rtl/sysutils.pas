@@ -135,6 +135,12 @@ procedure Flush(var F: TextFile);
 // each %.. spec takes the next item, already a string; %% is a %
 function Format(const Fmt: string; const Args: array of const): string;
 function FileExists(const FileName: string): Boolean;
+function FileAge(const FileName: string): Int64;
+function RenameFile(const OldName, NewName: string): Boolean;
+function DeleteFile(const FileName: string): Boolean;
+function ForceDirectories(const Dir: string): Boolean;
+function GetProcessID: Int32;
+function ParamStr(Index: Int32): string;
 function RolDWord(Value: UInt32; N: Int32): UInt32;
 function GetCurrentDir: string;
 function string.StartsWith(const Value: string): Boolean;
@@ -229,6 +235,37 @@ end;
 function FileExists(const FileName: string): Boolean;
 begin
   Result := False;
+end;
+
+// (no file system here, so no unit files either: xpr.unitfile)
+function FileAge(const FileName: string): Int64;
+begin
+  Result := -1;
+end;
+
+function RenameFile(const OldName, NewName: string): Boolean;
+begin
+  Result := False;
+end;
+
+function DeleteFile(const FileName: string): Boolean;
+begin
+  Result := False;
+end;
+
+function ForceDirectories(const Dir: string): Boolean;
+begin
+  Result := False;
+end;
+
+function GetProcessID: Int32;
+begin
+  Result := 0;
+end;
+
+function ParamStr(Index: Int32): string;
+begin
+  Result := '';
 end;
 
 function FloatToStr(Value: Double; const FS: TFormatSettings): string;

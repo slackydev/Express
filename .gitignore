@@ -6,3 +6,4 @@ lib/
 backup/
 tests/runtests/runtests
 tests/runtests/runtests.exe
+*.xpu

@@ -1,0 +1,66 @@
+// Uses all that tests/units/library.xpr declares. Runs from its source and
+// from its unit file alike (tests/runtests).
+import 'tests/units/library.xpr' as *
+
+func lib_check(cond: Bool; lbl: string)
+  if cond then
+    print 'passed: ' + lbl
+  else
+    print 'FAIL: ' + lbl
+    raise Exception('test_library failed: ' + lbl)
+
+lib_check((NAME = 'library') and (RATIO = 1.5) and (FIRST = 'f'), 'constants')
+lib_check((Ord(ELevel.High) = 9) and (Text(ELevel.Mid) = 'mid'), 'enum')
+lib_check(Grid[1] + Grid[3] = 40, 'static array')
+
+var lp: TPoint
+lp.x := 1; lp.y := 2
+lib_check(lp.Sum() + Origin.x = 7, 'record and its method')
+var lps: TPoints := [lp, Origin]
+lib_check(lps[1].x = 4, 'array of records')
+
+lib_check((Scale(2) = 6) and (Scale(2, 5) = 10), 'default argument')
+lib_check(Scale(2.0) = 9.0, 'overload')
+lib_check(Quick(4) = 9, 'inlined function')
+lib_check(AddBoth(5, 1) = 6, 'closure made in the unit')
+func lib_less(x: Int): Int
+  Result := x - 1
+lib_check(Apply(lib_less, 1) = 0, 'function given to the unit')
+
+// generics: of types here, and of the unit's
+type TIntBag = specialize TBag<Int>
+var bag: TIntBag := [1, 2, 3]
+lib_check(bag.Last() = 3, 'generic array')
+lib_check(Pick('a', 'b', True) = 'b', 'generic function')
+var cell := new TCell<TPoint>(Origin)
+lib_check(cell.Get().x = 4, 'generic class')
+
+// classes: a virtual method through a parent of the unit
+type TDisc = class(TShape)
+  constructor Create()
+    inherited('disc', 1)
+  @override
+  func Area(): Double
+    Result := 3
+type TBigSquare = class(TSquare)
+  @override
+  func Area(): Double
+    Result := inherited() * 10
+
+func lib_shapes()
+  var shapes: array of TShape
+  shapes := [new TSquare(2), new TDisc(), new TBigSquare(3)]
+  var all := ''
+  for var s in shapes do
+    all += s.Describe() + ' '
+  lib_check(all = 'square/4/4 disc/1/3 square/4/90 ', 'classes: ' + all)
+  lib_check((shapes[0] is TSquare) and not (shapes[1] is TSquare) and (shapes[2] is TSquare), 'is')
+lib_shapes()
+lib_check(Freed = 3, 'released objects of the unit: ' + Freed.ToStr())
+
+var lib_msg := ''
+try
+  Fail('no')
+except on E: Exception do
+  lib_msg := E.Message
+lib_check(lib_msg = 'library: no', 'exception from the unit')

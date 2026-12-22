@@ -148,6 +148,40 @@ type
   end;
 
 
+  // A name declared at global scope, in the order they came: what a unit's
+  // file says it declares (xpr.unitfile)
+  TDeclared = record
+    Key: string;
+    Index: Int32;       // in Variables, or -1 for a type
+    Typ: XType;
+    UnitID: Int32;      // compiled as part of this unit
+    Generated: Boolean;
+  end;
+
+  // The tokens a generic was parsed from
+  TTemplateSource = record
+    Node: XTree_Node;
+    UnitID: Int32;      // that declares it, 0 until it is compiled
+    Tokens: TTokenArray;
+  end;
+
+  // What a TXprNativeImport was made from (Lib and Sym '': a call by pointer)
+  TNativeCall = record
+    Import: Pointer;
+    Lib, Sym: string;
+    Typ: XType;
+  end;
+
+  // Puts the unit into the context from a file. Returns its number, or 0 to
+  // have it compiled from source.
+  TLoadUnitEvent = function(ctx: TCompilerContext; const Import: TUnitImport; const DocPos: TDocPos): Int32 of object;
+
+  // What a list in VarDecl holds: the namespace depth, and index in Variables
+  TEncodedVar = record
+    Depth: Int32;
+    Index: Int32;
+  end;
+
   // === Compiler context ======================================================
   TCompiledFile = specialize TDictionary<string, XTree_Node>;
 
@@ -251,6 +285,19 @@ type
     GeneratedVars: array of Boolean;  // by index in Variables
     TypeUnits: TStringToIntDict;      // key in TypeDecl to unit, 0 for all
     GenericTypeUnits: TStringToIntDict; // the same for GenericTypeMap
+    // Precompiled units (xpr.unitfile)
+    OnLoadUnit: TLoadUnitEvent;
+    PreludeUnits: Int32;         // units up to here were there before the program
+    RecordUnits: Boolean;        // keep Declared and Templates, to write a file
+    Declared: array of TDeclared;
+    DeclaredCount, PreludeDeclared: Int32;
+    Templates: array of TTemplateSource;
+    LoadingImports: Int32;       // > 0: an import runs no code here, it leaves..
+    ImportedInit: Int32;         // ..the section to run in this one, or -1
+    UnitTypes: array of XTypeArray; // by unit: the types its file has, by number
+    ClassUIDs: TStringToIntDict;
+    NativeCalls: array of TNativeCall;
+
     FSightOf: Int32;             // the unit FSight is for, 0: none
     FSight: array of Boolean;
 
@@ -295,7 +342,6 @@ type
     DeclarePrivate: Boolean;
     RecordInterface: Boolean;
     InterfaceNames: XStringList;
-    UnitCounter: Int32;
     // finalization sections still to emit at program exit, in import order
     UnitFinalizers: array of XTree_Node;
     // Pascal `uses`: each used unit lives in its own namespace (`unit::`),
@@ -398,6 +444,12 @@ type
     function TypeInSight(const Key: string): Boolean;
     function DeclaringUnit(): Int32;
     function UnseenNote(const Name: string): string;
+    function FindUnitFile(const UnitPath, ImportingFileDir: string; UsesUnit: Boolean): string;
+    procedure NoteDecl(const Key: string; Index: Int32; Typ: XType);
+    procedure NoteTemplate(Node: XTree_Node);
+    procedure NoteNativeImport(Import: Pointer; const Lib, Sym: string; Typ: XType);
+    function MakeClassUID(const Name: string): string;
+    procedure AddClassTable(Typ: XType; const Name: string);
     procedure DelayedImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean = False);
     function UsedNamespaces(): TStringArray;
     function UsedNamespacesLower(): TStringArray;
@@ -614,6 +666,10 @@ operator + (left: XNodeArray; Right: XNodeArray): XNodeArray;
 procedure OpenNodes(var Arr: XNodeArray; At, Count: Int32);
 operator + (left: XTypeArray; Right: XType): XTypeArray;
 
+function EncodeVarIndex(Depth: Int32; Index: Int32): Int64; inline;
+function DecodeVarIndex(Encoded: Int64): TEncodedVar; inline;
+function InternLiteral(const Value: string): string;
+
 implementation
 
 uses
@@ -686,13 +742,6 @@ begin
   LiteralPoolMap.Free;
   LiteralPoolMap := nil;
 end;
-
-
-type
-  TEncodedVar = record
-    Depth: Int32;
-    Index: Int32;
-  end;
 
 function EncodeVarIndex(Depth: Int32; Index: Int32): Int64; inline;
 begin
@@ -844,6 +893,7 @@ begin
   FirstOwnVar := High(Int32);
   TypeUnits   := TStringToIntDict.Create(@HashStr);
   GenericTypeUnits := TStringToIntDict.Create(@HashStr);
+  ClassUIDs   := TStringToIntDict.Create(@HashStr);
 
   NameScopeDepth := 0;
   DetachedCompile := 0;
@@ -883,6 +933,7 @@ begin
   UnitIDs.Free;
   TypeUnits.Free;
   GenericTypeUnits.Free;
+  ClassUIDs.Free;
 
   for i := 0 to Intermediate.ClassVMTs.High do
     Intermediate.ClassVMTs.Data[i].Free;
@@ -1123,6 +1174,7 @@ begin
   Units[Result].FrameTop  := UnitAddr(Result, 0);
   Units[Result].StringMap := TStringToIntDict.Create(@HashStr);
   Units[Result].Constants.Init([]);
+  Units[Result].ReleaseSection := -1;
 end;
 
 // The unit being compiled imports this one
@@ -1139,7 +1191,69 @@ end;
 // sight everywhere, what is declared from here on is not.
 procedure TCompilerContext.StartProgram();
 begin
-  FirstOwnVar := Variables.Size;
+  FirstOwnVar  := Variables.Size;
+  PreludeUnits := High(Units);
+  PreludeDeclared := DeclaredCount;
+end;
+
+// Does nothing unless a unit is compiled to be written to a file, or for what
+// is there before the program (a file refers to that too).
+procedure TCompilerContext.NoteDecl(const Key: string; Index: Int32; Typ: XType);
+begin
+  if (not RecordUnits) and (FirstOwnVar <> High(Int32)) then Exit;
+  if DeclaredCount = Length(Declared) then
+    SetLength(Declared, DeclaredCount * 2 + 256);
+  Declared[DeclaredCount].Key       := Key;
+  Declared[DeclaredCount].Index     := Index;
+  Declared[DeclaredCount].Typ       := Typ;
+  Declared[DeclaredCount].UnitID    := CurrentUnit;
+  Declared[DeclaredCount].Generated := Generating > 0;
+  Inc(DeclaredCount);
+end;
+
+// A generic is declared now, in the current unit
+procedure TCompilerContext.NoteTemplate(Node: XTree_Node);
+var i: Int32;
+begin
+  for i := High(Templates) downto 0 do
+    if Templates[i].Node = Node then
+    begin
+      Templates[i].UnitID := CurrentUnit;
+      Exit;
+    end;
+  if RecordUnits then
+  begin
+    // from a parser that kept no tokens: the unit cannot be written
+    i := Length(Templates);
+    SetLength(Templates, i + 1);
+    Templates[i].Node   := Node;
+    Templates[i].UnitID := CurrentUnit;
+    Templates[i].Tokens := nil;
+  end;
+end;
+
+procedure TCompilerContext.NoteNativeImport(Import: Pointer; const Lib, Sym: string; Typ: XType);
+var n: Int32;
+begin
+  if not RecordUnits then Exit;
+  n := Length(NativeCalls);
+  SetLength(NativeCalls, n + 1);
+  NativeCalls[n].Import := Import;
+  NativeCalls[n].Lib    := Lib;
+  NativeCalls[n].Sym    := Sym;
+  NativeCalls[n].Typ    := Typ;
+end;
+
+function TCompilerContext.MakeClassUID(const Name: string): string;
+var n: SizeInt;
+begin
+  Result := Name;
+  // (the program's own are never in a file: no need to say whose they are)
+  if (CurrentUnit > 1) and (Generating = 0) then
+    Result += '@' + IntToStr(HashText(Units[CurrentUnit].Name + '|' + Units[CurrentUnit].Key) and $FFFFFFFF);
+  n := ClassUIDs.GetDef(Result, 0) + 1;
+  ClassUIDs[Result] := n;
+  if n > 1 then Result += '#' + IntToStr(n);
 end;
 
 // The unit a name declared now belongs to, 0 if all may see it
@@ -1480,10 +1594,37 @@ begin
   end;
 end;
 
+// The file an import names, '' if there is none
+function TCompilerContext.FindUnitFile(const UnitPath, ImportingFileDir: string; UsesUnit: Boolean): string;
+var
+  Ext: string;
+  i: Int32;
+begin
+  Self.LibrarySearchPaths.Add(GetCurrentDir);
+  Result := ResolveUnitPath(UnitPath, ImportingFileDir, Self.LibrarySearchPaths);
+  // `uses Foo` names a unit, not a file: try the source extensions, also
+  // in lower case for case-sensitive file systems
+  // (a dotted unit name, xpr.Types, has no source extension either)
+  Ext := LowerCase(ExtractFileExt(UnitPath));
+  if (Result = '') and ((Ext = '') or not ((Ext = '.xpr') or (Ext = '.pas') or (Ext = '.pp') or (Ext = '.inc'))) then
+    for i := 0 to High(UNIT_EXTENSIONS) do
+    begin
+      // a Pascal `uses` looks for Pascal source first (serial.pas, not system/serial.xpr)
+      if UsesUnit then Ext := UNIT_EXTENSIONS[(i + 1) mod Length(UNIT_EXTENSIONS)]
+      else Ext := UNIT_EXTENSIONS[i];
+      Result := ResolveUnitPath(UnitPath + Ext, ImportingFileDir, Self.LibrarySearchPaths);
+      if Result = '' then
+        Result := ResolveUnitPath(LowerCase(UnitPath) + Ext, ImportingFileDir, Self.LibrarySearchPaths);
+      if Result <> '' then Break;
+    end;
+  Self.LibrarySearchPaths.Pop();
+end;
+
 procedure TCompilerContext.ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean);
 var
   UnitAST: XTree_Node;
-  LangExt, Ext, UnitCode, ResolvedPath, ImportingFileDir, SavedPrivate, CacheKey: string;
+  LangExt, UnitCode, ResolvedPath, ImportingFileDir, SavedPrivate, CacheKey: string;
+  Import: TUnitImport;
   UnitTokenizer: TTokenizer;
   i, UnitID: Int32;
   Known: SizeInt;
@@ -1499,25 +1640,7 @@ begin
     else
       ImportingFileDir := IncludeTrailingBackslash(GetCurrentDir) + ExtractFileDir(DocPos.Document);
 
-  Self.LibrarySearchPaths.Add(GetCurrentDir);
-  ResolvedPath := ResolveUnitPath(UnitPath, ImportingFileDir, Self.LibrarySearchPaths);
-  // `uses Foo` names a unit, not a file: try the source extensions, also
-  // in lower case for case-sensitive file systems
-  // (a dotted unit name, xpr.Types, has no source extension either)
-  Ext := LowerCase(ExtractFileExt(UnitPath));
-  if (ResolvedPath = '') and ((Ext = '') or not ((Ext = '.xpr') or (Ext = '.pas') or (Ext = '.pp') or (Ext = '.inc'))) then
-    for i := 0 to High(UNIT_EXTENSIONS) do
-    begin
-      // a Pascal `uses` looks for Pascal source first (serial.pas, not system/serial.xpr)
-      if UsesUnit then Ext := UNIT_EXTENSIONS[(i + 1) mod Length(UNIT_EXTENSIONS)]
-      else Ext := UNIT_EXTENSIONS[i];
-      ResolvedPath := ResolveUnitPath(UnitPath + Ext, ImportingFileDir, Self.LibrarySearchPaths);
-      if ResolvedPath = '' then
-        ResolvedPath := ResolveUnitPath(LowerCase(UnitPath) + Ext, ImportingFileDir, Self.LibrarySearchPaths);
-      if ResolvedPath <> '' then Break;
-    end;
-  Self.LibrarySearchPaths.Pop();
-
+  ResolvedPath := FindUnitFile(UnitPath, ImportingFileDir, UsesUnit);
   if ResolvedPath = '' then
     RaiseExceptionFmt('Cannot find unit file: `%s`', [UnitPath], DocPos);
 
@@ -1541,6 +1664,19 @@ begin
     CacheKey := UnitPath+':'+CurrentNamespace+UnitAlias;
 
 
+  ImportedInit := -1;
+  Import := Default(TUnitImport);
+  Import.Path         := UnitPath;
+  Import.Alias        := UnitAlias;
+  Import.UsesUnit     := UsesUnit;
+  Import.NS           := CurrentNamespace;
+  Import.Settings     := FSettings;
+  Import.Key          := CacheKey;
+  Import.ResolvedPath := ResolvedPath;
+  Import.InitSection  := -1;
+  if RecordUnits then
+    Insert(Import, Units[CurrentUnit].Imports, Length(Units[CurrentUnit].Imports));
+
   // 1. Check the AST cache. If not found, parse the unit and cache the result.
   //    A unit already imported under the same name in the same namespace is
   //    not compiled again (its body would run twice, its functions clash).
@@ -1549,6 +1685,22 @@ begin
   begin
     if UnitIDs.Get(CacheKey, Known) then NoteUses(Known);
     Exit;
+  end;
+
+  if Assigned(OnLoadUnit) and (FirstOwnVar <> High(Int32)) then
+  begin
+    UnitID := OnLoadUnit(Self, Import, DocPos);
+    if UnitID > 0 then
+    begin
+      NoteUses(UnitID);
+      if RecordUnits then
+        Units[CurrentUnit].Imports[High(Units[CurrentUnit].Imports)].InitSection := ImportedInit;
+      if (LoadingImports = 0) and (ImportedInit >= 0) then
+        Emit(GetInstr(icSECTION, [Immediate(ImportedInit)]), DocPos, FSettings);
+      FSettings := Units[UnitID].EndSettings;
+      Exit;
+    end;
+    ImportedInit := -1;
   end;
 
   FCompilingStack.Add(ResolvedPath);
@@ -1566,6 +1718,7 @@ begin
   UnitID := NewUnit(ResolvedPath);
   NoteUses(UnitID);
   UnitIDs[CacheKey] := UnitID;
+  Units[UnitID].Key := CacheKey;
   RunSection(skInit, UnitID);
   try
     // 1. Parse the unit and cache the result. A unit already imported under
@@ -1575,11 +1728,13 @@ begin
     UnitCode := LoadFileContents(ResolvedPath);
     if UnitCode = '' then
       RaiseExceptionFmt('Cannot find or read unit file: %s', [ResolvedPath], DocPos);
+    if RecordUnits or Assigned(OnLoadUnit) then
+      Units[UnitID].SourceHash := HashText(UnitCode);
 
     LangExt := XprCase(ExtractFileExt(ResolvedPath));
     if (LangExt='.simba') or (LangExt='.pas') or (LangExt='.inc') or (LangExt='.pp') then
     begin
-      UnitTokenizer := TokenizePascal(ResolvedPath, UnitCode, IncludeSearchPaths());
+      UnitTokenizer := TokenizePascal(ResolvedPath, UnitCode, IncludeSearchPaths(), @Units[UnitID].Included);
       try
         UnitAST := ParsePascal(UnitTokenizer, Self);
       finally
@@ -1607,6 +1762,7 @@ begin
     Self.DeclarePrivate   := SavedDeclare;
   end;
   FCompilingStack.Pop();
+  Units[UnitID].EndSettings := FSettings;
 end;
 
 // In TCompilerContext implementation
@@ -1999,7 +2155,7 @@ begin
   for NS in UsedNamespacesLower() do
   begin
     idx := Self.VarDecl[GLOBAL_SCOPE].GetDef(NS + XprCase(Name), NULL_INT_LIST);
-    if idx.Data <> nil then
+    if (idx.Data <> nil) and VarInSight(DecodeVarIndex(idx.Data[0]).Index) then
       Exit(Self.Variables.Data[DecodeVarIndex(idx.Data[0]).Index]);
   end;
 end;
@@ -2065,7 +2221,8 @@ begin
       for NS in UsedNamespacesLower() do
       begin
         PList := Self.VarDecl[GLOBAL_SCOPE].GetRef(NS + LName);
-        if (PList <> nil) and (PList^.Data <> nil) then
+        if (PList <> nil) and (PList^.Data <> nil) and
+           VarInSight(DecodeVarIndex(PList^.Data[0]).Index) then
         begin
           Result := Self.Variables.Data[DecodeVarIndex(PList^.Data[0]).Index];
           Result.NestingLevel := Self.Scope - GLOBAL_SCOPE;
@@ -2313,7 +2470,7 @@ begin
     for NS in UsedNamespacesLower() do
     begin
       Result := TypeDecl[GLOBAL_SCOPE].GetDef(NS + LName, nil);
-      if Result <> nil then Exit;
+      if (Result <> nil) and TypeInSight(NS + LName) then Exit;
     end;
 
   Result := nil;
@@ -2358,9 +2515,10 @@ end;
   Registers a new class type with the compiler. This is the central function
   for creating the runtime Virtual Method Table (VMT).
 *)
-function TCompilerContext.AddClass(Name: string; Typ: XType): TVirtualMethodTable;
+// The runtime table of a class, and its number
+procedure TCompilerContext.AddClassTable(Typ: XType; const Name: string);
 var
-  VMT, ParentVMT: TVirtualMethodTable;
+  Table, ParentVMT: TVirtualMethodTable;
   ParentID: Int32;
   ClassTyp: XType_Class;
 begin
@@ -2381,20 +2539,27 @@ begin
 
   ClassTyp.ClassID := Self.Intermediate.ClassVMTs.Size();
 
-  Result := TVirtualMethodTable.Create(ClassTyp.ClassID, ParentID);
-  if ClassTyp.Name <> '' then Result.Name := ClassTyp.Name else Result.Name := Name;
+  Table := TVirtualMethodTable.Create(ClassTyp.ClassID, ParentID);
+  if ClassTyp.Name <> '' then Table.Name := ClassTyp.Name else Table.Name := Name;
 
   // not needed
   if ClassTyp.Parent <> nil then
   begin
     ParentVMT := Self.Intermediate.ClassVMTs.Data[ParentID];
-    System.Move(ParentVMT.Methods[0], Result.Methods[0], Length(Result.Methods) * SizeOf(Pointer));
+    System.Move(ParentVMT.Methods[0], Table.Methods[0], Length(Table.Methods) * SizeOf(Pointer));
   end;
 
-  Result.DeclType := ClassTyp; // its managed fields: see FinishClasses
+  Table.DeclType := ClassTyp; // its managed fields: see FinishClasses
+  Self.Intermediate.ClassVMTs.Add(Table);
+end;
 
-  Self.Intermediate.ClassVMTs.Add(Result);
-  Self.AddType(Name, ClassTyp, True);
+function TCompilerContext.AddClass(Name: string; Typ: XType): TVirtualMethodTable;
+begin
+  AddClassTable(Typ, Name);
+  if XType_Class(Typ).UID = '' then
+    XType_Class(Typ).UID := MakeClassUID(Name);
+  Result := Self.Intermediate.ClassVMTs.Data[XType_Class(Typ).ClassID];
+  Self.AddType(Name, Typ, True);
 end;
 
 (*
@@ -2525,7 +2690,10 @@ begin
   NoteSpelling(Name);
   TypeDecl[targetScope][XprCase(Name)] := Typ;
   if targetScope = GLOBAL_SCOPE then
+  begin
     TypeUnits[XprCase(Name)] := DeclaringUnit();
+    NoteDecl(XprCase(Name), -1, Typ);
+  end;
   NoteDeclared(DeclaredTypes, XprCase(Name), targetScope);
 
   if Manage then
@@ -2745,6 +2913,7 @@ begin
     Self.VarDecl[GLOBAL_SCOPE][XprCase(PrefixedName)] := declList;
     NoteDeclared(DeclaredVars, XprCase(PrefixedName), GLOBAL_SCOPE);
     Self.TrackNameScope(GLOBAL_SCOPE, XprCase(PrefixedName));
+    NoteDecl(XprCase(PrefixedName), Result, nil);
   end else
   begin
     exists := self.VarDecl[varScope].Get(XprCase(PrefixedName), declList);
@@ -2759,6 +2928,7 @@ begin
     Self.VarDecl[varScope][XprCase(PrefixedName)] := declList;
     NoteDeclared(DeclaredVars, XprCase(PrefixedName), varScope);
     Self.TrackNameScope(varScope, XprCase(PrefixedName));
+    if varScope = GLOBAL_SCOPE then NoteDecl(XprCase(PrefixedName), Result, nil);
   end;
 
   // this acts on whatever is `self.scope`
