@@ -1,0 +1,5 @@
+// an imported file does not see the names of the file that imports it
+func FromImporter(): Int
+  Result := 41
+import 'tests/units/borrows.xpr' as *
+print Borrow()

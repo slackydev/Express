@@ -31,6 +31,8 @@ type
     icERROR,
 
     icPASS,
+    // Runs a section of a unit's code, by its number. The linker makes it a jump.
+    icSECTION,
     // Control flow
     icJMP, icRELJMP, icJFUNC, icJCONT, icJBREAK,
     // Dynamic Object
@@ -141,6 +143,39 @@ type
   end;
   TFrameVarArray = array of TFrameVar;
 
+  // Every unit is compiled to code of its own (see xpr.linker). What one unit
+  // numbers for itself is written as unit shl 32 + number: the offset of a
+  // global variable, a constant, a string. So any unit can refer to another's
+  // globals before the linker has placed them.
+  ESectionKind = (
+    skInit,     // top-level code, run where the unit is imported
+    skFinish,   // finalization sections, release of globals: at program exit
+    skFunction  // the body of one function
+  );
+
+  TCodeSection = record
+    Kind: ESectionKind;
+    UnitID: Int32;
+    Code: TInstructionList;
+    DocPos: TDocPosList;
+    Settings: TSettingsList;
+    // skFunction: its variable, and its place in a class's VMT
+    DataLocation: Int64;
+    ClassID, VMTIndex: Int32;
+  end;
+  TCodeSectionArray = array of TCodeSection;
+
+  TCodeUnit = record
+    Name: string;       // the file it came from
+    FrameTop: Int64;    // end of its globals, a unit address
+    Constants: TConstantList;
+    StringTable: TStringArray;
+    StringMap: TStringToIntDict;
+    FrameVars: array of TFrameVarArray;
+    UsesUnits: array of Int32;  // the units it imports
+  end;
+  TCodeUnitArray = array of TCodeUnit;
+
   TIntermediateCode = record
     Code: TInstructionList;
     DocPos: TDocPosList;
@@ -167,6 +202,12 @@ type
 function Constant(constref Value: Variant; Typ: EExpressBaseType): TConstant;
 procedure Swap(var x,y: TInstructionData); inline;
 
+// The two parts of a unit address. An offset may be a little below zero: the
+// address of item 0 of an array that starts at 1000.
+function UnitAddr(UnitID: Int32; Offset: Int64): Int64; inline;
+function UnitOfAddr(Addr: Int64): Int32; inline;
+function OffsetOfAddr(Addr: Int64): Int64; inline;
+
 operator = (Left, Right: TInstructionData): Boolean;
 
 implementation
@@ -185,6 +226,21 @@ begin
   t := y;
   y := x;
   x := t;
+end;
+
+function UnitAddr(UnitID: Int32; Offset: Int64): Int64;
+begin
+  Result := (Int64(UnitID) shl 32) + Offset;
+end;
+
+function UnitOfAddr(Addr: Int64): Int32;
+begin
+  Result := Int32((Addr + $80000000) shr 32);
+end;
+
+function OffsetOfAddr(Addr: Int64): Int64;
+begin
+  Result := Addr - (Int64(UnitOfAddr(Addr)) shl 32);
 end;
 
 function Constant(constref Value: Variant; Typ: EExpressBaseType): TConstant;

@@ -1,0 +1,27 @@
+// What an importer can take from a unit's own tables: constants, strings, a
+// function it changes, and an array whose item 0 would lie before the unit's
+// first global.
+unit Shared
+
+interface
+  var Far: array[100000..100002] of Int
+
+  const LIMIT := 1000003
+  const GREETING := 'hello from the unit'
+
+  var Hook: func(Int): Int
+
+  func Sum(): Int
+    ref Far
+    Result := Far[100000] + Far[100001] + Far[100002]
+
+  func CallHook(x: Int): Int
+    ref Hook
+    Result := Hook(x) + LIMIT
+
+implementation
+  func Double_(x: Int): Int
+    Result := x * 2
+
+initialization
+  Hook := Double_

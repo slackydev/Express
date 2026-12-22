@@ -420,11 +420,13 @@ begin
   if ALanguage = xlPascal then
   begin
     ImportPascalCompatModules(FContext);
+    FContext.StartProgram();
     tokens := TokenizePascal(ASourceName, ACode, FContext.IncludeSearchPaths());
     FTree := ParsePascal(tokens, FContext);
   end
   else
   begin
+    FContext.StartProgram();
     tokens := Tokenize(ASourceName, ACode);
     FTree := Parse(tokens, FContext);
   end;
@@ -433,7 +435,6 @@ begin
 
   ast_t := MarkTime();
   FIntermediate := CompileAST(FTree, False);
-  FIntermediate.StackPosArr := FTree.ctx.StackPosArr;
   FASTCompileTimeMs := MarkTime() - ast_t;
 
 
@@ -535,7 +536,7 @@ begin
   xprVar := FContext.TryGetGlobalVar(AName);
   if (xprVar <> NullVar) and (xprVar.MemPos in [mpLocal, mpGlobal]) then
   begin
-    Ptr := FInterpreter.Global(xprVar.Addr);
+    Ptr := FInterpreter.Global(FContext.LinkedAddr(xprVar.Addr));
     Typ := xprVar.VarType.BaseType;
     Result := True;
   end;

@@ -178,6 +178,7 @@ type
     Body: XTree_ExprList;
     Flag: TXprVar;
     UnitCTX: TMiniContext;
+    UnitID: Int32;
     Guarded: XTree_Node;
     constructor Create(ABody: XTree_ExprList; AFlag: TXprVar; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
@@ -491,6 +492,7 @@ type
     PreCompiled: Boolean;
     FullyCompiled: Boolean;
     MethodVar: TXprVar;
+    UnitID: Int32; // whose code the body is, once compiled
 
     // Generic type parameter names declared on this function: func Foo<T, U>(...)
     // Empty for non-generic functions.
@@ -515,6 +517,7 @@ type
   XTree_GenericFunction = class(XTree_Node)
     GenericFunction: XTree_Function;
     PrevOverload: XTree_GenericFunction; // an earlier generic of the same name
+    UnitID: Int32; // the unit it is declared in, 0 if all may see it
 
     function AcceptsArgCount(n: Int32): Boolean;
     function OverloadFor(n: Int32): XTree_GenericFunction;
@@ -1085,6 +1088,7 @@ uses
   xpr.Dictionary,
   xpr.ffi,
   ffi,
+  xpr.Linker,
   Math, Variants;
 
 // Compiles a statement that may be skipped, or run many times: its temporaries
@@ -1596,7 +1600,7 @@ begin
     if SelfType <> nil then
       Exit(Format('`%s` has no method `%s`', [SelfType.ToString(), Name]) +
            DidYouMean(Name, MethodNamesOf(ctx, SelfType)));
-    Exit(Format('Function `%s` is not defined', [Name]) + ctx.PrivateNote(Name) + DidYouMean(Name, ctx.VisibleNames()));
+    Exit(Format('Function `%s` is not defined', [Name]) + ctx.PrivateNote(Name) + ctx.UnseenNote(Name) + DidYouMean(Name, ctx.VisibleNames()));
   end;
 
   if SelfType <> nil then
@@ -1688,7 +1692,7 @@ end;
 
 function CompileAST(astnode: XTree_Node; writeTree: Boolean = False; doFree: Boolean = True): TIntermediateCode;
 var
-  i, tryFinallyPatch: Int32;
+  i, u, LateUnit, tryFinallyPatch: Int32;
   managed: TXprVarList;
   FreeLast: array of TXprVar; // by Ord(kind): a dynamic array holds its (managed) items cleanly
   nek: ENativeErrorKind;
@@ -1721,24 +1725,39 @@ begin
 
   // Late releases: the runtime error templates go last
   SetLength(FreeLast, Ord(High(ENativeErrorKind)) + 1);
+  LateUnit := 1;
   for nek := Low(ENativeErrorKind) to High(ENativeErrorKind) do
-    FreeLast[Ord(nek)] := astnode.ctx.TryGetVar(NATIVE_ERROR_TEMPLATES[nek]);
-
-  managed := astnode.ctx.GetGlobalManagedDeclarations();
-  for i := managed.High downto 0 do
   begin
-    // Pass by exception handlers for now
-    IsTemplate := False;
-    for nek := Low(ENativeErrorKind) to High(ENativeErrorKind) do
-      if FreeLast[Ord(nek)] = managed.Data[i] then IsTemplate := True;
-    if IsTemplate then
-      continue;
-
-    astnode.ctx.EmitFinalizeVar(managed.Data[i], True);
+    FreeLast[Ord(nek)] := astnode.ctx.TryGetVar(NATIVE_ERROR_TEMPLATES[nek]);
+    if FreeLast[Ord(nek)] <> NullVar then
+      LateUnit := UnitOfAddr(FreeLast[Ord(nek)].Addr);
   end;
+
+  // The program's globals first, then each unit's own, the last imported first
+  u := 1;
+  repeat
+    if u > 1 then astnode.ctx.RunSection(skFinish, u);
+    managed := astnode.ctx.GetGlobalManagedDeclarations(u);
+    for i := managed.High downto 0 do
+    begin
+      // Pass by exception handlers for now
+      IsTemplate := False;
+      for nek := Low(ENativeErrorKind) to High(ENativeErrorKind) do
+        if FreeLast[Ord(nek)] = managed.Data[i] then IsTemplate := True;
+      if IsTemplate then
+        continue;
+
+      astnode.ctx.EmitFinalizeVar(managed.Data[i], True);
+    end;
+    if u > 1 then astnode.ctx.CloseSection();
+    if u = 1 then u := High(astnode.ctx.Units) else Dec(u);
+  until u <= 1;
+
   // Free Exception handlers
+  if LateUnit > 1 then astnode.ctx.RunSection(skFinish, LateUnit);
   for nek := High(ENativeErrorKind) downto Low(ENativeErrorKind) do
     if FreeLast[Ord(nek)] <> NullVar then astnode.ctx.EmitFinalizeVar(FreeLast[Ord(nek)], True);
+  if LateUnit > 1 then astnode.ctx.CloseSection();
 
 
   // Emit final program RET directly. XTree_Return would call GetManagedDeclarations
@@ -1754,7 +1773,9 @@ begin
     astnode.DelayedCompile(NullResVar);
   end;
 
+  astnode.ctx.PlaceUnits();
   astnode.ctx.FinishClasses();
+  LinkUnits(astnode.ctx);
   Result := astnode.ctx.Intermediate;
 end;
 
@@ -2578,6 +2599,7 @@ begin
   Self.Flag    := AFlag;
   // the unit's namespaces and file, to compile the body as part of the unit
   Self.UnitCTX := ACTX.GetMiniContext();
+  Self.UnitID  := ACTX.CurrentUnit;
   Self.Guarded := nil;
 end;
 
@@ -2587,10 +2609,12 @@ var
 begin
   ProgramCTX := ctx.GetMiniContext();
   ctx.SetMiniContext(UnitCTX);
+  ctx.RunSection(skFinish, UnitID);
   try
     Guarded := XTree_If.Create([XTree_VarStub.Create(Flag, ctx, FDocPos)], [Body], nil, ctx, FDocPos);
     Guarded.Compile(NullResVar, Flags);
   finally
+    ctx.CloseSection();
     ctx.SetMiniContext(ProgramCTX);
     ProgramCTX.Free();
   end;
@@ -2621,6 +2645,7 @@ begin
   if Length(TypeParams) > 0 then
   begin
     ctx.GenericTypeMap[XprCase(Self.Name)] := Self;
+    ctx.GenericTypeUnits[XprCase(Self.Name)] := ctx.DeclaringUnit();
     Self.GenericNS := ctx.CurrentNamespace;
     Exit(NullResVar);
   end;
@@ -2688,7 +2713,7 @@ begin
       Self.FResType := ctx.GetType(Self.Name);
     end
     else
-      ctx.RaiseException(Format(eUndefinedIdentifier, [Self.Name]) + ctx.PrivateNote(Self.Name) + DidYouMean(Self.Name, ctx.VisibleNames()), FDocPos);
+      ctx.RaiseException(Format(eUndefinedIdentifier, [Self.Name]) + ctx.PrivateNote(Self.Name) + ctx.UnseenNote(Self.Name) + DidYouMean(Self.Name, ctx.VisibleNames()), FDocPos);
   end;
   Result := inherited;
 end;
@@ -3715,6 +3740,7 @@ begin
   if Length(TypeParams) > 0 then
   begin
     ctx.GenericTypeMap[XprCase(Self.ClassDeclName)] := Self;
+    ctx.GenericTypeUnits[XprCase(Self.ClassDeclName)] := ctx.DeclaringUnit();
     Self.GenericNS := ctx.CurrentNamespace;
     Exit(NullResVar);
   end;
@@ -4730,7 +4756,7 @@ begin
     ctx.ResolveToFinalType(Self.RetType);
 
     if HasUnknownRet and (Self.RetType = nil) then
-      ctx.RaiseException(Format(eUndefinedType, [RetName]) + DidYouMean(RetName, ctx.VisibleTypeNames()), Self.FDocPos);
+      ctx.RaiseException(Format(eUndefinedType, [RetName]) + ctx.UnseenNote(RetName) + DidYouMean(RetName, ctx.VisibleTypeNames()), Self.FDocPos);
 
     FResType := Self.RetType;
   end;
@@ -4953,6 +4979,7 @@ var
 begin
   if PreCompiled then
     Exit(methodVar);
+  Self.UnitID := ctx.CurrentUnit;
 
   Self.ProcessAnnotations();
 
@@ -5168,6 +5195,7 @@ begin
   tryExceptPatch := -1;
 
   Self.PushCompilerSetting();
+  ctx.OpenSection(skFunction, Self.UnitID);
 
   isNative := Self.Values.Get('native', nativeVal);
 
@@ -5176,10 +5204,10 @@ begin
   if XType_Method(Self.MethodVar.VarType).ClassMethod then
   begin
     SelfClass := XType_Method(Self.MethodVar.VarType).GetClass() as XType_Class;
-    ctx.PushVirtualMethod(MethodVar.Addr, SelfClass.ClassID, Self.Extra);
+    ctx.SetFunction(MethodVar.Addr, SelfClass.ClassID, Self.Extra);
   end
   else
-    ctx.PushFunction(MethodVar.Addr);
+    ctx.SetFunction(MethodVar.Addr);
 
   Self.Emit(GetInstr(icPASS, [ctx.RegConst(Name)]), Self.FDocPos);
 
@@ -5297,6 +5325,7 @@ begin
     ctx.SetMiniContext(CreationCTX);
     CreationCTX.Free();
     ctx.PopCurrentMethod();
+    ctx.CloseSection();
     Self.PopCompilerSetting();
     FullyCompiled := True;
   end;
@@ -5325,6 +5354,7 @@ begin
      (Existing <> Self) and (Self.PrevOverload = nil) then
     Self.PrevOverload := XTree_GenericFunction(Existing);
   ctx.GenericMap[XprCase(Self.GenericFunction.Name)] := Self;
+  Self.UnitID := ctx.DeclaringUnit();
   Result := NullResVar;
 end;
 
@@ -5347,7 +5377,7 @@ begin
   Guard := 0;
   while (G <> nil) and (Guard < 64) do
   begin
-    if G.AcceptsArgCount(n) then Exit(G);
+    if ctx.UnitInSight(G.UnitID) and G.AcceptsArgCount(n) then Exit(G);
     G := G.PrevOverload;
     Inc(Guard);
   end;
@@ -5423,7 +5453,7 @@ begin
     Guard := 0;
     while (G <> nil) and (Guard < 64) do
     begin
-      if (G.GenericFunction.SelfType <> nil) and SelfFits(G.GenericFunction) then AnySelfFits := True;
+      if ctx.UnitInSight(G.UnitID) and (G.GenericFunction.SelfType <> nil) and SelfFits(G.GenericFunction) then AnySelfFits := True;
       G := G.PrevOverload;
       Inc(Guard);
     end;
@@ -5434,7 +5464,7 @@ begin
   Guard := 0;
   while (G <> nil) and (Guard < 64) do
   begin
-    if G.AcceptsArgCount(Length(ArgTypes)) and
+    if ctx.UnitInSight(G.UnitID) and G.AcceptsArgCount(Length(ArgTypes)) and
        ((G.GenericFunction.SelfType <> nil) = (ASelfType <> nil)) and
        SelfFits(G.GenericFunction) and G.ConstraintsFit(ASelfType, ArgTypes) then Exit(G);
     G := G.PrevOverload;
@@ -6006,7 +6036,8 @@ begin
   // Not a generic function - try as a generic TYPE (standalone pre-instantiation).
   // e.g. `specialize TBox<Bool>` in statement position to ensure the type exists.
   // Build a mangled name: TBox_Bool, TMap_Int_String, etc.
-  if ctx.GenericTypeMap.Contains(XprCase(FuncName)) then
+  if ctx.GenericTypeMap.Contains(XprCase(FuncName)) and
+     ctx.UnitInSight(ctx.GenericTypeUnits.GetDef(XprCase(FuncName), 0)) then
   begin
     mangledName := FuncName;
     for i := 0 to High(ExplicitTypes) do
@@ -9215,9 +9246,8 @@ var
        (R.VarType is XType_Enum) and XType_Enum(R.VarType).MemberValue(XTree_Identifier(N).Name, V) then
       Exit(True);
     if (R.MemPos <> mpConst) or (R.VarType = nil) or not (R.VarType.BaseType in XprOrdinalTypes) or
-       (R.Addr < 0) or (R.Addr >= ctx.Intermediate.Constants.Size) then Exit;
+       not ctx.GetConst(R.Addr, C) then Exit;
 
-    C := ctx.Intermediate.Constants.Data[R.Addr];
     case C.typ of
       xtBool:        V := Ord(C.val_b);
       xtAnsiChar:    V := Ord(C.val_c);
@@ -9918,7 +9948,7 @@ begin
       FDocPos);
 
   // Use a unique name so nested try-finally blocks don't collide.
-  uniqueSuffix := '_' + IntToStr(ctx.CodeSize());
+  uniqueSuffix := '_' + IntToStr(ctx.CodeTotal());
   varName := '!EFin' + uniqueSuffix;
 
   ErrorIdent := XTree_Identifier.Create(varName, FContext, FDocPos);
@@ -10189,7 +10219,7 @@ begin
   Self.ProcessAnnotations();
   Self.PushCompilerSetting();
 
-  uniqueSuffix := '_' + IntToStr(ctx.CodeSize());
+  uniqueSuffix := '_' + IntToStr(ctx.CodeTotal());
   loopVarName  := XTree_Identifier(LoopVar).Name;
   endVarName   := '!forto_end' + uniqueSuffix;
 
@@ -10359,7 +10389,7 @@ begin
     end;
   end;
 
-  uniqueSuffix := '_' + IntToStr(ctx.CodeSize());
+  uniqueSuffix := '_' + IntToStr(ctx.CodeTotal());
   colVarName   := '!col' + uniqueSuffix;
   highVarName  := '!h'   + uniqueSuffix;
   indexVarName := '!i'   + uniqueSuffix;
@@ -12806,7 +12836,7 @@ var
   arrayType:     XType_Array;
   tempVar:       TXprVar;
   tmpIdx:        Int32;
-  savedStackPos: SizeInt;
+  savedStackPos: Int64;
 begin
   if FResType = nil then
   begin
@@ -12869,7 +12899,7 @@ var
   idxInc, capacityExpr: XTree_Node;
   itemType: XType;
 begin
-  uniqueSuffix := '_lc' + IntToStr(ctx.CodeSize());
+  uniqueSuffix := '_lc' + IntToStr(ctx.CodeTotal());
   resultName   := '!result' + uniqueSuffix;
   idxName      := '!idx'    + uniqueSuffix;
 

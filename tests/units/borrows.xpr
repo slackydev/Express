@@ -1,0 +1,3 @@
+// Uses names of whoever imports it, which it cannot see.
+func Borrow(): Int
+  Result := FromImporter() + 1
