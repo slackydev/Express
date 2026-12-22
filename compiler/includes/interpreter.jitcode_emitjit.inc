@@ -686,11 +686,14 @@ var
   // The block may be freed only with this
   function NewOp(const Instr: TBytecodeInstruction): PJitOp;
   begin
-    System.New(Result);
+    if JitOpCount >= Length(JitOps) * JIT_OPS_CHUNK then
+    begin
+      SetLength(JitOps, Length(JitOps) + 1);
+      JitOps[High(JitOps)] := GetMem(JIT_OPS_CHUNK * SizeOf(TJitOp));
+    end;
+    Result := PJitOp(JitOps[JitOpCount div JIT_OPS_CHUNK]) + JitOpCount mod JIT_OPS_CHUNK;
     Result^.Instr := Instr;
     Result^.Loc   := CodeList + i;
-    if JitOpCount >= Length(JitOps) then SetLength(JitOps, JitOpCount * 2 + 64);
-    JitOps[JitOpCount] := Result;
     Inc(JitOpCount);
   end;
 
@@ -732,6 +735,12 @@ var
     Emitter.WriteBytes([$49, $89, $FB]);                    // mov r11, rdi
     {$ENDIF}
     CallThunk(Pointer(Func));
+  end;
+
+  // the same for a routine that only has to know where it is
+  procedure CallLocHelper(Func: TJitLocFunc);
+  begin
+    CallHelper(TJitHostFunc(Func), PJitOp(CodeList + i));
   end;
 
   // an instruction with r11 (JitCtx) as its base, on a field of the
@@ -1495,9 +1504,9 @@ var
             end;
           end;
         ckCallRaised:
-          CallHelper(@JitCallRaised, NewOp((CodeList+i)^));
+          CallLocHelper(@JitCallRaised);
         ckOverflow:
-          CallHelper(@JitOverflow, NewOp((CodeList+i)^));
+          CallLocHelper(@JitOverflow);
         ckFault:
           begin
             Colds[c].Resume := Emitter.CurrentPosition;
@@ -1511,7 +1520,7 @@ var
             ok := Emitter.Jcc_Rel32(jne);
             Emitter.MOV_Reg_Mem_i64(rax, rax, 0);
             Here(ok);
-            CallHelper(@JitFaulted, NewOp((CodeList+i)^));
+            CallLocHelper(@JitFaulted);
           end;
       end;
       JumpToNode(Emitter.JMP_Rel32, node);
@@ -1598,8 +1607,9 @@ var
   end;
 
 begin
-  JitFailAt := 0;
-  JitLeaves := False;
+  JitFailAt  := 0;
+  JitLeaves  := False;
+  JitOpCount := JitOpsKept; // a block given up on leaves its own
 
   // A bail-out resumes the interpreter at the failing instruction. The first
   // instruction of a trace is overwritten by bcJIT, so resuming there would
@@ -2733,6 +2743,7 @@ begin
       Inc(JitFaultCount);
     end;
   KeepCode(TotalSize);
+  JitOpsKept := JitOpCount;
   if hasCalls then
     Self.JitHasCalls := True;
   Result := ExecMem;
