@@ -1674,7 +1674,7 @@ end;
 function TransferableData(x: TInstructionData; y: TXprVar): Boolean;
 begin
   // x must be the very slot y names: only then is the instruction the one that produced y.
-  Result := (x.Addr = y.Addr) and (x.Pos = y.MemPos) and (BaseIntType(x.BaseType) = BaseIntType(y.VarType.BaseType)) and
+  Result := (x.Arg = y.Addr) and (x.Pos = y.MemPos) and (BaseIntType(x.BaseType) = BaseIntType(y.VarType.BaseType)) and
             (x.NestingLevel = y.NestingLevel) and (x.Reference = y.Reference) and
             (x.IsTemporary = y.IsTemporary);
 end;
@@ -12106,7 +12106,7 @@ var
         begin
           if TransferableData(last_instr_ptr^.Args[2], RightVar) then
           begin
-            last_instr_ptr^.Args[2].Addr := LeftVar.Addr;
+            last_instr_ptr^.Args[2].Arg := LeftVar.Addr;
             last_instr_ptr^.Args[2].Pos  := LeftVar.MemPos;
             Exit(True);
           end;
@@ -12116,7 +12116,7 @@ var
         begin
           if TransferableData(last_instr_ptr^.Args[0], RightVar) then
           begin
-            last_instr_ptr^.Args[0].Addr := LeftVar.Addr;
+            last_instr_ptr^.Args[0].Arg := LeftVar.Addr;
             last_instr_ptr^.Args[0].Pos  := LeftVar.MemPos;
             Exit(True);
           end;

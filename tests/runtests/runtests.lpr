@@ -28,6 +28,7 @@ begin
     WriteLn('Units compiled: ', Script.UnitCache.Built, ', read from their files: ', Script.UnitCache.Loaded);
   try
     Script.Run();
+    if Script.VM.UnhandledError then ExitCode := 1;
   except
     on E: Exception do
     begin
