@@ -11,15 +11,13 @@ uses
   xpr.Types,
   xpr.Express;
 
+procedure RunScript(const FileName: string);
 var
   Script: TExpress;
 begin
-  FormatSettings.DecimalSeparator := '.';
-  FormatSettings.ThousandSeparator := ',';
-
   Script := TExpress.Create();
   Script.Context.LibrarySearchPaths.Add('../../');
-  Script.CompileFile('../run_tests.xpr');
+  Script.CompileFile(FileName);
   WriteLn(Script.BC.ToString());
   try
     Script.Run();
@@ -32,4 +30,13 @@ begin
     end;
   end;
   Script.Free();
+end;
+
+begin
+  FormatSettings.DecimalSeparator := '.';
+  FormatSettings.ThousandSeparator := ',';
+
+  RunScript('../run_tests.xpr');
+  // by itself: it is compiled differently in a program with the JIT off somewhere
+  RunScript('../test_jit_whole.xpr');
 end.

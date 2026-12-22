@@ -60,6 +60,9 @@ import 'tests/test_frameinit.xpr'
 print 'Running test_jit:'
 import 'tests/test_jit.xpr'
 
+print 'Running test_jit_whole:'
+import 'tests/test_jit_whole.xpr'
+
 print 'Running test_class_release:'
 import 'tests/test_class_release.xpr'
 
