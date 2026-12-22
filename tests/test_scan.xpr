@@ -3,6 +3,8 @@
 // Each section covers one fix. Every check prints passed/FAIL.
 // ============================================================
 
+import 'system/collections.xpr' as *
+
 func sc_check(cond: Bool; lbl: string)
   if (cond) then
     print 'passed: ' + lbl
@@ -92,6 +94,24 @@ func sc_float_old_copy(n: Int): Float
 func test_float_old_copy()
   sc_check(sc_float_old_copy(100) = 13.0, 'JIT reads the new value of a float')
 
+// -- dictionary keys whose hash does not fit 31 bits ----------
+func test_dictionary_keys()
+  var d := new TDictionary<String, Int>()
+  var keys := ['username', 'filename', 'password', 'description', 'abcdef', 'a', 'hello world']
+  for (var i := 0; i < keys.Len(); i += 1) do d[keys[i]] := i
+  var ok := d.Len() = keys.Len()
+  for (var i := 0; i < keys.Len(); i += 1) do
+    if (not d.ContainsKey(keys[i])) or (d[keys[i]] != i) then ok := False
+  sc_check(ok, 'every string key is found again')
+  var many := new TDictionary<String, Int>()
+  for (var i := 0; i < 2000; i += 1) do many['some long key ' + i.ToStr()] := i
+  ok := many.Len() = 2000
+  for (var i := 0; i < 2000; i += 1) do
+    if many['some long key ' + i.ToStr()] != i then ok := False
+  sc_check(ok, '2000 long keys, through resizes')
+  sc_check(d.Remove('username') and not d.ContainsKey('username'), 'removed key')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
+test_dictionary_keys()
