@@ -176,6 +176,8 @@ const
     'if(self = nil) then return'                               + LineEnding +
     'var loc := self;'                                         + LineEnding +
     'var N := loc.len();'                                      + LineEnding +
+    '@opt(''rangechecks:on'')'                                 + LineEnding +
+    'if weights.Len() < N then weights[-1] := weights[-1]'     + LineEnding +
     'if N <= 1 then return;'                                   + LineEnding +
     'const RUN := 24'                                          + LineEnding +
     'var bufL: TypeOf(self)'                                   + LineEnding +

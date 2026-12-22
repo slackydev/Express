@@ -229,6 +229,20 @@ func test_sort_user_min()
   a.Sort(w)
   sc_check((a[0] = 40) and (a[39] = 1), 'weighted sort beside it')
 
+// -- fewer weights than items ---------------------------------
+func test_short_weights()
+  var a := [5, 4, 3, 2, 1]
+  var w := [1, 2]
+  var got := ''
+  try
+    a.Sort(w)
+  except on E: ERangeError do
+    got := 'range'
+  sc_check((got = 'range') and (a = [5, 4, 3, 2, 1]), 'sort with too few weights raises')
+  w := [1, 2, 3, 4, 0, 9]
+  a.Sort(w)
+  sc_check(a = [1, 5, 4, 3, 2], 'more weights than items')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
@@ -237,3 +251,4 @@ test_loop_record()
 test_sort_managed()
 test_insert()
 test_sort_user_min()
+test_short_weights()
