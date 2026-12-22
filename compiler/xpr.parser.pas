@@ -56,6 +56,7 @@ type
     FLooping:   Int32;
     FInFunction:Int32;
     FStopAtIn: Boolean;
+    FLambdaEnd: Int32; // the token after the block of the last lambda
     // In a unit: the column its section words (interface, ...) start at, so
     // a block ends at the next section; -1 elsewhere.
     FSectionIndent: Int32;
@@ -255,6 +256,7 @@ begin
   FLooping     := 0;
   FInFunction  := 0;
   FStopAtIn    := False;
+  FLambdaEnd   := -1;
   FSectionIndent := -1;
   FLineInsenstive.Init([False]);
 end;
@@ -522,6 +524,9 @@ function TParser.OperatorPrecedence(): Int8;
 var def: TOperatorPrecedence = (prec: -1; assoc: 0);
 begin
   if FStopAtIn and (Current.Token = tkKW_IN) then Exit(-1);
+  // what follows the block of a lambda is a new statement, also when it starts
+  // like an operator (`if`, `(`, `-`)
+  if (FPos = FLambdaEnd) and (FTokenizer.Tokens[FPos-1].Token in SEPARATORS) then Exit(-1);
   Result := PrecedenceMap.GetDef(Current.Token, def).prec;
 end;
 
@@ -1833,7 +1838,8 @@ begin
     Body := ParseBlockAsExprList(myIndent, [tkRPARENTHESES]);
 
     ResetInsesitive();
-    if HasBlockBox then Consume(tkRPARENTHESES);
+    if HasBlockBox then Consume(tkRPARENTHESES)
+    else if isLambda then FLambdaEnd := FPos;
   end;
 
   Result := XTree_Function.Create(Name, Args, ByRef, Types, Ret, Body, FContext, HeaderDocPos);

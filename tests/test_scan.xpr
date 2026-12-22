@@ -585,6 +585,18 @@ func test_with_held()
       sc_check((way = 2) and (E.Message = 'd'), 'an exception leaves a with')
     sc_check(sc_with_log = '-d', 'released once after way ' + way.ToStr())
 
+// what follows a lambda with a block is a statement of its own
+func test_after_lambda()
+  var a, b, n: Int
+  var times: lambda(Int): Int := lambda(x: Int): Int
+    Result := x * 2
+  if times(3) = 6 then
+    n := 1
+  times := lambda(x: Int): Int
+    Result := x * 3
+  (a, b) := [times(1), 4]
+  sc_check((n = 1) and (a = 3) and (b = 4), 'a statement after a lambda')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
@@ -611,3 +623,4 @@ test_capture_after_block()
 test_exception_freed()
 test_nested_same_name()
 test_with_held()
+test_after_lambda()
