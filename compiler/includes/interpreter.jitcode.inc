@@ -252,7 +252,8 @@ var
   RetInstructionSize: Byte;
   raw: TByteArray; k: Int32;
 
-  procedure PatchLocalSentinels(Block: PByte; Size: NativeUInt; const Instr: TBytecodeInstruction);
+  procedure PatchSentinels(Block: PByte; Size: NativeUInt; const Instr: TBytecodeInstruction;
+                           const Sentinels: array of UInt32);
   var
     p: PByte;
     v, patched: UInt32;
@@ -263,10 +264,11 @@ var
     while NativeUInt(p) <= NativeUInt(Block) + Size - SizeOf(UInt32) do
     begin
       Move(p^, v, SizeOf(UInt32));
-      for s := 0 to High(JIT_SENTINEL) do
-        if v = JIT_SENTINEL[s] then
+      for s := 0 to High(Sentinels) do
+        // 32-bit moves 8 bytes in two halves: the second is 4 past the sentinel
+        if (v = Sentinels[s]) {$IFDEF CPU32}or (v = Sentinels[s] + 4){$ENDIF} then
         begin
-          patched := UInt32(Instr.Args[s].Data.Addr);
+          patched := UInt32(Instr.Args[s].Data.Addr) + (v - Sentinels[s]);
           Move(patched, p^, SizeOf(UInt32));
           Break;
         end;
@@ -274,27 +276,6 @@ var
     end;
   end;
 
-  procedure PatchConstSentinels(Block: PByte; Size: NativeUInt; const Instr: TBytecodeInstruction);
-  var
-    p: PByte;
-    v, patched: UInt32;
-    s: Integer;
-  begin
-    if Size < SizeOf(UInt32) then Exit;
-    p := Block;
-    while NativeUInt(p) <= NativeUInt(Block) + Size - SizeOf(UInt32) do
-    begin
-      Move(p^, v, SizeOf(UInt32));
-      for s := 0 to High(JIT_CONST_SENTINEL) do
-        if v = JIT_CONST_SENTINEL[s] then
-        begin
-          patched := UInt32(Instr.Args[s].Data.Addr);
-          Move(patched, p^, SizeOf(UInt32));
-          Break;
-        end;
-      Inc(p);
-    end;
-  end;
 var
   SnipSize: NativeUInt;
   IsArg0Const, IsArg1Const: Boolean;
@@ -350,8 +331,8 @@ begin
 
     Move(dataPtrs[j].start_^, Pointer(NativeUInt(ExecMem) + offset)^, SnipSize);
 
-    PatchLocalSentinels(PByte(NativeUInt(ExecMem) + offset),SnipSize,(CodeList + j)^);
-    PatchConstSentinels(PByte(NativeUInt(ExecMem) + offset),SnipSize,(CodeList + j)^);
+    PatchSentinels(PByte(NativeUInt(ExecMem) + offset), SnipSize, (CodeList + j)^, JIT_SENTINEL);
+    PatchSentinels(PByte(NativeUInt(ExecMem) + offset), SnipSize, (CodeList + j)^, JIT_CONST_SENTINEL);
 
     {$IFDEF VERBOSE_EX}
     code := (CodeList + j)^.Code;

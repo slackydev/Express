@@ -47,6 +47,7 @@ unit ffi;
 {$I header.inc}
 {$hints off}
 {$packrecords c}
+{$packenum 4} // as in C: header.inc has 1
 
 interface
 

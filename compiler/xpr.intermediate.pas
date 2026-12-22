@@ -251,7 +251,7 @@ uses typinfo, xpr.Utils;
 operator = (Left, Right: TInstructionData): Boolean;
 begin
   // Dont check basetype, as it might be irrelevant, legal casts.
-  Result := (Left.Pos = Right.Pos) and (Left.Addr = Right.Addr);
+  Result := (Left.Pos = Right.Pos) and (Left.Arg = Right.Arg);
 end;
 
 procedure Swap(var x,y: TInstructionData);

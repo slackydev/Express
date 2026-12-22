@@ -18,6 +18,13 @@ unit xpr.Interpreter;
 {$hints off}
 {$R-}
 
+// A superinstruction is code copied from between the interpreter's labels, and
+// called: the return address is on the stack then. On 32-bit the interpreter's
+// variables must be reached from ebp, from esp they would be off by 4.
+{$IF Defined(CPUI386) and not Defined(EXPRESS)}
+  {$OPTIMIZATION NOSTACKFRAME}
+{$ENDIF}
+
 interface
 
 uses

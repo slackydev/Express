@@ -46,10 +46,10 @@ func sa_local_loop(): Int
 
 func test_static_layout()
   sa_check(SizeOf(TSaVec) = 24, '1.1 SizeOf array[3] of Double is 24')
-  sa_check(SizeOf(TSaRec) = 40, '1.2 a static array field is inline in a record')
+  sa_check(SizeOf(TSaRec) = 24 + 2 * SizeOf(Pointer), '1.2 a static array field is inline in a record')
   sa_check(SizeOf(TSaGrid) = 24, '1.3 array[2, 3] of Int32 is 24 bytes')
   var r: TSaRec
-  sa_check((Pointer(Addr(r.tag)) - Pointer(Addr(r))) = 32, '1.4 the field after it sits past its items')
+  sa_check((Pointer(Addr(r.tag)) - Pointer(Addr(r))) = 24 + SizeOf(Pointer), '1.4 the field after it sits past its items')
 
 func test_static_values()
   var a: array[3] of Int
