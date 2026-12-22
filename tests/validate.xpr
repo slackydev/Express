@@ -1,0 +1,10 @@
+// Checks for the tests: prints what was found and stops if it is wrong.
+{$assertions on}
+
+func Validate(actual: Bool; msg: String)
+  print actual
+  Assert(actual, msg)
+
+func Validate(actual, expected: String; msg: String)
+  print actual
+  Assert(actual = expected, msg)

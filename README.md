@@ -157,6 +157,9 @@ import 'shapes.xpr' as S
 print S::Area(2)
 ```
 
+An imported file, a unit or not, sees what it imports itself (and what that
+imports), never the names of the file that imports it.
+
 Sections are written flat, as in Pascal; indenting the declarations under the
 section words is allowed too. Pascal units (`unit X; interface ... end.`) work the same way through
 `uses X`, which finds `X.xpr`, `X.pas` or `X.pp`, so Pascal and Express units

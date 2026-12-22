@@ -4,6 +4,7 @@
 import 'tests/units/geometry.xpr' as G
 import 'tests/units/geometry.xpr' as G   // a second import is not run again
 import 'tests/units/counter.xpr' as *
+import 'tests/units/shared.xpr' as S
 
 func un_check(cond: Bool; lbl: string)
   if cond then
@@ -26,3 +27,23 @@ un_check(Secret() = 'mine', 'own Secret, not the one of the unit')
 un_check(Next() = 1, 'flat unit routine')
 un_check(Next() = 2, 'flat unit state')
 un_check(Peek() = 'count=2', 'flat unit sees its private Secret')
+
+// constants, strings and globals of a unit, used from here and from a function
+func Kind(x: Int): String
+  switch x of
+    case S::LIMIT:
+      Result := S::GREETING
+  else
+    Result := 'other'
+
+func Triple(x: Int): Int
+  Result := x * 3
+
+un_check(S::LIMIT + 1 = 1000004, 'constant of a unit')
+un_check(Kind(1000003) = 'hello from the unit', 'constant of a unit as a case label')
+un_check(Kind(1) = 'other', 'no case label')
+S::Far[100000] := 1; S::Far[100001] := 20; S::Far[100002] := 300
+un_check(S::Sum() = 321, 'array of a unit that starts at 100000')
+un_check(S::CallHook(5) = 1000013, 'function variable set by the unit')
+S::Hook := Triple
+un_check(S::CallHook(5) = 1000018, 'function variable of a unit set from here')
