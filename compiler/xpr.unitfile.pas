@@ -75,7 +75,7 @@ uses
 
 const
   // Raise this when the format, or what the compiler puts in it, changes
-  UNIT_FILE_VERSION = 3;
+  UNIT_FILE_VERSION = 4;
   UNIT_FILE_MAGIC   = 'XPRUNIT';
   EXPORT_FILE_MAGIC = 'XPREXPORT';
   UNIT_FILE_EXT     = '.xpu';
@@ -738,6 +738,9 @@ begin
             PutVar(W, M_.ParamDefaults[i]);
         end;
         PutType(W, M_.ReturnType);
+        W.Put(Length(M_.TypeArgs));
+        for i := 0 to High(M_.TypeArgs) do
+          PutType(W, M_.TypeArgs[i]);
         W.PutByte(Ord(M_.TypeMethod) or (Ord(M_.ClassMethod) shl 1) or (Ord(M_.IsNested) shl 2) or
                   (Ord(M_.IsAutocast) shl 3) or (Ord(M_.IsCtor) shl 4) or (Ord(M_.IsForward) shl 5));
         W.Put(M_.NestingLevel);
@@ -1831,6 +1834,9 @@ begin
           else
             M_.ParamDefaults[i] := NullVar;
         M_.ReturnType := GetType(R);
+        SetLength(M_.TypeArgs, R.GetCount());
+        for i := 0 to High(M_.TypeArgs) do
+          M_.TypeArgs[i] := GetType(R);
         k := R.GetByte();
         M_.TypeMethod  := (k and 1) <> 0;
         M_.ClassMethod := (k and 2) <> 0;

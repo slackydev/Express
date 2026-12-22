@@ -261,6 +261,29 @@ func test_delete_shared()
   b.DeleteRange(1, 2)
   sc_check((a = [1, 2, 3, 4]) and (b = [1, 4]), 'DeleteRange too')
 
+// -- type arguments of generics -------------------------------
+func sc_size<T>(): Int
+  Result := SizeOf(T)
+func sc_size_of<T>(x: T): Int
+  Result := sc_size<T>()
+func sc_same<T>(x: T): T
+  Result := x
+type TScanBox<T> = class
+  var v: T
+  constructor Create(a: T)
+    self.v := a
+  func Size(): Int
+    Result := sc_size<T>()
+func sc_box_size<T>(x: T): Int
+  var b := new TScanBox<T>(x)
+  Result := b.Size()
+
+func test_generic_type_args()
+  sc_check((sc_size<Int8>() = 1) and (sc_size<Int32>() = 4), 'each type argument has its own version')
+  sc_check((sc_size_of(Int64(1)) = 8) and (sc_size_of(Int16(1)) = 2), 'a type parameter as a type argument')
+  sc_check((sc_box_size(Int64(1)) = 8) and (sc_box_size(Int16(1)) = 2), 'a type parameter of a class')
+  sc_check((sc_same(Int8(1)) = 1) and (sc_same(Int32(300)) = 300), 'an argument is not cut to an earlier type')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
@@ -272,3 +295,4 @@ test_sort_user_min()
 test_short_weights()
 test_mean_small()
 test_delete_shared()
+test_generic_type_args()

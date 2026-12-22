@@ -4163,6 +4163,42 @@ const
     end;
   end;
 
+  // Size<Int8>(): the specialization with those type arguments, no other one
+  function HasTypeArgs(FType: XType_Method): Boolean;
+  var
+    j: Int32;
+  begin
+    if Length(ExplicitTypeParams) = 0 then Exit(True);
+    Result := Length(FType.TypeArgs) = Length(ExplicitTypeParams);
+    for j := 0 to High(ExplicitTypeParams) do
+      if Result then Result := FType.TypeArgs[j].Equals(ExplicitTypeParams[j]);
+  end;
+
+  // Does a specialization take these arguments by converting a number to the
+  // type of a type parameter? Same(300) after Same(Int8(1)) would cut 300.
+  function ConvertsToTypeArg(Func: XType): Boolean;
+  var
+    FType: XType_Method;
+    j, k, off: Int32;
+    P: XType;
+  begin
+    Result := False;
+    if (Length(ExplicitTypeParams) > 0) or not (Func is XType_Method) then Exit;
+    for j := 0 to High(ArgNames) do
+      if ArgNames[j] <> '' then Exit;
+    FType := XType_Method(Func);
+    off := Ord(SelfType <> nil);
+    for j := 0 to High(Arguments) do
+    begin
+      if (Arguments[j] = nil) or (j + off > High(FType.Params)) then Continue;
+      P := FType.Params[j + off];
+      if (P = nil) or P.Equals(Arguments[j]) or not (P.BaseType in XprNumericTypes) or
+         not (Arguments[j].BaseType in XprNumericTypes) then Continue;
+      for k := 0 to High(FType.TypeArgs) do
+        if P.Equals(FType.TypeArgs[k]) then Exit(True);
+    end;
+  end;
+
   // Named arguments (ArgNames[i] <> ''): place each argument in the slot of
   // the parameter it names, positional ones in order. Unfilled slots stay nil
   // and must have a default. False if a name is unknown or a slot is given twice.
@@ -4256,6 +4292,7 @@ const
       if (SelfType <> nil) and not FType.TypeMethod then Continue;
       // a method needs its self: Foo(arr) is not arr.Foo()
       if (SelfType = nil) and FType.TypeMethod then Continue;
+      if not HasTypeArgs(FType) then Continue;
       // Primary check: exact match, or fewer args if trailing params have defaults
       if Length(EffectiveArgs) > FType.RealParamcount then Continue;
       if HasNames then
@@ -4380,7 +4417,37 @@ var
     Result := G <> nil;
   end;
 
+  // The type arguments the generic takes for these arguments
+  function InferTypeArgs(out TypeArgs: XTypeArray): Boolean;
+  var
+    G: XTree_Node;
+    j: Int32;
+  begin
+    TypeArgs := nil;
+    Result := False;
+    for j := 0 to High(Arguments) do
+      if (Arguments[j] = nil) or (Arguments[j].BaseType = xtUnknown) then Exit;
+    if not GetGeneric(G) then Exit;
+    if SkipFreeGenerics and (XTree_GenericFunction(G).GenericFunction.SelfType = nil) then Exit;
+    G := XTree_GenericFunction(G).OverloadForArgs(SelfType, Arguments);
+    if G = nil then Exit;
+    try
+      TypeArgs := XTree_GenericFunction(G).CopyMethod(Arguments, SelfType, RetType, nil, DocPos).TypeArgs;
+      Result := Length(TypeArgs) > 0;
+    except
+      on E: ExpressError do Result := False; // it takes none: the conversion stands
+    end;
+  end;
+
 begin
+  // Size<T>() in a generic's body: T is a type declared there
+  if Length(ExplicitTypeParams) > 0 then
+    ExplicitTypeParams := System.Copy(ExplicitTypeParams);
+  for i := 0 to High(ExplicitTypeParams) do
+    Self.ResolveToFinalType(ExplicitTypeParams[i]);
+
+  LName := XprCase(Name);
+
   // the first argument, which goes in the first parameter unless it is named
   First := SelfType;
   if (First = nil) and (Length(Arguments) > 0) and
@@ -4388,11 +4455,15 @@ begin
     First := Arguments[0];
   Result := Resolve(Self.GetVarList(Name, True, SelfType <> nil, First, Length(Arguments) + Ord(SelfType <> nil)));
 
+  // a specialization that fits by a conversion only: ask the generic itself
+  if (Result <> NullVar) and (not ConcreteOnly) and ConvertsToTypeArg(Result.VarType) then
+    if InferTypeArgs(ExplicitTypeParams) then
+      Result := Resolve(Self.GetVarList(Name, True, SelfType <> nil, First, Length(Arguments) + Ord(SelfType <> nil)));
+
   // ConcreteOnly: look up what is declared, never instantiate an intrinsic or generic
   if (Result = NullVar) and not ConcreteOnly then
   begin
     intrinsic := nil;
-    LName := XprCase(Name);
     if (SelfType is XType_Set) or not Self.NotIntrinsic.Contains(LName) then
       intrinsic := Self.GenerateIntrinsics(name, arguments, selftype);
 
@@ -4414,6 +4485,8 @@ begin
       Inc(Generating);
       try
         Result := Func.Compile(NullResVar,[]);
+        if Result.VarType is XType_Method then
+          XType_Method(Result.VarType).TypeArgs := Func.TypeArgs;
       finally
         Dec(Generating);
         Dec(Func.FContext.DetachedCompile);

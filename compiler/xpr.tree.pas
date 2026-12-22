@@ -368,6 +368,7 @@ type
     ExplicitTypeParams: XTypeArray;  // from new TPair<Int, String>(...) syntax
     CtorName:           string;      // the constructor to run, Create unless named
     function RecordCtorName(): string;
+    procedure SpecializeClass();
 
     constructor Create(AClassTyp: XType; AArgs: XNodeArray; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
     constructor Create(AClassIdent: String; AArgs: XNodeArray; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
@@ -509,6 +510,8 @@ type
     TypeParams: TStringArray;
     // Parallel to TypeParams: constraint name per param, e.g. 'numeric', 'array', 'class', ''
     TypeConstraints: TStringArray;
+    // What the type parameters stand for, in a specialization
+    TypeArgs: XTypeArray;
 
     //internal function properties
     InternalFlags: TCompilerFlags;
@@ -4072,25 +4075,32 @@ begin
   Self.Args := AArgs;
 end;
 
-function XTree_ClassCreate.ResType(): XType;
+// A generic class with its type arguments given: new TPair<Int, String>(...).
+// In the body of a generic they may be type parameters, declared there.
+procedure XTree_ClassCreate.SpecializeClass();
 var
   mangledName: string;
+  Params: XTypeArray;
   i: Int32;
 begin
-  // If explicit type params given, specialize first then look up
-  if (ClassTyp = nil) and (Length(ExplicitTypeParams) > 0) then
-  begin
-    mangledName := ClassIdent;
-    for i := 0 to High(ExplicitTypeParams) do
-    begin
-      mangledName += '_' + ExplicitTypeParams[i].Hash();
-    end;
+  if (Self.ClassTyp <> nil) or (Length(ExplicitTypeParams) = 0) then Exit;
 
-    // Trigger specialization if not yet done
-    if ctx.GetType(XprCase(mangledName)) = nil then
-      ctx.SpecializeType(ClassIdent, mangledName, ExplicitTypeParams, FDocPos);
-    ClassTyp := ctx.GetType(XprCase(mangledName));
+  Params := System.Copy(ExplicitTypeParams);
+  mangledName := ClassIdent;
+  for i := 0 to High(Params) do
+  begin
+    ctx.ResolveToFinalType(Params[i]);
+    mangledName += '_' + Params[i].Hash();
   end;
+
+  if ctx.GetType(XprCase(mangledName)) = nil then
+    ctx.SpecializeType(ClassIdent, mangledName, Params, FDocPos);
+  Self.ClassTyp := ctx.GetType(XprCase(mangledName));
+end;
+
+function XTree_ClassCreate.ResType(): XType;
+begin
+  SpecializeClass();
 
   if ClassTyp = nil then
     Result := ctx.GetType(Self.ClassIdent)
@@ -4117,21 +4127,8 @@ end;
 function XTree_ClassCreate.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
   initInvoke:  XTree_Invoke;
-  mangledName: string;
-  i:           Int32;
 begin
-  // Specialize a generic class on demand: new TPair<Int, String>(...)
-  if (Self.ClassTyp = nil) and (Length(ExplicitTypeParams) > 0) then
-  begin
-    mangledName := ClassIdent;
-    for i := 0 to High(ExplicitTypeParams) do
-      mangledName += '_' + ExplicitTypeParams[i].Hash();
-
-    if ctx.GetType(XprCase(mangledName)) = nil then
-      ctx.SpecializeType(ClassIdent, mangledName, ExplicitTypeParams, FDocPos);
-
-    Self.ClassTyp := ctx.GetType(XprCase(mangledName)) as XType_Class;
-  end;
+  SpecializeClass();
 
   if Self.ClassTyp = nil then
     Self.ClassTyp := ctx.GetType(Self.ClassIdent);
@@ -6051,6 +6048,7 @@ begin
         begin
           body.List[slot] := XTree_TypeDecl.Create(
             TypeParams[i], resolved, FContext, FDocPos);
+          Result.TypeArgs += resolved;
           Inc(slot);
         end;
       end;
@@ -13711,6 +13709,9 @@ begin
   if Self.SelfExpr <> nil then NewSelf := Self.SelfExpr.Copy else NewSelf := nil;
   NewNode := XTree_Invoke.Create(Self.Method.Copy, CopyNodeArray(Self.Args), FContext, FDocPos);
   NewNode.SelfExpr := NewSelf;
+  NewNode.SpecializeResType  := Self.SpecializeResType;
+  NewNode.ExplicitTypeParams := System.Copy(Self.ExplicitTypeParams);
+  NewNode.PropertyAccess     := Self.PropertyAccess;
   Result := NewNode;
   Result.FSettings := Self.FSettings;
 end;
