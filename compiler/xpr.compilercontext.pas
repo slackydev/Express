@@ -158,7 +158,7 @@ type
   public
     Vars:  TScopedVars;
     Types: TScopedTypes;
-    Stack: array of SizeInt;
+    Stack: array of Int64;
     NameScopeDepth: Int32;
 
     CompilingStack: XStringList;
@@ -224,11 +224,23 @@ type
     FCurrentMethodStack: XTypeList;
     FUnitASTCache: TCompiledFile;
     FUnitDelayedDone: TCompiledFile;  // keys whose delayed compile has run
+    UnitIDs: TStringToIntDict;        // the same keys, to the index in Units
     FSettingOverride: specialize TArrayList<TCompilerSettings>;
     FReturnPatchList: array of PtrInt;
 
     LibrarySearchPaths: XStringList;
+
+    // The section being compiled, with the tables of its unit; the whole
+    // program's code once it is linked. The others wait in Sections and Units.
     Intermediate: TIntermediateCode;
+    Units: TCodeUnitArray;       // from 1: 1 is the program itself
+    Sections: TCodeSectionArray; // in the order they were started
+    CurrentUnit, CurrentSection: Int32;
+    KeepUnits: Boolean;          // do not drop Units and Sections when linked
+    FOpenSections: array of Int32;
+    FClosedCode: SizeInt;        // instructions in the other sections
+    FEmptySectionPos: TDocPos;   // CurrentDocPos() while a section is empty
+    UnitBase: array of Int64;    // where each unit's globals are, once placed
 
     Variables: TXprVarList;
     Constants: TXprVarList;
@@ -250,7 +262,7 @@ type
     // are for names of neither (a field, tried as a routine first): one look
     // here saves one in each scope and in each used unit.
     DeclaredVars, DeclaredTypes: TStringToIntDict;
-    StackPosArr: array of SizeInt;
+    StackPosArr: array of Int64;
 
     // unwind and withstack
     UnwindStack: TUnwindList;
@@ -294,6 +306,7 @@ type
       Flags: TCompilerFlags;
       Names: XStringList;
       Path, NS: string;
+      UnitID: Int32;
     end;
 
     // Per function being compiled (innermost last): where its returns emitted
@@ -318,12 +331,12 @@ type
     // static array locals whose base word is set (see XPR_STATIC_HEADER)
     StaticSlots: array of record
       Method: Pointer;
-      Addr: PtrInt;
+      Addr: Int64;
     end;
     // addresses of static array variables already taken in this basic block
     StaticAddrCache: array of record
       Block, Scope: SizeInt;
-      Addr: PtrInt;
+      Addr: Int64;
       MemPos: EMemPos;
       IsGlobal: Boolean;
       Ptr: TXprVar;
@@ -345,12 +358,28 @@ type
     procedure PushLoopScope();
     procedure PopLoopScope();
 
+    // the code of units, see xpr.linker
+    function NewUnit(const Name: string): Int32;
+    procedure OpenSection(Kind: ESectionKind; UnitID: Int32);
+    procedure CloseSection();
+    procedure RunSection(Kind: ESectionKind; UnitID: Int32);
+    procedure SwapUnit(UnitID: Int32);
+    procedure SwapSection(Index: Int32);
+    procedure StoreSection();
+    procedure DropUnits();
+    function CodeTotal(): SizeInt;
+    procedure PlaceUnits();
+    function LinkedAddr(Addr: Int64): Int64;
+    function LocalConst(const Arg: TInstructionData): Int64;
+    function GetConst(Addr: Int64; out Value: TConstant): Boolean;
+
     function IsPastInterface(Path: string): Boolean;
     procedure EnterUnitInterface();
     procedure MarkInterfaceDone();
     function UnitInInterface(): Boolean;
     procedure DeferUnitRest(Rest: TUnitRestProc; Flags: TCompilerFlags; const Names: XStringList);
     procedure ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean = False);
+    procedure NoteUses(UnitID: Int32);
     procedure DelayedImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean = False);
     function UsedNamespaces(): TStringArray;
     function UsedNamespacesLower(): TStringArray;
@@ -371,7 +400,7 @@ type
     function FunctionNestingDepth(): Int32;
     function FunctionScopeLevel(): Int32;
 
-    function  GetStackPos(): SizeInt;    {$ifdef xinline}inline;{$endif}
+    function  GetStackPos(): Int64;    {$ifdef xinline}inline;{$endif}
     procedure IncStackPos(Size:Int32=STACK_ITEM_ALIGN); {$ifdef xinline}inline;{$endif}
     procedure DecStackPos(Size:Int32=STACK_ITEM_ALIGN); {$ifdef xinline}inline;{$endif}
 
@@ -393,8 +422,7 @@ type
     procedure PatchArg(Pos: SizeInt; ArgID:EInstructionArg; NewArg: PtrInt);
     procedure PatchJump(Addr: PtrInt; NewAddr: PtrInt=0);
     function  RelAddr(Addr: PtrInt): TXprVar;
-    function PushFunction(VarAddr: PtrInt): Int32;
-    function PushVirtualMethod(VarAddr: PtrInt; ClassID, VMTIndex: Int32): Int32;
+    procedure SetFunction(VarAddr: Int64; ClassID: Int32 = -1; VMTIndex: Int32 = -1);
 
     procedure PreparePatch;
     procedure PopPatch;
@@ -490,7 +518,7 @@ type
     procedure EmitRangeCheck(ArrVar, IndexVar, ExceptionVar: TXprVar; DocPos: TDocPos);
 
     function GetManagedDeclarations(): TXprVarList;
-    function GetGlobalManagedDeclarations(): TXprVarList;
+    function GetGlobalManagedDeclarations(UnitID: Int32): TXprVarList;
     function GetClosureVariables(): TVarList;
 
     function GetConversionCost(FromType, ToType: XType): Int32;
@@ -538,7 +566,7 @@ type
     function TryResolveWith(const Name: string; DocPos: TDocPos; out FieldNode: XTree_Node): Boolean;
 
     // ------------------------------------------------------
-    property StackPos: SizeInt read GetStackPos;
+    property StackPos: Int64 read GetStackPos;
     property CurrentNamespace: string read GetCurrentNamespace;
   end;
 
@@ -782,8 +810,6 @@ begin
 
   DeclaredVars  := TStringToIntDict.Create(@HashStr);
   DeclaredTypes := TStringToIntDict.Create(@HashStr);
-  StringConstMap := TStringToIntDict.Create(@HashStr); // Create the map
-  SetLength(Intermediate.StringTable, 0); // Initialize the array
 
   Self.TypeIntrinsics := TTypeIntrinsics.Create(Self, NoDocPos);
   Self.GenericMap     := TGenericMethods.Create(@HashStr);
@@ -796,11 +822,23 @@ begin
 
   FUnitASTCache   := TCompiledFile.Create(@HashStr);
   FUnitDelayedDone := TCompiledFile.Create(@HashStr);
+  UnitIDs := TStringToIntDict.Create(@HashStr);
 
   NameScopeDepth := 0;
   DetachedCompile := 0;
   Scope := -1;
   IncScope();
+
+  // the program itself: its top-level code is the first section
+  Units    := nil;
+  Sections := nil;
+  FOpenSections := nil;
+  CurrentUnit := 0;
+  CurrentSection := -1;
+  FClosedCode := 0;
+  FEmptySectionPos := NoDocPos;
+  SetLength(Units, 1);
+  OpenSection(skInit, NewUnit('__main__'));
   Self.RegisterInternals;
 end;
 
@@ -815,11 +853,13 @@ begin
   NameSpelling.Free;
   GenericTypeMap.Free;
   TypeIntrinsics.Free;
-  StringConstMap.Free;
+  StringConstMap.Free; // the current unit's, whose own is nil
+  DropUnits();
   DeclaredVars.Free;
   DeclaredTypes.Free;
   FUnitASTCache.Free;
   FUnitDelayedDone.Free;
+  UnitIDs.Free;
 
   for i := 0 to Intermediate.ClassVMTs.High do
     Intermediate.ClassVMTs.Data[i].Free;
@@ -1049,6 +1089,199 @@ begin
     FUsedNSLower[i] := XprCase(Result[i]);
 end;
 
+// ----------------------------------------------------------------------------
+// Units and sections of code (see xpr.linker)
+
+function TCompilerContext.NewUnit(const Name: string): Int32;
+begin
+  Result := Length(Units);
+  SetLength(Units, Result + 1);
+  Units[Result].Name      := Name;
+  Units[Result].FrameTop  := UnitAddr(Result, 0);
+  Units[Result].StringMap := TStringToIntDict.Create(@HashStr);
+  Units[Result].Constants.Init([]);
+end;
+
+// The unit being compiled imports this one
+procedure TCompilerContext.NoteUses(UnitID: Int32);
+var i: Int32;
+begin
+  for i := 0 to High(Units[CurrentUnit].UsesUnits) do
+    if Units[CurrentUnit].UsesUnits[i] = UnitID then Exit;
+  Insert(UnitID, Units[CurrentUnit].UsesUnits, Length(Units[CurrentUnit].UsesUnits));
+end;
+
+procedure TCompilerContext.SwapUnit(UnitID: Int32);
+begin
+  if UnitID = CurrentUnit then Exit;
+
+  Units[CurrentUnit].FrameTop    := StackPosArr[GLOBAL_SCOPE];
+  Units[CurrentUnit].Constants   := Intermediate.Constants;
+  Units[CurrentUnit].StringTable := Intermediate.StringTable;
+  Units[CurrentUnit].FrameVars   := Intermediate.FrameVars;
+  Units[CurrentUnit].StringMap   := StringConstMap;
+
+  CurrentUnit := UnitID;
+  StackPosArr[GLOBAL_SCOPE] := Units[UnitID].FrameTop;
+  Intermediate.Constants    := Units[UnitID].Constants;
+  Intermediate.StringTable  := Units[UnitID].StringTable;
+  Intermediate.FrameVars    := Units[UnitID].FrameVars;
+  StringConstMap            := Units[UnitID].StringMap;
+
+  // one owner each: a shared array is copied when it grows
+  Units[UnitID].Constants   := Default(TConstantList);
+  Units[UnitID].StringTable := nil;
+  Units[UnitID].FrameVars   := nil;
+  Units[UnitID].StringMap   := nil;
+end;
+
+procedure TCompilerContext.SwapSection(Index: Int32);
+begin
+  Inc(BasicBlockID); // nothing is kept from the code before
+  if CurrentSection >= 0 then
+  begin
+    FEmptySectionPos := CurrentDocPos();
+    Inc(FClosedCode, CodeSize());
+    Sections[CurrentSection].Code     := Intermediate.Code;
+    Sections[CurrentSection].DocPos   := Intermediate.DocPos;
+    Sections[CurrentSection].Settings := Intermediate.Settings;
+  end;
+
+  CurrentSection := Index;
+  Intermediate.Code     := Sections[Index].Code;
+  Intermediate.DocPos   := Sections[Index].DocPos;
+  Intermediate.Settings := Sections[Index].Settings;
+  Sections[Index].Code     := Default(TInstructionList);
+  Sections[Index].DocPos   := Default(TDocPosList);
+  Sections[Index].Settings := Default(TSettingsList);
+  Dec(FClosedCode, CodeSize());
+
+  SwapUnit(Sections[Index].UnitID);
+end;
+
+// From here to CloseSection code goes to a new section of the given unit, and
+// so do the globals, constants and strings it needs.
+procedure TCompilerContext.OpenSection(Kind: ESectionKind; UnitID: Int32);
+var n: Int32;
+begin
+  n := Length(Sections);
+  SetLength(Sections, n + 1);
+  Sections[n].Kind     := Kind;
+  Sections[n].UnitID   := UnitID;
+  Sections[n].ClassID  := -1;
+  Sections[n].VMTIndex := -1;
+  Sections[n].Code.Init([]);
+  Sections[n].DocPos.Init([]);
+  Sections[n].Settings.Init([]);
+  Insert(CurrentSection, FOpenSections, Length(FOpenSections));
+  SwapSection(n);
+end;
+
+procedure TCompilerContext.CloseSection();
+var Previous: Int32;
+begin
+  Previous := FOpenSections[High(FOpenSections)];
+  SetLength(FOpenSections, Length(FOpenSections) - 1);
+  SwapSection(Previous);
+end;
+
+// Opens a section that is run at this point of the current one
+procedure TCompilerContext.RunSection(Kind: ESectionKind; UnitID: Int32);
+begin
+  Emit(GetInstr(icSECTION, [Immediate(Length(Sections))]), CurrentDocPos(), FSettings);
+  OpenSection(Kind, UnitID);
+end;
+
+// Puts the open section and its unit back with the others, for the linker, and
+// leaves Intermediate with empty lists.
+procedure TCompilerContext.StoreSection();
+begin
+  Sections[CurrentSection].Code     := Intermediate.Code;
+  Sections[CurrentSection].DocPos   := Intermediate.DocPos;
+  Sections[CurrentSection].Settings := Intermediate.Settings;
+  Intermediate.Code.Init([]);
+  Intermediate.DocPos.Init([]);
+  Intermediate.Settings.Init([]);
+  CurrentSection := -1;
+  SwapUnit(0);
+  Intermediate.Constants.Init([]);
+end;
+
+procedure TCompilerContext.DropUnits();
+var i: Int32;
+begin
+  for i := 0 to High(Units) do
+    Units[i].StringMap.Free;
+  Units := nil;
+  Sections := nil;
+end;
+
+// The size of all code so far. Unlike CodeSize, no two places share it, so
+// names are made from it.
+function TCompilerContext.CodeTotal(): SizeInt;
+begin
+  Result := FClosedCode + CodeSize();
+end;
+
+// Gives each unit's globals their place, one unit after the other. Nothing may
+// declare a global after this.
+procedure TCompilerContext.PlaceUnits();
+var
+  i: Int32;
+  Top: Int64;
+begin
+  Units[CurrentUnit].FrameTop := StackPosArr[GLOBAL_SCOPE];
+  SetLength(UnitBase, Length(Units));
+  Top := 0;
+  for i := 1 to High(Units) do
+  begin
+    UnitBase[i] := Top;
+    Inc(Top, OffsetOfAddr(Units[i].FrameTop));
+  end;
+  UnitBase[0] := Top; // no unit has number 0: the size of them all
+end;
+
+// The offset of a global in the linked program
+function TCompilerContext.LinkedAddr(Addr: Int64): Int64;
+var UnitID: Int32;
+begin
+  UnitID := UnitOfAddr(Addr);
+  if (UnitID < 1) or (UnitID > High(UnitBase)) then Exit(Addr);
+  Result := UnitBase[UnitID] + OffsetOfAddr(Addr);
+end;
+
+// Reads a constant that is not a string, of any unit
+function TCompilerContext.GetConst(Addr: Int64; out Value: TConstant): Boolean;
+var
+  UnitID: Int32;
+  Index: Int64;
+begin
+  UnitID := UnitOfAddr(Addr);
+  Index  := OffsetOfAddr(Addr);
+  Result := (Index >= 0) and (UnitID >= 1) and (UnitID <= High(Units));
+  if not Result then Exit;
+  if UnitID = CurrentUnit then
+  begin
+    Result := Index <= Intermediate.Constants.High;
+    if Result then Value := Intermediate.Constants.Data[Index];
+  end else
+  begin
+    Result := Index <= Units[UnitID].Constants.High;
+    if Result then Value := Units[UnitID].Constants.Data[Index];
+  end;
+end;
+
+// The current unit's own copy of a constant or string of another unit
+function TCompilerContext.LocalConst(const Arg: TInstructionData): Int64;
+var C: TConstant;
+begin
+  if Arg.BaseType in XprStringTypes then
+    Exit(RegConst(Units[UnitOfAddr(Arg.Arg)].StringTable[OffsetOfAddr(Arg.Arg)]).Addr);
+  if not GetConst(Arg.Arg, C) then
+    RaiseException('Internal compiler error: a constant of no unit', CurrentDocPos());
+  Result := UnitAddr(CurrentUnit, Intermediate.Constants.Add(C));
+end;
+
 // UsedNamespaces() in XprCase, for dictionary keys
 function TCompilerContext.UsedNamespacesLower(): TStringArray;
 begin
@@ -1087,6 +1320,7 @@ begin
   if FCompilingStack.High >= 0 then
     DeferredUnits[n].Path := FCompilingStack.Data[FCompilingStack.High];
   DeferredUnits[n].NS := CurrentNamespace;
+  DeferredUnits[n].UnitID := CurrentUnit;
 end;
 
 procedure TCompilerContext.MarkInterfaceDone();
@@ -1097,6 +1331,7 @@ var
   Flags: TCompilerFlags;
   Names: XStringList;
   NS: string;
+  UnitID: Int32;
 begin
   if FCompilingStack.High < 0 then Exit;
   Path := FCompilingStack.Data[FCompilingStack.High];
@@ -1117,12 +1352,15 @@ begin
     Names := DeferredUnits[0].Names;
     Path  := DeferredUnits[0].Path;
     NS    := DeferredUnits[0].NS;
+    UnitID := DeferredUnits[0].UnitID;
     Delete(DeferredUnits, 0, 1);
     FCompilingStack.Add(Path);
     FNamespaceStack.Add(NS);
+    RunSection(skInit, UnitID);
     try
       Rest(Flags, Names);
     finally
+      CloseSection();
       FNamespaceStack.Pop();
       FCompilingStack.Pop();
     end;
@@ -1134,7 +1372,8 @@ var
   UnitAST: XTree_Node;
   LangExt, Ext, UnitCode, ResolvedPath, ImportingFileDir, SavedPrivate, CacheKey: string;
   UnitTokenizer: TTokenizer;
-  i: Int32;
+  i, UnitID: Int32;
+  Known: SizeInt;
   SavedRecord, SavedDeclare: Boolean;
 begin
   UnitAlias := Xprcase(UnitAlias);
@@ -1194,7 +1433,10 @@ begin
   //    not compiled again (its body would run twice, its functions clash).
   //    Add and DelayedImportUnit use the same key.
   if FUnitASTCache.Get(CacheKey, UnitAST) then
+  begin
+    if UnitIDs.Get(CacheKey, Known) then NoteUses(Known);
     Exit;
+  end;
 
   FCompilingStack.Add(ResolvedPath);
   if UnitAlias <> '' then
@@ -1208,6 +1450,10 @@ begin
   Self.PrivateNamespace := '';
   Self.RecordInterface  := False;
   Self.DeclarePrivate   := False;
+  UnitID := NewUnit(ResolvedPath);
+  NoteUses(UnitID);
+  UnitIDs[CacheKey] := UnitID;
+  RunSection(skInit, UnitID);
   try
     // 1. Parse the unit and cache the result. A unit already imported under
     //    the same name in the same namespace is not compiled again (its body
@@ -1240,6 +1486,7 @@ begin
     // 2. The AST's compile methods will now automatically use the new prefix.
     UnitAST.Compile(NullResVar, [cfRootBody]);
   finally
+    CloseSection();
     // 3. Pop the namespace prefix off the stack when done.
     if UnitAlias <> '' then FNamespaceStack.Pop();
     Self.PrivateNamespace := SavedPrivate;
@@ -1373,7 +1620,7 @@ begin
 end;
 
 procedure TCompilerContext.DecScope(RestoreStack: Boolean = False);
-var savedPos: SizeInt;
+var savedPos: Int64;
 begin
   if(Scope <> GLOBAL_SCOPE) then
     savedPos := StackPosArr[Scope-1]; // save parents stack pos before teardown
@@ -1412,7 +1659,7 @@ begin
   Result := Scope;
 end;
 
-function TCompilerContext.GetStackPos(): SizeInt;
+function TCompilerContext.GetStackPos(): Int64;
 begin
   Result := StackPosArr[Scope];
 end;
@@ -1439,6 +1686,7 @@ begin
 end;
 
 function TCompilerContext.Emit(const Opcode: TInstruction; const Pos: TDocPos; const Setting: TCompilerSettings): PtrInt;
+var i: Int32;
 begin
   if Opcode.Code = icNOOP then RaiseException('Tried to emit `NO_OPCODE`', Pos);
 
@@ -1450,6 +1698,11 @@ begin
 
   Self.FSettings := Setting;
   Result := Intermediate.AddInstruction(Opcode, Pos, Setting);
+
+  // a constant of another unit is copied to this one's table
+  for i := 0 to Min(Opcode.nArgs, Length(Opcode.Args)) - 1 do
+    if (Opcode.Args[i].Pos = mpConst) and (UnitOfAddr(Opcode.Args[i].Arg) <> CurrentUnit) then
+      Intermediate.Code.Data[Result].Args[i].Arg := LocalConst(Opcode.Args[i]);
 end;
 
 procedure TCompilerContext.PatchArg(Pos: SizeInt; ArgID:EInstructionArg; NewArg: PtrInt);
@@ -1497,24 +1750,12 @@ begin
 end;
 
 
-function TCompilerContext.PushFunction(VarAddr: PtrInt): Int32;
+// What the section being compiled is the body of
+procedure TCompilerContext.SetFunction(VarAddr: Int64; ClassID: Int32 = -1; VMTIndex: Int32 = -1);
 begin
-  Result := Length(Intermediate.FunctionTable);
-  SetLength(Intermediate.FunctionTable, Result+1);
-  Intermediate.FunctionTable[Result].CodeLocation := CodeSize();
-  Intermediate.FunctionTable[Result].DataLocation := VarAddr;
-  Intermediate.FunctionTable[Result].ClassID      := -1;
-  Intermediate.FunctionTable[Result].VMTIndex     := -1;
-end;
-
-function TCompilerContext.PushVirtualMethod(VarAddr: PtrInt; ClassID, VMTIndex: Int32): Int32;
-begin
-  Result := Length(Intermediate.FunctionTable);
-  SetLength(Intermediate.FunctionTable, Result+1);
-  Intermediate.FunctionTable[Result].CodeLocation := CodeSize();
-  Intermediate.FunctionTable[Result].DataLocation := VarAddr;
-  Intermediate.FunctionTable[Result].ClassID      := ClassID;
-  Intermediate.FunctionTable[Result].VMTIndex     := VMTIndex;
+  Sections[CurrentSection].DataLocation := VarAddr;
+  Sections[CurrentSection].ClassID      := ClassID;
+  Sections[CurrentSection].VMTIndex     := VMTIndex;
 end;
 
 // ----------------------------------------------------------------------------
@@ -2143,11 +2384,11 @@ begin
 
     FreeVar := NullVar;
     if XType_Class(Table.DeclType).IsPascal then
-      FreeVar := ResolveMethod('Destroy', [], XType_Class(Table.DeclType), nil, [], CurrentDocPos(), nil, True, True);
+      FreeVar := ResolveMethod('Destroy', [], XType_Class(Table.DeclType), nil, [], NoDocPos, nil, True, True);
     if FreeVar = NullVar then
-      FreeVar := ResolveMethod('Free', [], XType_Class(Table.DeclType), nil, [], CurrentDocPos(), nil, True, True);
+      FreeVar := ResolveMethod('Free', [], XType_Class(Table.DeclType), nil, [], NoDocPos, nil, True, True);
     if (FreeVar.VarType is XType_Method) and (XType_Method(FreeVar.VarType).ReturnType = nil) then
-      Table.FreeAddr := FreeVar.Addr;
+      Table.FreeAddr := LinkedAddr(FreeVar.Addr);
 
     Seen := nil;
     SetLength(Seen, Intermediate.ClassVMTs.Size);
@@ -2240,7 +2481,7 @@ var i, j: Int32;
 begin
   Result := TXprVar.Create(GetType(Value.Typ));
   Result.MemPos := mpConst;
-  Result.Addr   := Intermediate.Constants.Add(Value);
+  Result.Addr   := UnitAddr(CurrentUnit, Intermediate.Constants.Add(Value));
   Result.NonWriteable := True;
   RegConst(Result);
 end;
@@ -2269,7 +2510,8 @@ begin
     StringConstMap[Value] := Index;
   end;
 
-  Result := TXprVar.Create(GetType(xtAnsiString), Index, mpConst);
+  Result := TXprVar.Create(GetType(xtAnsiString), 0, mpConst);
+  Result.Addr := UnitAddr(CurrentUnit, Index);
   Result.NonWriteable := True;
 end;
 
@@ -2914,7 +3156,7 @@ end;
 *)
 function TCompilerContext.CurrentDocPos(): TDocPos;
 begin
-  Result := NoDocPos;
+  Result := FEmptySectionPos;
   if Self.Intermediate.DocPos.Size > 0 then
     Result :=  Self.Intermediate.DocPos.Data[Self.Intermediate.DocPos.High];
 end;
@@ -3244,8 +3486,10 @@ begin
         end;
 end;
 
-function TCompilerContext.GetGlobalManagedDeclarations(): TXprVarList;
-var i,j,k,s: Int32; xprVar: TXprVar; Decoded: TEncodedVar;
+// The managed globals of one unit. What is not in a unit's globals (a variable
+// of the host) counts as the program's.
+function TCompilerContext.GetGlobalManagedDeclarations(UnitID: Int32): TXprVarList;
+var i,j,k,s,Owner: Int32; xprVar: TXprVar; Decoded: TEncodedVar;
 begin
   Result.Init([]);
   for s:=GLOBAL_SCOPE to High(Self.VarDecl) do
@@ -3260,7 +3504,9 @@ begin
           begin
             Decoded := DecodeVarIndex(Items[i][j].val.data[k]);
             xprVar := Self.Variables.Data[Decoded.Index];
-            if xprVar.VarType.IsManagedType(Self) then
+            Owner := 1;
+            if xprVar.MemPos in [mpLocal, mpGlobal] then Owner := UnitOfAddr(xprVar.Addr);
+            if (Owner = UnitID) and xprVar.VarType.IsManagedType(Self) then
               Result.Add(xprVar);
           end;
   end;
