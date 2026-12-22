@@ -276,7 +276,9 @@ type
     FCurrentMethodStack: XTypeList;
     FUnitASTCache: TCompiledFile;
     FUnitDelayedDone: TCompiledFile;  // keys whose delayed compile has run
-    UnitIDs: TStringToIntDict;        // the same keys, to the index in Units
+    // the same keys (see UnitKey), to the index in Units; and the key of an
+    // import without its file, to the first unit with it
+    UnitIDs: TStringToIntDict;
     FSettingOverride: specialize TArrayList<TCompilerSettings>;
     FReturnPatchList: array of PtrInt;
 
@@ -313,6 +315,7 @@ type
     FunctionCount: Int32;
     NestedVars: array of Int32;
     TypeUnits: TStringToIntDict;      // key in TypeDecl to unit, 0 for all
+    OlderTypes: TStringToObject;      // see SetGlobalType
     GenericTypeUnits: TStringToIntDict; // the same for GenericTypeMap
     // Precompiled units (xpr.unitfile)
     OnLoadUnit: TLoadUnitEvent;
@@ -467,7 +470,9 @@ type
     procedure NoteUsedNS(const UnitAlias: string);
     function UnitInInterface(): Boolean;
     procedure DeferUnitRest(Rest: TUnitRestProc; Flags: TCompilerFlags; const Names: XStringList);
-    procedure ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean = False; ResolvedPath: string = '');
+    function ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean = False; ResolvedPath: string = ''): string;
+    function UnitKey(const Key, Path: string): string;
+    procedure NoteUnitKey(UnitID: Int32; const Key: string);
     procedure NoteUses(UnitID: Int32);
     procedure StartProgram();
     function UnitInSight(UnitID: Int32): Boolean;
@@ -475,6 +480,9 @@ type
     procedure NoteNested(Index: Int32);
     function VarInSight(Index: Int32): Boolean;
     function TypeInSight(const Key: string): Boolean;
+    procedure SetGlobalType(const Key: string; Typ: XType; Owner: Int32);
+    function GetGlobalType(const Key: string): XType;
+    function TypeOfUnit(const Key: string; UnitID: Int32): XType;
     function DeclaringUnit(): Int32;
     function UnseenNote(const Name: string): string;
     function FindUnitFile(const UnitPath, ImportingFileDir: string; UsesUnit: Boolean): string;
@@ -483,7 +491,7 @@ type
     procedure NoteNativeImport(Import: Pointer; const Lib, Sym: string; Typ: XType);
     function MakeClassUID(const Name: string): string;
     procedure AddClassTable(Typ: XType; const Name: string);
-    procedure DelayedImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean = False);
+    procedure DelayedImportUnit(const Key, UnitAlias: string; DocPos: TDocPos);
     function UsedNamespaces(): TStringArray;
     function UsedNamespacesLower(): TStringArray;
     // LibrarySearchPaths as a plain array, for a Pascal {$I file}
@@ -707,6 +715,7 @@ operator + (left: XTypeArray; Right: XType): XTypeArray;
 function EncodeVarIndex(Depth: Int32; Index: Int32): Int64; inline;
 function DecodeVarIndex(Encoded: Int64): TEncodedVar; inline;
 function InternLiteral(const Value: string): string;
+function ExportedFile(const Path: string): string;
 
 implementation
 
@@ -834,6 +843,17 @@ begin
   inherited;
 end;
 
+// The exported file that a source is in, or that is imported itself. '': it is
+// a source file.
+function ExportedFile(const Path: string): string;
+var i: Int32;
+begin
+  if LowerCase(ExtractFileExt(Path)) = '.xpu' then Exit(Path);
+  i := Pos('.xpu:', LowerCase(Path));
+  if i = 0 then Exit('');
+  Result := Copy(Path, 1, i + Length('.xpu') - 1);
+end;
+
 const
   UNIT_EXTENSIONS: array[0..2] of string = ('.xpr', '.pas', '.pp');
 
@@ -930,6 +950,7 @@ begin
   UnitIDs := TStringToIntDict.Create(@HashStr);
   FirstOwnVar := High(Int32);
   TypeUnits   := TStringToIntDict.Create(@HashStr);
+  OlderTypes  := TStringToObject.Create(@HashStr);
   GenericTypeUnits := TStringToIntDict.Create(@HashStr);
   ClassUIDs   := TStringToIntDict.Create(@HashStr);
 
@@ -970,6 +991,7 @@ begin
   FUnitDelayedDone.Free;
   UnitIDs.Free;
   TypeUnits.Free;
+  OlderTypes.Free;
   GenericTypeUnits.Free;
   ClassUIDs.Free;
 
@@ -1398,6 +1420,48 @@ begin
   Result := (CurrentUnit <= 1) or UnitInSight(TypeUnits.GetDef(Key, 0));
 end;
 
+// Two units can be imported by one name, each by a file that does not see the
+// other, and have a type of one name: TypeDecl has the newest, and OlderTypes
+// the other units' by their number.
+procedure TCompilerContext.SetGlobalType(const Key: string; Typ: XType; Owner: Int32);
+var
+  Older: XType;
+  Known: SizeInt;
+begin
+  Older := TypeDecl[GLOBAL_SCOPE].GetDef(Key, nil);
+  if Older <> nil then
+  begin
+    Known := TypeUnits.GetDef(Key, 0);
+    if (Known > 1) and (Known <> Owner) then
+      OlderTypes[Key + '@' + IntToStr(Known)] := Older;
+  end;
+  TypeDecl[GLOBAL_SCOPE][Key] := Typ;
+  TypeUnits[Key] := Owner;
+end;
+
+function TCompilerContext.TypeOfUnit(const Key: string; UnitID: Int32): XType;
+begin
+  if (TypeUnits.GetDef(Key, 0) = 0) or (TypeUnits.GetDef(Key, 0) = UnitID) then
+    Result := TypeDecl[GLOBAL_SCOPE].GetDef(Key, nil)
+  else
+    Result := OlderTypes.GetDef(Key + '@' + IntToStr(UnitID), nil);
+end;
+
+// The newest that is in sight, or nil
+function TCompilerContext.GetGlobalType(const Key: string): XType;
+var i: Int32;
+begin
+  Result := TypeDecl[GLOBAL_SCOPE].GetDef(Key, nil);
+  if (Result = nil) or TypeInSight(Key) then Exit;
+  for i := High(Units) downto 2 do
+    if UnitInSight(i) then
+    begin
+      Result := OlderTypes.GetDef(Key + '@' + IntToStr(i), nil);
+      if Result <> nil then Exit;
+    end;
+  Result := nil;
+end;
+
 (*
   When `Name` is not found but a unit that this one does not import declares
   it, says which: the importer's names are not in sight.
@@ -1748,8 +1812,30 @@ begin
   Self.LibrarySearchPaths.Pop();
 end;
 
+// The unit that an import with Key finds in the file Path, as in UnitIDs.
+// a/one.xpr and b/two.xpr can both import 'util.xpr', each the one next to it.
+// (an exported unit brings those it imports, and they are what others that ask
+// for the same get)
+function TCompilerContext.UnitKey(const Key, Path: string): string;
+var Known: SizeInt;
+begin
+  if Key.StartsWith('#uses:') then Exit(Key);
+  Result := Key + '@' + Path;
+  if UnitIDs.Contains(Result) or not UnitIDs.Get(Key, Known) then Exit;
+  if (ExportedFile(Path) <> '') or (ExportedFile(Units[Known].Name) <> '') then
+    Result := Key + '@' + Units[Known].Name;
+end;
+
+procedure TCompilerContext.NoteUnitKey(UnitID: Int32; const Key: string);
+begin
+  Units[UnitID].Key := Key;
+  if not UnitIDs.Contains(Key) then UnitIDs[Key] := UnitID;
+  UnitIDs[UnitKey(Key, Units[UnitID].Name)] := UnitID;
+end;
+
 // ResolvedPath: when it is known (what a unit from a file imports)
-procedure TCompilerContext.ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean; ResolvedPath: string);
+// Returns the unit's key, which DelayedImportUnit takes
+function TCompilerContext.ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean; ResolvedPath: string): string;
 var
   UnitAST: XTree_Node;
   LangExt, UnitCode, ImportingFileDir, SavedPrivate, CacheKey: string;
@@ -1787,7 +1873,6 @@ begin
   end else
     CacheKey := UnitPath+':'+CurrentNamespace+UnitAlias;
 
-
   ImportedInit := -1;
   Import := Default(TUnitImport);
   Import.Path         := UnitPath;
@@ -1802,6 +1887,8 @@ begin
     Insert(Import, Units[CurrentUnit].Imports, Length(Units[CurrentUnit].Imports));
   InGroup := Units[CurrentUnit].Linked;
   MarkSection(-Length(Units[CurrentUnit].Imports));
+  CacheKey := UnitKey(Import.Key, ResolvedPath);
+  Result   := CacheKey;
 
   // 1. Check the AST cache. If not found, parse the unit and cache the result.
   //    A unit already imported under the same name in the same namespace is
@@ -1843,10 +1930,9 @@ begin
   Self.DeclarePrivate   := False;
   UnitID := NewUnit(ResolvedPath);
   NoteUses(UnitID);
-  UnitIDs[CacheKey] := UnitID;
-  Units[UnitID].Key := CacheKey;
+  NoteUnitKey(UnitID, Import.Key);
   for i := 0 to High(LinkedUnits) do
-    if LinkedUnits[i].Key = CacheKey then Units[UnitID].Linked := True;
+    if LinkedUnits[i].Key = Import.Key then Units[UnitID].Linked := True;
   if InGroup then
     OpenSection(skInit, UnitID)
   else
@@ -1899,26 +1985,20 @@ begin
 end;
 
 // In TCompilerContext implementation
-procedure TCompilerContext.DelayedImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean);
+procedure TCompilerContext.DelayedImportUnit(const Key, UnitAlias: string; DocPos: TDocPos);
 var
   UnitAST: XTree_Node;
-  SavedPrivate, CacheKey: string;
+  SavedPrivate: string;
 begin
-  UnitAlias := Xprcase(UnitAlias);
-  if UsesUnit then
-    CacheKey := '#uses:' + UnitAlias
-  else
-    CacheKey := UnitPath+':'+CurrentNamespace+UnitAlias;
-
-  if (not FUnitASTCache.Get(CacheKey, UnitAST)) then
-    RaiseExceptionFmt('Internal compiler error: AST for unit `%s` not found during delayed compile.',[CacheKey], DocPos);
+  if (not FUnitASTCache.Get(Key, UnitAST)) then
+    RaiseExceptionFmt('Internal compiler error: AST for unit `%s` not found during delayed compile.',[Key], DocPos);
 
   // a repeated import of the same unit: its delayed part already ran
-  if FUnitDelayedDone.Contains(CacheKey) then
+  if FUnitDelayedDone.Contains(Key) then
     Exit;
-  FUnitDelayedDone.Add(CacheKey, UnitAST);
+  FUnitDelayedDone.Add(Key, UnitAST);
 
-  if UnitAlias <> '' then FNamespaceStack.Add({CurrentNamespace + }UnitAlias + '::');
+  if UnitAlias <> '' then FNamespaceStack.Add({CurrentNamespace + }Xprcase(UnitAlias) + '::');
   SavedPrivate := Self.PrivateNamespace;
   Self.PrivateNamespace := '';
   try
@@ -2586,26 +2666,34 @@ begin
 
     if LPrivate <> '' then
     begin
-      Result := TypeDecl[i].GetDef(LPrivate, nil);
-      if (Result <> nil) and ((i > GLOBAL_SCOPE) or TypeInSight(LPrivate)) then Exit;
+      if i > GLOBAL_SCOPE then
+        Result := TypeDecl[i].GetDef(LPrivate, nil)
+      else
+        Result := GetGlobalType(LPrivate);
+      if Result <> nil then Exit;
     end;
 
     if LPrefixed <> '' then
     begin
-      Result := TypeDecl[i].GetDef(LPrefixed, nil);
-      if (Result <> nil) and ((i > GLOBAL_SCOPE) or TypeInSight(LPrefixed)) then Exit;
+      if i > GLOBAL_SCOPE then
+        Result := TypeDecl[i].GetDef(LPrefixed, nil)
+      else
+        Result := GetGlobalType(LPrefixed);
+      if Result <> nil then Exit;
     end;
 
-    Result := TypeDecl[i].GetDef(LName, nil);
-    if (Result <> nil) and ((i > GLOBAL_SCOPE) or TypeInSight(LName)) then Exit;
+    // (a routine's own were looked at above)
+    if i = GLOBAL_SCOPE then
+      Result := GetGlobalType(LName);
+    if Result <> nil then Exit;
   end;
 
   // then the used units, the last used first
   if (Where and 1 <> 0) and (TypeDecl[GLOBAL_SCOPE] <> nil) then
     for NS in UsedNamespacesLower() do
     begin
-      Result := TypeDecl[GLOBAL_SCOPE].GetDef(NS + LName, nil);
-      if (Result <> nil) and TypeInSight(NS + LName) then Exit;
+      Result := GetGlobalType(NS + LName);
+      if Result <> nil then Exit;
     end;
 
   Result := nil;
@@ -2826,12 +2914,12 @@ begin
     targetScope := Scope;
 
   NoteSpelling(Name);
-  TypeDecl[targetScope][XprCase(Name)] := Typ;
   if targetScope = GLOBAL_SCOPE then
   begin
-    TypeUnits[XprCase(Name)] := DeclaringUnit();
+    SetGlobalType(XprCase(Name), Typ, DeclaringUnit());
     NoteDecl(XprCase(Name), -1, Typ);
-  end;
+  end else
+    TypeDecl[targetScope][XprCase(Name)] := Typ;
   NoteDeclared(DeclaredTypes, XprCase(Name), targetScope);
 
   if Manage then
