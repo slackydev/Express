@@ -419,6 +419,26 @@ func test_array_default()
   var got := [sc_array_default(), sc_array_default(), sc_array_default(b := [5])]
   sc_check(got = [21, 21, 22], 'each call has its own default array')
 
+// -- a Free that takes arguments is not the destructor --------
+type TScanFree = class
+  func Free(times: Int = 7; by: Int = 1)
+    ref sc_freed
+    sc_freed += times * by
+
+func sc_free_local(): Int
+  Result := 1111
+  var o := new TScanFree()
+  o := nil
+
+func test_free_with_default()
+  ref sc_freed
+  sc_freed := 0
+  sc_check((sc_free_local() = 1111) and (sc_free_local() = 1111), 'the stack is as it was')
+  sc_check(sc_freed = 0, 'a Free with parameters is not run for the release')
+  var o := new TScanFree()
+  o.Free(5, 2)
+  sc_check(sc_freed = 10, 'but can be called')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
@@ -439,3 +459,4 @@ test_compound_once()
 test_record_from_itself()
 test_destructure_swap()
 test_array_default()
+test_free_with_default()

@@ -2763,7 +2763,10 @@ begin
       FreeVar := ResolveMethod('Destroy', [], XType_Class(Table.DeclType), nil, [], NoDocPos, nil, True, True);
     if FreeVar = NullVar then
       FreeVar := ResolveMethod('Free', [], XType_Class(Table.DeclType), nil, [], NoDocPos, nil, True, True);
-    if (FreeVar.VarType is XType_Method) and (XType_Method(FreeVar.VarType).ReturnType = nil) then
+    // it is run with the object alone: one that has parameters with defaults
+    // would take what is on the stack for them
+    if (FreeVar.VarType is XType_Method) and (XType_Method(FreeVar.VarType).ReturnType = nil) and
+       (XType_Method(FreeVar.VarType).RealParamcount = 1) then
       Table.FreeAddr := LinkedAddr(FreeVar.Addr);
 
     Seen := nil;
