@@ -385,6 +385,30 @@ func test_record_from_itself()
   n := PScanNode(n.next)^
   sc_check((n.a = 20) and (n.b = 21) and (n.next = nil), 'n := n.next^')
 
+// -- (x, y) := [y, x] assigns at once -------------------------
+type TScanPair = record
+  x, y: Int
+type TScanNames = record
+  x, y: String
+
+func test_destructure_swap()
+  var x := 1
+  var y := 2
+  (x, y) := [y, x]
+  sc_check((x = 2) and (y = 1), 'swap of two variables')
+  var s := 'left' + x.ToStr()
+  var t := 'right' + y.ToStr()
+  for (var i := 0; i < 3; i += 1) do (s, t) := [t, s]
+  sc_check((s = 'right1') and (t = 'left2'), 'swap of two strings')
+  var p: TScanPair
+  p.x := 1; p.y := 2
+  (p.y, p.x) := p
+  sc_check((p.x = 2) and (p.y = 1), 'fields swapped from their record')
+  var q: TScanNames
+  q.x := s; q.y := t
+  (q.y, q.x) := q
+  sc_check((q.x = 'left2') and (q.y = 'right1') and (s = 'right1'), 'string fields')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
@@ -403,3 +427,4 @@ test_comprehension_max()
 test_inner_initialiser()
 test_compound_once()
 test_record_from_itself()
+test_destructure_swap()

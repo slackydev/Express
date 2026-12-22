@@ -12234,6 +12234,25 @@ var
     end;
   end;
 
+  // The value of a variable, which an assignment before its use may change, in
+  // a temp of its own
+  function HoldValue(Value: TXprVar): TXprVar;
+  var Slot: TXprVar;
+  begin
+    if (Value.IsTemporary and not Value.Reference) or (Value.MemPos in [mpImm, mpConst]) then Exit(Value);
+    Result := ctx.GetTempVar(Value.VarType);
+    Slot := Result;
+    Slot.IsTemporary := False; // it owns a reference, unlike a temp
+    with XTree_Assign.Create(op_Asgn, XTree_VarStub.Create(Slot, ctx, FDocPos),
+                             XTree_VarStub.Create(Value, ctx, FDocPos), ctx, FDocPos) do
+    try
+      FSettings := ctx.CurrentSetting(Self.FSettings);
+      Compile(NullResVar, [cfNoCollect]); // the temp holds nothing yet
+    finally
+      Free();
+    end;
+  end;
+
   procedure AssignByDestructuring(PatternNode: XTree_Destructure; RHS_Node: XTree_Node);
   var
     SourceVar: TXprVar;
@@ -12259,7 +12278,7 @@ var
       RightHandSideValues := [];
       SetLength(RightHandSideValues, Length(InitializerList.Items));
       for i := 0 to High(InitializerList.Items) do
-        RightHandSideValues[i] := InitializerList.Items[i].Compile(NullResVar, Flags);
+        RightHandSideValues[i] := HoldValue(InitializerList.Items[i].Compile(NullResVar, Flags));
 
       // Protect any borrowed managed refs before the assignment loop.
       // Without this, ManagedAssign's Collect(old LHS) can free a value that
@@ -12325,6 +12344,7 @@ var
         [Length(PatternNode.Targets), RecType.Name, RecType.FieldNames.Size], PatternNode.FDocPos);
       Exit;
     end;
+    SourceVar := HoldValue(SourceVar); // (p.y, p.x) := p
 
     for i := 0 to High(PatternNode.Targets) do
     begin
