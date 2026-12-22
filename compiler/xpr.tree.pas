@@ -9884,9 +9884,21 @@ var
   ErrorIdent: XTree_Identifier;
   ExceptionBase: XType;
   EffectiveElseBody: XTree_Node;   // Dont mutate Self
+  Unwind: TUnwindInfo;
 begin
   HandlerLogicStart := Self.Emit(GetInstr(icIncTry, [NullVar]), FDocPos);
-  TryBody.Compile(NullVar, Flags);
+
+  // a break, continue or return in the body has to pop the handler
+  Unwind := Default(TUnwindInfo);
+  Unwind.Kind      := ukExcept;
+  Unwind.FirstVar  := ctx.TempHighWater();
+  Unwind.WithDepth := ctx.WithStack.Size;
+  ctx.UnwindStack.Add(Unwind);
+  try
+    TryBody.Compile(NullVar, Flags);
+  finally
+    ctx.UnwindStack.Pop();
+  end;
   Self.Emit(GetInstr(icDecTry), TryBody.FDocPos);
   EndOfTryBlockJump := Self.Emit(GetInstr(icRELJMP, [NullVar]), FDocPos);
   ctx.PatchArg(HandlerLogicStart, ia1, ctx.CodeSize());

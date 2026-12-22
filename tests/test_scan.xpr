@@ -1,0 +1,79 @@
+// ============================================================
+// Regression tests for the bugs found by the scan of December 2026.
+// Each section covers one fix. Every check prints passed/FAIL.
+// ============================================================
+
+func sc_check(cond: Bool; lbl: string)
+  if (cond) then
+    print 'passed: ' + lbl
+  else
+    print 'FAIL: ' + lbl
+    raise Exception('test_scan failed: ' + lbl)
+
+// -- break, continue and return leave a try..except -----------
+func sc_leave_break(): String
+  for (var i := 0; i < 3; i += 1) do
+    try
+      if (i = 1) then break
+    except on E: Exception do
+      return 'stale handler'
+  raise Exception('after break')
+
+func sc_leave_continue(): String
+  for (var i := 0; i < 3; i += 1) do
+    try
+      continue
+    except
+      return 'stale handler'
+  raise Exception('after continue')
+
+func sc_leave_return(n: Int): Int
+  try
+    try
+      return n
+    except
+      return -1
+  except
+    return -2
+
+func sc_leave_nested(): String
+  var order := ''
+  for (var i := 0; i < 2; i += 1) do
+    try
+      try
+        try
+          if (i = 1) then break
+        except
+          order += 'x'
+      finally
+        order += 'f'
+    except
+      order += 'y'
+  try
+    raise Exception('z')
+  except on E: Exception do
+    order += E.Message
+  return order
+
+func test_leave_try()
+  var got := ''
+  try
+    got := sc_leave_break()
+  except on E: Exception do
+    got := E.Message
+  sc_check(got = 'after break', 'break out of a try..except removes its handler')
+  try
+    got := sc_leave_continue()
+  except on E: Exception do
+    got := E.Message
+  sc_check(got = 'after continue', 'continue out of a try..except removes its handler')
+  got := ''
+  try
+    sc_check(sc_leave_return(7) = 7, 'return out of two handlers')
+    raise Exception('mine')
+  except on E: Exception do
+    got := E.Message
+  sc_check(got = 'mine', 'the caller has its own handler after that return')
+  sc_check(sc_leave_nested() = 'ffz', 'break through except, finally and except')
+
+test_leave_try()
