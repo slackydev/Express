@@ -3104,20 +3104,17 @@ end;
 // Keeps the tokens of a statement (from First to here) that declares generics:
 // what a precompiled unit has of them.
 procedure TParser.KeepTemplates(Node: XTree_Node; First: Int32);
-var i, n: Int32;
+var
+  i, n: Int32;
+  Generics: XNodeArray;
 begin
-  if Node is XTree_ExprList then
-  begin
-    for i := 0 to High(XTree_ExprList(Node).List) do
-      KeepTemplates(XTree_ExprList(Node).List[i], First);
-  end
-  else if (Node is XTree_GenericFunction) or
-     ((Node is XTree_TypeDecl) and (Length(XTree_TypeDecl(Node).TypeParams) > 0)) or
-     ((Node is XTree_ClassDecl) and (Length(XTree_ClassDecl(Node).TypeParams) > 0)) then
+  Generics := nil;
+  ListGenerics(Node, Generics);
+  for i := 0 to High(Generics) do
   begin
     n := Length(FContext.Templates);
     SetLength(FContext.Templates, n + 1);
-    FContext.Templates[n].Node   := Node;
+    FContext.Templates[n].Node   := Generics[i];
     FContext.Templates[n].UnitID := 0;
     FContext.Templates[n].Tokens := System.Copy(FTokenizer.Tokens, First, FPos - First);
   end;

@@ -284,6 +284,109 @@ begin
       '4', 2, 2, 0, xlPascal);
 end;
 
+// A Pascal unit with generics: their methods are apart from them, and need what
+// the unit declares in between
+procedure WriteBoxes(const Extra, Step: string);
+begin
+  Write('boxes.pas', [
+    'unit boxes;',
+    'interface',
+    'const FIRST = 2;',
+    'type',
+    '  TKind = (kNone, kSmall, kLarge);',
+    '  TGrid = array[FIRST..4] of Integer;',
+    '  generic TBag<T> = record',
+    '  public type',
+    '    TItems = array of T;',
+    '    TPlace = record a, b: Integer; end;',
+    '  var',
+    '    Items: TItems;',
+    '    Grid: TGrid;',
+    '    Last: TPlace;',
+    '    procedure Add(const x: T);',
+    '    function Sum(): Integer;',
+    '  end;',
+    '  generic TBox<K, V> = class',
+    '  private',
+    '    FKey: K;',
+    '    FKind: TKind;',
+    '  public',
+    '    Value: V;',
+    '    constructor Create(AKey: K);',
+    '    function Describe(): string;',
+    '    property Key: K read FKey;',
+    '  end;',
+    '  TIntBag = specialize TBag<Integer>;',
+    'function Larger<T>(const a, b: T): T;',
+    'function Calls: Integer;',
+    'implementation',
+    'var Count: Integer = 0;',
+    'function Calls: Integer;',
+    '  function Next: Integer; begin Result := Count + ' + Step + '; end;',
+    'begin Count := Next; Result := Count; end;',
+    'function Larger<T>(const a, b: T): T;',
+    'begin if a > b then Result := a else Result := b; end;',
+    'procedure TBag.Add(const x: T);',
+    'var p: TPlace;',
+    'begin',
+    '  SetLength(Items, Length(Items) + 1);',
+    '  Items[High(Items)] := x;',
+    '  Grid[FIRST] := Grid[FIRST] + ' + Extra + ';',
+    '  p.a := Length(Items); p.b := Calls;',
+    '  Last := p;',
+    'end;',
+    'function TBag.Sum(): Integer;',
+    'begin Result := Grid[FIRST] + Last.a; end;',
+    'constructor TBox<K, V>.Create(AKey: K);',
+    'begin FKey := AKey; FKind := kSmall; end;',
+    '{$zerobasedstrings off}',
+    'function TBox.Describe(): string;',
+    'begin',
+    '  Result := Copy(''abcdef'', 2, 3);',
+    '  if FKind in [kSmall, kLarge] then Result := Result + ''!'';',
+    'end;',
+    '{$zerobasedstrings on}',
+    'initialization',
+    '  Count := 100;',
+    'end.']);
+end;
+
+procedure TestPascalGenerics();
+const
+  MAIN: array[0..9] of string = (
+    'program p;',
+    'uses boxes, crates;',
+    'type TReal = specialize TBag<Double>;',
+    'var d: TReal; b: TIntBox; Result: Int64;',
+    'begin',
+    '  d.Add(1.5); d.Add(2.5);',
+    '  b := Crate(7);',
+    '  Result := ((b.Value * 100 + d.Sum()) * 100 + Larger(3, 9)) * 1000 + Calls;',
+    '  Result := Result + 100 * Length(b.Describe() + b.Key);',
+    'end.');
+begin
+  Write('crates.pas', [
+    'unit crates;', 'interface', 'uses boxes;',
+    'type TIntBox = specialize TBox<string, Integer>;',
+    'function Crate(n: Integer): TIntBox;',
+    'implementation',
+    'function Crate(n: Integer): TIntBox;',
+    'var c: TIntBag;',
+    'begin',
+    '  c.Add(n); c.Add(n);',
+    '  Result := TIntBox.Create(''k'');',
+    '  Result.Value := c.Sum();',
+    'end;',
+    'end.']);
+  WriteBoxes('3', '1');
+  Run('generics in a Pascal unit are compiled', MAIN, '80809605', 2, 2, 0, xlPascal);
+  Run('and read the next time',                 MAIN, '80809605', 0, 2, 0, xlPascal);
+  WriteBoxes('3', '2');
+  Run('another routine of the unit changed: only that unit', MAIN, '80809610', 1, 2, 0, xlPascal);
+  WriteBoxes('4', '2');
+  Run('a method of a generic changed: its importer too',     MAIN, '101009610', 2, 2, 0, xlPascal);
+end;
+
 // The bytecode is the same as from the source, down to each operand
 procedure TestSameCode();
 var
@@ -330,6 +433,7 @@ begin
     TestErrors();
     TestHost();
     TestPascal();
+    TestPascalGenerics();
     TestSameCode();
   finally
     Clear(CacheDir);

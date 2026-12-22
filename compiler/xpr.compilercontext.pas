@@ -165,6 +165,15 @@ type
     Tokens: TTokenArray;
   end;
 
+  // A Pascal unit that declares generics: its tokens, without what only its
+  // other routines need. A generic's methods are apart from it in Pascal, and
+  // read what is declared between them (the constants, the static arrays).
+  TPascalSource = record
+    UnitID: Int32;
+    Settings: TCompilerSettings; // in force where it starts
+    Tokens: TTokenArray;
+  end;
+
   // What a TXprNativeImport was made from (Lib and Sym '': a call by pointer)
   TNativeCall = record
     Import: Pointer;
@@ -292,9 +301,11 @@ type
     Declared: array of TDeclared;
     DeclaredCount, PreludeDeclared: Int32;
     Templates: array of TTemplateSource;
+    PascalSources: array of TPascalSource; // likewise
     LoadingImports: Int32;       // > 0: an import runs no code here, it leaves..
     ImportedInit: Int32;         // ..the section to run in this one, or -1
     UnitTypes: array of XTypeArray; // by unit: the types its file has, by number
+    FileTypes: TStringToObject;  // by key: those of the unit whose generics are parsed again, else nil
     ClassUIDs: TStringToIntDict;
     NativeCalls: array of TNativeCall;
 
