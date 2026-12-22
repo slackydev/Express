@@ -290,6 +290,23 @@ func test_strtoint64()
   sc_check(StrToInt('-5000000000') = -5000000000, 'StrToInt returns an Int, 64 bits here')
   sc_check(StrToInt('12 items') = 0, 'not a number')
 
+// -- a length whose size in bytes does not fit an Int ---------
+// JIT off: compiled whole, a function does not catch an error of its own SetLen
+@jit('off')
+func sc_setlen_huge<T>(a: array of T): String
+  Result := 'accepted'
+  try
+    a.SetLen($3FFFFFFFFFFFFFFF)
+  except on E: EOutOfMemory do
+    Result := 'out of memory'
+
+func test_setlen_huge()
+  var a := [1, 2]
+  var s := ['a', 'b']
+  sc_check(sc_setlen_huge(a) = 'out of memory', 'SetLen of a huge length')
+  sc_check(sc_setlen_huge(s) = 'out of memory', 'SetLen of a huge length, strings')
+  sc_check((a = [1, 2]) and (s[1] = 'b'), 'the arrays are as they were')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
@@ -303,3 +320,4 @@ test_mean_small()
 test_delete_shared()
 test_generic_type_args()
 test_strtoint64()
+test_setlen_huge()

@@ -34,6 +34,9 @@ func __object_free(obj: Pointer)
 func __array_setlength(p: Pointer; NewLen, ElSize: Int; Dispose: _TDisposeFunc; Assign: _TAssignFunc): Pointer
   var HeaderSize := 2 * SizeOf(Int)
   if NewLen < 0 then NewLen := 0 // a negative length would dispose header memory
+  var HighInt := Int(UInt64(-1) shr (65 - 8 * SizeOf(Int)))
+  if (ElSize > 0) and (NewLen > (HighInt - HeaderSize) / ElSize) then
+    return AllocMem(HighInt - 4096) // its size in bytes would wrap around: out of memory
   var DoFree := NewLen <= 0
   
   // --- Path 1: Handle a nil input array ---

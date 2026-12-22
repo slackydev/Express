@@ -43,6 +43,8 @@ begin
   NewLen := SizeInt(Params^[1]^);
   ElSize := SizeInt(Params^[2]^);
   if NewLen < 0 then NewLen := 0;
+  if (ElSize > 0) and (NewLen > (High(SizeInt) - HeaderSize) div ElSize) then
+    raise EOutOfMemory.Create('Out of memory'); // its size in bytes would wrap around
 
   if p = nil then
   begin
