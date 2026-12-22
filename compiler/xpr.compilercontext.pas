@@ -3587,7 +3587,8 @@ begin
       Free();
     end;
 
-  if VarToFinalize.VarType.BaseType = xtClass then
+  // the next pass of a loop finds no object here, neither in a record's fields
+  if VarToFinalize.VarType.BaseType in [xtClass, xtRecord] then
       Self.Emit(
         GetInstr(icFILL,[VarToFinalize,
                           Immediate(VarToFinalize.VarType.Size()),

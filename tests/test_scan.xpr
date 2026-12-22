@@ -111,7 +111,37 @@ func test_dictionary_keys()
   sc_check(ok, '2000 long keys, through resizes')
   sc_check(d.Remove('username') and not d.ContainsKey('username'), 'removed key')
 
+// -- a record variable made in a loop -------------------------
+type TScanOb = class
+  var k: Int
+  constructor Create(k: Int)
+    self.k := k
+  func Free()
+    ref sc_freed
+    sc_freed += 1
+type TScanItem = record
+  ob: TScanOb
+var sc_freed: Int
+
+func sc_loop_record(): Bool
+  ref sc_freed
+  var a: array of TScanItem
+  a.SetLen(4)
+  for (var i := 0; i < 4; i += 1) do a[i].ob := new TScanOb(i)
+  var sum := 0
+  for (var i := 0; i < 4; i += 1) do
+    var item := a[i]
+    if i = 2 then continue
+    sum += item.ob.k
+  Result := (sc_freed = 0) and (sum = 4)
+
+func test_loop_record()
+  ref sc_freed
+  sc_check(sc_loop_record(), 'the objects of an array outlive a copy of its items')
+  sc_check(sc_freed = 4, 'and are freed once')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
 test_dictionary_keys()
+test_loop_record()
