@@ -10835,7 +10835,31 @@ var
   i, hwm: Int32;
   WithRec: TWithRecord;
   SubjVar: TXprVar;
+  Held: array of TXprVar;
+
+  // `with o do o := nil`: the object is there until the end. A variable of its
+  // own refers to it, which an exception releases too.
+  function Hold(Subject: TXprVar): TXprVar;
+  begin
+    if (not (Subject.VarType is XType_Class)) or (Subject.IsTemporary and not Subject.Reference) or
+       Self.ImplicitSelf or (cfNoCollect in Flags) or
+       // Pascal's `with o do Free` frees what o refers to
+       ctx.CurrentSetting(Self.FSettings).PascalInts then Exit(Subject);
+    Result := ctx.RegVar('%with' + IntToStr(ctx.Variables.Size), Subject.VarType, FDocPos);
+    with XTree_Assign.Create(op_Asgn, XTree_VarStub.Create(Result, ctx, FDocPos),
+                             XTree_VarStub.Create(Subject, ctx, FDocPos), ctx, FDocPos) do
+    try
+      FSettings := ctx.CurrentSetting(Self.FSettings);
+      Compile(NullResVar, []);
+    finally
+      Free();
+    end;
+    SetLength(Held, Length(Held) + 1);
+    Held[High(Held)] := Result;
+  end;
+
 begin
+  Held := nil;
   if Body = nil then
     ctx.RaiseException(eSyntaxError, 'with: body cannot be empty', FDocPos);
 
@@ -10855,7 +10879,7 @@ begin
         SubjVar := Subjects[i].CompileLValue(NullResVar);
       if SubjVar = NullResVar then
         SubjVar := Subjects[i].Compile(NullResVar, Flags);
-      WithRec.ObjVar := SubjVar;
+      WithRec.ObjVar := Hold(SubjVar);
       WithRec.Implicit := Self.ImplicitSelf;
       ctx.WithStack.Add(WithRec);
     end;
@@ -10868,6 +10892,9 @@ begin
       if Subjects[i] <> nil then
         ctx.WithStack.Pop();
   end;
+
+  for i := High(Held) downto 0 do
+    ctx.EmitFinalizeVar(Held[i], True);
 
   // finalize references that scoped into the with statement
   if not (cfNoCollect in Flags) then
