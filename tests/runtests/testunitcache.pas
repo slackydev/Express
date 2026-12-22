@@ -15,7 +15,7 @@ uses
   SysUtils, Classes, Variants, xpr.Utils, xpr.Types, xpr.Express;
 
 var
-  Folder, CacheDir: string;
+  Folder, CacheDir, Shipped: string;
   Failed: Int32;
 
 procedure Write(const FileName: string; const Lines: array of string);
@@ -68,6 +68,7 @@ begin
         Script.Bind.AddVar('HostLimit', @Limit64, Script.GetType(xtInt64));
       end;
       Script.Context.LibrarySearchPaths.Add('../../');
+      Script.Context.LibrarySearchPaths.Add(Shipped);
       Script.UnitCacheDir := CacheDir;
       Script.Compile(Code, Folder + 'program.xpr', Language);
       Script.Run();
@@ -121,17 +122,17 @@ begin
   Bytes.Size := 0;
 end;
 
-procedure ChangeFiles(Change: TChange);
+procedure ChangeFiles(const Dir: string; Change: TChange);
 var
   Info: TSearchRec;
   Bytes: TMemoryStream;
 begin
-  if FindFirst(CacheDir + '*.xpu', faAnyFile, Info) <> 0 then Exit;
+  if FindFirst(Dir + '*.xpu', faAnyFile, Info) <> 0 then Exit;
   repeat
     Bytes := TMemoryStream.Create();
-    Bytes.LoadFromFile(CacheDir + Info.Name);
+    Bytes.LoadFromFile(Dir + Info.Name);
     Change(Bytes);
-    Bytes.SaveToFile(CacheDir + Info.Name);
+    Bytes.SaveToFile(Dir + Info.Name);
     Bytes.Free();
   until FindNext(Info) <> 0;
   FindClose(Info);
@@ -189,11 +190,11 @@ begin
   WriteInner('2', 'a, b: Int');
   Run('back to the first source', MAIN, '2505', 2, 2);
 
-  ChangeFiles(@CutShort);
+  ChangeFiles(CacheDir, @CutShort);
   Run('files cut short are made again', MAIN, '2505', 2, 2);
-  ChangeFiles(@FlipOne);
+  ChangeFiles(CacheDir, @FlipOne);
   Run('damaged files are made again',   MAIN, '2505', 2, 2);
-  ChangeFiles(@Empty);
+  ChangeFiles(CacheDir, @Empty);
   Run('empty files are made again',     MAIN, '2505', 2, 2);
 
   Run('another program with one of them', [
@@ -530,12 +531,194 @@ begin
   Scripts[1].Free();
 end;
 
+// Exports a unit and deletes these sources. The result is what went wrong.
+function Export(const FileName: string; const Sources: array of string; Limit: Int32 = 0): string;
+var
+  Script: TExpress;
+  Limit64: Int64;
+  i: Int32;
+begin
+  Result := '';
+  Script := TExpress.Create();
+  try
+    if Limit > 0 then
+    begin
+      Limit64 := Limit;
+      Script.Bind.AddVar('HostLimit', @Limit64, Script.GetType(xtInt64));
+    end;
+    Script.Context.LibrarySearchPaths.Add('../../');
+    Script.Context.LibrarySearchPaths.Add(Shipped);
+    try
+      Script.ExportUnit(Folder + FileName, Shipped);
+    except
+      on E: Exception do Result := E.Message;
+    end;
+  finally
+    Script.Free();
+  end;
+  for i := 0 to High(Sources) do
+    DeleteFile(Folder + Sources[i]);
+end;
+
+procedure CheckNone(const Error, What: string);
+begin
+  if Error <> '' then WriteLn('  ', Error);
+  Check(Error = '', What);
+end;
+
+function Holds(const FileName, Text: string): Boolean;
+var
+  Bytes: TMemoryStream;
+  S: string;
+begin
+  if not FileExists(FileName) then Exit(True);
+  Bytes := TMemoryStream.Create();
+  Bytes.LoadFromFile(FileName);
+  SetLength(S, Bytes.Size);
+  Bytes.ReadBuffer(S[1], Bytes.Size);
+  Bytes.Free();
+  Result := Pos(Text, S) > 0;
+end;
+
+procedure WriteShapes(const Scale: string);
+begin
+  Write('shapes.xpr', [
+    'import ''inner.xpr'' as I',
+    'type TAnimal = class',
+    '  var Pair: I::TPair',
+    '  func Name(): String',
+    '    Result := ''animal''',
+    'type TPart<T> = record',
+    '  value: T',
+    'var Count: Int = 10',
+    'func Size(x: Int): Int',
+    '  ref Count',
+    '  Count += 1',
+    '  Result := I::Twice(x) * ' + Scale,
+    'func Keep<T>(x: T): T',
+    '  Result := x',
+    'func Nameless<T>(x: T): T',
+    '  Result := Missing',
+    'func Pick(i: Int): Int',
+    '  var a: array of Int = [1, 2, 3]',
+    '  Result := a[i]']);
+end;
+
+procedure TestExport();
+const
+  MAIN: array[0..8] of string = (
+    'import ''shapes.xpr'' as S',
+    'import ''shapes.xpr'' as *',
+    'type TIntPart = specialize TPart<Int>',
+    'var part: TIntPart',
+    'part.value := Keep(5)',
+    'var cat := new S::TAnimal()',
+    'cat.Pair.b := S::Size(4)',
+    'var Result := cat.Pair.b * 10000 + part.value * 1000 + S::Count * 10 + Count - 10',
+    'if cat.Name() != ''animal'' then Result := 0');
+begin
+  WriteInner('2', 'a, b: Int');
+  WriteShapes('3');
+  CheckNone(Export('shapes.xpr', ['inner.xpr', 'shapes.xpr']), 'a unit is exported');
+  Check(not Holds(Shipped + 'shapes.xpu', Folder), 'its file does not say where it was made');
+  Run('and imported without its source, by two names', MAIN, '245110', 0, 4);
+  Run('it is read again', MAIN, '245110', 0, 4);
+
+  Write('zoo.xpr', ['import ''shapes.xpr'' as Z', 'func Total(): Int', '  Result := Z::Size(1)']);
+  Run('a unit that imports it has a file', ['import ''zoo.xpr'' as O', 'var Result := O::Total()'], '6', 1, 3);
+  Run('that is read the next time',        ['import ''zoo.xpr'' as O', 'var Result := O::Total()'], '6', 0, 3);
+  Check(Pos('which has no source', Export('zoo.xpr', [])) > 0, 'but cannot be exported');
+
+  WriteInner('2', 'a, b: Int');
+  WriteShapes('4');
+  Run('where the source is there, that is used', ['import ''zoo.xpr'' as O', 'var Result := O::Total()'], '8', 3, 3);
+  CheckNone(Export('shapes.xpr', ['inner.xpr', 'shapes.xpr']), 'it is exported again');
+  Run('and what imports it compiled again',      ['import ''zoo.xpr'' as O', 'var Result := O::Total()'], '8', 1, 3);
+
+  Run('an error in it says where', ['import ''shapes.xpr'' as *', 'var Result := Nameless(1)'],
+      Shipped + 'shapes.xpu:16:13: error: Identifier `Missing` is not defined', 0, 2);
+end;
+
+procedure TestExportPascal();
+const
+  MAIN: array[0..5] of string = (
+    'program p;',
+    'uses crowns, order;',
+    'var Result: Integer; c: TCrown;',
+    'begin',
+    '  c := TCrown.Create(5);',
+    '  Result := Order + c.Value; end.');
+  CIRCLE: array[0..3] of string = ('nodes.pas', 'leaves.pas', 'crowns.pas', 'order.pas');
+begin
+  WriteCircle('1', '');
+  CheckNone(Export('crowns.pas', CIRCLE), 'units that use each other are exported');
+  Run('and used, with a unit that they use', MAIN, '128', 0, 4, 0, xlPascal);
+  Write('order.pas', ['unit order;', 'interface', 'var Order: Int64 = 5;', 'implementation', 'end.']);
+  Run('which cannot be another one', ['program p;', 'uses order, crowns;', 'begin end.'],
+      Folder + 'program.xpr:2:19: error: cannot import `' + Shipped + 'crowns.xpu`: it was exported with a `order` ' +
+      'of its own, and there is another one here. Import it before that.' + LineEnding +
+      '  2 | uses order, crowns;' + LineEnding +
+      '    |                   ^', 1, 1, 0, xlPascal);
+
+  WriteBoxes('3', '1');
+  CheckNone(Export('boxes.pas', ['boxes.pas']), 'a Pascal unit with generics is exported');
+  Run('and used', ['program p;', 'uses boxes;', 'type TReal = specialize TBag<Double>;',
+      'var d: TReal; Result: Integer;', 'begin d.Add(1.5); d.Add(2.5); Result := d.Sum(); end.'], '8', 0, 1, 0, xlPascal);
+end;
+
+// Importing Name (or in Pascal, using it) says that it cannot be, and Why
+procedure Refused(const What, Name, Why: string);
+var
+  Script: TExpress;
+  Got: string;
+begin
+  Got := '';
+  Script := TExpress.Create();
+  Script.Context.LibrarySearchPaths.Add('../../');
+  Script.Context.LibrarySearchPaths.Add(Shipped);
+  try
+    if ExtractFileExt(Name) = '.xpr' then
+      Script.Compile('import ''' + Name + ''' as X', Folder + 'program.xpr')
+    else
+      Script.Compile('uses ' + Name + '; begin end.', Folder + 'program.pas', xlPascal);
+  except
+    on E: Exception do Got := E.Message;
+  end;
+  Script.Free();
+  if Pos('cannot import `' + Shipped + ChangeFileExt(Name, '.xpu') + '`: ' + Why, Got) = 0 then
+  begin
+    WriteLn('  ', Got);
+    Got := '';
+  end;
+  Check(Got <> '', What);
+end;
+
+procedure TestExportErrors();
+const
+  MAIN: array[0..1] of string = ('import ''host.xpr'' as H', 'var Result := H::Half()');
+begin
+  Write('host.xpr', ['func Half(): Int', '  Result := HostLimit div 2']);
+  Check(Export('host.xpr', []) <> '', 'a unit with an error is not exported');
+  CheckNone(Export('host.xpr', ['host.xpr'], 50), 'one that needs the host is, by that host');
+  Run('it runs with the names of the host', MAIN, '30', 0, 1, 60);
+  Refused('and not without', 'host.xpr', 'it was exported by another version of Express, on another platform, by a host that has other names');
+
+  RenameFile(Shipped + 'crowns.xpu', Shipped + 'tops.xpu');
+  Refused('not under another name', 'tops', 'its name is `crowns`');
+  ChangeFiles(Shipped, @FlipOne);
+  Refused('not when it is damaged', 'shapes.xpr', 'the file is damaged');
+  ChangeFiles(Shipped, @CutShort);
+  Refused('nor when it is cut short', 'shapes.xpr', 'the file is damaged');
+end;
+
 function RunUnitCacheTests(): Int32;
 begin
   Failed   := 0;
   Folder   := IncludeTrailingPathDelimiter(GetTempDir()) + 'express-units-' + IntToStr(GetProcessID()) + PathDelim;
   CacheDir := Folder + 'cache' + PathDelim;
+  Shipped  := Folder + 'shipped' + PathDelim;
   ForceDirectories(CacheDir);
+  ForceDirectories(Shipped);
   try
     TestChanges();
     TestShared();
@@ -546,7 +729,16 @@ begin
     TestCircleEnds();
     TestPascalGenerics();
     TestSameCode();
+
+    Clear(CacheDir);
+    Clear(Folder);
+    WriteCircle('1', '');
+    TestExport();
+    TestExportPascal();
+    TestExportErrors();
   finally
+    Clear(Shipped);
+    RemoveDir(Shipped);
     Clear(CacheDir);
     RemoveDir(CacheDir);
     Clear(Folder);
