@@ -1,0 +1,6 @@
+// a lambda in a block of a unit
+if True then
+  var block := 4
+  var f: lambda(): Int := lambda(): Int => block
+  if f() != 4 then
+    raise Exception('a lambda in a block of a unit')

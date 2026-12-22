@@ -2386,7 +2386,11 @@ var
 begin
   Result := False;
   if Self.IsInsideFunction() or (DetachedCompile > 0) then Exit;
-  idx := Self.VarDecl[GLOBAL_SCOPE].GetDef(XprCase(Name), NULL_INT_LIST);
+  idx := NULL_INT_LIST;
+  if CurrentNamespace <> '' then // in a unit
+    idx := Self.VarDecl[GLOBAL_SCOPE].GetDef(XprCase(CurrentNamespace + Name), NULL_INT_LIST);
+  if idx.Data = nil then
+    idx := Self.VarDecl[GLOBAL_SCOPE].GetDef(XprCase(Name), NULL_INT_LIST);
   if idx.Data = nil then Exit;
   for k := 0 to idx.High do
   begin
