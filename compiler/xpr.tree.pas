@@ -2849,6 +2849,7 @@ function XTree_Identifier.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar
 var
   foundVar, localVar: TXprVar;
   FieldNode: XTree_Node;
+  MemberVal: Int64;
 begin
   if ctx.TryResolveWith(Self.Name, FDocPos, FieldNode) then
   begin
@@ -2862,6 +2863,16 @@ begin
 
   Result := NullResVar;
   foundVar := ctx.GetVar(Self.Name, FDocPos);
+
+  // a member of an enum, which is also declared as a constant by its own name:
+  // the value itself, there is no need to read it from memory
+  if foundVar.IsGlobal and foundVar.NonWriteable and (foundVar.VarType is XType_Enum) and
+     XType_Enum(foundVar.VarType).MemberValue(Self.Name, MemberVal) then
+  begin
+    Result := ctx.RegConst(Constant(MemberVal, foundVar.VarType.BaseType));
+    Result.VarType := foundVar.VarType;
+    Exit;
+  end;
 
   if (foundVar.MemPos = mpHeap) then
   begin

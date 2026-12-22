@@ -132,6 +132,9 @@ type
     procedure Normalize_Int_Reg(Reg: EReg; BaseType: EExpressBaseType);
     procedure LEA_Reg_Disp(DestReg, BaseReg: EReg; Offset: Int32);
     procedure LEA_Reg_Mem(DestReg, BaseReg, IndexReg: EReg; Scale: Byte);
+    procedure EmitIndexed(Reg: Byte; BaseReg, IndexReg: EReg; Scale: Byte; Offset: Int32);
+    procedure Load_Int_Indexed(BaseType: EExpressBaseType; DestReg, BaseReg, IndexReg: EReg; Scale: Byte; Offset: Int32);
+    procedure Load_Float_Indexed(BaseType: EExpressBaseType; DestReg: EXMMReg; BaseReg, IndexReg: EReg; Scale: Byte; Offset: Int32);
 
     // Float moves
     procedure MOVSD_XMM_XMM(DestReg, SourceReg: EXMMReg);
@@ -281,7 +284,7 @@ type
     function  GetReg(const arg: TOperand; ExclMask: Byte = 0): EReg;
     function  GetResultReg(const dest: TOperand; ExclMask: Byte = 0): EReg;
     function  GetScratch(ExclMask: Byte = 0): EReg;
-    procedure SetResult(Reg: EReg; const dest: TOperand);
+    procedure SetResult(Reg: EReg; const dest: TOperand; Extended: Boolean = False);
     procedure SpillAll;
     procedure InvalidateAll;
     procedure InvalidateAllIncludingVIP;
@@ -715,6 +718,41 @@ begin
   end;
   WriteBytes([$48,$8D, $04+(Ord(DestReg) shl 3),
               (sb shl 6)+(Ord(IndexReg) shl 3)+Ord(BaseReg)]);
+end;
+
+// The operand [BaseReg + IndexReg*Scale + Offset], of the low eight registers
+procedure TJitEmitter.EmitIndexed(Reg: Byte; BaseReg, IndexReg: EReg; Scale: Byte; Offset: Int32);
+var sb: Byte;
+begin
+  case Scale of 1:sb:=0; 2:sb:=1; 4:sb:=2; 8:sb:=3;
+  else raise Exception.Create('Invalid index scale');
+  end;
+  if (Offset >= -128) and (Offset <= 127) then
+    WriteBytes([$44+(Reg shl 3), (sb shl 6)+(Ord(IndexReg) shl 3)+Ord(BaseReg), Byte(Offset and $FF)])
+  else begin
+    WriteBytes([$84+(Reg shl 3), (sb shl 6)+(Ord(IndexReg) shl 3)+Ord(BaseReg)]);
+    WriteBytes(@Offset, 4);
+  end;
+end;
+
+procedure TJitEmitter.Load_Int_Indexed(BaseType: EExpressBaseType; DestReg, BaseReg, IndexReg: EReg; Scale: Byte; Offset: Int32);
+begin
+  case BaseJITType(BaseType) of
+    xtInt8:   WriteBytes([$48,$0F,$BE]);
+    xtInt16:  WriteBytes([$48,$0F,$BF]);
+    xtInt32:  WriteBytes([$48,$63]);
+    xtUInt8:  WriteBytes([$48,$0F,$B6]);
+    xtUInt16: WriteBytes([$48,$0F,$B7]);
+    xtUInt32: WriteBytes([$8B]);
+    else      WriteBytes([$48,$8B]);
+  end;
+  EmitIndexed(Ord(DestReg), BaseReg, IndexReg, Scale, Offset);
+end;
+
+procedure TJitEmitter.Load_Float_Indexed(BaseType: EExpressBaseType; DestReg: EXMMReg; BaseReg, IndexReg: EReg; Scale: Byte; Offset: Int32);
+begin
+  if BaseType = xtSingle then WriteBytes([$F3,$0F,$10]) else WriteBytes([$F2,$0F,$10]);
+  EmitIndexed(Ord(DestReg), BaseReg, IndexReg, Scale, Offset);
 end;
 
 procedure TJitEmitter.MOVSD_XMM_XMM(DestReg, SourceReg: EXMMReg);

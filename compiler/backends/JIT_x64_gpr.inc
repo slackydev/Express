@@ -420,7 +420,8 @@ begin
   SpillSlot(0); ClearSlotAt(0); Result := rax;
 end;
 
-procedure TGPRRegAllocator.SetResult(Reg: EReg; const dest: TOperand);
+// Extended: Reg is known to hold the value at its declared width already
+procedure TGPRRegAllocator.SetResult(Reg: EReg; const dest: TOperand; Extended: Boolean);
 var
   ri, vi, fi, si, i: Integer;
   bt: EExpressBaseType;
@@ -447,7 +448,7 @@ begin
   end;
 
   // keep narrow integers at their declared width in the register
-  Emitter^.Normalize_Int_Reg(GPR_POOL[fi], bt);
+  if not Extended then Emitter^.Normalize_Int_Reg(GPR_POOL[fi], bt);
 
   for i := 0 to 4 do
     if (i <> fi) and Slots[i].IsSet and (Slots[i].Offset = dest.Data.Addr) and (Slots[i].Pos = dest.Pos) then
