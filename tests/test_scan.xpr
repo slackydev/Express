@@ -372,6 +372,19 @@ func test_compound_once()
   sc_check((sc_calls = 3) and (sc_shared.x = 15), 'f()^ *= 3')
   sc_shared := nil
 
+// -- a record assigned through its own pointer ----------------
+type TScanNode = record
+  next: Pointer
+  a, b: Int
+type PScanNode = ^TScanNode
+
+func test_record_from_itself()
+  var n, m: TScanNode
+  m.next := nil; m.a := 20; m.b := 21
+  n.next := addr(m); n.a := 10; n.b := 11
+  n := PScanNode(n.next)^
+  sc_check((n.a = 20) and (n.b = 21) and (n.next = nil), 'n := n.next^')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
@@ -389,3 +402,4 @@ test_setlen_huge()
 test_comprehension_max()
 test_inner_initialiser()
 test_compound_once()
+test_record_from_itself()

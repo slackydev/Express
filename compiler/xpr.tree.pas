@@ -12164,7 +12164,7 @@ var
     IdentNode: XTree_Identifier;
     FieldDest, FieldSource: XTree_Field;
     LeftStub, RightStub: XTree_VarStub;
-    RightTemp: TXprVar;
+    RightTemp, Slot: TXprVar;
   begin
     RecType := Left.ResType as XType_Record;
 
@@ -12189,6 +12189,22 @@ var
       if not TryAssignOverload(LeftVar, RightVar) then
         ctx.RaiseExceptionFmt('Cannot assign `%s` to `%s`', [RightVar.VarType.ToString(), LeftVar.VarType.ToString()], FDocPos);
       Exit;
+    end;
+
+    // n := n.next^ reads its fields through n.next, which it overwrites on the
+    // way: through a copy of that pointer then
+    if RightVar.Reference and (not LeftVar.Reference) and (RightVar.MemPos = LeftVar.MemPos) and
+       (RightVar.IsGlobal = LeftVar.IsGlobal) and
+       (RightVar.Addr >= LeftVar.Addr) and (RightVar.Addr < LeftVar.Addr + LeftVar.VarType.Size) then
+    begin
+      Slot := RightVar;
+      Slot.Reference := False;
+      Slot.VarType   := ctx.GetType(xtPointer);
+      RightTemp := ctx.GetTempVar(Slot.VarType);
+      Self.Emit(GetInstr(icMOV, [RightTemp, Slot]), FDocPos);
+      RightTemp.Reference := True;
+      RightTemp.VarType   := RightVar.VarType;
+      RightVar := RightTemp;
     end;
 
     // 3) Create stub AST nodes
