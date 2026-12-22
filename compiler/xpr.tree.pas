@@ -517,6 +517,7 @@ type
   XTree_GenericFunction = class(XTree_Node)
     GenericFunction: XTree_Function;
     PrevOverload: XTree_GenericFunction; // an earlier generic of the same name
+    UnitID: Int32; // the unit it is declared in, 0 if all may see it
 
     function AcceptsArgCount(n: Int32): Boolean;
     function OverloadFor(n: Int32): XTree_GenericFunction;
@@ -1599,7 +1600,7 @@ begin
     if SelfType <> nil then
       Exit(Format('`%s` has no method `%s`', [SelfType.ToString(), Name]) +
            DidYouMean(Name, MethodNamesOf(ctx, SelfType)));
-    Exit(Format('Function `%s` is not defined', [Name]) + ctx.PrivateNote(Name) + DidYouMean(Name, ctx.VisibleNames()));
+    Exit(Format('Function `%s` is not defined', [Name]) + ctx.PrivateNote(Name) + ctx.UnseenNote(Name) + DidYouMean(Name, ctx.VisibleNames()));
   end;
 
   if SelfType <> nil then
@@ -2644,6 +2645,7 @@ begin
   if Length(TypeParams) > 0 then
   begin
     ctx.GenericTypeMap[XprCase(Self.Name)] := Self;
+    ctx.GenericTypeUnits[XprCase(Self.Name)] := ctx.DeclaringUnit();
     Self.GenericNS := ctx.CurrentNamespace;
     Exit(NullResVar);
   end;
@@ -2711,7 +2713,7 @@ begin
       Self.FResType := ctx.GetType(Self.Name);
     end
     else
-      ctx.RaiseException(Format(eUndefinedIdentifier, [Self.Name]) + ctx.PrivateNote(Self.Name) + DidYouMean(Self.Name, ctx.VisibleNames()), FDocPos);
+      ctx.RaiseException(Format(eUndefinedIdentifier, [Self.Name]) + ctx.PrivateNote(Self.Name) + ctx.UnseenNote(Self.Name) + DidYouMean(Self.Name, ctx.VisibleNames()), FDocPos);
   end;
   Result := inherited;
 end;
@@ -3738,6 +3740,7 @@ begin
   if Length(TypeParams) > 0 then
   begin
     ctx.GenericTypeMap[XprCase(Self.ClassDeclName)] := Self;
+    ctx.GenericTypeUnits[XprCase(Self.ClassDeclName)] := ctx.DeclaringUnit();
     Self.GenericNS := ctx.CurrentNamespace;
     Exit(NullResVar);
   end;
@@ -4753,7 +4756,7 @@ begin
     ctx.ResolveToFinalType(Self.RetType);
 
     if HasUnknownRet and (Self.RetType = nil) then
-      ctx.RaiseException(Format(eUndefinedType, [RetName]) + DidYouMean(RetName, ctx.VisibleTypeNames()), Self.FDocPos);
+      ctx.RaiseException(Format(eUndefinedType, [RetName]) + ctx.UnseenNote(RetName) + DidYouMean(RetName, ctx.VisibleTypeNames()), Self.FDocPos);
 
     FResType := Self.RetType;
   end;
@@ -5351,6 +5354,7 @@ begin
      (Existing <> Self) and (Self.PrevOverload = nil) then
     Self.PrevOverload := XTree_GenericFunction(Existing);
   ctx.GenericMap[XprCase(Self.GenericFunction.Name)] := Self;
+  Self.UnitID := ctx.DeclaringUnit();
   Result := NullResVar;
 end;
 
@@ -5373,7 +5377,7 @@ begin
   Guard := 0;
   while (G <> nil) and (Guard < 64) do
   begin
-    if G.AcceptsArgCount(n) then Exit(G);
+    if ctx.UnitInSight(G.UnitID) and G.AcceptsArgCount(n) then Exit(G);
     G := G.PrevOverload;
     Inc(Guard);
   end;
@@ -5449,7 +5453,7 @@ begin
     Guard := 0;
     while (G <> nil) and (Guard < 64) do
     begin
-      if (G.GenericFunction.SelfType <> nil) and SelfFits(G.GenericFunction) then AnySelfFits := True;
+      if ctx.UnitInSight(G.UnitID) and (G.GenericFunction.SelfType <> nil) and SelfFits(G.GenericFunction) then AnySelfFits := True;
       G := G.PrevOverload;
       Inc(Guard);
     end;
@@ -5460,7 +5464,7 @@ begin
   Guard := 0;
   while (G <> nil) and (Guard < 64) do
   begin
-    if G.AcceptsArgCount(Length(ArgTypes)) and
+    if ctx.UnitInSight(G.UnitID) and G.AcceptsArgCount(Length(ArgTypes)) and
        ((G.GenericFunction.SelfType <> nil) = (ASelfType <> nil)) and
        SelfFits(G.GenericFunction) and G.ConstraintsFit(ASelfType, ArgTypes) then Exit(G);
     G := G.PrevOverload;
@@ -6032,7 +6036,8 @@ begin
   // Not a generic function - try as a generic TYPE (standalone pre-instantiation).
   // e.g. `specialize TBox<Bool>` in statement position to ensure the type exists.
   // Build a mangled name: TBox_Bool, TMap_Int_String, etc.
-  if ctx.GenericTypeMap.Contains(XprCase(FuncName)) then
+  if ctx.GenericTypeMap.Contains(XprCase(FuncName)) and
+     ctx.UnitInSight(ctx.GenericTypeUnits.GetDef(XprCase(FuncName), 0)) then
   begin
     mangledName := FuncName;
     for i := 0 to High(ExplicitTypes) do

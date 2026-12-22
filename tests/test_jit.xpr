@@ -1,5 +1,7 @@
 {$assertions on}
 {$rangechecks on}
+import 'tests/validate.xpr' as *
+
 // What a JIT block may hold: globals, native calls, refcounting, block copies
 // and jumps out of it. The same work is done by a compiled function and by one
 // that is only interpreted, and must come to the same.

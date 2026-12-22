@@ -1,0 +1,4 @@
+EXC: ExpressError: tests/units/borrows.xpr:3:13: error: Function `FromImporter` is not defined: the program declares it, but an imported file only sees what it imports itself
+  3 |   Result := FromImporter() + 1
+    |             ^~~~~~~~~~~~
+--- stderr
