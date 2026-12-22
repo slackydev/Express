@@ -12614,6 +12614,78 @@ var
     end;
   end;
 
+  // The same variable, or the same field of it, written twice?
+  function SameTarget(A, B: XTree_Node): Boolean;
+  begin
+    if A = B then Exit(True);
+    if (A is XTree_Identifier) and (B is XTree_Identifier) then
+      Exit(XprCase(XTree_Identifier(A).Name) = XprCase(XTree_Identifier(B).Name));
+    Result := (A is XTree_Field) and (B is XTree_Field) and
+              (XTree_Field(A).Right is XTree_Identifier) and
+              (XTree_Field(B).Right is XTree_Identifier) and
+              SameTarget(XTree_Field(A).Left, XTree_Field(B).Left) and
+              SameTarget(XTree_Field(A).Right, XTree_Field(B).Right);
+  end;
+
+  // `s := s + x` and `s += x` on a string: what is added to s, or nil if this
+  // is not such an assignment. `s + a + b` is parsed as (s + a) + b, the tail
+  // a + b is put together first then. b has to be free of calls for that: one
+  // could change s after s + a was read.
+  function AppendedTail(): XTree_Node;
+  var
+    Node, Tail: XTree_Node;
+
+    function IsText(N: XTree_Node): Boolean;
+    begin
+      Result := (N.ResType() <> nil) and
+                ((N.ResType().BaseType = Left.ResType().BaseType) or
+                 ((N.ResType() is XType_Char) and (N.ResType().Size <= XType_String(Left.ResType()).ItemType.Size)));
+    end;
+
+  begin
+    Result := nil;
+    if (OP <> op_Asgn) or not (Left.ResType() is XType_String) or
+       (cfNoCollect in Flags) or (cfNoRefcount in Flags) then Exit;
+    if not ((Left is XTree_Identifier) or (Left is XTree_Field) or (Left is XTree_Index)) then Exit;
+
+    Node := Right;
+    Tail := nil;
+    while (Node is XTree_BinaryOp) and not (Node is XTree_Assign) and (XTree_BinaryOp(Node).OP = op_ADD) do
+    begin
+      if not IsText(XTree_BinaryOp(Node).Right) then Exit;
+      if Tail = nil then
+        Tail := XTree_BinaryOp(Node).Right
+      else
+      begin
+        if not IsPureIndexExpr(Tail) then Exit;
+        Tail := XTree_BinaryOp.Create(op_ADD, XTree_BinaryOp(Node).Right, Tail, ctx, FDocPos);
+        Tail.FSettings := Self.FSettings;
+      end;
+      Node := XTree_BinaryOp(Node).Left;
+      if SameTarget(Node, Left) then Exit(Tail);
+    end;
+  end;
+
+  // Appends to the string where it is. Reading s, adding and storing the sum
+  // copied all of s every time. The concatenation gets s as both operand and
+  // destination: it grows a string nothing else refers to, copies a shared one.
+  procedure AppendInPlace(Tail: XTree_Node);
+  var Value: TXprVar;
+  begin
+    RightVar := Tail.Compile(NullResVar, Flags).IfRefDeref(ctx);
+    LeftVar  := Left.CompileLValue(NullResVar);
+    if LeftVar = NullResVar then
+      ctx.RaiseException('Left-hand side of assignment is not a valid destination.', Left.FDocPos);
+    RightVar := ctx.EmitUpcastIfNeeded(RightVar, LeftVar.VarType, False);
+
+    // through a reference the string is taken out, and put back: the temp is
+    // not counted, the target still owns the string
+    Value := LeftVar.IfRefDeref(ctx);
+    Self.Emit(GetInstr(icADD, [Value, RightVar, Value]), FDocPos);
+    if LeftVar.Reference then
+      Self.Emit(STORE_FAST(LeftVar, Value, True), FDocPos);
+  end;
+
   function NeedsHoist(Node: XTree_Node): Boolean;
   var k, Last: Int32;
   begin
@@ -12633,7 +12705,7 @@ var
   func: TXprVar;
   IsProperty: Boolean;
   FunctionName: string;
-  PropSelfExpr, PropMethodNode: XTree_Node;
+  PropSelfExpr, PropMethodNode, TailNode: XTree_Node;
   PropSelfType: XType;
   PropIndices: XNodeArray;
   PropArgTypes: XTypeArray;
@@ -12933,6 +13005,14 @@ begin
     Exit(NullResVar);
   end;
 
+
+  // -- s := s + x, s += x on a string: append to it ----------------------------
+  TailNode := AppendedTail();
+  if TailNode <> nil then
+  begin
+    AppendInPlace(TailNode);
+    Exit(NullResVar);
+  end;
 
   // --- Paths that generalize -------------------------------------------------
   // ---------------------------------------------------------------------------
