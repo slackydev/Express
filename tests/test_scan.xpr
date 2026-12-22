@@ -76,4 +76,22 @@ func test_leave_try()
   sc_check(got = 'mine', 'the caller has its own handler after that return')
   sc_check(sc_leave_nested() = 'ffz', 'break through except, finally and except')
 
+
+// -- a float written while a register holds its old value ----
+@jit('max')
+func sc_float_old_copy(n: Int): Float
+  var x: Float := 1.0
+  var v: Float := 0.0
+  var e: Float := 2.0
+  e := (10.0 + (e * 0.5)) + e
+  for (var i := 0; i < n; i += 1) do
+    x := (v - x) - (0.5 + (x * x))
+    x := x * 0.001
+  Result := e
+
+func test_float_old_copy()
+  sc_check(sc_float_old_copy(100) = 13.0, 'JIT reads the new value of a float')
+
+// -- run ---
 test_leave_try()
+test_float_old_copy()
