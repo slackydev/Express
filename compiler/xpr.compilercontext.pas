@@ -235,10 +235,11 @@ type
 
 
   // Unwinding finally
-  EUnwindKind = (ukFinally, ukExcept, ukLoop, ukFunction);
+  EUnwindKind = (ukFinally, ukExcept, ukHandler, ukLoop, ukFunction);
   TUnwindInfo = record
     Kind: EUnwindKind;
     FinallyBody: XTree_Node; // Assigned only for ukFinally
+    ExceptionVar: TXprVar;   // ukHandler: the exception being handled
     FirstVar: Int32;         // ukLoop, ukFunction: variables made inside start here
     WithDepth: Int32;        // the size of WithStack around it
   end;
@@ -535,6 +536,7 @@ type
     procedure EmitAbandonedTempCleanup(HighWater: Int32);
     procedure EmitLeaveCleanup(Kind: EUnwindKind);
     procedure CompileFinally(const Item: TUnwindInfo; Flags: TCompilerFlags);
+    procedure EmitHandlerDone(const ExceptionVar: TXprVar);
 
     // docpos
     function CurrentDocPos(): TDocPos;
@@ -3532,6 +3534,15 @@ end;
 
 // Compiles a copy of a finally body for a way out of its try. The `with`
 // subjects in scope there are those around the try, not where the exit is.
+// A break, continue or return leaves an exception handler: the exception is
+// handled, and released here as it is at the end of the handler
+procedure TCompilerContext.EmitHandlerDone(const ExceptionVar: TXprVar);
+begin
+  Self.Emit(GetInstr(icUNSET_EXCEPTION), CurrentDocPos(), FSettings);
+  Self.EmitCollect(ExceptionVar);
+  Self.Emit(GetInstr(icFILL, [ExceptionVar, Immediate(ExceptionVar.VarType.Size()), Immediate(0)]), CurrentDocPos(), FSettings);
+end;
+
 procedure TCompilerContext.CompileFinally(const Item: TUnwindInfo; Flags: TCompilerFlags);
 var
   Saved: TWithStack;

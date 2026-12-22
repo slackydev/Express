@@ -481,6 +481,34 @@ func test_capture_after_block()
   sc_check(in_handler() = 5, 'after a handler with its own')
   sc_check(in_value() = 6, 'and in the value of an inner x')
 
+// -- an exception whose handler is left early -----------------
+type EScanError = class(Exception)
+  func Free()
+    ref sc_freed
+    sc_freed += 1
+
+func sc_handler_return(): Int
+  try
+    raise EScanError('return')
+  except on E: EScanError do
+    return E.Message.Len()
+
+func sc_handler_loop(): Int
+  for (var i := 0; i < 4; i += 1) do
+    try
+      raise EScanError('loop')
+    except on E: EScanError do
+      Result += 1
+      if i = 3 then break
+      continue
+
+func test_exception_freed()
+  ref sc_freed
+  sc_freed := 0
+  sc_check((sc_handler_return() = 6) and (sc_freed = 1), 'return from a handler frees the exception')
+  sc_freed := 0
+  sc_check((sc_handler_loop() = 4) and (sc_freed = 4), 'break and continue do too')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
@@ -504,3 +532,4 @@ test_array_default()
 test_free_with_default()
 test_overload_sign()
 test_capture_after_block()
+test_exception_freed()

@@ -4666,7 +4666,9 @@ begin
     begin
       Self.Emit(GetInstr(icDecTry), FDocPos);
       ctx.CompileFinally(TopItem, Flags);
-    end;
+    end
+    else if (TopItem.Kind = ukHandler) and not (cfNoCollect in Flags) then
+      ctx.EmitHandlerDone(TopItem.ExceptionVar);
   end;
 
   // restore the UnwindStack
@@ -4753,7 +4755,9 @@ begin
     begin
       Self.Emit(GetInstr(icDecTry), FDocPos);
       ctx.CompileFinally(TopItem, Flags);
-    end;
+    end
+    else if (TopItem.Kind = ukHandler) and not (cfNoCollect in Flags) then
+      ctx.EmitHandlerDone(TopItem.ExceptionVar);
   end;
 
   // recovery
@@ -4818,7 +4822,9 @@ begin
     begin
       Self.Emit(GetInstr(icDecTry), FDocPos);
       ctx.CompileFinally(TopItem, Flags);
-    end;
+    end
+    else if (TopItem.Kind = ukHandler) and not (cfNoCollect in Flags) then
+      ctx.EmitHandlerDone(TopItem.ExceptionVar);
   end;
 
   // recovery
@@ -10012,9 +10018,13 @@ begin
 
   // a bare `raise` in a handler (or the default else) re-raises this one
   ctx.HandlerExceptionVars.Add(ExceptionTempVar);
+  Unwind.Kind         := ukHandler;
+  Unwind.ExceptionVar := ExceptionTempVar;
+  ctx.UnwindStack.Add(Unwind);
   try
     HandlerChainAST.Compile(NullResVar, Flags);
   finally
+    ctx.UnwindStack.Pop();
     ctx.HandlerExceptionVars.Pop();
     HandlerChainAST.Free;
 
@@ -10131,9 +10141,13 @@ begin
   // Run a copy of FinallyBody on the exception path so we don't double-declare
   // any locals that the normal path already declared.
   FinallyExceptionPath := FinallyBody.Copy() as XTree_ExprList;
+  Unwind.Kind         := ukHandler;
+  Unwind.ExceptionVar := ExVar;
+  ctx.UnwindStack.Add(Unwind);
   try
     FinallyExceptionPath.Compile(NullVar, Flags);
   finally
+    ctx.UnwindStack.Pop();
     FinallyExceptionPath.Free;
   end;
 
