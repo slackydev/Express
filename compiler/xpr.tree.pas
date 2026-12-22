@@ -140,6 +140,7 @@ type
     // Pascal `uses`: one unit for the program, in the namespace `UnitAlias::`,
     // which the importer's lookups also fall back to
     UsesUnit: Boolean;
+    UnitKey: string; // once compiled: see TCompilerContext.ImportUnit
     constructor Create(APath, AAlias: string; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
     function ToString(offset: string = ''): string; override;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
@@ -2495,7 +2496,7 @@ end;
 function XTree_ImportUnit.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 begin
   // The compile step simply delegates the work to the compiler context.
-  ctx.ImportUnit(Self.UnitPath, Self.UnitAlias, FDocPos, Self.UsesUnit);
+  Self.UnitKey := ctx.ImportUnit(Self.UnitPath, Self.UnitAlias, FDocPos, Self.UsesUnit);
   Result := NullResVar;
 end;
 
@@ -2738,7 +2739,7 @@ end;
 function XTree_ImportUnit.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 begin
   // The compile step simply delegates the work to the compiler context.
-  ctx.DelayedImportUnit(Self.UnitPath, Self.UnitAlias, FDocPos, Self.UsesUnit);
+  ctx.DelayedImportUnit(Self.UnitKey, Self.UnitAlias, FDocPos);
   Result := NullResVar;
 end;
 

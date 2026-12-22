@@ -711,6 +711,70 @@ begin
   Refused('nor when it is cut short', 'shapes.xpr', 'the file is damaged');
 end;
 
+// a/one.xpr and b/two.xpr import 'util.xpr', each the one next to it
+procedure TestSameName();
+const
+  MAIN: array[0..3] of string = (
+    'import ''a/one.xpr'' as *',
+    'import ''b/two.xpr'' as *',
+    'BumpTwo()',
+    'var Result := One() * 1000 + Two()');
+  REVERSED: array[0..3] of string = (
+    'import ''b/two.xpr'' as *',
+    'import ''a/one.xpr'' as *',
+    'BumpTwo()',
+    'var Result := One() * 1000 + Two()');
+
+  procedure WriteUtil(const Dir, Pad, Step: string);
+  begin
+    Write(Dir + '/util.xpr', [
+      'var Count := ' + Step,
+      'type TThing = class',
+      '  var ' + Dir + ': ' + Pad,
+      '  var step: Int',
+      '  func Value(): Int',
+      '    ref Count',
+      '    Result := Self.step * 10 + Count',
+      'func Bump()',
+      '  ref Count',
+      '  Count += 100',
+      'func Make(): TThing',
+      '  Result := new TThing()',
+      '  Result.step := ' + Step]);
+  end;
+
+  procedure WriteUser(const Dir, FileName, Func: string);
+  begin
+    Write(Dir + '/' + FileName, [
+      'import ''util.xpr'' as U',
+      'func ' + Func + '(): Int',
+      '  var t: U::TThing := U::Make()',
+      '  Result := t.Value()',
+      'func Bump' + Func + '()',
+      '  U::Bump()']);
+  end;
+
+begin
+  ForceDirectories(Folder + 'a');
+  ForceDirectories(Folder + 'b');
+  WriteUtil('a', 'Int8', '1');
+  WriteUtil('b', 'String', '3');
+  WriteUser('a', 'one.xpr', 'One');
+  WriteUser('b', 'two.xpr', 'Two');
+  Run('two units with one name, in two folders', MAIN, '11133', 4, 4);
+  Run('each is read from its own file',          MAIN, '11133', 0, 4);
+  Run('and in the other order',                  REVERSED, '11133', 0, 4);
+  WriteUtil('b', 'String', '4');
+  Run('one of them changed',                     MAIN, '11144', 1, 4);
+
+  Write('both.xpr', ['import ''a/one.xpr'' as *', 'import ''b/two.xpr'' as *']);
+  Check(Pos('two units named util.xpr', Export('both.xpr', [])) > 0, 'a unit cannot be exported with both');
+  Clear(Folder + 'a' + PathDelim);
+  Clear(Folder + 'b' + PathDelim);
+  RemoveDir(Folder + 'a');
+  RemoveDir(Folder + 'b');
+end;
+
 function RunUnitCacheTests(): Int32;
 begin
   Failed   := 0;
@@ -729,6 +793,7 @@ begin
     TestCircleEnds();
     TestPascalGenerics();
     TestSameCode();
+    TestSameName();
 
     Clear(CacheDir);
     Clear(Folder);
