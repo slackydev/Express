@@ -251,6 +251,16 @@ func test_mean_small()
   var b: array of Int32 := [2000000000, 2000000000]
   sc_check((b.Mean() = 2000000000.0) and (b.StdDev() = 0.0), 'mean of Int32')
 
+// -- deleting from an array that another variable shares ------
+func test_delete_shared()
+  var a := [1, 2, 3, 4]
+  var b := a
+  sc_check(b.Delete(0) = 1, 'the deleted item')
+  sc_check((a = [1, 2, 3, 4]) and (b = [2, 3, 4]), 'Delete leaves the other array alone')
+  b := a
+  b.DeleteRange(1, 2)
+  sc_check((a = [1, 2, 3, 4]) and (b = [1, 4]), 'DeleteRange too')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
@@ -261,3 +271,4 @@ test_insert()
 test_sort_user_min()
 test_short_weights()
 test_mean_small()
+test_delete_shared()

@@ -67,6 +67,7 @@ const
   // returns the item it took out
   SRC_DELETE =
     'if(self = nil) then return'                        + LineEnding +
+    'self.SetLen(self.Len())  // its own items, if it is shared' + LineEnding +
     'Result := self[Index]'                             + LineEnding +
     'var h := self.High()'                              + LineEnding +
     JIT_RC_STATE                                        + LineEnding +

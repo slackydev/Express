@@ -32,6 +32,7 @@ func array.DeleteRange<T>(start, stop: Int)
   if (stop >= n) then stop := n - 1
   if (stop < start) then return
   var count := stop - start + 1
+  self.SetLen(n) // its own items, if it is shared
   for (var j := start; j + count < n; j += 1) do
     self[j] := self[j + count]
   self.SetLen(n - count)
