@@ -138,7 +138,7 @@ begin
   WriteLn();
   WriteLn('Native: ');
   //XprNativeBenchmark.ShellSort();
-  XprNativeBenchmark.SplitTPA();
+  //XprNativeBenchmark.SplitTPA();
   //XprNativeBenchmark.Pidigits();
   //XprNativeBenchmark.DotProduct();
   //XprNativeBenchmark.Scimark();
