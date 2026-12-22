@@ -491,6 +491,21 @@ begin
   end;
 end;
 
+// The local that register Idx of the pool holds for now. Not one that has the
+// register for the whole block.
+function TGPRRegAllocator.HeldLocal(Idx: Int32; out Offset: Int64): Boolean;
+begin
+  Offset := Slots[Idx].Offset;
+  Result := Slots[Idx].IsSet and (Slots[Idx].Pos = mpLocal) and (Offset >= 0) and
+            (VIPSlotOf(Offset, mpLocal) <> Idx);
+end;
+
+// Nobody needs what register Idx of the pool holds: it is not written back
+procedure TGPRRegAllocator.Drop(Idx: Int32);
+begin
+  ClearSlotAt(Idx);
+end;
+
 // The register holding this local, which is forgotten: not written back
 function TGPRRegAllocator.Take(Offset: Int64; out Reg: EReg): Boolean;
 var i: Integer;
