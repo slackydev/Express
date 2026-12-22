@@ -5415,7 +5415,7 @@ begin
         ctx.Variables.Data[ptrIdx].Reference := True;
         ctx.Variables.Data[ptrIdx].VarType   := ArgTypes[i];
         ptrVar := ctx.Variables.Data[ptrIdx];
-        Self.Emit(GetInstr(icPOPH, [ptrVar]), Self.FDocPos);
+        Self.Emit(GetInstr(icPOPH, [ptrVar, Immediate(ptrVar.VarType.Size)]), Self.FDocPos); // the size: for the JIT
       end else
       begin
         // Note: Trigger IncRef here by using a temp, then assigning to var
@@ -5451,7 +5451,7 @@ begin
       ctx.Variables.Data[ptrIdx].Reference := True;
       ctx.Variables.Data[ptrIdx].VarType   := Self.ResType();
       ptrVar := ctx.Variables.Data[ptrIdx];
-      Self.Emit(GetInstr(icPOPH, [ptrVar]), Self.FDocPos);
+      Self.Emit(GetInstr(icPOPH, [ptrVar, Immediate(ptrVar.VarType.Size)]), Self.FDocPos);
     end;
 
     tryExceptPatch := Self.Emit(GetInstr(icIncTry, [NullVar]), Self.FDocPos);

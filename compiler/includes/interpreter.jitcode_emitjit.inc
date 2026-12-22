@@ -368,6 +368,7 @@ var
   Overlaid    : TFrameRanges;     // see FindOverlaid
   inMemory    : TFrameRanges;
   OwnCode     : array of TBytecodeInstruction; // CodeList, from CollectLocals on
+  Shown       : array of TBytecodeInstruction; // see HideTemps
   Locals      : TBlockLocals;
   HasTemps    : Boolean;          // see FindTemps
   CaseTables  : array of record Lea: PInt32; At: Int32; end; // jump tables to place
@@ -1774,7 +1775,7 @@ var
       // where FoldAddresses puts an offset
       if OwnCode[at].Code in [bcDREF, bcDREF32, bcDREF64, bcSTORE..bcSTOREF64_f64] then
         OwnCode[at].Args[3].Data.Arg := 0
-      else if OwnCode[at].Code in [bcFMAD64_64..bcFMAD32_32] then
+      else if OwnCode[at].Code in [bcFMAD64_64..bcFMA_u64] then
         OwnCode[at].Args[4].Data.Arg := 0;
     end;
     CodeList := @OwnCode[0];
@@ -1799,7 +1800,8 @@ var
   procedure FoldAddresses();
   var
     at, k, t, base, group: Int32;
-    disp: Int64;
+    disp, value: Int64;
+    fixed: Boolean;
     p: PBytecodeInstruction;
 
     function Is64(const Op: TOperand): Boolean;
@@ -1813,11 +1815,29 @@ var
       Result := False;
       if Op.Pos <> mpLocal then Exit;
       t := Locals.Find(Op.Data.Addr);
-      if (Locals.Items[t].DefAt < 0) or (Locals.Items[t].DefGroup <> group) or
+      if (Locals.Items[t].DefAt < 0) or (Locals.Items[t].DefBase < 0) or (Locals.Items[t].DefGroup <> group) or
          (Locals.Items[t].WrittenAt <> Locals.Items[t].DefAt) then Exit;
       base := Locals.Items[t].DefBase;
       disp := Locals.Items[t].DefDisp;
       Result := Locals.Items[base].WrittenAt <= Locals.Items[t].DefAt;
+    end;
+
+    // Is Op a constant, or a local that is known to hold one?
+    function Fixed64(const Op: TOperand; out V: Int64): Boolean;
+    var q: Int32;
+    begin
+      V := 0;
+      if not Is64(Op) then Exit(False);
+      if Op.Pos = mpConst then
+      begin
+        V := PInt64(MemBases[mpConst] + Op.Data.Addr)^;
+        Exit(True);
+      end;
+      if Op.Pos <> mpLocal then Exit(False);
+      q := Locals.Find(Op.Data.Addr);
+      Result := (Locals.Items[q].DefAt >= 0) and (Locals.Items[q].DefBase < 0) and
+                (Locals.Items[q].DefGroup = group) and (Locals.Items[q].WrittenAt = Locals.Items[q].DefAt);
+      if Result then V := Locals.Items[q].DefDisp;
     end;
 
   begin
@@ -1846,10 +1866,7 @@ var
             p^.Args[0].Data.Addr := Locals.Items[base].Offset;
             p^.Args[3].Data.Arg  := disp;
           end;
-        bcFMA_i8..bcFMA_u64:
-          if Known(p^.Args[2]) and (disp = 0) then
-            p^.Args[2].Data.Addr := Locals.Items[base].Offset;
-        bcFMAD64_64..bcFMAD32_32:
+        bcFMAD64_64..bcFMA_u64:
           if Known(p^.Args[2]) then
           begin
             p^.Args[2].Data.Addr := Locals.Items[base].Offset;
@@ -1857,16 +1874,27 @@ var
           end;
       end;
 
-      base := -1;
-      if (p^.Code = bcADD_i64) and (p^.Args[0].Pos = mpLocal) and (p^.Args[1].Pos = mpConst) and
-         (p^.Args[2].Pos = mpLocal) and Is64(p^.Args[0]) and Is64(p^.Args[1]) and Is64(p^.Args[2]) then
+      base  := -1;
+      fixed := False;
+      // `Inc(P)`: 1 * SizeOf(P^)
+      if (p^.Code = bcMUL_i64) and (p^.Args[0].Pos = mpConst) and (p^.Args[1].Pos = mpConst) and
+         (p^.Args[2].Pos = mpLocal) and Is64(p^.Args[2]) and Fixed64(p^.Args[0], disp) and Fixed64(p^.Args[1], value) and
+         (Abs(disp) <= MAX_FOLDED_OFFSET) and (Abs(value) <= MAX_FOLDED_OFFSET) then
+      begin
+        disp  := disp * value;
+        fixed := True;
+      end;
+
+      if (p^.Code = bcADD_i64) and (p^.Args[0].Pos = mpLocal) and (p^.Args[2].Pos = mpLocal) and
+         Is64(p^.Args[0]) and Is64(p^.Args[2]) and Fixed64(p^.Args[1], value) then
       begin
         if not Known(p^.Args[0]) then
         begin
           base := Locals.Find(p^.Args[0].Data.Addr);
           disp := 0;
         end;
-        disp := disp + PInt64(MemBases[mpConst] + p^.Args[1].Data.Addr)^;
+        if Abs(value) <= MAX_FOLDED_OFFSET then disp := disp + value
+        else                                    disp := High(Int64);
         if (disp >= -MAX_FOLDED_OFFSET) and (disp <= MAX_FOLDED_OFFSET) then
         begin
           p^.Args[0].Data.Addr := Locals.Items[base].Offset;
@@ -1880,7 +1908,18 @@ var
         if (p^.Args[k].Pos = mpLocal) and (OperandUse(p^.Code, k) <> ouRead) then
           Locals.Items[Locals.Find(p^.Args[k].Data.Addr)].WrittenAt := at;
 
-      if base >= 0 then
+      if fixed then
+      begin
+        t := Locals.Find(p^.Args[2].Data.Addr);
+        if not Locals.Items[t].InMemory then
+        begin
+          Locals.Items[t].DefAt    := at;
+          Locals.Items[t].DefBase  := -1;
+          Locals.Items[t].DefDisp  := disp;
+          Locals.Items[t].DefGroup := group;
+        end;
+      end
+      else if base >= 0 then
       begin
         t := Locals.Find(p^.Args[2].Data.Addr);
         if (t <> base) and not Locals.Items[t].InMemory and not Locals.Items[base].InMemory then
@@ -1905,6 +1944,7 @@ var
   procedure FindTemps();
   var
     at, k, t, block, from: Int32;
+    disp: Int64;
     unknownFrom: PtrInt;
     p: PBytecodeInstruction;
     Written: array of Int32;   // the basic block that last wrote each local
@@ -1953,7 +1993,8 @@ var
             if (k > n) then Exit;
             pop := @NativeBC^.Code.Data[nf + n - k + 1];
             // by reference: the callee writes to it
-            if pop^.Code = bcPOP then Result := pop^.Args[0].Data.Addr;
+            if pop^.Code = bcPOP then Result := pop^.Args[0].Data.Addr
+            else if pop^.nArgs > 1 then Result := Max(8, pop^.Args[1].Data.Addr);
           end;
       end;
     end;
@@ -2012,7 +2053,8 @@ var
     for at := 0 to Count - 1 do
     begin
       p := @OwnCode[at];
-      if (p^.Code = bcADD_i64) and (p^.Args[1].Pos = mpImm) and IsPlain(at) then
+      if IsPlain(at) and (((p^.Code = bcADD_i64) and (p^.Args[1].Pos = mpImm)) or
+                          ((p^.Code = bcMUL_i64) and (p^.Args[0].Pos = mpConst) and (p^.Args[1].Pos = mpConst))) then
       begin
         t := Locals.Find(p^.Args[2].Data.Addr);
         if Locals.Items[t].IsTemp and (Reads[t] = 0) then
@@ -2023,29 +2065,51 @@ var
       end;
     end;
 
-    // `(P + N)^`: an addition for the sake of the load right after it is part
-    // of the address there
+    // `(P + N)^` and `P[N]`: an addition, or the address of an item, for the
+    // sake of the load right after it is part of the address there
     for at := 0 to Count - 2 do
     begin
       p := @OwnCode[at];
-      if (p^.Code <> bcADD_i64) or not IsPlain(at) then Continue;
-      if not (IsInt64Local(p^.Args[0]) and IsInt64Local(p^.Args[1]) and (p^.Args[2].Pos = mpLocal)) then Continue;
-      t := Locals.Find(p^.Args[2].Data.Addr);
+      if not IsPlain(at) then Continue;
+      if p^.Code = bcADD_i64 then
+        k := 2
+      else if p^.Code in [bcFMA_i8..bcFMA_u64] then
+        k := 3
+      else
+        Continue;
+      if p^.Args[k].Pos <> mpLocal then Continue;
+      if (k = 2) and not (IsInt64Local(p^.Args[0]) and IsInt64Local(p^.Args[1])) then Continue;
+      if (k = 3) and ((p^.Args[2].Pos <> mpLocal) or (p^.Args[1].Pos <> mpImm)) then Continue;
+      t := Locals.Find(p^.Args[k].Data.Addr);
       if not Locals.Items[t].IsTemp or (Reads[t] <> 1) then Continue;
 
       k := at + 1;
       while (k < Count - 1) and (OwnCode[k].Code = bcNOOP) and not StartsBlock(k) do Inc(k);
       if StartsBlock(k) or not IsPlain(k) then Continue;
       if not (OwnCode[k].Code in [bcDREF, bcDREF32, bcDREF64]) or (OwnCode[k].Args[1].Pos <> mpLocal) or
-         (OwnCode[k].Args[1].Data.Addr <> p^.Args[2].Data.Addr) or (OwnCode[k].Args[0].Pos <> mpLocal) or
+         (OwnCode[k].Args[1].Data.Addr <> Locals.Items[t].Offset) or (OwnCode[k].Args[0].Pos <> mpLocal) or
          (BaseJITType(OwnCode[k].Args[0].BaseType) = xtUnknown) then Continue;
 
-      OwnCode[k].Args[4]          := OwnCode[k].Args[3];  // the offset
+      disp := OwnCode[k].Args[3].Data.Arg;
+      if p^.Code <> bcADD_i64 then
+      begin
+        disp := disp + p^.Args[4].Data.Arg;
+        if (disp < -MAX_FOLDED_OFFSET) or (disp > MAX_FOLDED_OFFSET) then Continue;
+      end;
+      OwnCode[k].Args[4].Data.Arg := disp;
       OwnCode[k].Args[3]          := OwnCode[k].Args[0];
-      OwnCode[k].Args[2]          := p^.Args[0];
-      OwnCode[k].Args[1].Pos      := mpImm;
-      OwnCode[k].Args[1].Data.Arg := 1;
-      OwnCode[k].Args[0]          := p^.Args[1];
+      if p^.Code = bcADD_i64 then
+      begin
+        OwnCode[k].Args[2]          := p^.Args[0];
+        OwnCode[k].Args[1].Pos      := mpImm;
+        OwnCode[k].Args[1].Data.Arg := 1;
+        OwnCode[k].Args[0]          := p^.Args[1];
+      end else
+      begin
+        OwnCode[k].Args[2] := p^.Args[2];
+        OwnCode[k].Args[1] := p^.Args[1];
+        OwnCode[k].Args[0] := p^.Args[0];
+      end;
       OwnCode[k].Code  := bcFMAD64_64;
       OwnCode[k].nArgs := 4;
       p^.Code  := bcNOOP;
@@ -2071,7 +2135,7 @@ var
 
   // Forgets the temporaries whose last use was before At
   procedure DropTemps(At: Int32);
-  var k, t: Int32; offset: Int64;
+  var k, t: Int32; offset: Int64; x: EXMMReg; held: TOperand;
   begin
     if not HasTemps then Exit;
     for k := 0 to 4 do
@@ -2081,6 +2145,44 @@ var
         if (t >= 0) and Locals.Items[t].IsTemp and (Locals.Items[t].LastUse < At) then
           GPRAlloc.Drop(k);
       end;
+    for x := Low(EXMMReg) to High(EXMMReg) do
+      if not XMMAlloc.IsVIPReg(x) and XMMAlloc.CachedLocal(x, held) then
+      begin
+        t := Locals.Find(held.Data.Addr);
+        if (t >= 0) and Locals.Items[t].IsTemp and (Locals.Items[t].LastUse < At) then
+          XMMAlloc.Drop(x);
+      end;
+  end;
+
+  // The block's code as XMMAlloc is to see it when it picks the variables that
+  // have a register throughout: a temporary has no use for one
+  procedure HideTemps();
+  var at, k, t: Int32;
+  begin
+    SetLength(Shown, Count);
+    for at := 0 to Count - 1 do
+    begin
+      Shown[at] := OwnCode[at];
+      for k := 0 to Min(Shown[at].nArgs, Length(Shown[at].Args)) - 1 do
+        if (Shown[at].Args[k].Pos = mpLocal) and (BaseJITType(Shown[at].Args[k].BaseType) in [xtSingle, xtDouble]) then
+        begin
+          t := Locals.Find(Shown[at].Args[k].Data.Addr);
+          if (t >= 0) and Locals.Items[t].IsTemp then Shown[at].Args[k].Pos := mpUnknown;
+        end;
+    end;
+  end;
+
+  // Reg holds operand Arg of the current instruction: may it be overwritten?
+  function ReleaseFloat(const Arg: TOperand; Reg: EXMMReg): Boolean;
+  var t: Int32; held: TOperand;
+  begin
+    Result := False;
+    if not HasTemps or (Arg.Pos <> mpLocal) or XMMAlloc.IsVIPReg(Reg) then Exit;
+    if not XMMAlloc.CachedLocal(Reg, held) or (held.Data.Addr <> Arg.Data.Addr) then Exit;
+    t := Locals.Find(Arg.Data.Addr);
+    if (t < 0) or not Locals.Items[t].IsTemp or (Locals.Items[t].LastUse > i) then Exit;
+    XMMAlloc.Drop(Reg);
+    Result := True;
   end;
 
   // Reg holds operand Arg of the current instruction. If that is a temporary
@@ -2225,7 +2327,7 @@ begin
       bc := (CodeList + i + j)^;
       if bc.Code = bcRELJMP then
         MarkSpill((i+j) + bc.Args[0].Data.Addr + 1)
-      else
+      else if not isBody then
         MarkSpill(i);
     end
     // any other jump (a break, say): its target is entered with nothing in
@@ -2314,7 +2416,13 @@ begin
 
   XMMAlloc.Init(@Emitter);
   XMMAlloc.InvalidateAll;
-  XMMAlloc.AnalyzeTrace(CodeList, Count, Settings, inMemory);
+  if HasTemps then
+  begin
+    HideTemps();
+    XMMAlloc.AnalyzeTrace(@Shown[0], Count, Settings, inMemory);
+    SetLength(Shown, 0);
+  end else
+    XMMAlloc.AnalyzeTrace(CodeList, Count, Settings, inMemory);
 
   GPRAlloc.Init(@Emitter);
   GPRAlloc.InvalidateAll;
@@ -2722,7 +2830,14 @@ begin
         end;
 
         bcMUL, bcMUL_i32, bcMUL_u32, bcMUL_i64, bcMUL_u64: begin
-          if DestIsA(bc) then begin
+          if SmallConst(bc.Args[1], small) then begin
+            gA    := GPRAlloc.GetReg(bc.Args[0]);
+            excl  := GPRAlloc.MaskOf(gA);
+            if DestIsA(bc) or Release(bc.Args[0], gA, excl) then gDest := gA
+            else gDest := GPRAlloc.GetResultReg(bc.Args[2], excl);
+            Emitter.IMUL_Reg_Reg_Imm32(gDest, gA, small);
+            GPRAlloc.SetResult(gDest, bc.Args[2]);
+          end else if DestIsA(bc) then begin
             gA := GPRAlloc.GetReg(bc.Args[0]);
             gB := GPRAlloc.GetReg(bc.Args[1], GPRAlloc.MaskOf(gA));
             Emitter.IMUL_Reg_Reg(gA, gB);
@@ -2895,6 +3010,7 @@ begin
         end;
 
         bcFMA_i8, bcFMA_u8, bcFMA_i16, bcFMA_u16, bcFMA_i32, bcFMA_u32, bcFMA_i64, bcFMA_u64: begin
+          disp := bc.Args[4].Data.i32;
           gA := GPRAlloc.GetReg(bc.Args[2]);
           gB := GPRAlloc.GetReg(bc.Args[0], GPRAlloc.MaskOf(gA));
 
@@ -2903,16 +3019,18 @@ begin
           gDest := GPRAlloc.GetResultReg(bc.Args[3], excl);
 
           if bc.Args[1].Data.i32 in [1,2,4,8] then begin
-            Emitter.LEA_Reg_Mem(gDest, gA, gB, bc.Args[1].Data.i32);
+            Emitter.LEA_Indexed(gDest, gA, gB, bc.Args[1].Data.i32, disp);
           end else if (gDest <> gA) and (gDest <> gB) then begin
             // compute straight into the destination: no fourth register
             Emitter.IMUL_Reg_Reg_Imm32(gDest, gB, bc.Args[1].Data.i32);
             Emitter.ADD_Reg_Reg(gDest, gA);
+            if disp <> 0 then Emitter.ADD_Reg_Imm32(gDest, disp);
           end else begin
             gC := GPRAlloc.GetScratch(excl or GPRAlloc.MaskOf(gDest));
 
             Emitter.IMUL_Reg_Reg_Imm32(gC, gB, bc.Args[1].Data.i32);
             Emitter.ADD_Reg_Reg(gC, gA);
+            if disp <> 0 then Emitter.ADD_Reg_Imm32(gC, disp);
             Emitter.MOV_Reg_Reg(gDest, gC);
 
             GPRAlloc.ClearSlot(gC);
@@ -3099,6 +3217,7 @@ begin
 
           ptr_arg.BaseType := dest_type;
           reg1 := XMMAlloc.GetReg(val_arg);
+          ReleaseFloat(val_arg, reg1);
           if val_type <> dest_type then begin
             //reg2 := XMMAlloc.Allocate;
             reg2 := XMMAlloc.GetFreeScratch(False, [reg1]);
@@ -3256,7 +3375,8 @@ begin
           reg2 := XMMAlloc.GetReg(bc.Args[1], [reg1]);
 
           if (bc.Args[0].Pos = mpLocal) and
-             (bc.Args[0].Data.Addr <> bc.Args[2].Data.Addr) then begin
+             (bc.Args[0].Data.Addr <> bc.Args[2].Data.Addr) and
+             ((reg1 = reg2) or not ReleaseFloat(bc.Args[0], reg1)) then begin
             reg3 := XMMAlloc.GetFreeScratch(False, [reg1, reg2]);
             if arg_type = xtSingle then Emitter.MOVSS_XMM_XMM(reg3, reg1)
             else                        Emitter.MOVSD_XMM_XMM(reg3, reg1);
