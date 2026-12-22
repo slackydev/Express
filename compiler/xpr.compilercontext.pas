@@ -215,6 +215,7 @@ type
     NamespaceStack: XStringList;
     PrivateNamespace: string;
     GenericNS: string;
+    FunctionChain: array of Int32;
 
     destructor Destroy; override;
   end;
@@ -235,10 +236,11 @@ type
 
 
   // Unwinding finally
-  EUnwindKind = (ukFinally, ukExcept, ukLoop, ukFunction);
+  EUnwindKind = (ukFinally, ukExcept, ukHandler, ukLoop, ukFunction);
   TUnwindInfo = record
     Kind: EUnwindKind;
     FinallyBody: XTree_Node; // Assigned only for ukFinally
+    ExceptionVar: TXprVar;   // ukHandler: the exception being handled
     FirstVar: Int32;         // ukLoop, ukFunction: variables made inside start here
     WithDepth: Int32;        // the size of WithStack around it
   end;
@@ -300,6 +302,13 @@ type
     FOwnFrom, FOwnTo: XTypeArray; // the own types of the generic record specialized now
     Generating: Int32;           // > 0 while something is generated
     GeneratedVars: array of Boolean;  // by index in Variables
+    // Nested routines are in the global scope like all routines, but only what
+    // is in the same function sees them. The functions being compiled, the
+    // innermost last, by a number of their own; and by index in Variables the
+    // number of the function that a nested routine is in, else 0
+    FunctionChain: array of Int32;
+    FunctionCount: Int32;
+    NestedVars: array of Int32;
     TypeUnits: TStringToIntDict;      // key in TypeDecl to unit, 0 for all
     GenericTypeUnits: TStringToIntDict; // the same for GenericTypeMap
     // Precompiled units (xpr.unitfile)
@@ -427,6 +436,7 @@ type
     procedure PushNameScope();
     procedure PopNameScope();
     procedure TrackNameScope(AVarScope: Int32; const AName: string);
+    procedure SetVarSight(const Name: string; Index: Int32; InSight: Boolean);
 
     procedure PushLoopScope();
     procedure PopLoopScope();
@@ -458,6 +468,8 @@ type
     procedure NoteUses(UnitID: Int32);
     procedure StartProgram();
     function UnitInSight(UnitID: Int32): Boolean;
+    function InFunction(Number: Int32): Boolean;
+    procedure NoteNested(Index: Int32);
     function VarInSight(Index: Int32): Boolean;
     function TypeInSight(const Key: string): Boolean;
     function DeclaringUnit(): Int32;
@@ -534,6 +546,7 @@ type
     procedure EmitAbandonedTempCleanup(HighWater: Int32);
     procedure EmitLeaveCleanup(Kind: EUnwindKind);
     procedure CompileFinally(const Item: TUnwindInfo; Flags: TCompilerFlags);
+    procedure EmitHandlerDone(const ExceptionVar: TXprVar);
 
     // docpos
     function CurrentDocPos(): TDocPos;
@@ -1017,6 +1030,38 @@ begin
   Dec(NameScopeDepth);
 end;
 
+// Takes a variable just registered out of sight, and brings it back
+procedure TCompilerContext.SetVarSight(const Name: string; Index: Int32; InSight: Boolean);
+var
+  List: ^XIntList;
+  LName: string;
+
+  procedure SetDepth();
+  var k, Depth: Int32;
+  begin
+    if List = nil then Exit;
+    if InSight then Depth := NameScopeDepth else Depth := MaxInt;
+    for k := 0 to List^.High do
+      if DecodeVarIndex(List^.Data[k]).Index = Index then
+        List^.Data[k] := EncodeVarIndex(Depth, Index);
+  end;
+
+begin
+  LName := XprCase(Name);
+  List := Self.VarDecl[Scope].GetRef(LName);
+  SetDepth();
+  if PrivateNamespace <> '' then
+  begin
+    List := Self.VarDecl[Scope].GetRef(XprCase(PrivateNamespace) + LName);
+    SetDepth();
+  end;
+  if CurrentNamespace <> '' then
+  begin
+    List := Self.VarDecl[Scope].GetRef(XprCase(CurrentNamespace) + LName);
+    SetDepth();
+  end;
+end;
+
 procedure TCompilerContext.TrackNameScope(AVarScope: Int32; const AName: string);
 var
   Track: TNameScopeTrack;
@@ -1315,9 +1360,27 @@ begin
   Result := (UnitID <= High(FSight)) and FSight[UnitID];
 end;
 
+// Is it one of the functions that are compiled now, one in the other?
+function TCompilerContext.InFunction(Number: Int32): Boolean;
+var i: Int32;
+begin
+  for i := High(FunctionChain) downto 0 do
+    if FunctionChain[i] = Number then Exit(True);
+  Result := False;
+end;
+
+procedure TCompilerContext.NoteNested(Index: Int32);
+begin
+  if Length(FunctionChain) = 0 then Exit;
+  if Index > High(NestedVars) then SetLength(NestedVars, Index * 2 + 64);
+  NestedVars[Index] := FunctionChain[High(FunctionChain)];
+end;
+
 // By index in Variables
 function TCompilerContext.VarInSight(Index: Int32): Boolean;
 begin
+  if (Index <= High(NestedVars)) and (NestedVars[Index] <> 0) and not InFunction(NestedVars[Index]) then
+    Exit(False);
   Result := (CurrentUnit <= 1) or (Index < FirstOwnVar) or
             not (Variables.Data[Index].MemPos in [mpLocal, mpGlobal]) or
             ((Index <= High(GeneratedVars)) and GeneratedVars[Index]) or
@@ -1347,7 +1410,7 @@ begin
   List  := VarDecl[GLOBAL_SCOPE].GetDef(Key, NULL_INT_LIST);
   if List.Data <> nil then
     for k := 0 to List.High do
-      if not VarInSight(DecodeVarIndex(List.Data[k]).Index) then
+      if not UnitInSight(UnitOfAddr(Variables.Data[DecodeVarIndex(List.Data[k]).Index].Addr)) then
         Owner := UnitOfAddr(Variables.Data[DecodeVarIndex(List.Data[k]).Index].Addr);
   if (Owner = 0) and not TypeInSight(Key) then
     Owner := TypeUnits.GetDef(Key, 0);
@@ -1880,6 +1943,7 @@ begin
   Result.NamespaceStack.Init(Self.FNamespaceStack.RawOfManaged());
   Result.PrivateNamespace := Self.PrivateNamespace;
   Result.GenericNS := Self.GenericNS;
+  Result.FunctionChain := System.Copy(Self.FunctionChain);
 
   Result.vars[GLOBAL_SCOPE]  := VarDecl[GLOBAL_SCOPE];
   Result.types[GLOBAL_SCOPE] := TypeDecl[GLOBAL_SCOPE];
@@ -1905,6 +1969,7 @@ begin
   Self.FNamespaceStack.Init(MCTX.NamespaceStack.RawOfManaged());
   Self.PrivateNamespace := MCTX.PrivateNamespace;
   Self.GenericNS := MCTX.GenericNS;
+  Self.FunctionChain := System.Copy(MCTX.FunctionChain);
 
   for i := Scope + 1 to oldScope do
   begin
@@ -2730,7 +2795,10 @@ begin
       FreeVar := ResolveMethod('Destroy', [], XType_Class(Table.DeclType), nil, [], NoDocPos, nil, True, True);
     if FreeVar = NullVar then
       FreeVar := ResolveMethod('Free', [], XType_Class(Table.DeclType), nil, [], NoDocPos, nil, True, True);
-    if (FreeVar.VarType is XType_Method) and (XType_Method(FreeVar.VarType).ReturnType = nil) then
+    // it is run with the object alone: one that has parameters with defaults
+    // would take what is on the stack for them
+    if (FreeVar.VarType is XType_Method) and (XType_Method(FreeVar.VarType).ReturnType = nil) and
+       (XType_Method(FreeVar.VarType).RealParamcount = 1) then
       Table.FreeAddr := LinkedAddr(FreeVar.Addr);
 
     Seen := nil;
@@ -3496,6 +3564,15 @@ end;
 
 // Compiles a copy of a finally body for a way out of its try. The `with`
 // subjects in scope there are those around the try, not where the exit is.
+// A break, continue or return leaves an exception handler: the exception is
+// handled, and released here as it is at the end of the handler
+procedure TCompilerContext.EmitHandlerDone(const ExceptionVar: TXprVar);
+begin
+  Self.Emit(GetInstr(icUNSET_EXCEPTION), CurrentDocPos(), FSettings);
+  Self.EmitCollect(ExceptionVar);
+  Self.Emit(GetInstr(icFILL, [ExceptionVar, Immediate(ExceptionVar.VarType.Size()), Immediate(0)]), CurrentDocPos(), FSettings);
+end;
+
 procedure TCompilerContext.CompileFinally(const Item: TUnwindInfo; Flags: TCompilerFlags);
 var
   Saved: TWithStack;
@@ -3587,7 +3664,8 @@ begin
       Free();
     end;
 
-  if VarToFinalize.VarType.BaseType = xtClass then
+  // the next pass of a loop finds no object here, neither in a record's fields
+  if VarToFinalize.VarType.BaseType in [xtClass, xtRecord] then
       Self.Emit(
         GetInstr(icFILL,[VarToFinalize,
                           Immediate(VarToFinalize.VarType.Size()),
@@ -4016,12 +4094,20 @@ begin
   // --- Integer widening ---
   if (FromType.BaseType in XprIntTypes) and (ToType.BaseType in XprIntTypes) and
      (FromType.Size < ToType.Size) then
-    Exit(10);
+  begin
+    if (FromType.BaseType in XprSignedInts) = (ToType.BaseType in XprSignedInts) then Exit(10);
+    if ToType.BaseType in XprSignedInts then Exit(11);
+    Exit(150); // a negative value does not fit: after Int -> Float
+  end;
 
   // --- Float widening ---
   if (FromType.BaseType in XprFloatTypes) and (ToType.BaseType in XprFloatTypes) and
      (FromType.Size < ToType.Size) then
     Exit(10);
+
+  // --- UInt64 → Int64: only a float loses digits ---
+  if (FromType.BaseType = xtUInt64) and (ToType.BaseType = xtInt64) then
+    Exit(90);
 
   // --- Int → Float ---
   if (FromType.BaseType in XprIntTypes) and (ToType.BaseType in XprFloatTypes) then
@@ -4162,6 +4248,42 @@ const
     end;
   end;
 
+  // Size<Int8>(): the specialization with those type arguments, no other one
+  function HasTypeArgs(FType: XType_Method): Boolean;
+  var
+    j: Int32;
+  begin
+    if Length(ExplicitTypeParams) = 0 then Exit(True);
+    Result := Length(FType.TypeArgs) = Length(ExplicitTypeParams);
+    for j := 0 to High(ExplicitTypeParams) do
+      if Result then Result := FType.TypeArgs[j].Equals(ExplicitTypeParams[j]);
+  end;
+
+  // Does a specialization take these arguments by converting a number to the
+  // type of a type parameter? Same(300) after Same(Int8(1)) would cut 300.
+  function ConvertsToTypeArg(Func: XType): Boolean;
+  var
+    FType: XType_Method;
+    j, k, off: Int32;
+    P: XType;
+  begin
+    Result := False;
+    if (Length(ExplicitTypeParams) > 0) or not (Func is XType_Method) then Exit;
+    for j := 0 to High(ArgNames) do
+      if ArgNames[j] <> '' then Exit;
+    FType := XType_Method(Func);
+    off := Ord(SelfType <> nil);
+    for j := 0 to High(Arguments) do
+    begin
+      if (Arguments[j] = nil) or (j + off > High(FType.Params)) then Continue;
+      P := FType.Params[j + off];
+      if (P = nil) or P.Equals(Arguments[j]) or not (P.BaseType in XprNumericTypes) or
+         not (Arguments[j].BaseType in XprNumericTypes) then Continue;
+      for k := 0 to High(FType.TypeArgs) do
+        if P.Equals(FType.TypeArgs[k]) then Exit(True);
+    end;
+  end;
+
   // Named arguments (ArgNames[i] <> ''): place each argument in the slot of
   // the parameter it names, positional ones in order. Unfilled slots stay nil
   // and must have a default. False if a name is unknown or a slot is given twice.
@@ -4255,6 +4377,7 @@ const
       if (SelfType <> nil) and not FType.TypeMethod then Continue;
       // a method needs its self: Foo(arr) is not arr.Foo()
       if (SelfType = nil) and FType.TypeMethod then Continue;
+      if not HasTypeArgs(FType) then Continue;
       // Primary check: exact match, or fewer args if trailing params have defaults
       if Length(EffectiveArgs) > FType.RealParamcount then Continue;
       if HasNames then
@@ -4298,6 +4421,9 @@ const
         if (FType.Passing[j] = pbRef) then
         begin
           CurrentScore := IsCompatible(CandArgs[j], FType.Params[j]);
+          // the function could put another class in a child class's variable:
+          // only self, which is not written to, may be of a child class
+          if (CurrentScore > 0) and not (FType.TypeMethod and (j = 0)) then CurrentScore := -1;
           if (CurrentScore = -1) then
           begin
             TotalScore := -1;
@@ -4379,7 +4505,37 @@ var
     Result := G <> nil;
   end;
 
+  // The type arguments the generic takes for these arguments
+  function InferTypeArgs(out TypeArgs: XTypeArray): Boolean;
+  var
+    G: XTree_Node;
+    j: Int32;
+  begin
+    TypeArgs := nil;
+    Result := False;
+    for j := 0 to High(Arguments) do
+      if (Arguments[j] = nil) or (Arguments[j].BaseType = xtUnknown) then Exit;
+    if not GetGeneric(G) then Exit;
+    if SkipFreeGenerics and (XTree_GenericFunction(G).GenericFunction.SelfType = nil) then Exit;
+    G := XTree_GenericFunction(G).OverloadForArgs(SelfType, Arguments);
+    if G = nil then Exit;
+    try
+      TypeArgs := XTree_GenericFunction(G).CopyMethod(Arguments, SelfType, RetType, nil, DocPos).TypeArgs;
+      Result := Length(TypeArgs) > 0;
+    except
+      on E: ExpressError do Result := False; // it takes none: the conversion stands
+    end;
+  end;
+
 begin
+  // Size<T>() in a generic's body: T is a type declared there
+  if Length(ExplicitTypeParams) > 0 then
+    ExplicitTypeParams := System.Copy(ExplicitTypeParams);
+  for i := 0 to High(ExplicitTypeParams) do
+    Self.ResolveToFinalType(ExplicitTypeParams[i]);
+
+  LName := XprCase(Name);
+
   // the first argument, which goes in the first parameter unless it is named
   First := SelfType;
   if (First = nil) and (Length(Arguments) > 0) and
@@ -4387,11 +4543,15 @@ begin
     First := Arguments[0];
   Result := Resolve(Self.GetVarList(Name, True, SelfType <> nil, First, Length(Arguments) + Ord(SelfType <> nil)));
 
+  // a specialization that fits by a conversion only: ask the generic itself
+  if (Result <> NullVar) and (not ConcreteOnly) and ConvertsToTypeArg(Result.VarType) then
+    if InferTypeArgs(ExplicitTypeParams) then
+      Result := Resolve(Self.GetVarList(Name, True, SelfType <> nil, First, Length(Arguments) + Ord(SelfType <> nil)));
+
   // ConcreteOnly: look up what is declared, never instantiate an intrinsic or generic
   if (Result = NullVar) and not ConcreteOnly then
   begin
     intrinsic := nil;
-    LName := XprCase(Name);
     if (SelfType is XType_Set) or not Self.NotIntrinsic.Contains(LName) then
       intrinsic := Self.GenerateIntrinsics(name, arguments, selftype);
 
@@ -4413,6 +4573,8 @@ begin
       Inc(Generating);
       try
         Result := Func.Compile(NullResVar,[]);
+        if Result.VarType is XType_Method then
+          XType_Method(Result.VarType).TypeArgs := Func.TypeArgs;
       finally
         Dec(Generating);
         Dec(Func.FContext.DetachedCompile);

@@ -67,6 +67,7 @@ const
   // returns the item it took out
   SRC_DELETE =
     'if(self = nil) then return'                        + LineEnding +
+    'self.SetLen(self.Len())  // its own items, if it is shared' + LineEnding +
     'Result := self[Index]'                             + LineEnding +
     'var h := self.High()'                              + LineEnding +
     JIT_RC_STATE                                        + LineEnding +
@@ -74,8 +75,11 @@ const
     '  self[j] := self[j + 1]'                          + LineEnding +
     'self.SetLen(self.Len() - 1)'                       + LineEnding;
 
+  // an index from 0 to the length: at the length it appends
   SRC_INSERT =
-    'if(self = nil) then return'                        + LineEnding +
+    '@opt(''rangechecks:on'')'                          + LineEnding +
+    'if(Index < 0) or (Index > self.Len()) then'        + LineEnding +
+    '  self[-1] := Value'                               + LineEnding +
     'self.SetLen(self.Len() + 1)'                       + LineEnding +
     'var h := self.High()'                              + LineEnding +
     JIT_RC_STATE                                        + LineEnding +
@@ -126,15 +130,15 @@ const
     '      j+=1                                                ' + LineEnding +
     '    k+=1                                                  ' + LineEnding +
     '                                                          ' + LineEnding +
-    '  if I <= M then Move(loc[I], buf[K], (M - I + 1) * SizeOf(loc[0]))' + LineEnding +
-    '  if J <= R then Move(loc[J], buf[K], (R - J + 1) * SizeOf(loc[0]))' + LineEnding +
-    '  Move(buf[L], loc[L], (R - L + 1) * SizeOf(loc[0]))      ' + LineEnding +
+    '  {rest}                                                  ' + LineEnding +
     '                                                          ' + LineEnding +
     'var N := loc.len();                                       ' + LineEnding +
     'if N <= 1 then return;                                    ' + LineEnding +
     'var L := 0;                                               ' + LineEnding +
     'while L < N do                                            ' + LineEnding +
-    '  Self.InsertionSort(L, Min(L + RUN - 1, N - 1))          ' + LineEnding +
+    '  var E := L + RUN - 1                                    ' + LineEnding +
+    '  if E >= N then E := N - 1                               ' + LineEnding +
+    '  Self.InsertionSort(L, E)                                ' + LineEnding +
     '  L += RUN                                                ' + LineEnding +
     '                                                          ' + LineEnding +
     'buf.SetLen(N)                                             ' + LineEnding +
@@ -153,10 +157,28 @@ const
     '  width *= 2;                                             ' + LineEnding +
     'buf.setlen(0);loc.setlen(0);                              ' + LineEnding;
 
+  // The end of a merge: what is left of one run, and all of it back. Raw where
+  // the items hold no references, else counted as the rest of the merge is.
+  SRC_SORT_REST =
+    'if I <= M then Move(loc[I], buf[K], (M - I + 1) * SizeOf(loc[0]))' + LineEnding +
+    '  if J <= R then Move(loc[J], buf[K], (R - J + 1) * SizeOf(loc[0]))' + LineEnding +
+    '  Move(buf[L], loc[L], (R - L + 1) * SizeOf(loc[0]))';
+
+  SRC_SORT_REST_MANAGED =
+    'while I <= M do'                                             + LineEnding +
+    '    buf[K] := loc[I]'                                        + LineEnding +
+    '    I += 1; K += 1'                                          + LineEnding +
+    '  while J <= R do'                                           + LineEnding +
+    '    buf[K] := loc[J]'                                        + LineEnding +
+    '    J += 1; K += 1'                                          + LineEnding +
+    '  for(K := L; K <= R; K += 1) do loc[K] := buf[K]';
+
   SRC_SORT_WEIGHTED =
     'if(self = nil) then return'                               + LineEnding +
     'var loc := self;'                                         + LineEnding +
     'var N := loc.len();'                                      + LineEnding +
+    '@opt(''rangechecks:on'')'                                 + LineEnding +
+    'if weights.Len() < N then weights[-1] := weights[-1]'     + LineEnding +
     'if N <= 1 then return;'                                   + LineEnding +
     'const RUN := 24'                                          + LineEnding +
     'var bufL: TypeOf(self)'                                   + LineEnding +
@@ -187,13 +209,14 @@ const
     '    bufW[K] := weights[J]'                                + LineEnding +
     '    J += 1; K += 1'                                       + LineEnding +
 
-    '  Move(bufL[L], loc[L], (R - L + 1) * SizeOf(loc[0]))'    + LineEnding +
+    '  {back}'                                                 + LineEnding +
     '  Move(bufW[L], weights[L], (R - L + 1) * SizeOf(weights[0]))' + LineEnding +
     // insertion pre-pass
     'var L := 0;'                                              + LineEnding +
     JIT_RC_STATE                                               + LineEnding +
     'while L < N do'                                           + LineEnding +
-    '  var R := Min(L + RUN - 1, N - 1)'                       + LineEnding +
+    '  var R := L + RUN - 1'                                   + LineEnding +
+    '  if R >= N then R := N - 1'                              + LineEnding +
     '  var i := L + 1'                                         + LineEnding +
     '  while i <= R do'                                        + LineEnding +
     '    var key  := loc[i]'                                   + LineEnding +
@@ -227,6 +250,12 @@ const
     'bufL.SetLen(0)'                                           + LineEnding +
     'bufW.SetLen(0)'                                           + LineEnding +
     'loc.SetLen(0)'                                            + LineEnding;
+
+  SRC_SORT_BACK =
+    'Move(bufL[L], loc[L], (R - L + 1) * SizeOf(loc[0]))';
+
+  SRC_SORT_BACK_MANAGED =
+    'for(K := L; K <= R; K += 1) do loc[K] := bufL[K]';
 
   SRC_CONCAT =
     'if(self = nil) then return Other.Copy()'                             + LineEnding +
@@ -305,10 +334,16 @@ const
     '    Result := self[i]'                  + LineEnding +
     'return Result'                          + LineEnding;
 
+  // summed as Double: Sum is of the item type and may overflow
   SRC_MEAN =
     'if(self = nil) then return 0.0'                            + LineEnding +
     'if(self.Len() = 0) then return 0.0'                        + LineEnding +
-    'return Double(self.Sum()) / Double(self.Len())'            + LineEnding;
+    'var sum := 0.0'                                            + LineEnding +
+    'var h := self.High()'                                      + LineEnding +
+    JIT_RC_STATE                                                + LineEnding +
+    'for(var i := 0; i <= h; i += 1) do'                        + LineEnding +
+    '  sum += Double(self[i])'                                  + LineEnding +
+    'return sum / Double(self.Len())'                           + LineEnding;
 
   SRC_VARIANCE =
     'if(self = nil) then return 0.0'                + LineEnding +
@@ -1070,6 +1105,7 @@ var
   Body: XTree_ExprList;
   ItemType, PItemType: XType;
   TDisposalProto, TCopyProto: XType_Method;
+  MaxBytes: SizeInt;
 begin
   if SelfType = nil then Exit(nil);
   if not (SelfType is XType_Array) then Exit(nil);
@@ -1104,6 +1140,15 @@ begin
       Body.List += Assign(Id('dispose'), Id('__pdispose__' + TDisposalProto.Hash()));
       Body.List += Assign(Id('copy'),    Id('__passign__'  + TCopyProto.Hash()));
     end;
+
+    // a length whose size in bytes would wrap around, or is more than a
+    // process can have (128 TB)
+    MaxBytes := High(SizeInt) - ARRAY_HEADER_SIZE;
+    if SizeOf(SizeInt) = 8 then MaxBytes := MaxBytes div 65536;
+    if ItemType.Size > 0 then
+      Body.List += IfStmt(
+        BinOp(op_GT, Id(ArgName), IntLiteral(MaxBytes div ItemType.Size)),
+        ExprList([Call('__out_of_memory', [])]), nil);
 
     Body.List += VarDecl(['raw'], FContext.GetType(xtPointer), SelfAsPtr());
     // no managed items: nothing to dispose or assign, the native version
@@ -1509,6 +1554,7 @@ begin
   Result := FunctionDef('Delete', ['Index'], [pbCopy], [FContext.GetType(xtInt)],
                         (SelfType as XType_Array).ItemType, Body);
   Result.SelfType := SelfType;
+  Result.InternalFlags := [];
 end;
 
 // array only
@@ -1523,6 +1569,7 @@ begin
   Result := FunctionDef('Insert', ['Index', 'Value'], [pbCopy, pbCopy],
     [FContext.GetType(xtInt), ItemType], nil, Body);
   Result.SelfType := SelfType;
+  Result.InternalFlags := [];
 end;
 
 // array only
@@ -1535,6 +1582,7 @@ begin
   Body.List += Parse('__internal__', FContext, SRC_REMOVE);
   Result := FunctionDef('Remove', ['Value'], [pbCopy], [ItemType], nil, Body);
   Result.SelfType := SelfType;
+  Result.InternalFlags := [];
 end;
 
 // array only
@@ -1546,6 +1594,7 @@ begin
   Body.List += Parse('__internal__', FContext, SRC_REVERSE);
   Result := FunctionDef('Reverse', [], nil, [], nil, Body);
   Result.SelfType := SelfType;
+  Result.InternalFlags := [];
 end;
 
 // array only
@@ -1568,16 +1617,21 @@ begin
   Body.List += Parse('__internal__', FContext, SRC_INSERTION_SORT);
   Result := FunctionDef('InsertionSort', ['left','right'], [pbCopy,pbCopy], [FContext.GetType(xtInt), FContext.GetType(xtInt)], nil, Body);
   Result.SelfType := SelfType;
+  Result.InternalFlags := [];
 end;
 
 function TTypeIntrinsics.GenerateSort(SelfType: XType; Args: array of XType): XTree_Function;
-var Body: XTree_ExprList;
+var Body: XTree_ExprList; Rest: string;
 begin
   if not IsPlainArray(SelfType, Args, 0) then Exit(nil);
+  Rest := SRC_SORT_REST;
+  if (SelfType as XType_Array).ItemType.IsManagedType(FContext) then
+    Rest := SRC_SORT_REST_MANAGED;
   Body := ExprList();
-  Body.List += Parse('__internal__', FContext, SRC_SORT);
+  Body.List += Parse('__internal__', FContext, StringReplace(SRC_SORT, '{rest}', Rest, []));
   Result := FunctionDef('Sort', [], nil, [], nil, Body);
   Result.SelfType := SelfType;
+  Result.InternalFlags := [];
 end;
 
 function TTypeIntrinsics.GenerateSortOneArg(SelfType: XType; Args: array of XType): XTree_Function;
@@ -1641,6 +1695,7 @@ var
   Body: XTree_ExprList;
   WeightType: XType;
   WeightItemType: XType;
+  Back: string;
 begin
   Result := nil;
 
@@ -1658,8 +1713,12 @@ begin
   // Weight element must be a comparable numeric or ordinal type
   if not (WeightItemType.BaseType in XprNumericTypes + XprOrdinalTypes) then Exit;
 
+  Back := SRC_SORT_BACK;
+  if (SelfType as XType_Array).ItemType.IsManagedType(FContext) then
+    Back := SRC_SORT_BACK_MANAGED;
+
   Body := ExprList();
-  Body.List += Parse('__internal__', FContext, SRC_SORT_WEIGHTED);
+  Body.List += Parse('__internal__', FContext, StringReplace(SRC_SORT_WEIGHTED, '{back}', Back, []));
 
   Result := FunctionDef('sort', ['Weights'], [pbRef], [WeightType], nil, Body);
   Result.SelfType := SelfType;

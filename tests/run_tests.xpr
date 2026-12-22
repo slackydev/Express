@@ -65,3 +65,6 @@ import 'tests/test_cycles.xpr'
 
 print 'Running test_free:'
 import 'tests/test_free.xpr'
+
+print 'Running test_scan:'
+import 'tests/test_scan.xpr'

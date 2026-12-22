@@ -179,6 +179,7 @@ type
     ParamNames: TStringArray;
     ParamDefaults: array of TXprVar;  // parallel to Params; NullVar = required
     ReturnType: XType;
+    TypeArgs: XTypeArray;  // of a specialized generic: Size<Int8>() is not Size<Int16>()
     Addr: SizeInt;
     TypeMethod, ClassMethod: Boolean;
     IsNested: Boolean;

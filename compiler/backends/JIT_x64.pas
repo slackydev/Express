@@ -1224,7 +1224,7 @@ begin
 end;
 
 procedure TXMMRegisterAllocator.SetResult(Reg: EXMMReg; const dest_arg: TOperand);
-var vip_reg, final_reg: EXMMReg; is_reg_vip: Boolean; i: Integer;
+var vip_reg, final_reg, other: EXMMReg; is_reg_vip: Boolean; i: Integer;
 begin
   is_reg_vip := False;
   for i := 0 to High(VIPMap) do if VIPMap[i].Reg = Reg then begin is_reg_vip:=True; Break; end;
@@ -1246,6 +1246,18 @@ begin
     Regs[final_reg].VarArg := dest_arg;
   end;
   Regs[final_reg].IsDirty := True;
+
+  // another scratch register may still hold the variable's old value
+  for i := Length(VIPMap) to Ord(High(EXMMReg)) do
+  begin
+    other := EXMMReg(i);
+    if (other <> final_reg) and (Regs[other].VarArg.Pos = dest_arg.Pos) and
+       (Regs[other].VarArg.Data.Addr = dest_arg.Data.Addr) then
+    begin
+      Unset(other);
+      Regs[other].IsDirty := False;
+    end;
+  end;
 end;
 
 procedure TXMMRegisterAllocator.SpillAllDirty;

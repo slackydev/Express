@@ -1,0 +1,613 @@
+// ============================================================
+// Regression tests for the bugs found by the scan of December 2026.
+// Each section covers one fix. Every check prints passed/FAIL.
+// ============================================================
+
+import 'system/collections.xpr' as *
+
+func sc_check(cond: Bool; lbl: string)
+  if (cond) then
+    print 'passed: ' + lbl
+  else
+    print 'FAIL: ' + lbl
+    raise Exception('test_scan failed: ' + lbl)
+
+// -- break, continue and return leave a try..except -----------
+func sc_leave_break(): String
+  for (var i := 0; i < 3; i += 1) do
+    try
+      if (i = 1) then break
+    except on E: Exception do
+      return 'stale handler'
+  raise Exception('after break')
+
+func sc_leave_continue(): String
+  for (var i := 0; i < 3; i += 1) do
+    try
+      continue
+    except
+      return 'stale handler'
+  raise Exception('after continue')
+
+func sc_leave_return(n: Int): Int
+  try
+    try
+      return n
+    except
+      return -1
+  except
+    return -2
+
+func sc_leave_nested(): String
+  var order := ''
+  for (var i := 0; i < 2; i += 1) do
+    try
+      try
+        try
+          if (i = 1) then break
+        except
+          order += 'x'
+      finally
+        order += 'f'
+    except
+      order += 'y'
+  try
+    raise Exception('z')
+  except on E: Exception do
+    order += E.Message
+  return order
+
+func test_leave_try()
+  var got := ''
+  try
+    got := sc_leave_break()
+  except on E: Exception do
+    got := E.Message
+  sc_check(got = 'after break', 'break out of a try..except removes its handler')
+  try
+    got := sc_leave_continue()
+  except on E: Exception do
+    got := E.Message
+  sc_check(got = 'after continue', 'continue out of a try..except removes its handler')
+  got := ''
+  try
+    sc_check(sc_leave_return(7) = 7, 'return out of two handlers')
+    raise Exception('mine')
+  except on E: Exception do
+    got := E.Message
+  sc_check(got = 'mine', 'the caller has its own handler after that return')
+  sc_check(sc_leave_nested() = 'ffz', 'break through except, finally and except')
+
+
+// -- a float written while a register holds its old value ----
+@jit('max')
+func sc_float_old_copy(n: Int): Float
+  var x: Float := 1.0
+  var v: Float := 0.0
+  var e: Float := 2.0
+  e := (10.0 + (e * 0.5)) + e
+  for (var i := 0; i < n; i += 1) do
+    x := (v - x) - (0.5 + (x * x))
+    x := x * 0.001
+  Result := e
+
+func test_float_old_copy()
+  sc_check(sc_float_old_copy(100) = 13.0, 'JIT reads the new value of a float')
+
+// -- dictionary keys whose hash does not fit 31 bits ----------
+func test_dictionary_keys()
+  var d := new TDictionary<String, Int>()
+  var keys := ['username', 'filename', 'password', 'description', 'abcdef', 'a', 'hello world']
+  for (var i := 0; i < keys.Len(); i += 1) do d[keys[i]] := i
+  var ok := d.Len() = keys.Len()
+  for (var i := 0; i < keys.Len(); i += 1) do
+    if (not d.ContainsKey(keys[i])) or (d[keys[i]] != i) then ok := False
+  sc_check(ok, 'every string key is found again')
+  var many := new TDictionary<String, Int>()
+  for (var i := 0; i < 2000; i += 1) do many['some long key ' + i.ToStr()] := i
+  ok := many.Len() = 2000
+  for (var i := 0; i < 2000; i += 1) do
+    if many['some long key ' + i.ToStr()] != i then ok := False
+  sc_check(ok, '2000 long keys, through resizes')
+  sc_check(d.Remove('username') and not d.ContainsKey('username'), 'removed key')
+
+// -- a record variable made in a loop -------------------------
+type TScanOb = class
+  var k: Int
+  constructor Create(k: Int)
+    self.k := k
+  func Free()
+    ref sc_freed
+    sc_freed += 1
+type TScanItem = record
+  ob: TScanOb
+var sc_freed: Int
+
+func sc_loop_record(): Bool
+  ref sc_freed
+  var a: array of TScanItem
+  a.SetLen(4)
+  for (var i := 0; i < 4; i += 1) do a[i].ob := new TScanOb(i)
+  var sum := 0
+  for (var i := 0; i < 4; i += 1) do
+    var item := a[i]
+    if i = 2 then continue
+    sum += item.ob.k
+  Result := (sc_freed = 0) and (sum = 4)
+
+func test_loop_record()
+  ref sc_freed
+  sc_check(sc_loop_record(), 'the objects of an array outlive a copy of its items')
+  sc_check(sc_freed = 4, 'and are freed once')
+
+// -- sorting more than one run of items that hold references --
+operator <= (a, b: TScanItem): Bool
+  Result := a.ob.k <= b.ob.k
+operator > (a, b: TScanItem): Bool
+  Result := a.ob.k > b.ob.k
+
+func sc_sort_objects(n: Int; weighted: Bool): Bool
+  ref sc_freed
+  var a: array of TScanItem
+  var w: array of Int
+  a.SetLen(n)
+  for (var i := 0; i < n; i += 1) do
+    a[i].ob := new TScanOb((i * 7919) % 1009)
+    w.Append(a[i].ob.k)
+  if weighted then
+    a.Sort(w)
+  else
+    a.Sort()
+  Result := sc_freed = 0
+  for (var i := 1; i < n; i += 1) do
+    if a[i-1].ob.k > a[i].ob.k then Result := False
+
+func sc_few_objects(): Bool
+  ref sc_freed
+  var a: array of TScanOb
+  for (var i := 0; i < 5; i += 1) do a.Append(new TScanOb(i))
+  a.Delete(1)
+  Result := sc_freed = 1
+  a.Insert(1, new TScanOb(9))
+  a.Remove(a[2])
+  Result := Result and (sc_freed = 2)
+  a.Reverse()
+  Result := Result and (a.Len() = 4) and (a[0].k = 4) and (a[2].k = 9)
+
+func test_sort_managed()
+  ref sc_freed
+  sc_freed := 0
+  sc_check(sc_sort_objects(300, False), 'sort of 300 objects')
+  sc_check(sc_freed = 300, 'each is freed once after the sort')
+  sc_freed := 0
+  sc_check(sc_sort_objects(300, True), 'weighted sort of 300 objects')
+  sc_check(sc_freed = 300, 'each is freed once after the weighted sort')
+  var s: array of String
+  var w: array of Int
+  for (var i := 0; i < 200; i += 1) do
+    w.Append((i * 7919) % 1009)
+    s.Append('item ' + w[i].ToStr())
+  s.Sort(w)
+  var ok := s.Len() = 200
+  for (var i := 0; i < s.Len(); i += 1) do
+    if s[i] != 'item ' + w[i].ToStr() then ok := False
+  sc_check(ok, 'weighted sort of 200 strings')
+  sc_freed := 0
+  sc_check(sc_few_objects(), 'delete, insert, remove and reverse')
+  sc_check(sc_freed = 6, 'each is freed once after those')
+
+// -- Insert: an empty array, and an index outside of it -------
+func test_insert()
+  var a: array of Int
+  a.Insert(0, 5)
+  a.Insert(1, 7)
+  a.Insert(1, 6)
+  sc_check(a = [5, 6, 7], 'insert into an empty array, and at the end')
+  for var pos in [-1, 4] do
+    var got := ''
+    try
+      a.Insert(pos, 9)
+    except on E: ERangeError do
+      got := 'range'
+    sc_check((got = 'range') and (a = [5, 6, 7]), 'insert at ' + pos.ToStr() + ' raises')
+  var s: array of String
+  s.Insert(0, 'b')
+  s.Insert(0, 'a')
+  sc_check((s.Len() = 2) and (s[0] = 'a') and (s[1] = 'b'), 'insert of strings')
+
+// -- the user's Min is not the library's ----------------------
+func Min(a, b: Int): Int
+  Result := 42
+
+func test_sort_user_min()
+  var a, w: array of Int
+  for (var i := 0; i < 40; i += 1) do
+    a.Append(40 - i)
+    w.Append(40 - i)
+  a.Sort()
+  sc_check((a[0] = 1) and (a[1] = 2) and (a[39] = 40), 'sort beside a function named Min')
+  a.Sort(w)
+  sc_check((a[0] = 40) and (a[39] = 1), 'weighted sort beside it')
+
+// -- fewer weights than items ---------------------------------
+func test_short_weights()
+  var a := [5, 4, 3, 2, 1]
+  var w := [1, 2]
+  var got := ''
+  try
+    a.Sort(w)
+  except on E: ERangeError do
+    got := 'range'
+  sc_check((got = 'range') and (a = [5, 4, 3, 2, 1]), 'sort with too few weights raises')
+  w := [1, 2, 3, 4, 0, 9]
+  a.Sort(w)
+  sc_check(a = [1, 5, 4, 3, 2], 'more weights than items')
+
+// -- the mean of small integers -------------------------------
+func test_mean_small()
+  var a: array of UInt8 := [200, 200, 230]
+  sc_check(a.Mean() = 210.0, 'mean of UInt8')
+  sc_check(a.Variance() = 200.0, 'variance of UInt8')
+  var b: array of Int32 := [2000000000, 2000000000]
+  sc_check((b.Mean() = 2000000000.0) and (b.StdDev() = 0.0), 'mean of Int32')
+
+// -- deleting from an array that another variable shares ------
+func test_delete_shared()
+  var a := [1, 2, 3, 4]
+  var b := a
+  sc_check(b.Delete(0) = 1, 'the deleted item')
+  sc_check((a = [1, 2, 3, 4]) and (b = [2, 3, 4]), 'Delete leaves the other array alone')
+  b := a
+  b.DeleteRange(1, 2)
+  sc_check((a = [1, 2, 3, 4]) and (b = [1, 4]), 'DeleteRange too')
+
+// -- type arguments of generics -------------------------------
+func sc_size<T>(): Int
+  Result := SizeOf(T)
+func sc_size_of<T>(x: T): Int
+  Result := sc_size<T>()
+func sc_same<T>(x: T): T
+  Result := x
+type TScanBox<T> = class
+  var v: T
+  constructor Create(a: T)
+    self.v := a
+  func Size(): Int
+    Result := sc_size<T>()
+func sc_box_size<T>(x: T): Int
+  var b := new TScanBox<T>(x)
+  Result := b.Size()
+
+func test_generic_type_args()
+  sc_check((sc_size<Int8>() = 1) and (sc_size<Int32>() = 4), 'each type argument has its own version')
+  sc_check((sc_size_of(Int64(1)) = 8) and (sc_size_of(Int16(1)) = 2), 'a type parameter as a type argument')
+  sc_check((sc_box_size(Int64(1)) = 8) and (sc_box_size(Int16(1)) = 2), 'a type parameter of a class')
+  sc_check((sc_same(Int8(1)) = 1) and (sc_same(Int32(300)) = 300), 'an argument is not cut to an earlier type')
+
+// -- numbers over 32 bits from a string -----------------------
+func test_strtoint64()
+  sc_check(StrToInt64('5000000000') = 5000000000, 'StrToInt64 over 32 bits')
+  sc_check(StrToInt('-5000000000') = -5000000000, 'StrToInt returns an Int, 64 bits here')
+  sc_check(StrToInt('12 items') = 0, 'not a number')
+
+// -- a length whose size in bytes does not fit an Int ---------
+func sc_setlen_huge<T>(a: array of T; len: Int): String
+  Result := 'accepted'
+  try
+    a.SetLen(len)
+  except on E: EOutOfMemory do
+    Result := 'out of memory'
+
+func test_setlen_huge()
+  var a := [1, 2]
+  var s := ['a', 'b']
+  sc_check(sc_setlen_huge(a, $3FFFFFFFFFFFFFFF) = 'out of memory', 'SetLen of a huge length')
+  sc_check(sc_setlen_huge(a, $100000000000) = 'out of memory', 'SetLen of more than any memory')
+  sc_check(sc_setlen_huge(s, $3FFFFFFFFFFFFFFF) = 'out of memory', 'SetLen of a huge length, strings')
+  sc_check((a = [1, 2]) and (s[1] = 'b'), 'the arrays are as they were')
+
+// -- a list comprehension up to the last value of a type ------
+func test_comprehension_max()
+  var lo: UInt8 := 250
+  var hi: UInt8 := 255
+  var a := [for var i := lo to hi do i]
+  sc_check((a.Len() = 6) and (a[0] = 250) and (a[5] = 255), 'comprehension up to 255')
+  var top: Int64 := $7FFFFFFFFFFFFFFF
+  var b := [for var i := top - 1 to top do where(i = top) i]
+  sc_check((b.Len() = 1) and (b[0] = top), 'comprehension up to the last Int64')
+  var c := [for var i := hi to lo do i]
+  sc_check(c.Len() = 0, 'comprehension over nothing')
+  var x: Int8 := -128
+  var y: Int8 := 127
+  var d := [for var i := x to y do i]
+  sc_check((d.Len() = 256) and (d[255] = 127), 'comprehension over all of Int8')
+
+// -- the value of an inner variable named as an outer one -----
+var sc_level: Int := 7
+
+func sc_inner_param(x: Int): Int
+  if True then
+    var x := x * 2
+    x += 1
+    Result := x
+  Result += x
+
+func test_inner_initialiser()
+  var x := 5
+  if True then
+    var x := x + 1
+    sc_check(x = 6, 'var x := x + 1 reads the outer x')
+  sc_check(x = 5, 'and leaves it alone')
+  sc_check(sc_inner_param(10) = 31, 'the same with a parameter')
+  var sc_level := sc_level + 1
+  sc_check(sc_level = 8, 'and with a global')
+
+// -- the target of a compound assignment runs once ------------
+type TScanCount = class
+  var x: Int
+  var a: array of Int
+var sc_calls: Int
+var sc_shared: TScanCount
+
+func sc_get(): TScanCount
+  ref sc_calls, sc_shared
+  sc_calls += 1
+  Result := sc_shared
+
+func sc_get_ptr(): ^Int
+  ref sc_calls, sc_shared
+  sc_calls += 1
+  Result := addr(sc_shared.x)
+
+func test_compound_once()
+  ref sc_calls, sc_shared
+  sc_shared := new TScanCount()
+  sc_shared.a := [1, 2]
+  sc_get().x += 5
+  sc_check((sc_calls = 1) and (sc_shared.x = 5), 'f().x += 5')
+  sc_get().a[1] += 5
+  sc_check((sc_calls = 2) and (sc_shared.a[1] = 7), 'f().a[1] += 5')
+  sc_get_ptr()^ *= 3
+  sc_check((sc_calls = 3) and (sc_shared.x = 15), 'f()^ *= 3')
+  sc_shared := nil
+
+// -- a record assigned through its own pointer ----------------
+type TScanNode = record
+  next: Pointer
+  a, b: Int
+type PScanNode = ^TScanNode
+
+func test_record_from_itself()
+  var n, m: TScanNode
+  m.next := nil; m.a := 20; m.b := 21
+  n.next := addr(m); n.a := 10; n.b := 11
+  n := PScanNode(n.next)^
+  sc_check((n.a = 20) and (n.b = 21) and (n.next = nil), 'n := n.next^')
+
+// -- (x, y) := [y, x] assigns at once -------------------------
+type TScanPair = record
+  x, y: Int
+type TScanNames = record
+  x, y: String
+
+func test_destructure_swap()
+  var x := 1
+  var y := 2
+  (x, y) := [y, x]
+  sc_check((x = 2) and (y = 1), 'swap of two variables')
+  var s := 'left' + x.ToStr()
+  var t := 'right' + y.ToStr()
+  for (var i := 0; i < 3; i += 1) do (s, t) := [t, s]
+  sc_check((s = 'right1') and (t = 'left2'), 'swap of two strings')
+  var p: TScanPair
+  p.x := 1; p.y := 2
+  (p.y, p.x) := p
+  sc_check((p.x = 2) and (p.y = 1), 'fields swapped from their record')
+  var q: TScanNames
+  q.x := s; q.y := t
+  (q.y, q.x) := q
+  sc_check((q.x = 'left2') and (q.y = 'right1') and (s = 'right1'), 'string fields')
+
+// -- an array as the default of a parameter -------------------
+func sc_array_default(a: array of Int = [1, 2]; b: array of Int = nil): Int
+  a[0] += 1
+  b.Append(3)
+  Result := a[0] * 10 + b.Len()
+
+func test_array_default()
+  var got := [sc_array_default(), sc_array_default(), sc_array_default(b := [5])]
+  sc_check(got = [21, 21, 22], 'each call has its own default array')
+
+// -- a Free that takes arguments is not the destructor --------
+type TScanFree = class
+  func Free(times: Int = 7; by: Int = 1)
+    ref sc_freed
+    sc_freed += times * by
+
+func sc_free_local(): Int
+  Result := 1111
+  var o := new TScanFree()
+  o := nil
+
+func test_free_with_default()
+  ref sc_freed
+  sc_freed := 0
+  sc_check((sc_free_local() = 1111) and (sc_free_local() = 1111), 'the stack is as it was')
+  sc_check(sc_freed = 0, 'a Free with parameters is not run for the release')
+  var o := new TScanFree()
+  o.Free(5, 2)
+  sc_check(sc_freed = 10, 'but can be called')
+
+// -- an overload for an integer of the same sign --------------
+func sc_over(x: Int64): String
+  Result := 'i64 ' + x.ToStr()
+func sc_over(x: UInt64): String
+  Result := 'u64 ' + x.ToStr()
+func sc_over_float(x: UInt64): String
+  Result := 'u64'
+func sc_over_float(x: Double): String
+  Result := 'float ' + (x < 0.0).ToStr()
+
+func test_overload_sign()
+  sc_check(sc_over(Int8(-1)) = 'i64 -1', 'Int8 goes to Int64')
+  sc_check(sc_over(UInt8(200)) = 'u64 200', 'UInt8 goes to UInt64')
+  sc_check(sc_over_float(Int8(-1)) = 'float True', 'and a negative to a float before UInt64')
+
+// -- a nested function that declares a name in a block, then uses the outer one
+func test_capture_after_block()
+  var x := 1
+  func in_if(): Int
+    if True then
+      var x := 20
+      x += 1
+    Result := x
+  func in_loops(): Int
+    for var x in [5, 6] do pass
+    var list := [for var x in [5, 6] do x]
+    Result := x + list.Len()
+  func in_handler(): Int
+    try
+      raise Exception('mine')
+    except on x: Exception do
+      Result := x.Message.Len()
+    Result += x
+  func in_value(): Int
+    if True then
+      var x := x + 5
+      Result := x
+  sc_check(in_if() = 1, 'the outer x after a block with its own')
+  sc_check(in_loops() = 3, 'after loops with their own')
+  sc_check(in_handler() = 5, 'after a handler with its own')
+  sc_check(in_value() = 6, 'and in the value of an inner x')
+
+// -- an exception whose handler is left early -----------------
+type EScanError = class(Exception)
+  func Free()
+    ref sc_freed
+    sc_freed += 1
+
+func sc_handler_return(): Int
+  try
+    raise EScanError('return')
+  except on E: EScanError do
+    return E.Message.Len()
+
+func sc_handler_loop(): Int
+  for (var i := 0; i < 4; i += 1) do
+    try
+      raise EScanError('loop')
+    except on E: EScanError do
+      Result += 1
+      if i = 3 then break
+      continue
+
+func test_exception_freed()
+  ref sc_freed
+  sc_freed := 0
+  sc_check((sc_handler_return() = 6) and (sc_freed = 1), 'return from a handler frees the exception')
+  sc_freed := 0
+  sc_check((sc_handler_loop() = 4) and (sc_freed = 4), 'break and continue do too')
+
+// -- nested functions of one name --------------------------
+func sc_walk_a(t: Int): Int
+  var steps := 0
+  func Walk(t: Int)
+    steps += 1
+    if t > 0 then Walk(t - 1)
+  Walk(t)
+  Result := steps
+
+func sc_walk_b(t: Int; p: Int): Int
+  func Walk(t: Int): Int
+    func Inner(t: Int): Int
+      Result := if (t = p) t * 10 else Walk(t + 1)
+    Result := Inner(t)
+  Result := Walk(t)
+
+func sc_walk_c(t: Int): Int
+  func Inner(t: Int): Int
+    Result := if (t = 0) 7 else Inner(t - 1)
+  Result := Inner(t)
+
+func test_nested_same_name()
+  sc_check(sc_walk_a(2) = 3, 'each calls its own nested function')
+  sc_check(sc_walk_b(1, 3) = 30, 'with a function of the same name in it')
+  sc_check(sc_walk_c(3) = 7, 'and not one that is deeper elsewhere')
+
+// -- with o do o := nil -------------------------------------
+var sc_with_log := ''
+type TScHeld = class
+  var s: String
+  var next: TScHeld
+  func Free()
+    ref sc_with_log
+    sc_with_log += '-' + self.s
+
+func sc_held(s: String): TScHeld
+  Result := new TScHeld()
+  Result.s := s
+
+func sc_with_nil()
+  ref sc_with_log
+  var o := sc_held('a')
+  o.next := sc_held('b')
+  with o do
+    o := nil
+    var p := sc_held('c')
+    sc_with_log += s + next.s
+  sc_with_log += '.'
+
+func sc_with_leave(way: Int)
+  var o := sc_held('d')
+  for var i := 0; i < 2; i += 1 do
+    with o do
+      if way = 0 then continue
+      if way = 1 then break
+      if way = 2 then raise Exception(s)
+      return
+
+var sc_with_global := sc_held('g')
+with sc_with_global do
+  sc_with_global := nil
+  sc_with_log += s
+
+func test_with_held()
+  ref sc_with_log
+  sc_check(sc_with_log = 'g-g', 'an object of the program in a with')
+  sc_with_log := ''
+  sc_with_nil()
+  sc_check(sc_with_log = 'ab-c-a-b.', 'an object is kept until its with ends')
+  for var way := 0; way < 4; way += 1 do
+    sc_with_log := ''
+    try
+      sc_with_leave(way)
+    except on E: Exception do
+      sc_check((way = 2) and (E.Message = 'd'), 'an exception leaves a with')
+    sc_check(sc_with_log = '-d', 'released once after way ' + way.ToStr())
+
+// -- run ---
+test_leave_try()
+test_float_old_copy()
+test_dictionary_keys()
+test_loop_record()
+test_sort_managed()
+test_insert()
+test_sort_user_min()
+test_short_weights()
+test_mean_small()
+test_delete_shared()
+test_generic_type_args()
+test_strtoint64()
+test_setlen_huge()
+test_comprehension_max()
+test_inner_initialiser()
+test_compound_once()
+test_record_from_itself()
+test_destructure_swap()
+test_array_default()
+test_free_with_default()
+test_overload_sign()
+test_capture_after_block()
+test_exception_freed()
+test_nested_same_name()
+test_with_held()

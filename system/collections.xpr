@@ -150,8 +150,9 @@ type TDictionary<K, V> = class
     for(var i := 0; i < s.Len(); i += 1) do
       h := ((h shl 5) + h) + Int32(s[i])
     
-    if (h < 0) then h := -h
-    return h
+    // cut to 31 bits here: cut by the result it could come out negative,
+    // and so would the slot
+    return h and $7FFFFFFF
 
   func IndexOf(key: K): Int32
     if (self.FCapacity = 0) then return -1

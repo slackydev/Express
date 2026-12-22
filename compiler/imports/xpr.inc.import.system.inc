@@ -27,6 +27,13 @@ begin
   PtrInt(Result^) := XprFreeBody(Pointer(Params^[0]^));
 end;
 
+// What SetLen calls for a length that no memory has room for. The routines that
+// do the work are called by compiled code, and must not raise (XprSetJITCallable).
+procedure _OutOfMemory(const Params: PParamArray); cdecl;
+begin
+  raise EOutOfMemory.Create('Out of memory');
+end;
+
 // SetLen of an array whose items need no disposal and no assign (no
 // managed items): __array_setlength (system/internals.xpr) for that case,
 // done natively. It was the most run code in the self-host, interpreted.
@@ -253,7 +260,7 @@ end;
 
 procedure _StrToInt(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
-  Int64(Result^) := StrToIntDef(PAnsiString(Params^[0])^, 0);
+  Int64(Result^) := StrToInt64Def(PAnsiString(Params^[0])^, 0);
 end;
 
 procedure _Halt(const Params: PParamArray; const Result: Pointer); cdecl;
