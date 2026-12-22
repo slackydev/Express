@@ -15,11 +15,16 @@ begin
     {$ENDIF}
 end;
 
-// Releases an object's managed fields by its runtime class (Collect calls
-// this just before freeing the object).
-procedure _ObjectFinalize(const Params: PParamArray); cdecl;
+// Frees an object that lost its last reference, and what it alone kept. Returns
+// an object whose Free has to run first: see __object_free (system/internals.xpr).
+procedure _ObjectRelease(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
-  XprFinalizeObject(Pointer(Params^[0]^));
+  Pointer(Result^) := XprReleaseObject(Pointer(Params^[0]^), Boolean(Params^[1]^));
+end;
+
+procedure _ObjectFreeBody(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  PtrInt(Result^) := XprFreeBody(Pointer(Params^[0]^));
 end;
 
 // SetLen of an array whose items need no disposal and no assign (no

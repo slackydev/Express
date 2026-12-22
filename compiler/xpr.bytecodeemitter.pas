@@ -304,6 +304,10 @@ begin
         if (ClassVMTs.Data[i].Methods[j] = -1) and (PMethods[j] <> -1) then
           ClassVMTs.Data[i].Methods[j] := PMethods[j];
     end;
+
+    for i := 0 to ClassVMTs.High do
+      if ClassVMTs.Data[i].FreeAddr <> -1 then
+        ClassVMTs.Data[i].FreeAddr := PPtrInt(BasePtr + ClassVMTs.Data[i].FreeAddr)^;
   end;
 end;
 

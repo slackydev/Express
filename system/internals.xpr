@@ -7,12 +7,22 @@
 type _TDisposeFunc = func(Pointer)
 type _TAssignFunc  = func(ref Pointer, ref Pointer)
 
+type _TFreeFunc    = func(ref Pointer)
+
 type PUnicodeString = ^UnicodeString;
 type PAnsiString    = ^AnsiString;
 type PInt     = ^Int
 type PPointer = ^Pointer
 type PByte    = ^UInt8
 type PChar    = ^Char;
+
+// Runs the Free of an object nothing refers to any more, then of each object
+// that goes with it. __object_release frees them, and those without a Free.
+func __object_free(obj: Pointer)
+  while obj != nil do
+    var body: _TFreeFunc := __object_free_body(obj)
+    body(obj)
+    obj := __object_release(obj, True)
 
 (*
   ArraySetLength from Lape. Direct translation of implementation.

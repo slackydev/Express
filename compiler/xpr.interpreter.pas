@@ -284,6 +284,9 @@ threadvar
 // through a variable of a parent type.
 procedure XprFinalizeObject(Obj: Pointer);
 
+function XprReleaseObject(Obj: Pointer; Done: Boolean): Pointer;
+function XprFreeBody(Obj: Pointer): PtrInt;
+
 implementation
 
 uses
@@ -433,25 +436,86 @@ threadvar
   GDying:     Pointer; // objects to free, linked through their refcount words
   GReleasing: Boolean;
 
+// Queues an object whose last reference is gone. The + 1 keeps its count from
+// being 0, which a cycle collection would take for garbage.
+procedure QueueDying(Obj: Pointer);
+begin
+  PSizeInt(Obj - 2*SizeOf(SizeInt))^ := SizeInt(GDying) + 1;
+  GDying := Obj;
+end;
+
+function NextDying(): Pointer;
+begin
+  Result := GDying;
+  GDying := Pointer(PSizeInt(Result - 2*SizeOf(SizeInt))^ - 1);
+end;
+
 // Frees an object whose last reference is gone, then those it alone kept.
 // One after the other: a long list would overflow the stack if nested.
+// Used where no script can run, so their Free is not called.
 procedure XprDestroyObject(Obj: Pointer);
+var
+  Last: Pointer;
 begin
-  PPointer(Obj - 2*SizeOf(SizeInt))^ := GDying;
-  GDying := Obj;
+  Last := GDying; // a release further out handles these
+  QueueDying(Obj);
   if GReleasing then Exit;
   GReleasing := True;
   try
-    while GDying <> nil do
+    while GDying <> Last do
     begin
-      Obj := GDying;
-      GDying := PPointer(Obj - 2*SizeOf(SizeInt))^;
+      Obj := NextDying();
       XprFinalizeObject(Obj);
       FreeMem(Obj - 3*SizeOf(SizeInt));
     end;
   finally
     GReleasing := False;
   end;
+end;
+
+// The same for a script: stops at an object whose class has a Free, and returns
+// it with its count at 1. The script runs that, then calls again with Done set.
+// (No try..finally, it costs too much here: the next call resets GReleasing.)
+function XprReleaseObject(Obj: Pointer; Done: Boolean): Pointer;
+begin
+  Result := nil;
+  if Done then
+  begin
+    if {$IFDEF CPU64}InterlockedDecrement64(PInt64(Obj - 2*SizeOf(SizeInt))^)
+       {$ELSE}InterlockedDecrement(PLongInt(Obj - 2*SizeOf(SizeInt))^){$ENDIF} > 0 then
+      Obj := nil; // its Free stored it somewhere: it lives on
+  end
+  else if XprFreeBody(Obj) <> -1 then
+    Exit(Obj);
+
+  GReleasing := True;
+  if Obj <> nil then
+  begin
+    XprFinalizeObject(Obj);
+    FreeMem(Obj - 3*SizeOf(SizeInt));
+  end;
+  while (GDying <> nil) and (Result = nil) do
+  begin
+    Obj := NextDying();
+    if XprFreeBody(Obj) <> -1 then
+    begin
+      PSizeInt(Obj - 2*SizeOf(SizeInt))^ := 1;
+      Result := Obj;
+    end else
+    begin
+      XprFinalizeObject(Obj);
+      FreeMem(Obj - 3*SizeOf(SizeInt));
+    end;
+  end;
+  GReleasing := False;
+end;
+
+// Code location of the Free of an object's runtime class, -1 if it has none
+function XprFreeBody(Obj: Pointer): PtrInt;
+begin
+  Result := -1;
+  if GActiveVMTs <> nil then
+    Result := GActiveVMTs^.Data[PSizeInt(Obj - 3*SizeOf(SizeInt))^].FreeAddr;
 end;
 
 procedure XprReleaseFields(Base: Pointer; const Fields: TManagedFields; First, Last: Int32); forward;

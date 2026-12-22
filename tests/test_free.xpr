@@ -1,0 +1,115 @@
+{$assertions on}
+// x.Free() gives up the reference x holds. The body of Free runs once, when
+// the last reference goes, wherever that one was held.
+
+var freeLog := ''
+
+type TFreeItem = class
+  var name: String
+  var next: TFreeItem
+  @virtual
+  func Free()
+    ref freeLog
+    var me := self // a reference of its own must not free it again
+    freeLog += me.name
+
+type TFreeSub = class(TFreeItem)
+  @override
+  func Free()
+    ref freeLog
+    inherited()
+    freeLog += '+'
+
+type TFreeSlot = record
+  n: Int
+  item: TFreeItem
+
+type TFreeOwner = class
+  var item: TFreeItem
+  var items: array of TFreeItem
+  var slots: array of TFreeSlot
+
+// an object whose Free makes and drops others while it is being released
+type TFreeBusy = class
+  var item: TFreeItem
+  func Free()
+    ref freeLog
+    var tmp := new TFreeItem()
+    tmp.name := 't'
+    tmp.Free()
+    freeLog += 'b'
+
+func FreeItem(name: String): TFreeItem
+  Result := new TFreeItem()
+  Result.name := name
+
+func TakeLog(): String
+  ref freeLog
+  Result := freeLog
+  freeLog := ''
+
+func test_free_owners()
+  var a := FreeItem('a')
+  var others: array of TFreeItem
+  for(var i := 0; i < 9; i += 1) do others += a
+  a.Free()
+  Assert(a = nil, 'the variable is nil')
+  Assert(others[8].name = 'a', 'the other owners keep it')
+  for(var i := 0; i < 8; i += 1) do others[i].Free()
+  Assert(TakeLog() = '', 'not before the last owner lets go')
+  others[8].Free()
+  Assert(TakeLog() = 'a', 'once, at the last')
+  a.Free()
+  Assert(TakeLog() = '', 'nil has nothing to give up')
+
+func FreeParam(p: TFreeItem)
+  p.Free()
+
+func test_free_places()
+  var a := FreeItem('a')
+  FreeParam(a)
+  Assert(a.name = 'a', 'a parameter is a reference of its own')
+  a := nil
+  Assert(TakeLog() = 'a', 'assigning nil')
+  FreeItem('r').Free()
+  Assert(TakeLog() = 'r', 'a result')
+
+  var sub: TFreeItem := new TFreeSub()
+  sub.name := 's'
+  sub.Free()
+  Assert(TakeLog() = 's+', 'the Free of the runtime class')
+
+func test_free_held()
+  var o := new TFreeOwner()
+  o.item := FreeItem('f')
+  o.item.next := FreeItem('n')
+  o.items += FreeItem('i')
+  o.slots.SetLen(2)
+  o.slots[1].item := FreeItem('r')
+  var kept := FreeItem('k')
+  o.items += kept
+  o.Free()
+  var log := TakeLog()
+  Assert(log = 'rifn', 'all it held, each once: ' + log)
+  Assert(kept.name = 'k', 'still held here')
+  kept.Free()
+  Assert(TakeLog() = 'k', 'kept')
+
+  var b := new TFreeBusy()
+  b.item := FreeItem('x')
+  b.Free()
+  Assert(TakeLog() = 'tbx', 'other releases during a Free')
+
+  // a long list: one after the other, not nested
+  var head: TFreeItem
+  for(var i := 0; i < 20000; i += 1) do
+    var item := FreeItem('.')
+    item.next := head
+    head := item
+  head.Free()
+  Assert(TakeLog().Len() = 20000, 'a long list')
+
+test_free_owners()
+test_free_places()
+test_free_held()
+print 'free OK'
