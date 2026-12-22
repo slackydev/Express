@@ -270,18 +270,127 @@ begin
   Run('and read the next time',    MAIN, '25', 0, 1, 0, xlPascal);
   Write('factor.inc', ['const FACTOR = 6;']);
   Run('a file it includes changed', MAIN, '28', 1, 1, 0, xlPascal);
+end;
 
-  // units that use each other are compiled from source, each time
+// Units that use each other. What one calls of the other can be seen, and in what
+// order they start: each adds its digit to Order.
+procedure WriteCircle(const Step, Extra: string);
+begin
+  Write('order.pas', ['unit order;', 'interface', 'var Order: Integer = 0;', 'implementation', 'end.']);
+  Write('nodes.pas', [
+    'unit nodes;',
+    'interface',
+    'type',
+    '  TKind = (kPlain, kLeaf);',
+    '  TNode = class',
+    '    Value: Integer;',
+    '    Kind: TKind;',
+    '    constructor Create(v: Integer);',
+    '    function Weight(): Integer; virtual;',
+    '  end;',
+    'function Even(n: Integer): Boolean;',
+    'implementation',
+    'uses leaves, order;',
+    'constructor TNode.Create(v: Integer);',
+    'begin Value := v; end;',
+    'function TNode.Weight(): Integer;',
+    'begin Result := Value * ' + Step + '; end;',
+    'function Even(n: Integer): Boolean;',
+    'begin if n = 0 then Exit(True); Result := Odd2(n - 1); end;',
+    'initialization',
+    '  Order := Order * 10 + 1;',
+    'end.']);
+  Write('leaves.pas', [
+    'unit leaves;',
+    'interface',
+    'uses nodes;',
+    'type',
+    '  TLeaf = class(TNode)',
+    '    Peer: TNode;',
+    '    function Weight(): Integer; override;',
+    '  end;',
+    'function Odd2(n: Integer): Boolean;',
+    'function Grow(v: Integer): TLeaf;',
+    'implementation',
+    'uses crowns, order;', Extra,
+    'function TLeaf.Weight(): Integer;',
+    'begin Result := 100 + inherited Weight() + Peer.Weight(); end;',
+    'function Odd2(n: Integer): Boolean;',
+    'begin if n = 0 then Exit(False); Result := Even(n - 1); end;',
+    'function Grow(v: Integer): TLeaf;',
+    'begin Result := TLeaf.Create(v); Result.Kind := kLeaf; Result.Peer := TNode.Create(v + 1); end;',
+    'initialization',
+    '  Order := Order * 10 + 2;',
+    'end.']);
+  Write('crowns.pas', [
+    'unit crowns;',
+    'interface',
+    'uses leaves;',
+    'type TCrown = class(TLeaf) function Weight(): Integer; override; end;',
+    'implementation',
+    'uses nodes, order;',
+    'function TCrown.Weight(): Integer;',
+    'begin Result := 1000 + inherited Weight(); end;',
+    'initialization',
+    '  Order := Order * 10 + 3;',
+    'end.']);
+end;
+
+procedure TestCircle();
+const
+  MAIN: array[0..10] of string = (
+    'program p;',
+    'uses leaves, crowns, nodes;',
+    'var Result: Integer; n: TNode; c: TCrown;',
+    'begin',
+    '  c := TCrown.Create(5);',
+    '  c.Peer := Grow(2);',      // 100 + 2 + 3
+    '  n := c;',
+    '  Result := n.Weight();',   // 1000 + 100 + 5 + 105
+    '  if Even(10) and not Odd2(10) then Result := Result + 10000;',
+    '  if c.Peer.Kind = kLeaf then Result := Result + 20000;',
+    'end.');
+  ORDER_MAIN: array[0..4] of string = (
+    'program p;', 'uses %s, order;', 'var Result: Integer;', 'begin', '  Result := Order; end.');
+  FIRST: array[0..3] of string = ('nodes', 'leaves', 'crowns', 'crowns, nodes');
+  ORDERS: array[0..3] of string = ('321', '132', '123', '123');
+var
+  i, k: Int32;
+  Lines: array of string;
+begin
+  WriteCircle('1', '');
+  Run('units that use each other', MAIN, '31210', 4, 4, 0, xlPascal);
+  Run('and are read the next time', MAIN, '31210', 0, 4, 0, xlPascal);
+
+  // it depends on which of them the program uses first, as it does from source
+  for i := 0 to High(FIRST) do
+  begin
+    SetLength(Lines, Length(ORDER_MAIN));
+    for k := 0 to High(Lines) do
+      Lines[k] := StringReplace(ORDER_MAIN[k], '%s', FIRST[i], []);
+    Run('the order they start in: ' + FIRST[i], Lines, ORDERS[i], 0, 4, 0, xlPascal);
+  end;
+
+  WriteCircle('2', '');
+  Run('a change in one compiles all of them', MAIN, '31220', 3, 4, 0, xlPascal);
+  WriteCircle('2', 'var Hidden: Integer = 3;');
+  Run('also where it does not show',           MAIN, '31220', 3, 4, 0, xlPascal);
+  Run('they are read after that',              MAIN, '31220', 0, 4, 0, xlPascal);
+end;
+
+// The same units, once they do not use each other any more
+procedure TestCircleEnds();
+const
+  MAIN: array[0..3] of string = ('program p;', 'uses ping;', 'var Result: Integer;', 'begin Result := A(4); end.');
+begin
   Write('ping.pas', ['unit ping;', 'interface', 'function A(n: Integer): Integer;', 'implementation',
     'uses pong;', 'function A(n: Integer): Integer;', 'begin if n = 0 then Exit(1); Result := B(n - 1) + 1; end;', 'end.']);
   Write('pong.pas', ['unit pong;', 'interface', 'function B(n: Integer): Integer;', 'implementation',
     'uses ping;', 'function B(n: Integer): Integer;', 'begin Result := A(n); end;', 'end.']);
-  Run('units that use each other', ['program p;', 'uses ping;', 'var Result: Integer;', 'begin Result := A(4); end.'],
-      '5', 0, 0, 0, xlPascal);
+  Run('two that use each other', MAIN, '5', 2, 2, 0, xlPascal);
   Write('pong.pas', ['unit pong;', 'interface', 'function B(n: Integer): Integer;', 'implementation',
     'function B(n: Integer): Integer;', 'begin Result := n; end;', 'end.']);
-  Run('and no longer do', ['program p;', 'uses ping;', 'var Result: Integer;', 'begin Result := A(4); end.'],
-      '4', 2, 2, 0, xlPascal);
+  Run('and no longer do', MAIN, '4', 2, 2, 0, xlPascal);
 end;
 
 // A Pascal unit with generics: their methods are apart from them, and need what
@@ -433,6 +542,8 @@ begin
     TestErrors();
     TestHost();
     TestPascal();
+    TestCircle();
+    TestCircleEnds();
     TestPascalGenerics();
     TestSameCode();
   finally

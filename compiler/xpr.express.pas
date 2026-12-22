@@ -108,7 +108,7 @@ type
     function GetUnitCacheDir: string;
     procedure StartContext(const ACode, ASourceName: string; ALanguage: EExpressLanguage);
     procedure HoldDiagnostic(const Diag: TDiagnostic);
-    function BuildUnit(ctx: TCompilerContext; const Import: TUnitImport; const Request: string): string;
+    function BuildUnit(ctx: TCompilerContext; const Import: TUnitImport; const Group: TUnitImportArray; const Requests: TStringArray): TStringArray;
 
   public
     constructor Create;
@@ -482,8 +482,9 @@ begin
 end;
 
 // Compiles one unit alone, in a compiler of its own, to write its file. It has
-// the same host and settings, and its own imports come from their files.
-function TExpress.BuildUnit(ctx: TCompilerContext; const Import: TUnitImport; const Request: string): string;
+// the same host and settings, and its own imports come from their files. Or
+// Group: units that use each other, together; Import is one of them.
+function TExpress.BuildUnit(ctx: TCompilerContext; const Import: TUnitImport; const Group: TUnitImportArray; const Requests: TStringArray): TStringArray;
 var
   Builder: TExpress;
   Node: XTree_ImportUnit;
@@ -504,8 +505,14 @@ begin
     if FUnitCache.PreludeHash(Builder.FContext) <> FUnitCache.PreludeHash(ctx) then
       raise EUnitFile.Create('the host has names of its own in the context');
 
+    // a Pascal program declares some types as it is parsed, which even a base
+    // type is found by (UnicodeString): an empty one does too
+    if FLanguage = xlPascal then
+      ParsePascal(TokenizePascal(ctx.MainFileName, '', nil), Builder.FContext);
+
     Builder.FContext.RecordUnits  := True;
     Builder.FContext.KeepUnits    := True;
+    if Length(Group) > 1 then Builder.FContext.LinkedUnits := Group;
     Builder.FContext.OnDiagnostic := @Self.HoldDiagnostic;
     if Import.NS <> '' then
       Builder.FContext.FNamespaceStack.Init([Import.NS]);
@@ -515,14 +522,13 @@ begin
     Importer.Document := ctx.MainFileName;
     if ctx.FCompilingStack.High >= 0 then
       Importer.Document := ctx.FCompilingStack.Data[ctx.FCompilingStack.High];
+    if Length(Group) > 1 then
+      Importer.Document := Import.ResolvedPath; // that file may not reach it
     Node := XTree_ImportUnit.Create(Import.Path, Import.Alias, Builder.FContext, Importer);
     Node.UsesUnit := Import.UsesUnit;
     CompileAST(XTree_ExprList.Create(Node, Builder.FContext, NoDocPos), False);
 
-    i := Builder.FContext.UnitIDs.GetDef(Import.Key, 0);
-    if i = 0 then
-      raise EUnitFile.Create('it has another name on its own');
-    Result := WriteUnit(Builder.FContext, i, Request);
+    Result := WriteUnits(Builder.FContext, Group, Requests);
   finally
     Builder.Free;
     CacheTypes;   // the builder has set them to its own

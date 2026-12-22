@@ -215,6 +215,12 @@ begin
       begin
         At     := SectionStart[s] + i;
         Target := ctx.Sections[s].Code.Data[i].Args[0].Arg;
+        // compiled only to be written to files (TCodeUnit.Linked)
+        if Target < 0 then
+        begin
+          ctx.Intermediate.Code.Data[At] := GetInstr(icRELJMP, [Immediate(0)]);
+          Continue;
+        end;
         Stop   := SectionStart[Target] + ctx.Sections[Target].Code.Size;
 
         ctx.Intermediate.Code.Data[At]       := GetInstr(icRELJMP, [Immediate(SectionStart[Target] - At - 1)]);

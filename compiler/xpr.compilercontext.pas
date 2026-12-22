@@ -41,6 +41,13 @@ type
 
   // the rest of a unit after its interface (XTree_Unit.CompileRest)
   TUnitRestProc = procedure(Flags: TCompilerFlags; const Names: XStringList) of object;
+  TDeferredUnits = array of record
+    Rest: TUnitRestProc;
+    Flags: TCompilerFlags;
+    Names: XStringList;
+    Path, NS: string;
+    UnitID: Int32;
+  end;
 
   XType = class(TObject)
     BaseType: EExpressBaseType;
@@ -297,6 +304,7 @@ type
     // Precompiled units (xpr.unitfile)
     OnLoadUnit: TLoadUnitEvent;
     PreludeUnits: Int32;         // units up to here were there before the program
+    LinkedUnits: TUnitImportArray; // the group compiled now for its files, or nil
     RecordUnits: Boolean;        // keep Declared and Templates, to write a file
     Declared: array of TDeclared;
     DeclaredCount, PreludeDeclared: Int32;
@@ -370,13 +378,7 @@ type
     // units (by path) whose interface is being compiled
     UnitsInInterface: array of string;
     // implementations waiting until no unit is in its interface (see XTree_Unit)
-    DeferredUnits: array of record
-      Rest: TUnitRestProc;
-      Flags: TCompilerFlags;
-      Names: XStringList;
-      Path, NS: string;
-      UnitID: Int32;
-    end;
+    DeferredUnits: TDeferredUnits;
 
     // Per function being compiled (innermost last): where its returns emitted
     // the DecTry that closes the function's own try frame. If the function
@@ -445,6 +447,9 @@ type
     function IsPastInterface(Path: string): Boolean;
     procedure EnterUnitInterface();
     procedure MarkInterfaceDone();
+    procedure MarkSection(Target: Int32);
+    procedure OpenRest(UnitID: Int32);
+    procedure NoteUsedNS(const UnitAlias: string);
     function UnitInInterface(): Boolean;
     procedure DeferUnitRest(Rest: TUnitRestProc; Flags: TCompilerFlags; const Names: XStringList);
     procedure ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean = False);
@@ -1186,6 +1191,8 @@ begin
   Units[Result].StringMap := TStringToIntDict.Create(@HashStr);
   Units[Result].Constants.Init([]);
   Units[Result].ReleaseSection := -1;
+  Units[Result].IfaceImports   := -1;
+  Units[Result].RestSection    := -1;
 end;
 
 // The unit being compiled imports this one
@@ -1561,19 +1568,45 @@ begin
   DeferredUnits[n].UnitID := CurrentUnit;
 end;
 
+// In a unit of a group: here something runs that is not known yet
+procedure TCompilerContext.MarkSection(Target: Int32);
+begin
+  if Units[CurrentUnit].Linked then
+    Emit(GetInstr(icSECTION, [Immediate(Target)]), CurrentDocPos(), FSettings);
+end;
+
+// The rest of a unit after its interface, in a group
+procedure TCompilerContext.OpenRest(UnitID: Int32);
+begin
+  Units[UnitID].RestSection := Length(Sections);
+  OpenSection(skInit, UnitID);
+end;
+
+// The names of a used unit are in reach of the current namespace
+procedure TCompilerContext.NoteUsedNS(const UnitAlias: string);
+var i: Int32;
+begin
+  i := 0;
+  while (i <= High(UsesOwner)) and not ((UsesOwner[i] = CurrentNamespace) and (UsesNS[i] = UnitAlias + '::')) do
+    Inc(i);
+  if i > High(UsesOwner) then
+  begin
+    Insert(CurrentNamespace, UsesOwner, Length(UsesOwner));
+    Insert(UnitAlias + '::', UsesNS, Length(UsesNS));
+  end;
+end;
+
 procedure TCompilerContext.MarkInterfaceDone();
 var
   i: Int32;
   Path: string;
-  Rest: TUnitRestProc;
-  Flags: TCompilerFlags;
-  Names: XStringList;
-  NS: string;
-  UnitID: Int32;
+  Waiting: TDeferredUnits;
 begin
   if FCompilingStack.High < 0 then Exit;
   Path := FCompilingStack.Data[FCompilingStack.High];
   Insert(Path, UnitsPastInterface, Length(UnitsPastInterface));
+  Units[CurrentUnit].IfaceImports := Length(Units[CurrentUnit].Imports);
+  MarkSection(SECTION_WAITING);
   for i := High(UnitsInInterface) downto 0 do
     if UnitsInInterface[i] = Path then
     begin
@@ -1582,21 +1615,21 @@ begin
     end;
 
   // no unit is in its interface any more: the waiting implementations go now,
-  // each in its own file and namespace
-  while (Length(UnitsInInterface) = 0) and (Length(DeferredUnits) > 0) do
+  // each in its own file and namespace. Not from inside another of them: a
+  // unit that it imports is finished before the next.
+  if Length(UnitsInInterface) > 0 then Exit;
+  Waiting       := DeferredUnits;
+  DeferredUnits := nil;
+  for i := 0 to High(Waiting) do
   begin
-    Rest  := DeferredUnits[0].Rest;
-    Flags := DeferredUnits[0].Flags;
-    Names := DeferredUnits[0].Names;
-    Path  := DeferredUnits[0].Path;
-    NS    := DeferredUnits[0].NS;
-    UnitID := DeferredUnits[0].UnitID;
-    Delete(DeferredUnits, 0, 1);
-    FCompilingStack.Add(Path);
-    FNamespaceStack.Add(NS);
-    RunSection(skInit, UnitID);
+    FCompilingStack.Add(Waiting[i].Path);
+    FNamespaceStack.Add(Waiting[i].NS);
+    if Units[Waiting[i].UnitID].Linked then
+      OpenRest(Waiting[i].UnitID)
+    else
+      RunSection(skInit, Waiting[i].UnitID);
     try
-      Rest(Flags, Names);
+      Waiting[i].Rest(Waiting[i].Flags, Waiting[i].Names);
     finally
       CloseSection();
       FNamespaceStack.Pop();
@@ -1639,7 +1672,7 @@ var
   UnitTokenizer: TTokenizer;
   i, UnitID: Int32;
   Known: SizeInt;
-  SavedRecord, SavedDeclare: Boolean;
+  SavedRecord, SavedDeclare, InGroup: Boolean;
 begin
   UnitAlias := Xprcase(UnitAlias);
 
@@ -1663,14 +1696,7 @@ begin
   if UsesUnit then
   begin
     CacheKey := '#uses:' + UnitAlias;
-    i := 0;
-    while (i <= High(UsesOwner)) and not ((UsesOwner[i] = CurrentNamespace) and (UsesNS[i] = UnitAlias + '::')) do
-      Inc(i);
-    if i > High(UsesOwner) then
-    begin
-      Insert(CurrentNamespace, UsesOwner, Length(UsesOwner));
-      Insert(UnitAlias + '::', UsesNS, Length(UsesNS));
-    end;
+    NoteUsedNS(UnitAlias);
   end else
     CacheKey := UnitPath+':'+CurrentNamespace+UnitAlias;
 
@@ -1687,6 +1713,8 @@ begin
   Import.InitSection  := -1;
   if RecordUnits then
     Insert(Import, Units[CurrentUnit].Imports, Length(Units[CurrentUnit].Imports));
+  InGroup := Units[CurrentUnit].Linked;
+  MarkSection(-Length(Units[CurrentUnit].Imports));
 
   // 1. Check the AST cache. If not found, parse the unit and cache the result.
   //    A unit already imported under the same name in the same namespace is
@@ -1706,9 +1734,9 @@ begin
       NoteUses(UnitID);
       if RecordUnits then
         Units[CurrentUnit].Imports[High(Units[CurrentUnit].Imports)].InitSection := ImportedInit;
-      if (LoadingImports = 0) and (ImportedInit >= 0) then
+      if (LoadingImports = 0) and (ImportedInit >= 0) and not InGroup then
         Emit(GetInstr(icSECTION, [Immediate(ImportedInit)]), DocPos, FSettings);
-      FSettings := Units[UnitID].EndSettings;
+      if not UsesUnit then FSettings := Units[UnitID].EndSettings;
       Exit;
     end;
     ImportedInit := -1;
@@ -1730,7 +1758,12 @@ begin
   NoteUses(UnitID);
   UnitIDs[CacheKey] := UnitID;
   Units[UnitID].Key := CacheKey;
-  RunSection(skInit, UnitID);
+  for i := 0 to High(LinkedUnits) do
+    if LinkedUnits[i].Key = CacheKey then Units[UnitID].Linked := True;
+  if InGroup then
+    OpenSection(skInit, UnitID)
+  else
+    RunSection(skInit, UnitID);
   try
     // 1. Parse the unit and cache the result. A unit already imported under
     //    the same name in the same namespace is not compiled again (its body
@@ -1774,6 +1807,8 @@ begin
   end;
   FCompilingStack.Pop();
   Units[UnitID].EndSettings := FSettings;
+  // the directives of a used unit end with it, as in Pascal
+  if UsesUnit then FSettings := Import.Settings;
 end;
 
 // In TCompilerContext implementation

@@ -186,7 +186,7 @@ type
 
   // Runs a section that a unit file brought: its finalization, at program exit
   XTree_RunSection = class(XTree_Node)
-    Section: Int32;
+    Section: Int32; // -1: there is none
     constructor Create(ASection: Int32; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
   end;
@@ -2579,6 +2579,7 @@ begin
     // from here a unit this one uses may use it back (Pascal allows the cycle);
     // implementations that waited for this interface are compiled here
     ctx.MarkInterfaceDone();
+    ctx.MarkSection(SECTION_REST);
 
     // A unit that uses this one is still in its interface: this one's
     // implementation waits until no unit is, as it may use that unit back
@@ -2586,7 +2587,15 @@ begin
     // xpr.Types).
     if ctx.UnitInInterface() then
       ctx.DeferUnitRest(@CompileRest, Flags, ctx.InterfaceNames)
-    else
+    else if ctx.Units[ctx.CurrentUnit].Linked then
+    begin
+      ctx.OpenRest(ctx.CurrentUnit);
+      try
+        CompileRest(Flags, ctx.InterfaceNames);
+      finally
+        ctx.CloseSection();
+      end;
+    end else
       CompileRest(Flags, ctx.InterfaceNames);
   finally
     ctx.PrivateNamespace := SavedPrivate;
@@ -2714,7 +2723,8 @@ end;
 
 function XTree_RunSection.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 begin
-  Self.Emit(GetInstr(icSECTION, [Immediate(Section)]), ctx.CurrentDocPos());
+  if Section >= 0 then
+    Self.Emit(GetInstr(icSECTION, [Immediate(Section)]), ctx.CurrentDocPos());
   Result := NullResVar;
 end;
 

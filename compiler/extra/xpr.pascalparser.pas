@@ -178,7 +178,7 @@ type
     function ConsumeModifier(out IsForward: Boolean): string;
 
   public
-    constructor Create(T: TTokenizer; ctx: TCompilerContext);
+    constructor Create(T: TTokenizer; ctx: TCompilerContext; NoParse: Boolean = False);
 
     // -- top-level ---------------------------------------------------------
     function ParseProgram(): XTree_Node;
@@ -245,6 +245,7 @@ type
   end;
 
 function ParsePascal(Tokenizer: TTokenizer; ctx: TCompilerContext = nil): XTree_Node;
+function UsedUnits(Tokenizer: TTokenizer; ctx: TCompilerContext): TStringArray;
 
 implementation
 
@@ -326,6 +327,50 @@ begin
 end;
 
 
+// The names in the `uses` clauses of a file, which is not parsed
+function UsedUnits(Tokenizer: TTokenizer; ctx: TCompilerContext): TStringArray;
+var
+  Parser: TPascalParser;
+  Name: string;
+begin
+  Result := nil;
+  Parser := TPascalParser.Create(Tokenizer, ctx, True);
+  try
+    Parser.SkipTrivia(False);
+    while Parser.Current.Token <> tkUNKNOWN do
+    begin
+      if (Parser.Current.Token <> tkIDENT) or (XprCase(Parser.Current.Value) <> 'uses') then
+      begin
+        Inc(Parser.FPos);
+        Parser.SkipTrivia(False);
+        if Parser.Current.Token = tkDIRECTIVE then Inc(Parser.FPos); // an {$I}
+        Continue;
+      end;
+      repeat
+        Name := '';
+        repeat
+          Inc(Parser.FPos);
+          Parser.SkipTrivia(False);
+          if Parser.Current.Token in [tkIDENT, tkDOT] then
+          begin
+            if Name <> '' then
+              if (Parser.Current.Token = tkIDENT) and (Name[Length(Name)] <> '.') then Break; // Foo in 'foo.pas'
+            if Parser.Current.Token = tkDOT then Name += '.' else Name += Parser.Current.Value;
+          end;
+        until not (Parser.Current.Token in [tkIDENT, tkDOT]);
+        if Name <> '' then Insert(Name, Result, Length(Result));
+        while not (Parser.Current.Token in [tkCOMMA, tkSEMI, tkUNKNOWN]) do
+        begin
+          Inc(Parser.FPos);
+          Parser.SkipTrivia(False);
+        end;
+      until Parser.Current.Token <> tkCOMMA;
+    end;
+  finally
+    Parser.Free();
+  end;
+end;
+
 function CompoundToBinaryOp(CompOp: EOperator): EOperator;
 begin
   case CompOp of
@@ -348,7 +393,8 @@ end;
 //  Constructor / basic navigation
 // -----------------------------------------------------------------------------
 
-constructor TPascalParser.Create(T: TTokenizer; ctx: TCompilerContext);
+// NoParse: only to look at the tokens
+constructor TPascalParser.Create(T: TTokenizer; ctx: TCompilerContext; NoParse: Boolean = False);
 var i: Int32;
 begin
   FTokenizer := T;
@@ -358,6 +404,7 @@ begin
   for i := 0 to High(PascalPlatformDefines()) do
     FDefines += XprCase(PascalPlatformDefines()[i]);
   Preprocess();
+  if NoParse then Exit;
   if FContext.RecordUnits then FKept := Copy(FTokenizer.Tokens);
   SkipNewlines();
 end;
