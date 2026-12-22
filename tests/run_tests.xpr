@@ -12,6 +12,9 @@ import 'tests/test_fieldinvoke.xpr'
 print 'Running test_for_in:'
 import 'tests/test_for_in.xpr'
 
+print 'Running test_recursive_records:'
+import 'tests/test_recursive_records.xpr'
+
 print 'Running test_global:'
 import 'tests/test_global.xpr'
 

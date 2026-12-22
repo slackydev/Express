@@ -461,6 +461,35 @@ begin
     'end.']);
 end;
 
+// A record that refers to itself
+procedure TestRecursive();
+const
+  MAIN: array[0..7] of string = (
+    'import ''trees.xpr'' as *',
+    'var t := Leaf(1)',
+    't.kids += Leaf(2)',
+    't.kids[0].kids += Leaf(3)',
+    'var u: TTree',
+    'u := t.kids[0]',
+    'var n: TNode',
+    'var Result := Sum(t) * 100 + Sum(u) * 10 + (if (n.next = nil) 1 else 0)');
+begin
+  Write('trees.xpr', [
+    'type TTree = record',
+    '  kids: array of TTree',
+    '  v: Int',
+    'type PNode = ^TNode',
+    'type TNode = record',
+    '  next: PNode',
+    'func Leaf(v: Int): TTree',
+    '  Result.v := v',
+    'func Sum(t: TTree): Int',
+    '  Result := t.v',
+    '  for var k in t.kids do Result += Sum(k)']);
+  Run('a unit with a record that refers to itself', MAIN, '651', 1, 1);
+  Run('and read the next time',                     MAIN, '651', 0, 1);
+end;
+
 procedure TestPascalGenerics();
 const
   MAIN: array[0..9] of string = (
@@ -727,6 +756,7 @@ begin
     TestPascal();
     TestCircle();
     TestCircleEnds();
+    TestRecursive();
     TestPascalGenerics();
     TestSameCode();
 

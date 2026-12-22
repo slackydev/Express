@@ -636,6 +636,7 @@ type
     function SubstTypeParams(T: XType; const Params: TStringArray;
                              const Concretes: XTypeArray): XType;
     procedure ResolveToFinalType(var PseudoType: XType);
+    procedure TieType(T: XType; const Name: string; Before, Now: XType);
     procedure AssertType(T: XType; Docpos: TDocPos);
 
     // Extending exceptions
@@ -4591,6 +4592,72 @@ begin
   end;
 end;
 
+// TTree = record kids: array of TTree, or PNode = ^TNode where TNode has a
+// PNode: what T refers to by the name of a record that is declared now, or as
+// Before, is Now. (a record in itself, without a pointer or array between, is
+// no type and stays unresolved)
+procedure TCompilerContext.TieType(T: XType; const Name: string; Before, Now: XType);
+var
+  Seen: XTypeArray;
+  LName: string;
+
+  function IsIt(Item: XType): Boolean;
+  begin
+    Result := (Item <> nil) and ((Item = Before) or ((Item.BaseType = xtUnknown) and (XprCase(Item.Name) = LName)));
+  end;
+
+  procedure Tie(T: XType);
+  var
+    i: Int32;
+    M: XType_Method;
+  begin
+    if (T = nil) or (T.BaseType = xtUnknown) or (T is XType_Class) or (T is XType_String) then Exit;
+    for i := 0 to High(Seen) do
+      if Seen[i] = T then Exit;
+    Seen += T;
+
+    if T is XType_Record then
+    begin
+      for i := 0 to XType_Record(T).FieldTypes.High do
+        Tie(XType_Record(T).FieldTypes.Data[i]);
+    end
+    else if T is XType_StaticArray then
+      Tie(XType_StaticArray(T).ItemType)
+    else if T is XType_Array then
+    begin
+      if IsIt(XType_Array(T).ItemType) then
+        XType_Array(T).ItemType := Now
+      else
+        Tie(XType_Array(T).ItemType);
+    end
+    else if T is XType_Method then
+    begin
+      M := XType_Method(T);
+      for i := 0 to High(M.Params) do
+        if IsIt(M.Params[i]) then
+          M.Params[i] := Now
+        else
+          Tie(M.Params[i]);
+      if IsIt(M.ReturnType) then
+        M.ReturnType := Now
+      else
+        Tie(M.ReturnType);
+    end
+    else if (T.BaseType = xtPointer) and (T is XType_Pointer) then
+    begin
+      if IsIt(XType_Pointer(T).ItemType) then
+        XType_Pointer(T).ItemType := Now
+      else
+        Tie(XType_Pointer(T).ItemType);
+    end;
+  end;
+
+begin
+  Seen  := nil;
+  LName := XprCase(Name);
+  Tie(T);
+end;
+
 procedure TCompilerContext.ResolveToFinalType(var PseudoType: XType);
 var
   i: Int32;
@@ -5765,10 +5832,11 @@ begin
     Exit(T);
   end;
 
+  // (PNode = ^TNode, and TNode holds a PNode: the walk would not end)
+  if not NamesTypeParam(T, Params) then Exit(T);
+
   if (T.BaseType = xtPointer) and (XType_Pointer(T).ItemType <> nil) then
   begin
-    // PNode = ^TNode, and TNode holds a PNode
-    if not NamesTypeParam(T, Params) then Exit(T);
     inner := SubstTypeParams(XType_Pointer(T).ItemType, Params, Concretes);
     if inner <> XType_Pointer(T).ItemType then
     begin

@@ -2754,6 +2754,7 @@ begin
 end;
 
 function XTree_TypeDecl.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+var Before: XType;
 begin
   // Generic type declaration - store as template, don't compile yet
   if Length(TypeParams) > 0 then
@@ -2765,7 +2766,15 @@ begin
     Exit(NullResVar);
   end;
 
-  ctx.ResolveToFinalType(Self.TypeDef);
+  if Self.TypeDef is XType_Record then
+  begin
+    // a record that refers to itself: the name is not declared yet
+    Before := Self.TypeDef;
+    ctx.TieType(Before, Self.Name, nil, Before);
+    ctx.ResolveToFinalType(Self.TypeDef);
+    ctx.TieType(Self.TypeDef, Self.Name, Before, Self.TypeDef);
+  end else
+    ctx.ResolveToFinalType(Self.TypeDef);
   ctx.AddType(Self.Name, Self.TypeDef, True);
   Result := NullResVar;
 end;
