@@ -1636,7 +1636,7 @@ begin
       JitOp(NativeBC^, First + i, True, Host[i]);
     code := (CodeList+i)^.Code;
     if code in [bcCALL, bcINVOKE, bcINVOKE_VIRTUAL] then hasCalls := True;
-    if Host[i] <> hoNone then usesCtx := True;
+    if not (Host[i] in [hoNone, hoReraise]) then usesCtx := True; 
     if Host[i] in [hoPush, hoCall, hoRaise] then saveArgs := True;
     if isBody and (code in [bcDECLOCK, bcREFCNT]) and ((CodeList+i)^.Args[0].BaseType = xtClass) then
       usesCtx := True;

@@ -308,9 +308,11 @@ begin
   // --- Call the JIT Body -----------------------------------------------------
   {$IFDEF WINDOWS}
   Emitter.MOV_Reg_Reg(rcx, rax);
+  Emitter.WriteBytes([$31, $D2]);             // xor edx, edx 
   Emitter.WriteBytes([$48, $83, $EC, $28]);   // sub rsp, 40 (16-byte align)
   {$ELSE}
   Emitter.MOV_Reg_Reg(rdi, rax);
+  Emitter.WriteBytes([$31, $F6]);             // xor ...
   Emitter.WriteBytes([$48, $83, $EC, $08]);   // sub rsp, 8
   {$ENDIF}
 
