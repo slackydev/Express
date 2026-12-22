@@ -49,3 +49,36 @@ for var i:=0;i<100;i+=1 do
     1/0
   except on E: Exception do
     pass
+
+// ---- Test temporaries of a branch or an operand that runs in only some passes
+type
+  TBranchObj = class
+    var V: Int32
+    constructor Create(a: Int32)
+      self.V := a
+
+    func Me(): TBranchObj
+      return self
+
+    @virtual
+    func Free()
+      branchFrees += 1
+
+var branchFrees: Int32 := 0
+
+func test_branch_temps()
+  var x := new TBranchObj(5)
+  var hits: Int32 := 0
+  for var i := 0; i < 6; i += 1 do
+    if (i = 1) and (x.Me().V = 5) then hits += 1
+    if (i = 2) then hits += 1
+    elif (i = 1) or (x.Me().V = 4) then hits += 1
+  var n := 0
+  while (n < 5) and ((n % 2 = 0) or (x.Me().V = 5)) do n += 1
+  for var i := 0; i < 6; i += 1 do
+    if x.Me().V + i = 8 then break
+  assert(branchFrees = 0, 'freed while x holds it')
+  assert(hits = 3, 'hits')
+
+test_branch_temps()
+assert(branchFrees = 1, 'branch temporaries: freed once')

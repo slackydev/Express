@@ -10,4 +10,5 @@ begin
   WriteLn('guest: compiled');
   X.Run();
   WriteLn('guest: done');
+  X.Free;
 end.

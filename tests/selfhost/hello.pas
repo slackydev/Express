@@ -15,4 +15,5 @@ begin
   WriteLn('host: compiled');
   X.Run();
   WriteLn('host: done');
+  X.Free;
 end.

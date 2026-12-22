@@ -1241,8 +1241,8 @@ begin
   end;
 
   Result := XTree_If.Create(
-    XNodeArray(Conditions.Raw()),
-    XNodeArray(Bodys.Raw()),
+    XNodeArray(Conditions.RawOfManaged()),
+    XNodeArray(Bodys.RawOfManaged()),
     ElseBody, FContext, DocPos);
 end;
 
@@ -1532,7 +1532,7 @@ begin
     Result := XTree_ForIn.Create(items.Data[0], collection, DeclareVar, body, FContext, _pos)
   else
     Result := XTree_ForIn.Create(
-      XTree_Destructure.Create(items.Raw(), FContext, _pos),
+      XTree_Destructure.Create(items.RawOfManaged(), FContext, _pos),
       collection, DeclareVar, body, FContext, _pos);
 end;
 

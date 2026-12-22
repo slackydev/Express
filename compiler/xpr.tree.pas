@@ -1087,6 +1087,18 @@ uses
   ffi,
   Math, Variants;
 
+// Compiles a statement that may be skipped, or run many times: its temporaries
+// are released where they are made. Left to the end of the whole statement,
+// their slots would hold what an earlier pass of a loop left in them.
+procedure CompileBranch(Node: XTree_Node; Flags: TCompilerFlags);
+var hwm: Int32;
+begin
+  hwm := Node.ctx.TempHighWater();
+  Node.Compile(NullResVar, Flags);
+  if not (cfNoCollect in Flags) then
+    Node.ctx.EmitAbandonedTempCleanup(hwm);
+end;
+
 // ============================================================================
 // Static arrays: helpers shared by indexing, assignment and the array view
 // ============================================================================
@@ -1635,10 +1647,10 @@ begin
 end;
 
 function NodeArray(Arr: array of XTree_Node): XNodeArray;
+var i: Int32;
 begin
   SetLength(Result, Length(Arr));
-  if Length(Arr) > 0 then
-    Move(Arr[0], Result[0], Length(Arr) * SizeOf(XTree_Node));
+  for i := 0 to High(Arr) do Result[i] := Arr[i];
 end;
 
 
@@ -3850,7 +3862,7 @@ begin
   end else
     NewClassType := XType_Class.Create(ParentType, FieldNames, FieldTypes, FieldInfo);
   NewClassType.Name := ClassDeclName;
-  NewClassType.ManualFree := FSettings.PascalInts or ((ParentType <> nil) and ParentType.ManualFree);
+  NewClassType.IsPascal := FSettings.PascalInts or ((ParentType <> nil) and ParentType.IsPascal);
   ctx.ResolveToFinalType(XType(NewClassType));
   ctx.AddClass(ClassDeclName, NewClassType);
   // now that the class exists: its fields typed as itself, and the fields of
@@ -4496,12 +4508,7 @@ begin
     else if TopItem.Kind = ukFinally then
     begin
       Self.Emit(GetInstr(icDecTry), FDocPos);
-      with TopItem.FinallyBody.Copy() do
-      try
-        Compile(NullVar, Flags);
-      finally
-        Free();
-      end;
+      ctx.CompileFinally(TopItem, Flags);
     end;
   end;
 
@@ -4512,6 +4519,7 @@ begin
   if not (cfNoCollect in Flags) then
   begin
     ctx.EmitAbandonedTempCleanup(hwm);
+    ctx.EmitLeaveCleanup(ukFunction);
     ctx.EmitScopeCleanupTo(ctx.FunctionScopeLevel());
   end;
 
@@ -4587,18 +4595,15 @@ begin
     else if TopItem.Kind = ukFinally then
     begin
       Self.Emit(GetInstr(icDecTry), FDocPos);
-      with TopItem.FinallyBody.Copy() do
-      try
-        Compile(NullVar, Flags);
-      finally
-        Free();
-      end;
+      ctx.CompileFinally(TopItem, Flags);
     end;
   end;
 
   // recovery
   for i := High(PoppedItems) downto 0 do
     ctx.UnwindStack.Add(PoppedItems[i]);
+
+  if not (cfNoCollect in Flags) then ctx.EmitLeaveCleanup(ukLoop);
 
   // Emit the placeholder opcode. The parent loop's RunPatch will find and replace it.
   Self.Emit(GetInstr(icJBREAK, [NullVar]), FDocPos);
@@ -4655,18 +4660,15 @@ begin
     else if TopItem.Kind = ukFinally then
     begin
       Self.Emit(GetInstr(icDecTry), FDocPos);
-      with TopItem.FinallyBody.Copy() do
-      try
-        Compile(NullVar, Flags);
-      finally
-        Free();
-      end;
+      ctx.CompileFinally(TopItem, Flags);
     end;
   end;
 
   // recovery
   for i := High(PoppedItems) downto 0 do
     ctx.UnwindStack.Add(PoppedItems[i]);
+
+  if not (cfNoCollect in Flags) then ctx.EmitLeaveCleanup(ukLoop);
 
   // Emit the placeholder opcode. The parent loop's RunPatch will find and replace it.
   Self.Emit(GetInstr(icJCONT, [NullVar]), FDocPos);
@@ -5252,6 +5254,7 @@ begin
     if ProgramBlock = nil then
       RaiseException('Found declared function without a body', Self.FDocPos);
 
+    ctx.UnwindStack.Data[ctx.UnwindStack.High].FirstVar := ctx.TempHighWater(); // past the parameters
     ProgramBlock.Compile(NullResVar, Flags + [cfFunctionBody]);
 
     with XTree_Return.Create(nil, FContext, ctx.CurrentDocPos()) do
@@ -5724,7 +5727,7 @@ var
   callsiteArg, elemType,stillUnbound,bound,resolved: XType;
   constraint: string;
   canBind: Boolean;
-  oldLen, declCount, slot: Int32;
+  declCount, slot: Int32;
   body: XTree_ExprList;
 begin
   TypeParams := Self.GenericFunction.TypeParams;
@@ -5882,11 +5885,8 @@ begin
     if declCount > 0 then
     begin
       body := Result.ProgramBlock;
-      OldLen := Length(body.List);
-      SetLength(body.List, oldLen + declCount);
       // Shift existing statements right to make room at the front
-      if oldLen > 0 then
-        Move(body.List[0], body.List[declCount], oldLen * SizeOf(XTree_Node));
+      OpenNodes(body.List, 0, declCount);
       // Insert one XTree_TypeDecl per resolved param at the front
       slot := 0;
       for i := 0 to High(TypeParams) do
@@ -6689,9 +6689,7 @@ var
   Offset: PtrInt;
   Field: XTree_Identifier;
   LocalVar, LeftVar, objectPtr: TXprVar;
-  FromValue: Boolean;
 begin
-  FromValue := False;
   // If it wasn't a namespace lookup, proceed with the record L-Value logic.
   if (Self.Left is XTree_Identifier) and (Self.Right is XTree_Identifier) then
     if ctx.GetType(XTree_Identifier(Self.Left).Name) is XType_Enum then
@@ -6726,17 +6724,12 @@ begin
       // 1. Compile the 'Left' side to get the variable holding the object pointer.
       //    obj[i].F := x: the object comes from obj's default property, a value
       if (Self.Left is XTree_Index) and XTree_Index(Self.Left).FIsProperty then
-      begin
-        leftVar := Self.Left.Compile(NullResVar, []);
-        FromValue := True;
-      end else
+        leftVar := Self.Left.Compile(NullResVar, [])
+      else
         leftVar := Self.Left.CompileLValue(NullResVar);
       // obj.Prop.F := x: Prop is a read property, its value is the object
       if leftVar = NullResVar then
-      begin
         leftVar := Self.Left.Compile(NullResVar, []);
-        FromValue := True;
-      end;
       leftVar.VarType := ctx.GetType(xtPointer);
       LocalVar := leftVar.IfRefDeref(ctx);
 
@@ -6749,7 +6742,7 @@ begin
       Result.VarType   := Self.ResType();
       Result.Reference := True;
       // the field lives in the heap object, never in a temp
-      Result.IsTemporary:=LeftVar.IsTemporary and not FromValue;
+      Result.IsTemporary := False;
     end
 
     // --- RECORD FIELD ACCESS ---
@@ -7776,22 +7769,88 @@ var
     end;
   end;
 
-  // x.Free() gives up the reference that x holds: x := nil. The body of Free
-  // runs when the last reference goes (__object_free, system/internals.xpr).
-  function GivesUpReference(): Boolean;
-  var SelfType: XType;
+  // TChild(x) and x as TChild name the same reference as x
+  function WithoutCasts(Node: XTree_Node): XTree_Node;
+  begin
+    Result := Node;
+    while True do
+      if Result is XTree_TypeCast then
+        Result := XTree_TypeCast(Result).Expression
+      else if Result is XTree_DynCast then
+        Result := XTree_DynCast(Result).Expression
+      else if (Result is XTree_Invoke) and (XTree_Invoke(Result).SelfExpr = nil) and
+              (Length(XTree_Invoke(Result).Args) = 1) and (XTree_Invoke(Result).Method is XTree_Identifier) and
+              (ctx.GetType(XTree_Identifier(XTree_Invoke(Result).Method).Name) is XType_Class) then
+        Result := XTree_Invoke(Result).Args[0]
+      else
+        Exit;
+  end;
+
+  // Pascal's bare Free: of a `with` subject, or of the object whose method this
+  // is, which holds no counted reference to itself. False: some other Free.
+  function BareFree(): Boolean;
+  var
+    i: Int32;
+    Subject: TXprVar;
   begin
     Result := False;
-    if (SelfExpr = nil) or (Length(Args) > 0) or (not IsDestructor(Method)) then Exit;
+    for i := ctx.WithStack.High downto 0 do
+    begin
+      Subject := ctx.WithStack.Data[i].ObjVar;
+      if not (Subject.VarType is XType_Class) then Exit; // a record's own Free
+      Result := True;
+      if ctx.WithStack.Data[i].Implicit then Exit;
+      if Subject.IsTemporary then
+      begin
+        // `with T.Create do`: released here, not again where the `with` ends
+        if Subject.IsBorrowedRef or Subject.Reference then Exit;
+        ctx.EmitCollect(Subject);
+        Self.Emit(GetInstr(icFILL, [Subject, Immediate(Subject.VarType.Size()), Immediate(0)]), FDocPos);
+        Exit;
+      end;
+      with XTree_Assign.Create(op_Asgn, XTree_VarStub.Create(Subject, ctx, FDocPos),
+                               XTree_Pointer.Create('nil', ctx, FDocPos), ctx, FDocPos) do
+      try
+        FSettings := ctx.CurrentSetting(Self.FSettings);
+        Compile(NullResVar, Flags);
+      finally
+        Free();
+      end;
+      Exit;
+    end;
+  end;
+
+  // x.Free() gives up the reference that x holds: x := nil. The body of Free
+  // runs when the last reference goes (__object_free, system/internals.xpr).
+  // Pascal: Destroy too, on anything but self, and it runs when the last goes.
+  function GivesUpReference(): Boolean;
+  var
+    SelfType: XType;
+    Target: XTree_Node;
+    IsPascal: Boolean;
+  begin
+    Result := False;
+    if (Length(Args) > 0) or not (Method is XTree_Identifier) then Exit;
+    if SelfExpr = nil then
+      Exit(FSettings.PascalInts and IsDestructor(Method) and BareFree());
+    if not (IsDestructor(Method) or (XprCase(XTree_Identifier(Method).Name) = 'destroy')) then Exit;
+
     SelfType := SelfExpr.ResType();
-    if (not (SelfType is XType_Class)) or XType_Class(SelfType).ManualFree then Exit;
+    if not (SelfType is XType_Class) then Exit;
+    IsPascal := XType_Class(SelfType).IsPascal;
+    if not (IsPascal or IsDestructor(Method)) then Exit;
+
+    // Self is no counted reference: the object goes when its owners let go
+    if IsPascal and IsSelf(SelfExpr) then Exit(IsDestructor(Method));
 
     Result := True;
+    Target := SelfExpr;
+    if IsPascal then Target := WithoutCasts(SelfExpr);
     if IsSelf(SelfExpr) then
       ctx.RaiseException('`self` holds no reference to give up: call `Free` on the variable or field that refers to the object', FDocPos);
 
-    if (SelfExpr is XTree_Identifier) or (SelfExpr is XTree_Field) or (SelfExpr is XTree_Index) then
-      with XTree_Assign.Create(op_Asgn, SelfExpr, XTree_Pointer.Create('nil', ctx, FDocPos), ctx, FDocPos) do
+    if (Target is XTree_Identifier) or (Target is XTree_Field) or (Target is XTree_Index) then
+      with XTree_Assign.Create(op_Asgn, Target, XTree_Pointer.Create('nil', ctx, FDocPos), ctx, FDocPos) do
       try
         FSettings := ctx.CurrentSetting(Self.FSettings);
         Compile(NullResVar, Flags);
@@ -8270,7 +8329,7 @@ begin
   Self.Expr  := AExpr;
 
   SetLength(Self.Indices, Length(AIndices));
-  Move(AIndices[0], Self.Indices[0], SizeOf(XTree_Node) * Length(AIndices));
+  for i := 0 to High(AIndices) do Self.Indices[i] := AIndices[i];
 
   Self.ForceTypeSize := 0;
 end;
@@ -8913,6 +8972,7 @@ function XTree_If.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
   i: Int32;
   nextCondJumps: array of PtrInt;
+  hwm: Int32;
   boolVar: TXprVar;
   skipRestJump: PtrInt;
 begin
@@ -8934,22 +8994,28 @@ begin
       ctx.RaiseExceptionFmt('Condition at index %d is nil in If statement', [i], FDocPos);
 
     // Compile the condition
+    hwm := ctx.TempHighWater();
     boolVar := Self.Conditions[i].Compile(NullResVar, Flags);
     if boolVar = NullResVar then
       ctx.RaiseExceptionFmt('Condition at index %d did not compile to a valid result', [i], Self.Conditions[i].FDocPos);
     if not (boolVar.VarType.BaseType = xtBool) then
       ctx.RaiseExceptionFmt('If condition must be a boolean, got `%s`', [boolVar.VarType.ToString], Self.Conditions[i].FDocPos);
 
+    // release what the condition made: the next one may not run
+    boolVar := boolVar.IfRefDeref(ctx);
+    if not (cfNoCollect in Flags) then
+      ctx.EmitAbandonedTempCleanup(hwm);
+
     // Emit jump if false → skip to next condition check
     nextCondJumps[i] := Self.Emit(
-      GetInstr(icJZ, [boolVar.IfRefDeref(ctx), NullVar]),
+      GetInstr(icJZ, [boolVar, NullVar]),
       Self.Conditions[i].FDocPos
     );
 
     if (Length(Self.Bodys) > i) and (Self.Bodys[i] <> nil) then
     begin
       Self.PushCompilerSetting();
-      Self.Bodys[i].Compile(NullResVar, Flags);
+      CompileBranch(Self.Bodys[i], Flags);
       Self.PopCompilerSetting();
     end;
 
@@ -8970,7 +9036,7 @@ begin
   if Self.ElseBody <> nil then
   begin
     Self.PushCompilerSetting();
-    Self.ElseBody.Compile(NullResVar, Flags);
+    CompileBranch(Self.ElseBody, Flags);
     Self.PopCompilerSetting();
   end;
 
@@ -9123,7 +9189,7 @@ var
     if Length(Conditions) = 0 then
     begin
       if Self.ElseBody <> nil then
-        Self.ElseBody.Compile(NullResVar, Flags);
+        CompileBranch(Self.ElseBody, Flags);
       Exit;
     end;
 
@@ -9290,13 +9356,13 @@ var
     begin
       Starts[i] := ctx.CodeSize();
       if Branches[i].Body <> nil then
-        Branches[i].Body.Compile(NullResVar, Flags);
+        CompileBranch(Branches[i].Body, Flags);
       EndJumps[i] := Self.Emit(GetInstr(icRELJMP, [NullVar]), FDocPos);
     end;
 
     DefaultAt := ctx.CodeSize();
     if Self.ElseBody <> nil then
-      Self.ElseBody.Compile(NullResVar, Flags);
+      CompileBranch(Self.ElseBody, Flags);
 
     for i := 0 to High(EndJumps) do
       ctx.PatchJump(EndJumps[i]);
@@ -9481,6 +9547,7 @@ function XTree_While.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
   loopStart, loopEnd: PtrInt;
   boolVar: TXprVar;
+  hwm: Int32;
 begin
   if Self.Condition = nil then
     ctx.RaiseException(eSyntaxError, 'While loop condition cannot be empty', FDocPos);
@@ -9495,14 +9562,18 @@ begin
 
   // The 'continue' target is the beginning of the condition check.
   loopStart := ctx.CodeSize();
+  hwm := ctx.TempHighWater();
   boolVar := Condition.Compile(NullResVar, Flags);
   if boolVar = NullResVar then
     ctx.RaiseException('While loop condition failed to compile', Condition.FDocPos);
   if not (boolVar.VarType.BaseType = xtBool) then
     ctx.RaiseExceptionFmt('While loop condition must be a boolean, got `%s`', [boolVar.VarType.ToString], Condition.FDocPos);
 
+  boolVar := boolVar.IfRefDeref(ctx);
+  if not (cfNoCollect in Flags) then ctx.EmitAbandonedTempCleanup(hwm); // every pass makes its own
+
   // Emit the jump that will exit the loop.
-  loopEnd := Self.Emit(GetInstr(icJZ, [boolVar.IfRefDeref(ctx), NullVar]), Condition.FDocPos);
+  loopEnd := Self.Emit(GetInstr(icJZ, [boolVar, NullVar]), Condition.FDocPos);
 
   // Compile the loop body. Any 'break' or 'continue' nodes inside
   // will emit their respective placeholder opcodes.
@@ -9850,6 +9921,8 @@ begin
   // Compile the guaranteed body.
   Unwind.Kind := ukFinally;
   Unwind.FinallyBody := FinallyBody;
+  Unwind.FirstVar := ctx.TempHighWater();
+  Unwind.WithDepth := ctx.WithStack.Size;
   ctx.UnwindStack.Add(Unwind);
   try
     TryBody.Compile(NullVar, Flags);
@@ -9971,6 +10044,7 @@ function XTree_For.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
   loopStart, loopEnd, continueTarget: PtrInt;
   boolVar: TXprVar;
+  hwm: Int32;
 begin
   if Self.Body = nil then
     ctx.RaiseException(eSyntaxError, 'For loop body cannot be empty', FDocPos);
@@ -9992,14 +10066,18 @@ begin
   // Compile the condition, if it exists.
   if Condition <> nil then
   begin
+    hwm := ctx.TempHighWater();
     boolVar := Condition.Compile(NullResVar, Flags);
     if boolVar = NullResVar then
       ctx.RaiseException('For loop condition failed to compile', Condition.FDocPos);
     if not (boolVar.VarType.BaseType = xtBool) then
       ctx.RaiseExceptionFmt('For loop condition must be a boolean, got `%s`', [boolVar.VarType.ToString], Condition.FDocPos);
 
+    boolVar := boolVar.IfRefDeref(ctx);
+    if not (cfNoCollect in Flags) then ctx.EmitAbandonedTempCleanup(hwm); // every pass makes its own
+
     // Emit the jump that will exit the loop.
-    loopEnd := Self.Emit(GetInstr(icJZ, [boolVar.IfRefDeref(ctx), NullVar]), Condition.FDocPos);
+    loopEnd := Self.Emit(GetInstr(icJZ, [boolVar, NullVar]), Condition.FDocPos);
   end;
 
   // Compile the loop body.
@@ -10010,7 +10088,7 @@ begin
   // Mark the position of the increment statement. This is the 'continue' target.
   continueTarget := ctx.CodeSize();
   if LoopStmt <> nil then
-    LoopStmt.Compile(NullVar, Flags);
+    CompileBranch(LoopStmt, Flags);
 
   // Emit the jump that brings execution back to the top of the loop.
   Self.Emit(GetInstr(icRELJMP, [ctx.RelAddr(loopStart)]), FDocPos);
@@ -10265,7 +10343,7 @@ var
   collectionType: XType;
   itemType: XType;
   refItemVar: TXprVar;
-  _ptrIdx: Int32;
+  _ptrIdx, i: Int32;
   uniqueSuffix: string;
 begin
   Self.ProcessAnnotations();
@@ -10429,8 +10507,7 @@ begin
     newBody := XTree_ExprList.Create(ctx, FDocPos);
 
     SetLength(newBody.List, Length(Self.Body.List)+1);
-    if Length(Self.Body.List) > 0 then
-      Move(Self.Body.List[0], NewBody.List[1], Length(Self.Body.List)*SizeOf(XTree_Node));
+    for i := 0 to High(Self.Body.List) do newBody.List[i + 1] := Self.Body.List[i];
 
     newBody.List[0] := itemAssignment;
 
@@ -10484,6 +10561,7 @@ function XTree_Repeat.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
   loopStart, continueTarget: PtrInt;
   boolVar: TXprVar;
+  hwm: Int32;
 begin
   if Self.Condition = nil then
     ctx.RaiseException(eSyntaxError, 'Repeat..Until loop condition cannot be empty', FDocPos);
@@ -10503,14 +10581,18 @@ begin
 
   // The 'continue' target is the address of the condition check.
   continueTarget := ctx.CodeSize();
+  hwm := ctx.TempHighWater();
   boolVar := Condition.Compile(NullResVar, Flags);
   if boolVar = NullResVar then
     ctx.RaiseException('Repeat..Until condition failed to compile', Condition.FDocPos);
   if not (boolVar.VarType.BaseType = xtBool) then
     ctx.RaiseExceptionFmt('Repeat..Until condition must be a boolean, got `%s`', [boolVar.VarType.ToString], Condition.FDocPos);
 
+  boolVar := boolVar.IfRefDeref(ctx);
+  if not (cfNoCollect in Flags) then ctx.EmitAbandonedTempCleanup(hwm); // every pass makes its own
+
   // Emit the conditional jump. The loop continues if the condition is FALSE (zero).
-  Self.Emit(GetInstr(icJZ, [boolVar.IfRefDeref(ctx), ctx.RelAddr(loopStart)]), Condition.FDocPos);
+  Self.Emit(GetInstr(icJZ, [boolVar, ctx.RelAddr(loopStart)]), Condition.FDocPos);
 
   // Now that the entire loop is emitted, run the patcher.
   ctx.RunPatch(icJCONT, continueTarget);
@@ -11338,6 +11420,7 @@ var
     Instr: EIntermediate;
     PatchPos: PtrInt;
     LVar, RVar: TXprVar;
+    hwm: Int32;
   begin
     if Dest = NullResVar then Result := ctx.GetTempVar(ctx.GetType(xtBool))
     else                      Result := Dest;
@@ -11362,6 +11445,7 @@ var
     PatchPos := Self.Emit(GetInstr(Instr, [Result, NullVar]), FDocPos);
 
     // conditional evaluate rhs([dest:=result])
+    hwm := ctx.TempHighWater();
     RVar := Right.Compile(Result, Flags);
     if RVar = NullResVar then
       ctx.RaiseException('Right operand of short-circuit operation compiled to NullResVar', Right.FDocPos);
@@ -11373,6 +11457,11 @@ var
     // Right.Compile ignored given dest, move it (constants and ident for example)
     if (Result.MemPos <> RVar.MemPos) or (Result.Addr <> RVar.Addr) then
       Self.Emit(GetInstr(icMOV, [Result, RVar]), FDocPos);
+
+    // Release the right side's temporaries where they are made: when it is
+    // skipped, their slots hold nothing, or what an earlier pass of a loop left.
+    if not (cfNoCollect in Flags) then
+      ctx.EmitAbandonedTempCleanup(hwm);
 
     // patch the jump destination to point here
     ctx.PatchJump(PatchPos);
@@ -13068,9 +13157,7 @@ begin
           ctx, FDocPos);
 
       // Prepend item assignment to loop body
-      SetLength(loopBody.List, Length(loopBody.List) + 1);
-      Move(loopBody.List[0], loopBody.List[1],
-           (Length(loopBody.List) - 1) * SizeOf(XTree_Node));
+      OpenNodes(loopBody.List, 0, 1);
       loopBody.List[0] := itemAssign;
 
       forNode := XTree_For.Create(

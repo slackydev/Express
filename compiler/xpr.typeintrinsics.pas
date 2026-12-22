@@ -1015,16 +1015,6 @@ begin
       Body.List += MethodCall(SelfIdent, 'SetLen', [IntLiteral(0)]);
 
     xtClass:
-    if XType_Class(SelfType).ManualFree then
-    begin
-      // a Pascal class: drop the count, never free (see ManualFree)
-      Body.List += ReturnIfNil(SelfIdent);
-      Body.List += VarDecl(['raw'], FContext.GetType(xtPointer),
-        BinOp(op_sub, SelfAsPtr, IntLiteral(2 * SizeOf(SizeInt))));
-      Body.List += IfStmt(
-        BinOp(op_GT, Deref(Id('raw'), FContext.GetType(xtInt)), IntLiteral(1)),
-        Call('__atomic_dec_ref', [SelfIdent]), nil);
-    end else
     begin
       Body.List += ReturnIfNil(SelfIdent);
       Body.List += VarDecl(['HeaderSize'], FContext.GetType(xtInt), IntLiteral(2 * SizeOf(SizeInt)));
