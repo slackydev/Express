@@ -75,7 +75,7 @@ uses
 
 const
   // Raise this when the format, or what the compiler puts in it, changes
-  UNIT_FILE_VERSION = 4;
+  UNIT_FILE_VERSION = 5;
   UNIT_FILE_MAGIC   = 'XPRUNIT';
   EXPORT_FILE_MAGIC = 'XPREXPORT';
   UNIT_FILE_EXT     = '.xpu';
@@ -592,6 +592,7 @@ end;
 
 // The list `units` from First on: this unit, one of the system library (or the
 // host's, 1), or an imported one by the key of its import
+// and its file
 procedure TUnitWriter.PutUnits(var W: TByteWriter; First: Int32);
 var i, U: Int32;
 begin
@@ -610,6 +611,7 @@ begin
       if ctx.Units[U].Key = '' then Refuse('it refers to a unit without a name');
       W.PutByte(2);
       W.PutStr(ctx.Units[U].Key);
+      W.PutStr(ctx.Units[U].Name);
     end;
   end;
 end;
@@ -977,7 +979,7 @@ begin
   begin
     D := @ctx.Declared[i];
     if (D^.UnitID <> UnitID) or (D^.Index >= 0) or IsPassingName(D^.Key) then Continue;
-    if ctx.TypeDecl[0].GetDef(D^.Key, nil) <> D^.Typ then Continue;
+    if ctx.TypeOfUnit(D^.Key, UnitID) <> D^.Typ then Continue;
     // left out: declared again with the generics (GetTemplates)
     if (PascalSource() >= 0) and IsOpen(D^.Typ) then Continue;
     Inc(n);
@@ -1604,7 +1606,7 @@ begin
   begin
     PutImport(W, U^.Imports[i]);
     Known := 0;
-    if ctx.UnitIDs.Get(U^.Imports[i].Key, Known) and (ctx.Units[Known].Linked or (ctx.Units[Known].FileHash <> 0)) then
+    if ctx.UnitIDs.Get(ctx.UnitKey(U^.Imports[i].Key, U^.Imports[i].ResolvedPath), Known) and (ctx.Units[Known].Linked or (ctx.Units[Known].FileHash <> 0)) then
       W.PutHash(ctx.Units[Known].FileHash)
     else
       Refuse('it imports ' + U^.Imports[i].ResolvedPath + ', which has no file');
@@ -1636,7 +1638,7 @@ begin
   try
     for i := 0 to High(Group) do
     begin
-      if not ctx.UnitIDs.Get(Group[i].Key, ID) then
+      if not ctx.UnitIDs.Get(ctx.UnitKey(Group[i].Key, Group[i].ResolvedPath), ID) then
         Refuse('it has another name on its own');
       if (Length(Group) > 1) and (ctx.Units[ID].Name <> Group[i].ResolvedPath) then
         Refuse('there are two units named ' + Group[i].Path);
@@ -1690,6 +1692,7 @@ end;
 
 procedure TUnitReader.GetUnits(var R: TByteReader);
 var
+  Key: string;
   i, n, k: Int32;
   Known: SizeInt;
 begin
@@ -1702,7 +1705,8 @@ begin
       1: UnitRefs[i] := Int32(R.Get());
       2:
         begin
-          if not ctx.UnitIDs.Get(R.GetStr(), Known) then Damaged();
+          Key := R.GetStr();
+          if not ctx.UnitIDs.Get(ctx.UnitKey(Key, R.GetStr()), Known) then Damaged();
           UnitRefs[i] := Known;
         end;
     else
@@ -2022,11 +2026,10 @@ begin
     Key       := List.GetStr();
     Spelling  := List.GetStr();
     Generated := List.GetBool();
-    ctx.TypeDecl[0][Key] := GetType(List);
     if Generated then
-      ctx.TypeUnits[Key] := 0
+      ctx.SetGlobalType(Key, GetType(List), 0)
     else
-      ctx.TypeUnits[Key] := UnitID;
+      ctx.SetGlobalType(Key, GetType(List), UnitID);
     ctx.NoteDeclared(ctx.DeclaredTypes, Key, 0);
     if Spelling <> Key then ctx.NoteSpelling(Spelling);
   end;
@@ -2733,13 +2736,12 @@ begin
   Import := Data.Group[k];
   ID     := ctx.NewUnit(Import.ResolvedPath);
   Units[k].UnitID := ID;
-  ctx.UnitIDs[Import.Key]   := ID;
-  ctx.Units[ID].Key         := Import.Key;
+  ctx.NoteUnitKey(ID, Import.Key);
   ctx.Units[ID].FileHash    := Data.IfaceHash;
   ctx.Units[ID].SourceHash  := Data.SourceHash;
   ctx.Units[ID].Included    := Data.Included;
   // what the import node looks for when it compiles its bodies
-  ctx.FUnitASTCache[Import.Key] := XTree_ExprList.Create(XNodeArray(nil), ctx, NoDocPos);
+  ctx.FUnitASTCache[ctx.UnitKey(Import.Key, Import.ResolvedPath)] := XTree_ExprList.Create(XNodeArray(nil), ctx, NoDocPos);
   SetLength(Units[k].Inits, Length(Data.Imports));
   SetLength(Units[k].InitUnits, Length(Data.Imports));
 
@@ -3324,17 +3326,6 @@ begin
   end;
 end;
 
-// The exported file that a source is in, or that is imported itself. '': it is
-// a source file.
-function ExportedFile(const Path: string): string;
-var i: Int32;
-begin
-  if LowerCase(ExtractFileExt(Path)) = UNIT_FILE_EXT then Exit(Path);
-  i := Pos(UNIT_FILE_EXT + ':', LowerCase(Path));
-  if i = 0 then Exit('');
-  Result := Copy(Path, 1, i + Length(UNIT_FILE_EXT) - 1);
-end;
-
 // The unit of an exported file, that it is named after. What it imports is
 // known after this, by path and key.
 function TUnitCache.OpenExported(ctx: TCompilerContext; const Import: TUnitImport): TUnitData;
@@ -3539,6 +3530,8 @@ begin
   if FKnown.Get(Request, Known) then
   begin
     if Known < 0 then Exit(nil);
+    if IsExporting() and not Import.UsesUnit and (FUnits[Known].Group[0].ResolvedPath <> Import.ResolvedPath) then
+      Refuse('it imports two units named ' + Import.Path);
     Exit(FUnits[Known]);
   end;
   FKnown[Request] := -1; // also while it is made: units that import each other
@@ -3621,7 +3614,7 @@ begin
     for i := 0 to High(Unit_.Imports) do
     begin
       if Data.IsMember(Unit_.Imports[i].Import) then Continue;
-      if ctx.UnitIDs.Get(Unit_.Imports[i].Import.Key, Known) then
+      if ctx.UnitIDs.Get(ctx.UnitKey(Unit_.Imports[i].Import.Key, Unit_.Imports[i].Import.ResolvedPath), Known) then
       begin
         Other := Unit_.Imports[i].Import.Path;
         if ctx.Units[Known].FileHash <> Unit_.Imports[i].IfaceHash then Exit(False);
