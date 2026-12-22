@@ -1,0 +1,15 @@
+// a ref parameter of a class takes a variable of that class: the function
+// could put another child of it in the caller's variable
+type TA = class
+  var a: Int
+type TB = class(TA)
+  var b: Int
+type TC = class(TA)
+  var c: String
+func swap(ref x: TA)
+  x := new TC()
+func look(x: TA): Int
+  Result := x.a
+var v := new TB()
+print look(v)
+swap(v)

@@ -1,0 +1,5 @@
+EXC: ExpressError: tests/diagnostics/ref_other_class.xpr:15:1: error: No overload of `swap` takes (TB)
+  15 | swap(v)
+     | ^~~~
+  candidate: swap(ref x: TA)
+--- stderr

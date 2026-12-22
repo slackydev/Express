@@ -4391,6 +4391,9 @@ const
         if (FType.Passing[j] = pbRef) then
         begin
           CurrentScore := IsCompatible(CandArgs[j], FType.Params[j]);
+          // the function could put another class in a child class's variable:
+          // only self, which is not written to, may be of a child class
+          if (CurrentScore > 0) and not (FType.TypeMethod and (j = 0)) then CurrentScore := -1;
           if (CurrentScore = -1) then
           begin
             TotalScore := -1;
