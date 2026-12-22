@@ -63,6 +63,7 @@ type
     FDefines: array of string; // {$DEFINE} names, lower case
     // in a unit's interface: routine headers there are forward declarations
     FInInterface: Boolean;
+    FInPrivate: Boolean;      // in a unit, after its interface
     // the units this file uses (and its own name), in XprCase: `Unit.Name`
     // is that unit's Name
     FUsedUnits: array of string;
@@ -120,6 +121,10 @@ type
     FInheritArgs:  TStringArray;
     FInheritSelf:  Boolean;
     FInheritParent: string;              // the parent record, when overriding a method of a child record
+    // For a precompiled unit (TPascalSource): the tokens as they were before
+    // the parser changed some, without what is no part of a generic
+    FKept: TTokenArray;
+    FRoutineDepth: Int32;                // > 0 in the body of a routine
 
     function TypeConstFor(const TypeName, Member: string): string;
     function TypeNameOf(Node: XTree_Node): string;
@@ -190,6 +195,7 @@ type
     function SetConstType(Expr: XTree_Node): XType;
     function SpliceGenericMethod(const ClsName: string; Fn: XTree_Function): Boolean;
     function ParseClassProperty(const ClsName: string; const Known: XNodeArray): XNodeArray;
+    function SameType(const TypeName: string; T: XType): XType;
     function ParseEnum(const TypeName: string; Scoped: Boolean): XNodeArray;
     function ParseRecord(isPacked: Boolean; Parent: XType_Record = nil): XType_Record;
     procedure ParseRecordFields(var Fields: XStringList; var Types: XTypeList;
@@ -212,6 +218,10 @@ type
                             ForceForward: Boolean; ClsName: string): XTree_Node;
 
     // -- statements --------------------------------------------------------
+    procedure DropBody(First: Int32);
+    procedure DropRest();
+    procedure KeepSource(Parsed: XTree_Node; const Settings: TCompilerSettings);
+
     function ParseBlock(): XTree_ExprList;
     function ParseStatement(): XTree_Node;
     function ParseListStatement(): XTree_Node;
@@ -248,6 +258,7 @@ function ParsePascal(Tokenizer: TTokenizer; ctx: TCompilerContext = nil): XTree_
 var
   Parser: TPascalParser;
   OldNoHints, OldPascalInts: Boolean;
+  OldSettings: TCompilerSettings;
   PCharT: XType;
 begin
   if ctx = nil then
@@ -298,6 +309,7 @@ begin
 
   // Pascal reads globals from routines freely and Lape gives no such hints,
   // so Pascal source starts with hints off; {$hints on} turns them back on.
+  OldSettings := ctx.FSettings;
   OldNoHints := ctx.FSettings.NoHints;
   ctx.FSettings.NoHints := True;
   OldPascalInts := ctx.FSettings.PascalInts;
@@ -305,6 +317,7 @@ begin
   Parser := TPascalParser.Create(Tokenizer, ctx);
   try
     Result := Parser.ParseProgram();
+    Parser.KeepSource(Result, OldSettings);
   finally
     ctx.FSettings.NoHints := OldNoHints;
     ctx.FSettings.PascalInts := OldPascalInts;
@@ -345,7 +358,64 @@ begin
   for i := 0 to High(PascalPlatformDefines()) do
     FDefines += XprCase(PascalPlatformDefines()[i]);
   Preprocess();
+  if FContext.RecordUnits then FKept := Copy(FTokenizer.Tokens);
   SkipNewlines();
+end;
+
+// The body that starts at token First and ends before the current one becomes
+// empty. Its directives stay, as they are in force after it too.
+procedure TPascalParser.DropBody(First: Int32);
+var i, n: Int32;
+begin
+  if FKept = nil then Exit;
+  n := 0;
+  for i := First to FPos - 1 do
+  begin
+    if (FKept[i].Token = tkDIRECTIVE) and not IsIncludeDirective(FKept[i]) then Continue;
+    case n of
+      0: FKept[i].Token := tkKW_BEGIN;
+      1: FKept[i].Token := tkKW_END;
+      2: FKept[i].Token := tkSEMI;
+    else
+      FKept[i].Token := tkNEWLINE;
+    end;
+    FKept[i].Value := '';
+    Inc(n);
+  end;
+end;
+
+// Nothing from the current token on declares anything
+procedure TPascalParser.DropRest();
+begin
+  if FPos < Length(FKept) then SetLength(FKept, FPos);
+end;
+
+// Keeps the tokens if what was parsed from them declares generics
+procedure TPascalParser.KeepSource(Parsed: XTree_Node; const Settings: TCompilerSettings);
+var
+  i, n: Int32;
+  Generics: XNodeArray;
+begin
+  if FKept = nil then Exit;
+  Generics := nil;
+  ListGenerics(Parsed, Generics);
+  if Generics = nil then Exit;
+
+  n := 0;
+  for i := 0 to High(FKept) do
+  begin
+    if FKept[i].Token = tkUNKNOWN then Break;
+    if FKept[i].Token = tkNEWLINE then Continue;
+    FKept[n] := FKept[i];
+    Inc(n);
+  end;
+  SetLength(FKept, n);
+
+  n := Length(FContext.PascalSources);
+  SetLength(FContext.PascalSources, n + 1);
+  FContext.PascalSources[n].UnitID   := FContext.CurrentUnit;
+  FContext.PascalSources[n].Settings := Settings;
+  FContext.PascalSources[n].Tokens   := FKept;
 end;
 
 // Strip the braces some tokenizer paths leave on, and split into the
@@ -1232,6 +1302,7 @@ var
         [Current.Value], DocPos);
     Section := Index;
     FInInterface := IsUnit and (Index = 0);
+    FInPrivate   := IsUnit and (Index > 0);
   end;
 
 begin
@@ -1288,6 +1359,7 @@ begin
 
       if S = 'initialization' then
       begin
+        DropRest();
         EnterSection(2);
         Next();
         ParseSectionStatements();
@@ -1296,6 +1368,7 @@ begin
 
       if S = 'finalization' then
       begin
+        DropRest();
         EnterSection(3);
         Next();
         ParseSectionStatements();
@@ -1332,6 +1405,7 @@ begin
 
     if Current.Token = tkKW_BEGIN then
     begin
+      DropRest();
       // a unit's `begin ... end.` is its initialization
       if IsUnit then EnterSection(2);
       RootNodes += ParseBlock();
@@ -1400,6 +1474,7 @@ begin
   end;
 
   FInInterface := False;
+  FInPrivate   := False;
   if IsUnit then
   begin
     FlushSection();
@@ -1606,7 +1681,7 @@ begin
     begin
       Next(); Next();
       Result += ParseEnum('!' + TypeName + '.elem', False);
-      SetT := MakeSetType(FContext.GetType('!' + TypeName + '.elem'), 0, 255);
+      SetT := SameType(TypeName, MakeSetType(FContext.GetType('!' + TypeName + '.elem'), 0, 255));
       Result += XTree_TypeDecl.Create(TypeName, SetT, FContext, Doc);
       SetLength(FNamedTypes, Length(FNamedTypes) + 1);
       FNamedTypes[High(FNamedTypes)].Name := XprCase(TypeName);
@@ -1638,6 +1713,7 @@ begin
       BaseType := ParseTypeDefinition();
       PtrType := XType_Pointer.Create(BaseType);
       FContext.AddManagedType(PtrType);
+      PtrType := SameType(TypeName, PtrType) as XType_Pointer;
       SetLength(FNamedTypes, Length(FNamedTypes) + 1);
       FNamedTypes[High(FNamedTypes)].Name := XprCase(TypeName);
       FNamedTypes[High(FNamedTypes)].T    := PtrType;
@@ -1682,7 +1758,7 @@ begin
       FPendingNames := nil;
       FLastRecordParent := '';
       FRecordName := TypeName;
-      BaseType := ParseTypeDefinition();
+      BaseType := SameType(TypeName, ParseTypeDefinition());
       FRecordName := '';
       Result += FPendingTypes; FPendingTypes := nil;
       if FLastRecordParent <> '' then
@@ -2088,6 +2164,27 @@ begin
       'Invalid type definition at `' + Current.Value + '`', DocPos);
 end;
 
+{ When the generics of a unit file are parsed again, the unit's types are there
+  already: the one that TypeName was declared as, for T. }
+function TPascalParser.SameType(const TypeName: string; T: XType): XType;
+var
+  Dims: TStaticDims;
+  n: Int32;
+begin
+  Result := T;
+  if (FContext.FileTypes = nil) or FInPrivate or (FRoutineDepth > 0) or (T.BaseType = xtUnknown) then Exit;
+  Result := FContext.FileTypes.GetDef(XprCase(FContext.DeclNamespace(TypeName, False) + TypeName), T);
+  if (Result = T) or (Result.BaseType <> T.BaseType) then Exit(T);
+
+  Dims := StaticDimsOf(T);
+  if Dims = nil then Exit;
+  n := Length(FStaticTypes);
+  SetLength(FStaticTypes, n + 1);
+  SetLength(FStaticDims, n + 1);
+  FStaticTypes[n] := Result;
+  FStaticDims[n]  := Dims;
+end;
+
 { Enum with optional explicit ordinal values:
     type TColor = (clRed, clGreen = 5, clBlue, clNeg = -1);
   The type is an Express enum, so TColor.clRed works. Unless Scoped (Lape's
@@ -2137,6 +2234,7 @@ begin
 
   ET := XType_Enum.Create(Names, Values);
   FContext.AddManagedType(ET);
+  if TypeName <> '' then ET := SameType(TypeName, ET) as XType_Enum;
   if not Scoped then
     for i := 0 to High(Names) do
     begin
@@ -2948,7 +3046,7 @@ var
   FullMName, SavedMods, SavedSelf, SavedInherit, SavedInheritParent, SavedStaticSelf: string;
   NestedInMethod: Boolean;
   SelfWith: XTree_With;
-  j, SavedVars: Int32;
+  j, SavedVars, BodyStart: Int32;
   SavedInheritArgs: TStringArray;
   SavedInheritSelf, LooseOverride, IsStatic, StubStatic, RecCtor: Boolean;
   CtorName: string;
@@ -3298,6 +3396,12 @@ begin
 
   if IsForward then
   begin
+    // the header of a generic function: its body is what declares it
+    if (Length(TypeParams) > 0) and (TypePrefix = '') then
+    begin
+      FGenericParamNames := SavedGenParams;
+      Exit(XTree_Pass.Create(FContext, Doc));
+    end;
     Result := XTree_Function.Create(FuncName, ArgsNames, ArgsPass, ArgsTypes, RetType, nil, FContext, Doc);
     (Result as XTree_Function).isConstructor := IsConstructor;
     (Result as XTree_Function).TypeParams    := TypeParams;
@@ -3321,6 +3425,8 @@ begin
 
   // -- Body -----------------------------------------------------------------
   Body := XTree_ExprList.Create(FContext, DocPos);
+  BodyStart := FPos;
+  Inc(FRoutineDepth);
 
   // What the body may index: parameters, Result and (in a method) Self's fields
   SavedVars := Length(FVars);
@@ -3391,6 +3497,7 @@ begin
     Body.List += ParseBlock();
   Consume(tkSEMI);
   finally
+    Dec(FRoutineDepth);
     SetLength(FVars, SavedVars);
     FSelfType := SavedSelf;
     FInheritTarget := SavedInherit;
@@ -3433,6 +3540,9 @@ begin
   if (TypePrefix <> '') and (not ForceForward) and (ClsName = '') and
      SpliceGenericMethod(TypePrefix, XTree_Function(Result)) then
     Exit(XTree_Pass.Create(FContext, Doc));
+
+  if (Length(TypeParams) = 0) and (FRoutineDepth = 0) and (ClsName = '') then
+    DropBody(BodyStart);
 
   if False then
   begin

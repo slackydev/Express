@@ -41,11 +41,14 @@ unit xpr.UnitFile;
   same in every compile by the same host (TUnitCache.PreludeHash).
 
   Generics are kept as the tokens they were parsed from, and parsed again
-  (PutTemplates, GetTemplates: nothing else knows how they are stored).
+  (PutTemplates, GetTemplates: nothing else knows how they are stored). In
+  Pascal those are the tokens of the unit's declarations, with the bodies of
+  the generics' methods and of no other routine (PutPascal,
+  ParsePascalSource).
 
   Raises EUnitFile for what cannot be written: the unit is then always
   compiled from source, and so is what imports it. That goes for units that
-  import each other, and for generics in Pascal units.
+  import each other.
 }
 {$I header.inc}
 
@@ -57,7 +60,7 @@ uses
 
 const
   // Raise this when the format, or what the compiler puts in it, changes
-  UNIT_FILE_VERSION = 1;
+  UNIT_FILE_VERSION = 2;
   UNIT_FILE_MAGIC   = 'XPRUNIT';
   UNIT_FILE_EXT     = '.xpu';
 
@@ -124,7 +127,7 @@ function WriteUnit(ctx: TCompilerContext; UnitID: Int32; const Request: string):
 implementation
 
 uses
-  Classes, Math, xpr.Utils, xpr.Errors, xpr.Vartypes, xpr.Tree, xpr.Parser, ffi, xpr.ffi;
+  Classes, Math, xpr.Utils, xpr.Errors, xpr.Vartypes, xpr.Tree, xpr.Parser, xpr.PascalParser, ffi, xpr.ffi;
 
 type
   TPointerToInt = specialize TDictionary<PtrUInt, Int64>;
@@ -185,6 +188,8 @@ type
     procedure PutConstant(var W: TByteWriter; const C: TConstant);
     procedure PutDeclared(var W: TByteWriter);
     procedure PutClasses(var W: TByteWriter);
+    function PascalSource(): Int32;
+    procedure PutPascal(var W: TByteWriter);
     procedure PutTemplates(var W: TByteWriter);
     procedure PutArg(var W: TByteWriter; const Arg: TInstructionData);
     procedure PutSections(var W: TByteWriter);
@@ -199,6 +204,7 @@ type
     IsMapped: array of Boolean;  // the type was there already
     UnitRefs: array of Int32;
     Inits: array of Int32;       // by import: the section to run, or -1
+    Generics: XNodeArray;        // and types of a Pascal unit, not yet declared
 
     procedure GetUnits(var R: TByteReader);
     function GetType(var R: TByteReader): XType;
@@ -210,6 +216,7 @@ type
     procedure GetDeclaredTypes(var R: TByteReader);
     procedure GetDeclaredVars(var R: TByteReader);
     procedure GetClasses(var R: TByteReader);
+    procedure ParsePascalSource(const Source: string; Known: TStringToObject);
     procedure GetTemplates(var R: TByteReader);
     procedure GetArg(var R: TByteReader; out Arg: TInstructionData);
     procedure GetSections(var R: TByteReader);
@@ -763,6 +770,31 @@ begin
   Result := (Pos('__rangeitem_', Key) > 0) or (Pos('__setelem_', Key) > 0);
 end;
 
+// A type declared in a Pascal generic, of the generic's own parameters
+// (type TItems = array of T)
+function IsOpen(T: XType; Depth: Int32 = 0): Boolean;
+var i: Int32;
+begin
+  Result := False;
+  if (T = nil) or (Depth > 8) then Exit;
+  case KindOf(T) of
+    tyRecord:
+      for i := 0 to XType_Record(T).FieldTypes.High do
+        if IsOpen(XType_Record(T).FieldTypes.Data[i], Depth + 1) then Exit(True);
+    tyPointer:     Result := IsOpen(XType_Pointer(T).ItemType, Depth + 1);
+    tyArray:       Result := IsOpen(XType_Array(T).ItemType, Depth + 1);
+    tyStaticArray: Result := IsOpen(XType_StaticArray(T).ItemType, Depth + 1);
+    tyMethod:
+      begin
+        Result := IsOpen(XType_Method(T).ReturnType, Depth + 1);
+        for i := 0 to High(XType_Method(T).Params) do
+          if IsOpen(XType_Method(T).Params[i], Depth + 1) then Exit(True);
+      end;
+  else
+    Result := T.BaseType = xtUnknown;
+  end;
+end;
+
 procedure TUnitWriter.PutDeclared(var W: TByteWriter);
 var
   i, k, n: Int32;
@@ -781,6 +813,8 @@ begin
     D := @ctx.Declared[i];
     if (D^.UnitID <> UnitID) or (D^.Index >= 0) or IsPassingName(D^.Key) then Continue;
     if ctx.TypeDecl[0].GetDef(D^.Key, nil) <> D^.Typ then Continue;
+    // left out: declared again with the generics (GetTemplates)
+    if (PascalSource() >= 0) and IsOpen(D^.Typ) then Continue;
     Inc(n);
     Out_.PutStr(D^.Key);
     Out_.PutStr(ctx.Spelled(D^.Key));
@@ -843,9 +877,94 @@ begin
   W.Append(Out_);
 end;
 
+// The tokens, in runs of the same source file
+procedure PutTokens(var W: TByteWriter; const Tokens: TTokenArray);
+var i, First, Last, Line: Int32;
+begin
+  First := 0;
+  while First < Length(Tokens) do
+  begin
+    Last := First;
+    while (Last < High(Tokens)) and (Tokens[Last + 1].DocPos.Document = Tokens[First].DocPos.Document) do
+      Inc(Last);
+    W.Put(Last - First + 1);
+    W.PutStr(Tokens[First].DocPos.Document);
+    Line := 0;
+    for i := First to Last do
+    begin
+      W.PutByte(Ord(Tokens[i].Token));
+      W.Put(Tokens[i].DocPos.Line - Line);
+      W.Put(Tokens[i].DocPos.Column);
+      W.PutStr(Tokens[i].Value);
+      Line := Tokens[i].DocPos.Line;
+    end;
+    First := Last + 1;
+  end;
+  W.Put(0);
+end;
+
+function GetTokens(var R: TByteReader): TTokenizer;
+var
+  i, n, First, Line: Int32;
+  Document: string;
+begin
+  Result := Default(TTokenizer);
+  Document := '';
+  Line := 0;
+  repeat
+    First := Length(Result.Tokens);
+    n := R.GetCount();
+    if n = 0 then Break;
+    Document := R.GetStr();
+    Line := 0;
+    SetLength(Result.Tokens, First + n);
+    for i := First to High(Result.Tokens) do
+    begin
+      Result.Tokens[i].Token := ETokenKind(R.GetByte());
+      Inc(Line, R.Get());
+      Result.Tokens[i].DocPos.Document := Document;
+      Result.Tokens[i].DocPos.Line     := Line;
+      Result.Tokens[i].DocPos.Column   := Int32(R.Get());
+      Result.Tokens[i].Value           := R.GetStr();
+    end;
+  until False;
+
+  // the end, also for a look ahead
+  SetLength(Result.Tokens, First + 3);
+  for i := First to High(Result.Tokens) do
+  begin
+    Result.Tokens[i].Token := tkUNKNOWN;
+    Result.Tokens[i].DocPos.Document := Document;
+    Result.Tokens[i].DocPos.Line     := Line + 1;
+  end;
+  Result.FArrHigh := Length(Result.Tokens);
+end;
+
+// Where the unit's source is in ctx.PascalSources, or -1
+function TUnitWriter.PascalSource(): Int32;
+begin
+  Result := High(ctx.PascalSources);
+  while (Result >= 0) and (ctx.PascalSources[Result].UnitID <> UnitID) do Dec(Result);
+end;
+
+procedure TUnitWriter.PutPascal(var W: TByteWriter);
+var
+  i: Int32;
+  Out_: TByteWriter;
+begin
+  Out_.Clear(); // empty: it declares none
+  i := PascalSource();
+  if i >= 0 then
+  begin
+    PutSettings(Out_, ctx.PascalSources[i].Settings);
+    PutTokens(Out_, ctx.PascalSources[i].Tokens);
+  end;
+  W.Append(Out_);
+end;
+
 procedure TUnitWriter.PutTemplates(var W: TByteWriter);
 var
-  i, k, n, Line: Int32;
+  i, n: Int32;
   Out_: TByteWriter;
   Node: XTree_Node;
 begin
@@ -856,7 +975,10 @@ begin
     if ctx.Templates[i].UnitID <> UnitID then Continue;
     Node := ctx.Templates[i].Node;
     if ctx.Templates[i].Tokens = nil then
-      Refuse('it declares a generic in Pascal');
+    begin
+      if PascalSource() < 0 then Refuse('the source of a generic was not kept');
+      Continue;
+    end;
     Inc(n);
     if Node is XTree_GenericFunction then
     begin
@@ -873,17 +995,7 @@ begin
       Out_.PutStr((Node as XTree_TypeDecl).Name);
     end;
     PutSettings(Out_, Node.FSettings);
-    Out_.PutStr(Node.FDocPos.Document);
-    Out_.Put(Length(ctx.Templates[i].Tokens));
-    Line := 0;
-    for k := 0 to High(ctx.Templates[i].Tokens) do
-    begin
-      Out_.PutByte(Ord(ctx.Templates[i].Tokens[k].Token));
-      Out_.Put(ctx.Templates[i].Tokens[k].DocPos.Line - Line);
-      Out_.Put(ctx.Templates[i].Tokens[k].DocPos.Column);
-      Out_.PutStr(ctx.Templates[i].Tokens[k].Value);
-      Line := ctx.Templates[i].Tokens[k].DocPos.Line;
-    end;
+    PutTokens(Out_, ctx.Templates[i].Tokens);
   end;
   W.Put(n);
   W.Append(Out_);
@@ -1251,6 +1363,7 @@ begin
     U := @ctx.Units[UnitID];
 
     Iface.Clear();
+    W.PutPascal(Iface);
     W.PutDeclared(Iface);
     W.PutClasses(Iface);
     W.PutTypes(Iface);
@@ -1715,13 +1828,32 @@ begin
   end;
 end;
 
+// Before the unit's own names are there, as when it was compiled: the parser
+// asks which types there are, and declares a few. Where it makes a type that
+// the file has too, it takes that one (Known, by name).
+procedure TUnitReader.ParsePascalSource(const Source: string; Known: TStringToObject);
+var
+  R: TByteReader;
+  Saved: TCompilerSettings;
+begin
+  R.Start(Source);
+  Saved := ctx.FSettings;
+  ctx.FileTypes := Known;
+  try
+    ctx.FSettings := GetSettings(R);
+    ListGenerics(ParsePascal(GetTokens(R), ctx), Generics, True);
+  finally
+    ctx.FileTypes := nil;
+    ctx.FSettings := Saved;
+  end;
+end;
+
 procedure TUnitReader.GetTemplates(var R: TByteReader);
 var
-  i, k, n, Line: Int32;
+  i, k, n: Int32;
   Kind: ETemplateKind;
-  Name, Document: string;
+  Name: string;
   List: TByteReader;
-  Tokenizer: TTokenizer;
   Settings, Saved: TCompilerSettings;
 
   function Find(Node: XTree_Node): XTree_Node;
@@ -1762,33 +1894,21 @@ begin
       Kind     := ETemplateKind(k);
       Name     := List.GetStr();
       Settings := GetSettings(List);
-      Document := List.GetStr();
-
-      Tokenizer := Default(TTokenizer);
-      SetLength(Tokenizer.Tokens, List.GetCount() + 3);
-      Line := 0;
-      for k := 0 to High(Tokenizer.Tokens) - 3 do
-      begin
-        Tokenizer.Tokens[k].Token := ETokenKind(List.GetByte());
-        Inc(Line, List.Get());
-        Tokenizer.Tokens[k].DocPos.Document := Document;
-        Tokenizer.Tokens[k].DocPos.Line     := Line;
-        Tokenizer.Tokens[k].DocPos.Column   := Int32(List.Get());
-        Tokenizer.Tokens[k].Value           := List.GetStr();
-      end;
-      // the end, also for a look ahead
-      for k := High(Tokenizer.Tokens) - 2 to High(Tokenizer.Tokens) do
-      begin
-        Tokenizer.Tokens[k].Token := tkUNKNOWN;
-        Tokenizer.Tokens[k].DocPos.Document := Document;
-        Tokenizer.Tokens[k].DocPos.Line     := Line + 1;
-      end;
-      Tokenizer.FArrHigh := Length(Tokenizer.Tokens);
-
       ctx.FSettings := Settings;
-      Node := Find(Parse(Tokenizer, ctx));
+      Node := Find(Parse(GetTokens(List), ctx));
       if Node = nil then Damaged();
       Node.Compile(NullResVar, []);
+    end;
+    for i := 0 to High(Generics) do
+    begin
+      // of the other types, only those that the file has not (IsOpen)
+      if (Generics[i] is XTree_TypeDecl) and (Length(XTree_TypeDecl(Generics[i]).TypeParams) = 0) then
+      begin
+        Name := XTree_TypeDecl(Generics[i]).Name;
+        Name := XprCase(ctx.DeclNamespace(Name, False) + Name);
+        if ctx.TypeDecl[0].GetDef(Name, nil) <> nil then Continue;
+      end;
+      Generics[i].Compile(NullResVar, []);
     end;
   finally
     ctx.FSettings := Saved;
@@ -2139,7 +2259,8 @@ var
   R: TUnitReader;
   Bytes, Names: TByteReader;
   i, n, Importer: Int32;
-  Key, Spelling, SavedPrivate: string;
+  Key, Spelling, SavedPrivate, Pascal: string;
+  Known: TStringToObject;
   Generated, SavedRecord, SavedDeclare: Boolean;
   Settings: TCompilerSettings;
   T: XType;
@@ -2184,6 +2305,7 @@ begin
 
     Bytes.Start(Data.Iface);
     R.GetUnits(Bytes);
+    Pascal  := Bytes.GetStr();
     NamesAt := Bytes.Pos;
     R.GetDeclaredTypes(Bytes);
 
@@ -2202,6 +2324,25 @@ begin
     n := Bytes.GetCount();
     NamesAt := i;
     Bytes.Start(Bytes.GetStr());
+    if Pascal <> '' then
+    begin
+      Known := TStringToObject.Create(@HashStr);
+      try
+        for i := 0 to n - 1 do
+        begin
+          Key := Bytes.GetStr();
+          Bytes.GetStr();
+          Bytes.GetBool();
+          Known[Key] := R.GetType(Bytes);
+        end;
+        ctx.SwapUnit(Result);
+        R.ParsePascalSource(Pascal, Known);
+        ctx.SwapUnit(Importer);
+      finally
+        Known.Free();
+      end;
+      Bytes.Pos := 0;
+    end;
     for i := 0 to n - 1 do
     begin
       Key       := Bytes.GetStr();

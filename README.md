@@ -177,8 +177,8 @@ that imports the unit reads that instead of parsing and compiling its source. A
 unit is compiled again when its source changes, when what an import of it
 declares changes, or when the host does. The folder can be deleted at any time.
 
-Units that use each other, and Pascal units that declare generics, are always
-compiled from source, and so are the units that import those. `UnitCache.Problems`
+Units that use each other are always compiled from source, and so are the units
+that import those. `UnitCache.Problems`
 lists them.
 
 

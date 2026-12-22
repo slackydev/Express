@@ -1082,6 +1082,7 @@ function StaticRangeCount(P: Pointer): Int64;
 operator + (left: XNodeArray; Right: XTree_Node): XNodeArray;
 function NodeArray(Arr: array of XTree_Node): XNodeArray;
 function ScanFunctionCaptures(Func: XTree_Function; ctx: TCompilerContext): TStringArray;
+procedure ListGenerics(Node: XTree_Node; var List: XNodeArray; AndTypes: Boolean = False);
 
 var
   // > 0 while the compiler builds code that may touch private fields (default())
@@ -1682,6 +1683,27 @@ begin
   for i := 0 to High(Arr) do Result[i] := Arr[i];
 end;
 
+
+// The generics that a file declares, in order; not those inside its routines.
+// AndTypes: also the other types of the file or of a unit's interface.
+procedure ListGenerics(Node: XTree_Node; var List: XNodeArray; AndTypes: Boolean = False);
+var i: Int32;
+begin
+  if Node is XTree_ExprList then
+  begin
+    for i := 0 to High(XTree_ExprList(Node).List) do
+      ListGenerics(XTree_ExprList(Node).List[i], List, AndTypes);
+  end
+  else if Node is XTree_Unit then
+  begin
+    ListGenerics(XTree_Unit(Node).InterfaceBody, List, AndTypes);
+    ListGenerics(XTree_Unit(Node).ImplementationBody, List);
+  end
+  else if (Node is XTree_GenericFunction) or
+     ((Node is XTree_TypeDecl) and (AndTypes or (Length(XTree_TypeDecl(Node).TypeParams) > 0))) or
+     ((Node is XTree_ClassDecl) and (Length(XTree_ClassDecl(Node).TypeParams) > 0)) then
+    List += Node;
+end;
 
 function CopyNodeArray(Src: XNodeArray): XNodeArray;
 var
