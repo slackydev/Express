@@ -143,6 +143,13 @@ type
   end;
   TFrameVarArray = array of TFrameVar;
 
+const
+  // What icSECTION runs in a unit of a group (TCodeUnit.Linked), beside the
+  // imports: what waited for its interface, and what comes after that
+  SECTION_WAITING = Low(Int32);
+  SECTION_REST    = Low(Int32) + 1;
+
+type
   // Every unit is compiled to code of its own (see xpr.linker). What one unit
   // numbers for itself is written as unit shl 32 + number: the offset of a
   // global variable, a constant, a string. So any unit can refer to another's
@@ -176,6 +183,7 @@ type
     ResolvedPath: string;
     InitSection: Int32;         // from a file: what this import runs, or -1
   end;
+  TUnitImportArray = array of TUnitImport;
 
   TCodeUnit = record
     Name: string;       // the file it came from
@@ -193,6 +201,12 @@ type
     EndSettings: TCompilerSettings; // in force after its import
     ReleaseSection: Int32; // read from a file (xpr.unitfile): its skRelease, else -1
     FileHash: UInt64;      // and what its importers depend on, else 0
+    // One of a group of units that use each other, compiled for their files.
+    // Which of them the program imports first decides what runs where: its
+    // code only marks the places (SECTION_REST, .. and -1 - n for import n).
+    Linked: Boolean;
+    IfaceImports: Int32;   // the imports of its interface; -1: it has none
+    RestSection: Int32;    // the section after its interface, or -1
   end;
   TCodeUnitArray = array of TCodeUnit;
 

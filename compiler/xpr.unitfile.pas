@@ -46,9 +46,14 @@ unit xpr.UnitFile;
   the generics' methods and of no other routine (PutPascal,
   ParsePascalSource).
 
+  Units that use each other are a group (TUnitCache.FindGroup). They are
+  compiled together, always from the same one of them, and each gets a file.
+  Those are made, checked and read together: all types first, then the names,
+  then the code. Which of them a program uses first decides the order that
+  their code runs in, so that is worked out when they are read (TGroupReader).
+
   Raises EUnitFile for what cannot be written: the unit is then always
-  compiled from source, and so is what imports it. That goes for units that
-  import each other.
+  compiled from source, and so is what imports it.
 }
 {$I header.inc}
 
@@ -60,7 +65,7 @@ uses
 
 const
   // Raise this when the format, or what the compiler puts in it, changes
-  UNIT_FILE_VERSION = 2;
+  UNIT_FILE_VERSION = 3;
   UNIT_FILE_MAGIC   = 'XPRUNIT';
   UNIT_FILE_EXT     = '.xpu';
 
@@ -83,11 +88,20 @@ type
     // Not '': why the unit cannot have a file. There is nothing else in it
     // then, and Included has the sources that this depends on.
     Refusal: string;
-    Iface, Code: string;
+    // More than one: the group it is of (with their Path, Key and
+    // ResolvedPath), itself too. Stamp is the same in all their files.
+    Group: TUnitImportArray;
+    Stamp: UInt64;
+    Members: array of TUnitData; // likewise, once read
+    IfaceImports, Rest: Int32;   // see TCodeUnit; Rest is counted in the file
+    Iface, GenericSettings, Code: string;
+    function IsMember(const Import: TUnitImport): Boolean;
   end;
+  TUnitDataArray = array of TUnitData;
 
-  // Compiles the unit alone, and returns its file
-  TBuildUnitEvent = function(ctx: TCompilerContext; const Import: TUnitImport; const Request: string): string of object;
+  // Compiles the unit alone, or the group it is of, and returns the file of
+  // each in Group
+  TBuildUnitEvent = function(ctx: TCompilerContext; const Import: TUnitImport; const Group: TUnitImportArray; const Requests: TStringArray): TStringArray of object;
 
   TUnitCache = class(TObject)
   private
@@ -96,12 +110,20 @@ type
     FRefused: TStringToIntDict; // source file to index in FUnits
     FBuilding: TStringArray;    // source files, the innermost last
     FTouched: TStringArray;     // the units asked for since the innermost began
+    FUses: array of record      // what each source file that was looked at uses
+      Path: string;
+      Units: TUnitImportArray;
+    end;
+    FUsesOf: TStringToIntDict;  // source file to index in FUses
     FDirectory: string;
     procedure Note(const Problem: string);
     function RequestKey(ctx: TCompilerContext; const Import: TUnitImport): string;
     function FileNameOf(const Import: TUnitImport; const Request: string): string;
     function IsCurrent(ctx: TCompilerContext; const Import: TUnitImport; Data: TUnitData; const Request: string): Boolean;
     function RefusalSources(): TStringArray;
+    function UsesOf(ctx: TCompilerContext; const Path: string): Int32;
+    function FindGroup(ctx: TCompilerContext; const Import: TUnitImport): TUnitImportArray;
+    function Open(ctx: TCompilerContext; const Import: TUnitImport; const Request: string): TUnitData;
     function Ensure(ctx: TCompilerContext; const Import: TUnitImport): TUnitData;
     function Fits(ctx: TCompilerContext; Data: TUnitData): Boolean;
   public
@@ -121,13 +143,14 @@ type
     property Directory: string read FDirectory;
   end;
 
-// The file of a unit of ctx, which was compiled with RecordUnits
-function WriteUnit(ctx: TCompilerContext; UnitID: Int32; const Request: string): string;
+// The files of units of ctx, which was compiled with RecordUnits. More than
+// one: a group.
+function WriteUnits(ctx: TCompilerContext; const Group: TUnitImportArray; const Requests: TStringArray): TStringArray;
 
 implementation
 
 uses
-  Classes, Math, xpr.Utils, xpr.Errors, xpr.Vartypes, xpr.Tree, xpr.Parser, xpr.PascalParser, ffi, xpr.ffi;
+  Classes, Math, xpr.Utils, xpr.Errors, xpr.Vartypes, xpr.Tree, xpr.Parser, xpr.PascalParser, xpr.PascalTokenizer, ffi, xpr.ffi;
 
 type
   TPointerToInt = specialize TDictionary<PtrUInt, Int64>;
@@ -175,6 +198,9 @@ type
     UnitRefs: array of Int32;    // the list `units`
     HeapKeys: TPointerToInt;     // an address of the host to index in HeapNames
     HeapNames: array of record Key: string; Nth: Int32; end;
+    Iface, Code, Units1, Units2: TByteWriter;
+    GenericSettings: TByteWriter;       // of the generics
+    IfaceUnits: Int32;
 
     function UnitRef(AUnitID: Int32): Int32;
     procedure PutUnits(var W: TByteWriter; First: Int32);
@@ -190,10 +216,16 @@ type
     procedure PutClasses(var W: TByteWriter);
     function PascalSource(): Int32;
     procedure PutPascal(var W: TByteWriter);
+    procedure PutGenericSettings(var W: TByteWriter; const S: TCompilerSettings);
     procedure PutTemplates(var W: TByteWriter);
     procedure PutArg(var W: TByteWriter; const Arg: TInstructionData);
     procedure PutSections(var W: TByteWriter);
     procedure PutCode(var W: TByteWriter);
+    procedure Start(ACTX: TCompilerContext; AUnitID: Int32);
+    procedure Finish();
+    procedure WriteIface();
+    procedure WriteCode();
+    function Body(): string;
   end;
 
   TUnitReader = record
@@ -205,6 +237,18 @@ type
     UnitRefs: array of Int32;
     Inits: array of Int32;       // by import: the section to run, or -1
     Generics: XNodeArray;        // and types of a Pascal unit, not yet declared
+    MappedTypes: TPointerToInt;  // all of IsMapped, of the whole group
+    Data: TUnitData;
+    Alias: string;
+    IfaceTypes: Int32;
+    InitUnits: array of Int32;   // by import: the unit of the group to run, or -1
+    Waiting: array of Int32;     // of the group: what runs after its interface
+    RunsRest: Boolean;           // its own rest runs right after that
+    FirstSection, LastSection: Int32;
+    Finalizer: XTree_RunSection;
+    TypeNames, Classes, Vars, Rest: TByteReader; // places in Iface
+    GenericSettings: TByteReader;       // of the generics
+    Pascal: string;
 
     procedure GetUnits(var R: TByteReader);
     function GetType(var R: TByteReader): XType;
@@ -213,14 +257,33 @@ type
     procedure GetTypeBody(var R: TByteReader; T: XType);
     procedure GetTypes(var R: TByteReader);
     function GetConstant(var R: TByteReader): TConstant;
-    procedure GetDeclaredTypes(var R: TByteReader);
+    procedure Split();
+    procedure NameTypes();
+    procedure PatchSections();
     procedure GetDeclaredVars(var R: TByteReader);
     procedure GetClasses(var R: TByteReader);
-    procedure ParsePascalSource(const Source: string; Known: TStringToObject);
+    procedure ParsePascalSource();
     procedure GetTemplates(var R: TByteReader);
     procedure GetArg(var R: TByteReader; out Arg: TInstructionData);
     procedure GetSections(var R: TByteReader);
     procedure GetCode(var R: TByteReader);
+  end;
+
+  // Puts units into a context: one, or a group
+  TGroupReader = record
+    ctx: TCompilerContext;
+    Units: array of TUnitReader;
+    InInterface: Int32;          // how many units are in theirs now
+    Queue: array of Int32;       // the units whose rest waits until none is
+
+    function IndexOf(UnitID: Int32): Int32;
+    procedure Enter(k: Int32);
+    procedure Leave(Previous: Int32);
+    procedure ImportsOf(k, First, Last: Int32);
+    procedure Rest(k: Int32);
+    procedure Visit(k: Int32);
+    procedure FindMapped(var R: TUnitReader);
+    procedure RunWaiting(k: Int32);
   end;
 
 procedure Refuse(const Why: string);
@@ -704,10 +767,11 @@ procedure TUnitWriter.FindForeignTypes();
 var u, i: Int32;
 begin
   for u := High(ctx.UnitTypes) downto 0 do
-    for i := High(ctx.UnitTypes[u]) downto 0 do
-      if ctx.UnitTypes[u][i] <> nil then
-        // the prelude counts as unit 1, the host's
-        ForeignTypes[PtrUInt(ctx.UnitTypes[u][i])] := (Int64(Max(u, 1)) shl 32) or i;
+    if u <> UnitID then
+      for i := High(ctx.UnitTypes[u]) downto 0 do
+        if ctx.UnitTypes[u][i] <> nil then
+          // the prelude counts as unit 1, the host's
+          ForeignTypes[PtrUInt(ctx.UnitTypes[u][i])] := (Int64(Max(u, 1)) shl 32) or i;
 end;
 
 procedure TUnitWriter.FindHeapNames();
@@ -940,6 +1004,16 @@ begin
   Result.FArrHigh := Length(Result.Tokens);
 end;
 
+// The settings of a generic are its importer's that made the unit. Those that
+// change what it does are part of the interface. The others are not, so a unit
+// fits to one that was made with another {$jit} or {$inline}.
+procedure TUnitWriter.PutGenericSettings(var W: TByteWriter; const S: TCompilerSettings);
+begin
+  W.PutByte(Ord(S.RangeChecks) or (Ord(S.Assertions) shl 1) or (Ord(S.OneBasedStrings) shl 2) or
+            (Ord(S.PascalInts) shl 3));
+  PutSettings(GenericSettings, S);
+end;
+
 // Where the unit's source is in ctx.PascalSources, or -1
 function TUnitWriter.PascalSource(): Int32;
 begin
@@ -956,7 +1030,7 @@ begin
   i := PascalSource();
   if i >= 0 then
   begin
-    PutSettings(Out_, ctx.PascalSources[i].Settings);
+    PutGenericSettings(Out_, ctx.PascalSources[i].Settings);
     PutTokens(Out_, ctx.PascalSources[i].Tokens);
   end;
   W.Append(Out_);
@@ -994,7 +1068,7 @@ begin
       Out_.PutByte(Ord(tkTypeDecl));
       Out_.PutStr((Node as XTree_TypeDecl).Name);
     end;
-    PutSettings(Out_, Node.FSettings);
+    PutGenericSettings(Out_, Node.FSettings);
     PutTokens(Out_, ctx.Templates[i].Tokens);
   end;
   W.Put(n);
@@ -1079,6 +1153,7 @@ var
   P: ^TInstruction;
   Pos: ^TDocPos;
   Out_: TByteWriter;
+  Owner: Int64;
 
   procedure PutClass(ClassID: Int64);
   begin
@@ -1168,7 +1243,8 @@ begin
       if ctx.Sections[s].ClassID >= 0 then
       begin
         // (an override declared outside the class: its table is not ours)
-        if ForeignTypes.Contains(PtrUInt(ctx.Intermediate.ClassVMTs.Data[ctx.Sections[s].ClassID].DeclType)) then
+        if ForeignTypes.Get(PtrUInt(ctx.Intermediate.ClassVMTs.Data[ctx.Sections[s].ClassID].DeclType), Owner) and
+           not ctx.Units[Owner shr 32].Linked then
           Refuse('it adds a virtual method to a class of another unit');
         PutClass(ctx.Sections[s].ClassID);
         Out_.Put(ctx.Sections[s].VMTIndex);
@@ -1204,7 +1280,9 @@ begin
         else if (P^.Code = icSECTION) and (k = 0) then
         begin
           Target := P^.Args[0].Arg;
-          if Numbers[Target] >= 0 then
+          if Target < 0 then // of a group
+            Out_.Put(Target)
+          else if Numbers[Target] >= 0 then
             Out_.Put(Numbers[Target])
           else
             Out_.Put(ImportOf(Target));
@@ -1232,6 +1310,10 @@ begin
     if Numbers[s] >= 0 then Inc(n);
   W.Put(n);
   W.Append(Out_);
+  // the rest of a unit of a group
+  n := ctx.Units[UnitID].RestSection;
+  if n >= 0 then n := Numbers[n];
+  W.Put(n);
 end;
 
 procedure TUnitWriter.PutCode(var W: TByteWriter);
@@ -1326,87 +1408,166 @@ end;
 // The file of a unit that cannot have one: not to try each time
 function WriteRefusal(const Request, Why, Source: string; const Sources: TStringArray): string;
 var
-  Head: TByteWriter;
+  Head, Body: TByteWriter;
   i: Int32;
 begin
   Head.Clear();
   Head.PutStr(Request);
   Head.PutStr(Why);
-  Head.PutHash(HashText(LoadFileContents(Source)));
-  Head.Put(Length(Sources));
+  Head.Put(0);
+  Body.Clear();
+  Body.PutHash(HashText(LoadFileContents(Source)));
+  Body.Put(Length(Sources));
   for i := 0 to High(Sources) do
   begin
-    Head.PutStr(Sources[i]);
-    Head.PutHash(HashText(LoadFileContents(Sources[i])));
+    Body.PutStr(Sources[i]);
+    Body.PutHash(HashText(LoadFileContents(Sources[i])));
   end;
+  Head.Append(Body);
   Result := WholeFile(Head);
 end;
 
-function WriteUnit(ctx: TCompilerContext; UnitID: Int32; const Request: string): string;
+procedure TUnitWriter.Start(ACTX: TCompilerContext; AUnitID: Int32);
+begin
+  ctx    := ACTX;
+  UnitID := AUnitID;
+  OwnTypes     := TPointerToInt.Create(@HashAddress, 1024);
+  ForeignTypes := TPointerToInt.Create(@HashAddress, 4096);
+  HeapKeys     := TPointerToInt.Create(@HashAddress, 1024);
+  FindHeapNames();
+end;
+
+procedure TUnitWriter.Finish();
+begin
+  OwnTypes.Free();
+  ForeignTypes.Free();
+  HeapKeys.Free();
+end;
+
+procedure TUnitWriter.WriteIface();
+begin
+  FindForeignTypes();
+  Iface.Clear();
+  GenericSettings.Clear();
+  PutPascal(Iface);
+  PutDeclared(Iface);
+  PutClasses(Iface);
+  PutTypes(Iface);
+  PutTemplates(Iface);
+  IfaceUnits := Length(UnitRefs);
+  Units1.Clear();
+  PutUnits(Units1, 0);
+end;
+
+procedure TUnitWriter.WriteCode();
+begin
+  FindForeignTypes();
+  Code.Clear();
+  PutCode(Code);
+  Units2.Clear();
+  PutUnits(Units2, IfaceUnits);
+end;
+
+// The file from the hash of the source on
+function TUnitWriter.Body(): string;
 var
-  W: TUnitWriter;
-  Iface, Code, Units1, Units2, Head: TByteWriter;
+  W: TByteWriter;
   U: ^TCodeUnit;
-  i, IfaceUnits: Int32;
+  i: Int32;
   Known: SizeInt;
 begin
+  U := @ctx.Units[UnitID];
+  W.Clear();
+  W.PutHash(U^.SourceHash);
+  W.Put(Length(U^.Included));
+  for i := 0 to High(U^.Included) do
+  begin
+    W.PutStr(U^.Included[i]);
+    W.PutHash(HashText(LoadFileContents(U^.Included[i])));
+  end;
+  if U^.Linked then W.Put(U^.IfaceImports) else W.Put(-1);
+  W.Put(Length(U^.Imports));
+  for i := 0 to High(U^.Imports) do
+  begin
+    PutImport(W, U^.Imports[i]);
+    Known := 0;
+    if ctx.UnitIDs.Get(U^.Imports[i].Key, Known) and (ctx.Units[Known].Linked or (ctx.Units[Known].FileHash <> 0)) then
+      W.PutHash(ctx.Units[Known].FileHash)
+    else
+      Refuse('it imports ' + U^.Imports[i].ResolvedPath + ', which has no file');
+  end;
+  W.Append(Units1);
+  W.Append(Iface);
+  W.Append(GenericSettings);
+  W.Append(Units2);
+  W.Append(Code);
+  Result := W.Text();
+end;
+
+// A type belongs to the first unit of a group that refers to it, so types only
+// refer to those of units before theirs. The code comes after all of that.
+function WriteUnits(ctx: TCompilerContext; const Group: TUnitImportArray; const Requests: TStringArray): TStringArray;
+var
+  Writers: array of TUnitWriter;
+  Bodies: TStringArray;
+  Head: TByteWriter;
+  i, k, Pass: Int32;
+  ID: SizeInt;
+  Stamp: UInt64;
+begin
   ListPrelude(ctx);
-  W := Default(TUnitWriter);
-  W.ctx    := ctx;
-  W.UnitID := UnitID;
-  W.OwnTypes     := TPointerToInt.Create(@HashAddress, 1024);
-  W.ForeignTypes := TPointerToInt.Create(@HashAddress, 4096);
-  W.HeapKeys     := TPointerToInt.Create(@HashAddress, 1024);
+  SetLength(Writers, Length(Group));
+  SetLength(Bodies, Length(Group));
+  SetLength(Result, Length(Group));
   try
-    W.FindForeignTypes();
-    W.FindHeapNames();
-    U := @ctx.Units[UnitID];
-
-    Iface.Clear();
-    W.PutPascal(Iface);
-    W.PutDeclared(Iface);
-    W.PutClasses(Iface);
-    W.PutTypes(Iface);
-    W.PutTemplates(Iface);
-    IfaceUnits := Length(W.UnitRefs);
-    Units1.Clear();
-    W.PutUnits(Units1, 0);
-
-    Code.Clear();
-    W.PutCode(Code);
-    Units2.Clear();
-    W.PutUnits(Units2, IfaceUnits);
-
-    Head.Clear();
-    Head.PutStr(Request);
-    Head.PutStr('');
-    Head.PutHash(U^.SourceHash);
-    Head.Put(Length(U^.Included));
-    for i := 0 to High(U^.Included) do
+    for i := 0 to High(Group) do
     begin
-      Head.PutStr(U^.Included[i]);
-      Head.PutHash(HashText(LoadFileContents(U^.Included[i])));
+      if not ctx.UnitIDs.Get(Group[i].Key, ID) then
+        Refuse('it has another name on its own');
+      if (Length(Group) > 1) and (ctx.Units[ID].Name <> Group[i].ResolvedPath) then
+        Refuse('there are two units named ' + Group[i].Path);
+      Writers[i].Start(ctx, ID);
     end;
-    Head.Put(Length(U^.Imports));
-    for i := 0 to High(U^.Imports) do
-    begin
-      PutImport(Head, U^.Imports[i]);
-      Known := 0;
-      if ctx.UnitIDs.Get(U^.Imports[i].Key, Known) and (ctx.Units[Known].FileHash <> 0) then
-        Head.PutHash(ctx.Units[Known].FileHash)
-      else
-        Refuse('it imports ' + U^.Imports[i].ResolvedPath + ', which has no file');
-    end;
-    Head.Append(Units1);
-    Head.Append(Iface);
-    Head.Append(Units2);
-    Head.Append(Code);
+    if Length(ctx.UnitTypes) < Length(ctx.Units) then
+      SetLength(ctx.UnitTypes, Length(ctx.Units));
 
-    Result := WholeFile(Head);
+    for Pass := 0 to 1 do
+      for i := 0 to High(Writers) do
+      begin
+        if Pass = 0 then Writers[i].WriteIface() else Writers[i].WriteCode();
+        ctx.UnitTypes[Writers[i].UnitID] := Copy(Writers[i].Types, 0, Writers[i].TypeCount);
+      end;
+
+    Stamp := 0;
+    for i := 0 to High(Writers) do
+    begin
+      Bodies[i] := Writers[i].Body();
+      Stamp := HashText(Bodies[i], Stamp);
+    end;
+
+    for i := 0 to High(Writers) do
+    begin
+      Head.Clear();
+      Head.PutStr(Requests[i]);
+      Head.PutStr('');
+      if Length(Group) > 1 then
+      begin
+        Head.Put(Length(Group));
+        for k := 0 to High(Group) do
+        begin
+          Head.PutStr(Group[k].Path);
+          Head.PutStr(Group[k].Key);
+          Head.PutStr(Group[k].ResolvedPath);
+        end;
+        Head.PutHash(Stamp);
+      end else
+        Head.Put(0);
+      Head.PutStr(Bodies[i]);
+      Result[i] := WholeFile(Head);
+    end;
   finally
-    W.OwnTypes.Free();
-    W.ForeignTypes.Free();
-    W.HeapKeys.Free();
+    for i := 0 to High(Writers) do
+      Writers[i].Finish();
   end;
 end;
 
@@ -1713,36 +1874,44 @@ begin
     Result.val_i64 := n;
 end;
 
-// The names of types come before the types. A type made from a generic that
-// another unit has made as well is the same type: IsMapped.
-procedure TUnitReader.GetDeclaredTypes(var R: TByteReader);
+// Finds the places of the parts of Iface
+procedure TUnitReader.Split();
+begin
+  GenericSettings.Start(Data.GenericSettings);
+  Rest.Start(Data.Iface);
+  GetUnits(Rest);
+  Pascal  := Rest.GetStr();
+  TypeNames := Rest;
+  Rest.GetCount(); Rest.GetStr();
+  Vars    := Rest;
+  Rest.GetCount(); Rest.GetStr();
+  Classes := Rest;
+  Rest.GetCount(); Rest.GetStr();
+  // Rest is at the types now, and later at the generics
+end;
+
+// The names of the types, once those are there
+procedure TUnitReader.NameTypes();
 var
   i, n: Int32;
-  Number: Int64;
-  Names: TByteReader;
+  List: TByteReader;
   Key, Spelling: string;
   Generated: Boolean;
-  Known: XType;
 begin
-  n := R.GetCount();
-  Names.Start(R.GetStr());
+  n := TypeNames.GetCount();
+  List.Start(TypeNames.GetStr());
   for i := 0 to n - 1 do
   begin
-    Key       := Names.GetStr();
-    Spelling  := Names.GetStr();
-    Generated := Names.GetBool();
-    Number    := Names.Get();
-    if Number < 0 then Names.Get();
-    if (not Generated) or (Number <= 0) then Continue;
-    Known := ctx.TypeDecl[0].GetDef(Key, nil);
-    if (Known = nil) or (ctx.TypeUnits.GetDef(Key, 0) <> 0) then Continue;
-    if Number > Length(Types) then
-    begin
-      SetLength(Types, Number);
-      SetLength(IsMapped, Number);
-    end;
-    Types[Number - 1]    := Known;
-    IsMapped[Number - 1] := True;
+    Key       := List.GetStr();
+    Spelling  := List.GetStr();
+    Generated := List.GetBool();
+    ctx.TypeDecl[0][Key] := GetType(List);
+    if Generated then
+      ctx.TypeUnits[Key] := 0
+    else
+      ctx.TypeUnits[Key] := UnitID;
+    ctx.NoteDeclared(ctx.DeclaredTypes, Key, 0);
+    if Spelling <> Key then ctx.NoteSpelling(Spelling);
   end;
 end;
 
@@ -1830,19 +1999,34 @@ end;
 
 // Before the unit's own names are there, as when it was compiled: the parser
 // asks which types there are, and declares a few. Where it makes a type that
-// the file has too, it takes that one (Known, by name).
-procedure TUnitReader.ParsePascalSource(const Source: string; Known: TStringToObject);
+// the file has too, it takes that one (ctx.FileTypes, by name).
+procedure TUnitReader.ParsePascalSource();
 var
-  R: TByteReader;
+  Source, At, List: TByteReader;
   Saved: TCompilerSettings;
+  i, n: Int32;
+  Key: string;
 begin
-  R.Start(Source);
+  if Pascal = '' then Exit;
+  Source.Start(Pascal);
+  At := TypeNames;
+  n  := At.GetCount();
+  List.Start(At.GetStr());
   Saved := ctx.FSettings;
-  ctx.FileTypes := Known;
+  ctx.FileTypes := TStringToObject.Create(@HashStr);
   try
-    ctx.FSettings := GetSettings(R);
-    ListGenerics(ParsePascal(GetTokens(R), ctx), Generics, True);
+    for i := 0 to n - 1 do
+    begin
+      Key := List.GetStr();
+      List.GetStr();
+      List.GetBool();
+      ctx.FileTypes[Key] := GetType(List);
+    end;
+    Source.GetByte();
+    ctx.FSettings := GetSettings(GenericSettings);
+    ListGenerics(ParsePascal(GetTokens(Source), ctx), Generics, True);
   finally
+    ctx.FileTypes.Free();
     ctx.FileTypes := nil;
     ctx.FSettings := Saved;
   end;
@@ -1854,7 +2038,7 @@ var
   Kind: ETemplateKind;
   Name: string;
   List: TByteReader;
-  Settings, Saved: TCompilerSettings;
+  Saved: TCompilerSettings;
 
   function Find(Node: XTree_Node): XTree_Node;
   var j: Int32;
@@ -1893,8 +2077,8 @@ begin
       if k > Ord(High(ETemplateKind)) then Damaged();
       Kind     := ETemplateKind(k);
       Name     := List.GetStr();
-      Settings := GetSettings(List);
-      ctx.FSettings := Settings;
+      List.GetByte();
+      ctx.FSettings := GetSettings(GenericSettings);
       Node := Find(Parse(GetTokens(List), ctx));
       if Node = nil then Damaged();
       Node.Compile(NullResVar, []);
@@ -2066,12 +2250,11 @@ begin
         // a class that was there has its methods
         Sec^.ClassID  := XType_Class(C).ClassID;
         Sec^.VMTIndex := i;
-        for k := 0 to High(Types) do
-          if IsMapped[k] and (Types[k] = C) then
-          begin
-            Sec^.ClassID  := -1;
-            Sec^.VMTIndex := -1;
-          end;
+        if MappedTypes.Contains(PtrUInt(C)) then
+        begin
+          Sec^.ClassID  := -1;
+          Sec^.VMTIndex := -1;
+        end;
       end;
     end;
 
@@ -2115,20 +2298,8 @@ begin
         begin
           P^.Args[0].Pos := mpImm;
           Target := List.Get();
-          if Target >= 0 then
-            P^.Args[0].Arg := First + Target
-          else
-          begin
-            Target := -1 - Target;
-            if Target > High(Inits) then Damaged();
-            P^.Args[0].Arg := Inits[Target];
-            // it has run by now: go on with the next
-            if Inits[Target] < 0 then
-            begin
-              P^.Code := icRELJMP;
-              P^.Args[0].Arg := 0;
-            end;
-          end;
+          if Target >= 0 then Inc(Target, First);
+          P^.Args[0].Arg := Target; // below 0: see PatchSections
         end
         else if (P^.Code in [icFFICALL, icFFICALL_DYN]) and (k = 0) then
         begin
@@ -2146,11 +2317,78 @@ begin
     end;
 
     case Sec^.Kind of
-      skFinish:  ctx.UnitFinalizers += XTree_RunSection.Create(s, ctx, NoDocPos);
+      skFinish:  Finalizer.Section := s;
       skRelease: ctx.Units[UnitID].ReleaseSection := s;
     end;
   end;
-  ctx.ImportedInit := First;
+  FirstSection := First;
+  LastSection  := High(ctx.Sections);
+  Data.Rest    := Int32(R.Get());
+end;
+
+// Where a section runs an import, or a part of the unit that waited: it is
+// known now which of them this is the place for.
+procedure TUnitReader.PatchSections();
+var
+  s, i, k, First: Int32;
+  Target: Int64;
+  P: ^TInstruction;
+  DocPos: TDocPos;
+  Settings: TCompilerSettings;
+begin
+  First := Length(ctx.Sections);
+  for s := FirstSection to LastSection do
+    for i := 0 to ctx.Sections[s].Code.High do
+    begin
+      P := @ctx.Sections[s].Code.Data[i];
+      if (P^.Code <> icSECTION) or (P^.Args[0].Arg >= 0) then Continue;
+      Target := P^.Args[0].Arg;
+
+      if Target = SECTION_WAITING then
+      begin
+        Target := -1;
+        if Length(Waiting) > 0 then Target := First;
+      end
+      else if Target = SECTION_REST then
+      begin
+        Target := -1;
+        if RunsRest and (Data.Rest >= 0) then Target := FirstSection + Data.Rest;
+      end else
+      begin
+        Target := -1 - Target;
+        if Target > High(Inits) then Damaged();
+        Target := Inits[Target];
+      end;
+
+      if Target >= 0 then
+        P^.Args[0].Arg := Target
+      else
+      begin
+        // it has run by now, or waits: go on with the next
+        P^.Code := icRELJMP;
+        P^.Args[0].Arg := 0;
+      end;
+      if Target <> First then Continue;
+
+      // what waited: a section that runs each
+      DocPos   := ctx.Sections[s].DocPos.Data[i];
+      Settings := ctx.Sections[s].Settings.Data[i];
+      SetLength(ctx.Sections, First + 1);
+      ctx.Sections[First].Kind     := skInit;
+      ctx.Sections[First].UnitID   := UnitID;
+      ctx.Sections[First].ClassID  := -1;
+      ctx.Sections[First].VMTIndex := -1;
+      ctx.Sections[First].Code.Init([]);
+      ctx.Sections[First].DocPos.Init([]);
+      ctx.Sections[First].Settings.Init([]);
+      for k := 0 to High(Waiting) do
+      begin
+        ctx.Sections[First].Code.Add(GetInstr(icSECTION, [Immediate(Waiting[k])]));
+        ctx.Sections[First].DocPos.Add(DocPos);
+        ctx.Sections[First].Settings.Add(Settings);
+      end;
+      Inc(ctx.FClosedCode, Length(Waiting));
+    end;
 end;
 
 procedure TUnitReader.GetCode(var R: TByteReader);
@@ -2198,6 +2436,20 @@ begin
   GetSections(R);
 end;
 
+// Of a used unit, from the key of its import
+function AliasOf(const Key: string): string;
+begin
+  Result := Copy(Key, Length('#uses:') + 1, Length(Key));
+end;
+
+function TUnitData.IsMember(const Import: TUnitImport): Boolean;
+var i: Int32;
+begin
+  for i := 0 to High(Group) do
+    if Import.UsesUnit and (Group[i].Key = Import.Key) then Exit(True);
+  Result := False;
+end;
+
 // Reads and checks the head. nil: not a unit file, another version or damaged
 function ReadHead(const Bytes: string): TUnitData;
 var
@@ -2219,6 +2471,16 @@ begin
     R.Start(Head);
     Result.Request    := R.GetStr();
     Result.Refusal    := R.GetStr();
+    SetLength(Result.Group, R.GetCount());
+    for i := 0 to High(Result.Group) do
+    begin
+      Result.Group[i].Path         := R.GetStr();
+      Result.Group[i].Key          := R.GetStr();
+      Result.Group[i].ResolvedPath := R.GetStr();
+      Result.Group[i].UsesUnit     := True;
+    end;
+    if Result.Group <> nil then Result.Stamp := R.GetHash();
+    R.Start(R.GetStr());
     Result.SourceHash := R.GetHash();
     SetLength(Result.Included, R.GetCount());
     SetLength(Result.IncludedHash, Length(Result.Included));
@@ -2228,6 +2490,7 @@ begin
       Result.IncludedHash[i] := R.GetHash();
     end;
     if Result.Refusal <> '' then Exit;
+    Result.IfaceImports := Int32(R.Get());
     SetLength(Result.Imports, R.GetCount());
     for i := 0 to High(Result.Imports) do
     begin
@@ -2242,6 +2505,7 @@ begin
     for i := 0 to High(Result.Imports) do
       Result.IfaceHash := HashText(IntToStr(Int64(Result.Imports[i].IfaceHash)), Result.IfaceHash);
     Result.Iface     := Result.Iface + Head;
+    Result.GenericSettings := R.GetStr();
     Result.Code      := R.GetStr();
     Result.Code      := Result.Code + R.GetStr();
   except
@@ -2253,31 +2517,204 @@ begin
   end;
 end;
 
-// Puts a checked unit into the context: its imports, then the unit
-function ReadUnit(ctx: TCompilerContext; Data: TUnitData; const Import: TUnitImport; const DocPos: TDocPos): Int32;
+// ----------------------------------------------------------------------------
+// Reading units: one, or a group
+
+function TGroupReader.IndexOf(UnitID: Int32): Int32;
+begin
+  Result := High(Units);
+  while (Result >= 0) and (Units[Result].UnitID <> UnitID) do Dec(Result);
+end;
+
+// The unit is the one that is compiled now, as in TCompilerContext.ImportUnit
+procedure TGroupReader.Enter(k: Int32);
+begin
+  ctx.FCompilingStack.Add(ctx.Units[Units[k].UnitID].Name);
+  if Units[k].Alias <> '' then ctx.FNamespaceStack.Add(Units[k].Alias + '::');
+  ctx.SwapUnit(Units[k].UnitID);
+end;
+
+procedure TGroupReader.Leave(Previous: Int32);
+begin
+  if Units[IndexOf(ctx.CurrentUnit)].Alias <> '' then ctx.FNamespaceStack.Pop();
+  ctx.FCompilingStack.Pop();
+  ctx.SwapUnit(Previous);
+end;
+
+// Imports First to Last of unit k, which is entered. The first that asks for a
+// unit runs its code.
+procedure TGroupReader.ImportsOf(k, First, Last: Int32);
 var
-  R: TUnitReader;
-  Bytes, Names: TByteReader;
-  i, n, Importer: Int32;
-  Key, Spelling, SavedPrivate, Pascal: string;
-  Known: TStringToObject;
-  Generated, SavedRecord, SavedDeclare: Boolean;
+  i, m: Int32;
+  Import: TUnitImport;
+begin
+  for i := First to Last do
+  begin
+    Import := Units[k].Data.Imports[i].Import;
+    ctx.FSettings := Import.Settings;
+    Units[k].Inits[i]     := -1;
+    Units[k].InitUnits[i] := -1;
+    if not Units[k].Data.IsMember(Import) then
+    begin
+      ctx.ImportUnit(Import.Path, Import.Alias, NoDocPos, Import.UsesUnit);
+      Units[k].Inits[i] := ctx.ImportedInit;
+      Continue;
+    end;
+
+    m := 0;
+    while Units[k].Data.Group[m].Key <> Import.Key do Inc(m);
+    ctx.NoteUsedNS(Units[m].Alias);
+    if Units[m].UnitID = 0 then
+    begin
+      Visit(m);
+      Units[k].InitUnits[i] := m;
+    end;
+    ctx.NoteUses(Units[m].UnitID);
+  end;
+end;
+
+// The implementation of unit k and what comes after it
+procedure TGroupReader.Rest(k: Int32);
+begin
+  ImportsOf(k, Units[k].Data.IfaceImports, High(Units[k].Data.Imports));
+  Units[k].Finalizer := XTree_RunSection.Create(-1, ctx, NoDocPos);
+  ctx.UnitFinalizers += Units[k].Finalizer;
+end;
+
+// See TCompilerContext.MarkInterfaceDone
+procedure TGroupReader.RunWaiting(k: Int32);
+var
+  i, m, Previous: Int32;
+  Now: array of Int32;
+begin
+  if InInterface > 0 then Exit;
+  Now   := Queue;
+  Queue := nil;
+  for i := 0 to High(Now) do
+  begin
+    m := Now[i];
+    Insert(m, Units[k].Waiting, Length(Units[k].Waiting));
+    Previous := ctx.CurrentUnit;
+    Enter(m);
+    Rest(m);
+    Leave(Previous);
+  end;
+end;
+
+// The units in the order the compiler gets to them from unit k, also those
+// that a group imports: what is initialized when, and which globals are
+// released first, is as it is from source.
+procedure TGroupReader.Visit(k: Int32);
+var
+  Data: TUnitData;
+  Import: TUnitImport;
+  ID, Previous: Int32;
+begin
+  Data   := Units[k].Data;
+  Import := Data.Group[k];
+  ID     := ctx.NewUnit(Import.ResolvedPath);
+  Units[k].UnitID := ID;
+  ctx.UnitIDs[Import.Key]   := ID;
+  ctx.Units[ID].Key         := Import.Key;
+  ctx.Units[ID].FileHash    := Data.IfaceHash;
+  ctx.Units[ID].SourceHash  := Data.SourceHash;
+  ctx.Units[ID].Included    := Data.Included;
+  // what the import node looks for when it compiles its bodies
+  ctx.FUnitASTCache[Import.Key] := XTree_ExprList.Create(XNodeArray(nil), ctx, NoDocPos);
+  SetLength(Units[k].Inits, Length(Data.Imports));
+  SetLength(Units[k].InitUnits, Length(Data.Imports));
+
+  Previous := ctx.CurrentUnit;
+  Enter(k);
+  if Data.IfaceImports >= 0 then
+  begin
+    Inc(InInterface);
+    ImportsOf(k, 0, Data.IfaceImports - 1);
+    Dec(InInterface);
+    RunWaiting(k);
+    Units[k].RunsRest := InInterface = 0;
+    if InInterface > 0 then
+      Insert(k, Queue, Length(Queue))
+    else
+      Rest(k);
+  end else
+  begin
+    Data.IfaceImports := 0; // all is the rest, in the same section
+    Rest(k);
+    Data.IfaceImports := -1;
+  end;
+  Leave(Previous);
+end;
+
+// A type made from a generic that another unit has made as well is the same
+// type: IsMapped. The names of types come before the types.
+procedure TGroupReader.FindMapped(var R: TUnitReader);
+var
+  i, k, n: Int32;
+  Number: Int64;
+  At, List: TByteReader;
+  Key: string;
+  Generated: Boolean;
+  Known: XType;
+begin
+  At := R.TypeNames;
+  n  := At.GetCount();
+  List.Start(At.GetStr());
+  for i := 0 to n - 1 do
+  begin
+    Key := List.GetStr();
+    List.GetStr();
+    Generated := List.GetBool();
+    Number    := List.Get();
+    k := IndexOf(R.UnitID);
+    if Number < 0 then
+    begin
+      // of another unit: of this group?
+      if -1 - Number > High(R.UnitRefs) then Damaged();
+      k := IndexOf(R.UnitRefs[-1 - Number]);
+      Number := List.Get() + 1;
+    end;
+    if (not Generated) or (Number <= 0) or (k < 0) then Continue;
+    Known := ctx.TypeDecl[0].GetDef(Key, nil);
+    if (Known = nil) or (ctx.TypeUnits.GetDef(Key, 0) <> 0) then Continue;
+    if Number > Length(Units[k].Types) then
+    begin
+      SetLength(Units[k].Types, Number);
+      SetLength(Units[k].IsMapped, Number);
+    end;
+    Units[k].Types[Number - 1]    := Known;
+    Units[k].IsMapped[Number - 1] := True;
+    R.MappedTypes[PtrUInt(Known)] := 1;
+  end;
+end;
+
+// Puts a checked unit into the context: its imports, then the unit, and those
+// of its group
+function ReadUnit(ctx: TCompilerContext; Data: TUnitData; const Import: TUnitImport): Int32;
+var
+  R: TGroupReader;
+  Mapped: TPointerToInt;
+  Bytes: TByteReader;
+  i, k, Importer, First: Int32;
+  SavedPrivate: string;
+  SavedRecord, SavedDeclare: Boolean;
   Settings: TCompilerSettings;
-  T: XType;
-  NamesAt: SizeInt;
 begin
   ListPrelude(ctx);
-  R := Default(TUnitReader);
-  R.ctx    := ctx;
-  R.UnitID := ctx.NewUnit(Import.ResolvedPath);
-  Result   := R.UnitID;
-  ctx.UnitIDs[Import.Key] := Result;
-  ctx.Units[Result].Key        := Import.Key;
-  ctx.Units[Result].FileHash   := Data.IfaceHash;
-  ctx.Units[Result].SourceHash := Data.SourceHash;
-  ctx.Units[Result].Included   := Data.Included;
-  // what the import node looks for when it compiles its bodies
-  ctx.FUnitASTCache[Import.Key] := XTree_ExprList.Create(XNodeArray(nil), ctx, DocPos);
+  R := Default(TGroupReader);
+  R.ctx := ctx;
+  SetLength(R.Units, Length(Data.Members));
+  First  := 0;
+  Mapped := TPointerToInt.Create(@HashAddress);
+  for i := 0 to High(R.Units) do
+  begin
+    R.Units[i].ctx  := ctx;
+    R.Units[i].Data := Data.Members[i];
+    R.Units[i].MappedTypes := Mapped;
+    R.Units[i].Alias := Import.Alias;
+    if Length(R.Units) > 1 then R.Units[i].Alias := AliasOf(Data.Group[i].Key);
+    if Data.Members[i] = Data then First := i;
+  end;
 
   // as in TCompilerContext.ImportUnit
   Settings     := ctx.FSettings;
@@ -2288,93 +2725,68 @@ begin
   ctx.PrivateNamespace := '';
   ctx.RecordInterface  := False;
   ctx.DeclarePrivate   := False;
-  ctx.FCompilingStack.Add(Import.ResolvedPath);
-  if Import.Alias <> '' then ctx.FNamespaceStack.Add(Import.Alias + '::');
   try
-    ctx.SwapUnit(Result);
     Inc(ctx.LoadingImports);
-    SetLength(R.Inits, Length(Data.Imports));
-    for i := 0 to High(Data.Imports) do
-    begin
-      ctx.FSettings := Data.Imports[i].Import.Settings;
-      ctx.ImportUnit(Data.Imports[i].Import.Path, Data.Imports[i].Import.Alias, DocPos, Data.Imports[i].Import.UsesUnit);
-      R.Inits[i] := ctx.ImportedInit;
-    end;
+    R.Visit(First);
     Dec(ctx.LoadingImports);
-    ctx.SwapUnit(Importer);
+    Result := R.Units[First].UnitID;
 
-    Bytes.Start(Data.Iface);
-    R.GetUnits(Bytes);
-    Pascal  := Bytes.GetStr();
-    NamesAt := Bytes.Pos;
-    R.GetDeclaredTypes(Bytes);
-
-    // the variables and classes need the types, which come after them
-    n := R.UnitID;
-    Names := Bytes;
-    Bytes.GetCount(); Bytes.GetStr();
-    Bytes.GetCount(); Bytes.GetStr();
-    R.GetTypes(Bytes);
-    if Length(ctx.UnitTypes) <= n then SetLength(ctx.UnitTypes, n + 1);
-    ctx.UnitTypes[n] := R.Types;
-
-    // the names of the types; Bytes is at the generics now
-    i := Bytes.Pos;
-    Bytes.Pos := NamesAt;
-    n := Bytes.GetCount();
-    NamesAt := i;
-    Bytes.Start(Bytes.GetStr());
-    if Pascal <> '' then
+    if Length(ctx.UnitTypes) < Length(ctx.Units) then
+      SetLength(ctx.UnitTypes, Length(ctx.Units));
+    for i := 0 to High(R.Units) do
     begin
-      Known := TStringToObject.Create(@HashStr);
-      try
-        for i := 0 to n - 1 do
-        begin
-          Key := Bytes.GetStr();
-          Bytes.GetStr();
-          Bytes.GetBool();
-          Known[Key] := R.GetType(Bytes);
-        end;
-        ctx.SwapUnit(Result);
-        R.ParsePascalSource(Pascal, Known);
-        ctx.SwapUnit(Importer);
-      finally
-        Known.Free();
-      end;
-      Bytes.Pos := 0;
+      if R.Units[i].UnitID = 0 then Damaged();
+      R.Units[i].Split();
     end;
-    for i := 0 to n - 1 do
+    for i := 0 to High(R.Units) do
+      R.FindMapped(R.Units[i]);
+    for i := 0 to High(R.Units) do
     begin
-      Key       := Bytes.GetStr();
-      Spelling  := Bytes.GetStr();
-      Generated := Bytes.GetBool();
-      T         := R.GetType(Bytes);
-      ctx.TypeDecl[0][Key] := T;
-      if Generated then
-        ctx.TypeUnits[Key] := 0
-      else
-        ctx.TypeUnits[Key] := Result;
-      ctx.NoteDeclared(ctx.DeclaredTypes, Key, 0);
-      if Spelling <> Key then ctx.NoteSpelling(Spelling);
+      R.Units[i].GetTypes(R.Units[i].Rest);
+      R.Units[i].IfaceTypes := R.Units[i].TypesRead;
+      ctx.UnitTypes[R.Units[i].UnitID] := R.Units[i].Types;
+    end;
+    for i := 0 to High(R.Units) do
+    begin
+      R.Enter(i);
+      R.Units[i].ParsePascalSource();
+      R.Leave(Importer);
     end;
 
-    Bytes := Names;       // at the variables; the classes first
-    Bytes.GetCount(); Bytes.GetStr();
-    R.GetClasses(Bytes);
-    R.GetDeclaredVars(Names);
+    for i := 0 to High(R.Units) do R.Units[i].NameTypes();
+    for i := 0 to High(R.Units) do R.Units[i].GetClasses(R.Units[i].Classes);
+    for i := 0 to High(R.Units) do R.Units[i].GetDeclaredVars(R.Units[i].Vars);
 
-    Bytes.Start(Data.Code);
-    R.GetUnits(Bytes);
-    R.GetCode(Bytes);
+    for i := 0 to High(R.Units) do
+    begin
+      Bytes.Start(R.Units[i].Data.Code);
+      R.Units[i].GetUnits(Bytes);
+      R.Units[i].GetCode(Bytes);
+      ctx.UnitTypes[R.Units[i].UnitID] := R.Units[i].Types;
+    end;
+    // others refer only to the types of the interface
+    for i := 0 to High(R.Units) do
+      ctx.UnitTypes[R.Units[i].UnitID] := Copy(R.Units[i].Types, 0, R.Units[i].IfaceTypes);
 
-    ctx.SwapUnit(Result);
-    Bytes.Start(Data.Iface);
-    Bytes.Pos := NamesAt;
-    R.GetTemplates(Bytes);
-    ctx.SwapUnit(Importer);
+    for i := 0 to High(R.Units) do
+    begin
+      for k := 0 to High(R.Units[i].InitUnits) do
+        if R.Units[i].InitUnits[k] >= 0 then
+          R.Units[i].Inits[k] := R.Units[R.Units[i].InitUnits[k]].FirstSection;
+      for k := 0 to High(R.Units[i].Waiting) do
+        R.Units[i].Waiting[k] := R.Units[R.Units[i].Waiting[k]].FirstSection + R.Units[R.Units[i].Waiting[k]].Data.Rest;
+      R.Units[i].PatchSections();
+    end;
+    ctx.ImportedInit := R.Units[First].FirstSection;
+
+    for i := 0 to High(R.Units) do
+    begin
+      R.Enter(i);
+      R.Units[i].GetTemplates(R.Units[i].Rest);
+      R.Leave(Importer);
+    end;
   finally
-    if Import.Alias <> '' then ctx.FNamespaceStack.Pop();
-    ctx.FCompilingStack.Pop();
+    Mapped.Free();
     ctx.PrivateNamespace := SavedPrivate;
     ctx.RecordInterface  := SavedRecord;
     ctx.DeclarePrivate   := SavedDeclare;
@@ -2392,6 +2804,7 @@ begin
   ForceDirectories(FDirectory);
   FKnown   := TStringToIntDict.Create(@HashStr);
   FRefused := TStringToIntDict.Create(@HashStr);
+  FUsesOf  := TStringToIntDict.Create(@HashStr);
 end;
 
 destructor TUnitCache.Destroy;
@@ -2399,6 +2812,7 @@ begin
   Reset();
   FKnown.Free();
   FRefused.Free();
+  FUsesOf.Free();
   inherited;
 end;
 
@@ -2411,6 +2825,8 @@ begin
   FUnits := nil;
   FKnown.Clear();
   FRefused.Clear();
+  FUsesOf.Clear();
+  FUses     := nil;
   FBuilding := nil;
   FTouched  := nil;
   Built  := 0;
@@ -2524,6 +2940,7 @@ begin
   begin
     Dep := @Data.Imports[i];
     if ctx.FindUnitFile(Dep^.Import.Path, Folder, Dep^.Import.UsesUnit) <> Dep^.Import.ResolvedPath then Exit;
+    if Data.IsMember(Dep^.Import) then Continue;
     ctx.FCompilingStack.Add(Import.ResolvedPath);
     try
       Other := Ensure(ctx, Dep^.Import);
@@ -2572,14 +2989,199 @@ begin
   end;
 end;
 
+// What a Pascal file uses. (An Express file imports, and so gets a unit of its
+// own.)
+function TUnitCache.UsesOf(ctx: TCompilerContext; const Path: string): Int32;
+var
+  Known: SizeInt;
+  Ext, Found: string;
+  Names: TStringArray;
+  i, n: Int32;
+begin
+  if FUsesOf.Get(Path, Known) then Exit(Known);
+  Result := Length(FUses);
+  SetLength(FUses, Result + 1);
+  FUses[Result].Path := Path;
+  FUsesOf[Path] := Result;
+
+  Ext := LowerCase(ExtractFileExt(Path));
+  if Ext = '.xpr' then Exit;
+  try
+    Names := UsedUnits(TokenizePascal(Path, LoadFileContents(Path), ctx.IncludeSearchPaths(), nil), ctx);
+  except
+    on E: Exception do Exit; // the compiler says what is wrong with it
+  end;
+  for i := 0 to High(Names) do
+  begin
+    Found := ctx.FindUnitFile(Names[i], ExtractFileDir(Path), True);
+    if Found = '' then Continue;
+    n := Length(FUses[Result].Units);
+    SetLength(FUses[Result].Units, n + 1);
+    FUses[Result].Units[n].Path         := Names[i];
+    FUses[Result].Units[n].Alias        := XprCase(Names[i]);
+    FUses[Result].Units[n].UsesUnit     := True;
+    FUses[Result].Units[n].Key          := '#uses:' + XprCase(Names[i]);
+    FUses[Result].Units[n].ResolvedPath := Found;
+    FUses[Result].Units[n].InitSection  := -1;
+  end;
+end;
+
+// The units that this one uses, directly or not, and that use it. In the order
+// of their paths, so it is the same group for each of them. Just the unit when
+// there are none.
+function TUnitCache.FindGroup(ctx: TCompilerContext; const Import: TUnitImport): TUnitImportArray;
+var
+  Seen: TUnitImportArray;
+  Index: TStringToIntDict;
+  Back: array of Boolean;
+  i, k, n: Int32;
+  Changed: Boolean;
+  Swap: TUnitImport;
+begin
+  SetLength(Result, 1);
+  Result[0] := Import;
+  if not Import.UsesUnit then Exit;
+
+  Index := TStringToIntDict.Create(@HashStr);
+  try
+    SetLength(Seen, 1);
+    Seen[0] := Import;
+    Index[Import.ResolvedPath] := 0;
+    i := 0;
+    while i < Length(Seen) do
+    begin
+      n := UsesOf(ctx, Seen[i].ResolvedPath);
+      for k := 0 to High(FUses[n].Units) do
+        if not Index.Contains(FUses[n].Units[k].ResolvedPath) then
+        begin
+          Index[FUses[n].Units[k].ResolvedPath] := Length(Seen);
+          Insert(FUses[n].Units[k], Seen, Length(Seen));
+        end;
+      Inc(i);
+    end;
+
+    SetLength(Back, Length(Seen));
+    Back[0] := True;
+    repeat
+      Changed := False;
+      for i := High(Seen) downto 1 do
+      begin
+        if Back[i] then Continue;
+        n := UsesOf(ctx, Seen[i].ResolvedPath);
+        for k := 0 to High(FUses[n].Units) do
+          if Back[Index.GetDef(FUses[n].Units[k].ResolvedPath, 0)] then
+          begin
+            Back[i] := True;
+            Changed := True;
+            Break;
+          end;
+      end;
+    until not Changed;
+  finally
+    Index.Free();
+  end;
+
+  for i := 1 to High(Seen) do
+    if Back[i] then
+    begin
+      Seen[i].Settings := Import.Settings;
+      Insert(Seen[i], Result, Length(Result));
+    end;
+  for i := 1 to High(Result) do
+    for k := i downto 1 do
+      if Result[k].ResolvedPath < Result[k - 1].ResolvedPath then
+      begin
+        Swap          := Result[k];
+        Result[k]     := Result[k - 1];
+        Result[k - 1] := Swap;
+      end;
+end;
+
+// The unit's file and those of its group, if they are there and up to date
+function TUnitCache.Open(ctx: TCompilerContext; const Import: TUnitImport; const Request: string): TUnitData;
+var
+  Import2: TUnitImport;
+  Imports: TUnitImportArray;
+  Requests: TStringArray;
+  Hash: UInt64;
+  i, k: Int32;
+  OK: Boolean;
+begin
+  Result := ReadHead(ReadBytes(FileNameOf(Import, Request)));
+  if Result = nil then Exit;
+  SetLength(Result.Members, 1);
+  Result.Members[0] := Result;
+  if Length(Result.Group) <= 1 then
+  begin
+    SetLength(Result.Group, 1);
+    Result.Group[0] := Import;
+    if IsCurrent(ctx, Import, Result, Request) then Exit;
+    Result.Free();
+    Exit(nil);
+  end;
+
+  SetLength(Result.Members, Length(Result.Group));
+  SetLength(Imports, Length(Result.Group));
+  SetLength(Requests, Length(Result.Group));
+  OK := True;
+  for i := 0 to High(Result.Group) do
+  begin
+    Import2 := Result.Group[i];
+    Import2.Alias    := AliasOf(Import2.Key);
+    Import2.Settings := Import.Settings;
+    Imports[i]  := Import2;
+    Requests[i] := RequestKey(ctx, Import2);
+    if Import2.Key = Import.Key then
+      Result.Members[i] := Result
+    else
+      Result.Members[i] := ReadHead(ReadBytes(FileNameOf(Import2, Requests[i])));
+    OK := OK and (Result.Members[i] <> nil) and (Result.Members[i].Stamp = Result.Stamp);
+  end;
+  for i := 0 to High(Result.Members) do
+  begin
+    if not OK then Break;
+    // (not to ask for them again)
+    FKnown[Requests[i]] := -1;
+    OK := IsCurrent(ctx, Imports[i], Result.Members[i], Requests[i]);
+  end;
+
+  if not OK then
+  begin
+    for i := 0 to High(Result.Members) do
+    begin
+      // (it may be of another group now, or of none)
+      if Requests[i] <> Request then FKnown.Remove(Requests[i]);
+      if Result.Members[i] <> Result then Result.Members[i].Free();
+    end;
+    Result.Free();
+    Exit(nil);
+  end;
+
+  // what one of them declares shows through the others
+  Hash := 0;
+  for i := 0 to High(Result.Members) do
+    Hash := HashText(IntToStr(Int64(Result.Members[i].IfaceHash)), Hash);
+  for i := 0 to High(Result.Members) do
+  begin
+    Result.Members[i].IfaceHash := Hash;
+    if Result.Members[i] = Result then Continue;
+    Result.Members[i].Members := Result.Members;
+    k := Length(FUnits);
+    SetLength(FUnits, k + 1);
+    FUnits[k] := Result.Members[i];
+    FKnown[Requests[i]] := k;
+  end;
+end;
+
 // The unit's file, made or made again if need be. nil: it has to be compiled
 // from source.
 function TUnitCache.Ensure(ctx: TCompilerContext; const Import: TUnitImport): TUnitData;
 var
-  Request, FileName, Bytes: string;
+  Request: string;
   Known: SizeInt;
-  Outer: TStringArray;
-  i: Int32;
+  Outer, Files, Requests: TStringArray;
+  Group: TUnitImportArray;
+  i, OuterBuilding: Int32;
 begin
   // (for the unit that is being built, and imports this one)
   SetLength(FTouched, Length(FTouched) + 1);
@@ -2596,27 +3198,31 @@ begin
   end;
   FKnown[Request] := -1; // also while it is made: units that import each other
 
-  FileName := FileNameOf(Import, Request);
-  Result   := ReadHead(ReadBytes(FileName));
-  if (Result <> nil) and not IsCurrent(ctx, Import, Result, Request) then
-  begin
-    Result.Free();
-    Result := nil;
-  end;
-
+  Result := Open(ctx, Import, Request);
   if Result = nil then
   begin
-    Outer    := FTouched;
-    FTouched := nil;
-    SetLength(FBuilding, Length(FBuilding) + 1);
-    FBuilding[High(FBuilding)] := Import.ResolvedPath;
+    Group := FindGroup(ctx, Import);
+    SetLength(Requests, Length(Group));
+    Outer         := FTouched;
+    OuterBuilding := Length(FBuilding);
+    FTouched      := nil;
+    for i := 0 to High(Group) do
+    begin
+      Requests[i] := RequestKey(ctx, Group[i]);
+      FKnown[Requests[i]] := -1;
+      Insert(Group[i].ResolvedPath, FBuilding, Length(FBuilding));
+    end;
     try
       try
-        Bytes := OnBuild(ctx, Import, Request);
-        Inc(Built);
+        Files := OnBuild(ctx, Group[0], Group, Requests);
+        Inc(Built, Length(Group));
       except
         on E: EUnitFile do
-          Bytes := WriteRefusal(Request, E.Message, Import.ResolvedPath, RefusalSources());
+        begin
+          SetLength(Files, Length(Group));
+          for i := 0 to High(Group) do
+            Files[i] := WriteRefusal(Requests[i], E.Message, Group[i].ResolvedPath, RefusalSources());
+        end;
         // an error in the source: compiling it in its place says so
         on E: Exception do
         begin
@@ -2625,13 +3231,14 @@ begin
         end;
       end;
     finally
-      SetLength(FBuilding, Length(FBuilding) - 1);
+      SetLength(FBuilding, OuterBuilding);
       for i := 0 to High(FTouched) do
         Insert(FTouched[i], Outer, Length(Outer));
       FTouched := Outer;
     end;
-    WriteBytes(FileName, Bytes);
-    Result := ReadHead(Bytes);
+    for i := 0 to High(Group) do
+      WriteBytes(FileNameOf(Group[i], Requests[i]), Files[i]);
+    Result := Open(ctx, Import, Request);
     if Result = nil then Exit;
   end;
 
@@ -2650,25 +3257,40 @@ end;
 // import of a unit decides with what settings it is compiled.
 function TUnitCache.Fits(ctx: TCompilerContext; Data: TUnitData): Boolean;
 var
-  i: Int32;
+  i, m: Int32;
   Known: SizeInt;
+  Unit_: TUnitData;
 begin
   if Data = nil then Exit(False);
-  for i := 0 to High(Data.Imports) do
-    if ctx.UnitIDs.Get(Data.Imports[i].Import.Key, Known) then
+  for m := 0 to High(Data.Members) do
+  begin
+    Unit_ := Data.Members[m];
+    // (one of the group is compiled from source)
+    if (Length(Data.Members) > 1) and ctx.UnitIDs.Contains(Data.Group[m].Key) then Exit(False);
+    for i := 0 to High(Unit_.Imports) do
     begin
-      if ctx.Units[Known].FileHash <> Data.Imports[i].IfaceHash then Exit(False);
-    end
-    else if not Fits(ctx, Ensure(ctx, Data.Imports[i].Import)) then
-      Exit(False);
+      if Data.IsMember(Unit_.Imports[i].Import) then Continue;
+      if ctx.UnitIDs.Get(Unit_.Imports[i].Import.Key, Known) then
+      begin
+        if ctx.Units[Known].FileHash <> Unit_.Imports[i].IfaceHash then Exit(False);
+      end
+      else if not Fits(ctx, Ensure(ctx, Unit_.Imports[i].Import)) then
+        Exit(False);
+    end;
+  end;
   Result := True;
 end;
 
 function TUnitCache.Load(ctx: TCompilerContext; const Import: TUnitImport; const DocPos: TDocPos): Int32;
-var Data: TUnitData;
+var
+  Data: TUnitData;
+  i: Int32;
 begin
-  // the program of OnBuild imports just the unit that is to be compiled
+  // the program of OnBuild imports just the unit that is to be compiled, or
+  // the first of a group
   if ctx.RecordUnits and (ctx.CurrentUnit = 1) then Exit(0);
+  for i := 0 to High(ctx.LinkedUnits) do
+    if ctx.LinkedUnits[i].Key = Import.Key then Exit(0);
 
   Data := Ensure(ctx, Import);
   if (Data <> nil) and not Fits(ctx, Data) then
@@ -2683,8 +3305,8 @@ begin
       Refuse('it imports ' + Import.ResolvedPath + ', which has no file');
     Exit(0);
   end;
-  Result := ReadUnit(ctx, Data, Import, DocPos);
-  if not ctx.RecordUnits then Inc(Loaded);
+  Result := ReadUnit(ctx, Data, Import);
+  if not ctx.RecordUnits then Inc(Loaded, Length(Data.Members));
 end;
 
 end.
