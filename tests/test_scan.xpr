@@ -215,6 +215,20 @@ func test_insert()
   s.Insert(0, 'a')
   sc_check((s.Len() = 2) and (s[0] = 'a') and (s[1] = 'b'), 'insert of strings')
 
+// -- the user's Min is not the library's ----------------------
+func Min(a, b: Int): Int
+  Result := 42
+
+func test_sort_user_min()
+  var a, w: array of Int
+  for (var i := 0; i < 40; i += 1) do
+    a.Append(40 - i)
+    w.Append(40 - i)
+  a.Sort()
+  sc_check((a[0] = 1) and (a[1] = 2) and (a[39] = 40), 'sort beside a function named Min')
+  a.Sort(w)
+  sc_check((a[0] = 40) and (a[39] = 1), 'weighted sort beside it')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
@@ -222,3 +236,4 @@ test_dictionary_keys()
 test_loop_record()
 test_sort_managed()
 test_insert()
+test_sort_user_min()

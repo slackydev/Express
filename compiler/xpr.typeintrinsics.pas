@@ -135,7 +135,9 @@ const
     'if N <= 1 then return;                                    ' + LineEnding +
     'var L := 0;                                               ' + LineEnding +
     'while L < N do                                            ' + LineEnding +
-    '  Self.InsertionSort(L, Min(L + RUN - 1, N - 1))          ' + LineEnding +
+    '  var E := L + RUN - 1                                    ' + LineEnding +
+    '  if E >= N then E := N - 1                               ' + LineEnding +
+    '  Self.InsertionSort(L, E)                                ' + LineEnding +
     '  L += RUN                                                ' + LineEnding +
     '                                                          ' + LineEnding +
     'buf.SetLen(N)                                             ' + LineEnding +
@@ -210,7 +212,8 @@ const
     'var L := 0;'                                              + LineEnding +
     JIT_RC_STATE                                               + LineEnding +
     'while L < N do'                                           + LineEnding +
-    '  var R := Min(L + RUN - 1, N - 1)'                       + LineEnding +
+    '  var R := L + RUN - 1'                                   + LineEnding +
+    '  if R >= N then R := N - 1'                              + LineEnding +
     '  var i := L + 1'                                         + LineEnding +
     '  while i <= R do'                                        + LineEnding +
     '    var key  := loc[i]'                                   + LineEnding +
