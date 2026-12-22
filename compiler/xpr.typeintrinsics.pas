@@ -1105,6 +1105,7 @@ var
   Body: XTree_ExprList;
   ItemType, PItemType: XType;
   TDisposalProto, TCopyProto: XType_Method;
+  MaxBytes: SizeInt;
 begin
   if SelfType = nil then Exit(nil);
   if not (SelfType is XType_Array) then Exit(nil);
@@ -1139,6 +1140,15 @@ begin
       Body.List += Assign(Id('dispose'), Id('__pdispose__' + TDisposalProto.Hash()));
       Body.List += Assign(Id('copy'),    Id('__passign__'  + TCopyProto.Hash()));
     end;
+
+    // a length whose size in bytes would wrap around, or is more than a
+    // process can have (128 TB)
+    MaxBytes := High(SizeInt) - ARRAY_HEADER_SIZE;
+    if SizeOf(SizeInt) = 8 then MaxBytes := MaxBytes div 65536;
+    if ItemType.Size > 0 then
+      Body.List += IfStmt(
+        BinOp(op_GT, Id(ArgName), IntLiteral(MaxBytes div ItemType.Size)),
+        ExprList([Call('__out_of_memory', [])]), nil);
 
     Body.List += VarDecl(['raw'], FContext.GetType(xtPointer), SelfAsPtr());
     // no managed items: nothing to dispose or assign, the native version
