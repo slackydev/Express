@@ -9,6 +9,9 @@ import 'tests/test_bitwise.xpr'
 print 'Running test_fieldinvoke:'
 import 'tests/test_fieldinvoke.xpr'
 
+print 'Running lambda_block:'
+import 'tests/units/lambda_block.xpr' as LambdaBlock
+
 print 'Running test_for_in:'
 import 'tests/test_for_in.xpr'
 
