@@ -131,6 +131,7 @@ type
     procedure SAR_Reg32_CL(DestReg: EReg);
     procedure Normalize_Int_Reg(Reg: EReg; BaseType: EExpressBaseType);
     procedure LEA_Reg_Disp(DestReg, BaseReg: EReg; Offset: Int32);
+    function  JumpIfInFrame(AddrReg: EReg; Offset, Size: Int32): PInt32;
     procedure LEA_Reg_Mem(DestReg, BaseReg, IndexReg: EReg; Scale: Byte);
     procedure EmitIndexed(Reg: Byte; BaseReg, IndexReg: EReg; Scale: Byte; Offset: Int32);
     procedure Load_Int_Indexed(BaseType: EExpressBaseType; DestReg, BaseReg, IndexReg: EReg; Scale: Byte; Offset: Int32);
@@ -240,6 +241,7 @@ type
     procedure SpillAliased(const Aliased: TFrameRanges);
     procedure ForgetAliased(const Aliased: TFrameRanges);
     function  DirtyLocal(Reg: EXMMReg; out Local: TOperand): Boolean;
+    function  CachedLocal(Reg: EXMMReg; out Local: TOperand): Boolean;
     function  FindReg(Offset: PtrInt; out Reg: EXMMReg): Boolean;
     function  Take(Offset: PtrInt; out Reg: EXMMReg): Boolean;
     function  GetFreeScratch(MarkAsUsed: Boolean = False; Exclude: TXMMRegSet = []): EXMMReg;
@@ -281,6 +283,7 @@ type
     procedure SpillAliased(const Aliased: TFrameRanges);
     procedure ForgetAliased(const Aliased: TFrameRanges);
     function  DirtyLocal(Idx: Int32; out Reg: EReg; out Local: TOperand): Boolean;
+    function  CachedLocal(Idx: Int32; out Reg: EReg; out Local: TOperand): Boolean;
     function  GetReg(const arg: TOperand; ExclMask: Byte = 0): EReg;
     function  GetResultReg(const dest: TOperand; ExclMask: Byte = 0): EReg;
     function  GetScratch(ExclMask: Byte = 0): EReg;
@@ -710,6 +713,18 @@ begin
   EmitMem(DestReg, BaseReg, Offset);
 end;
 
+// Jumps when 8 bytes or less from [AddrReg + Offset] on may touch the first
+// Size bytes of the frame. Uses r11, which the allocators do not know of.
+function TJitEmitter.JumpIfInFrame(AddrReg: EReg; Offset, Size: Int32): PInt32;
+begin
+  Offset := Offset + 7;
+  Size   := Size + 7;
+  WriteBytes([$4C,$8D,$98+Ord(AddrReg)]); WriteBytes(@Offset, 4); // lea r11, [AddrReg+Offset]
+  WriteBytes([$49,$29,$DB]);                            // sub r11, rbx
+  WriteBytes([$49,$81,$FB]); WriteBytes(@Size, 4);      // cmp r11, Size
+  Result := Jcc_Rel32(jb);
+end;
+
 procedure TJitEmitter.LEA_Reg_Mem(DestReg, BaseReg, IndexReg: EReg; Scale: Byte);
 var sb: Byte;
 begin
@@ -1137,6 +1152,13 @@ function TXMMRegisterAllocator.DirtyLocal(Reg: EXMMReg; out Local: TOperand): Bo
 begin
   Local  := Regs[Reg].VarArg;
   Result := Regs[Reg].IsDirty and Isset(Reg) and (Local.Pos = mpLocal) and (Local.Data.Addr >= 0);
+end;
+
+// The variable Reg holds, whether memory has its value or not
+function TXMMRegisterAllocator.CachedLocal(Reg: EXMMReg; out Local: TOperand): Boolean;
+begin
+  Local  := Regs[Reg].VarArg;
+  Result := Isset(Reg) and (Local.Pos = mpLocal) and (Local.Data.Addr >= 0);
 end;
 
 procedure TXMMRegisterAllocator.AnalyzeTrace(CodeList: PBytecodeInstruction; Count: Integer; Settings: PCompilerSettings; const Aliased: TFrameRanges);

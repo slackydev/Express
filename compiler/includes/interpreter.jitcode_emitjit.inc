@@ -202,12 +202,13 @@ type
     ckOverflow,   // no stack left for a call
     ckStop,       // the script was told to stop
     ckGrowArgs,   // a push needs room
+    ckOwnFrame,   // a store through a pointer into the block's own frame
     ckFault       // a bad pointer
   );
 
-  // a variable whose value is in a register only
+  // a variable that is in a register, and if Dirty in there only
   TColdSpill = record
-    InXMM: Boolean;
+    InXMM, Dirty: Boolean;
     Gpr: EReg;
     Xmm: EXMMReg;
     Local: TOperand;
@@ -218,7 +219,7 @@ type
     At: Int32;             // the instruction
     Jump: PInt32;          // the jump that leads here
     Resume: PByte;
-    Lo, Hi: PByte;         // ckFault: the code that may fault
+    Lo, Hi: PByte;         // ckFault: the code that may fault, ckOwnFrame: the store
     Spills: array of TColdSpill;
   end;
 
@@ -351,6 +352,7 @@ var
   val_type, dest_type   : EExpressBaseType;
   SuccessLabel: PByte;
   hasCalls    : Boolean;
+  guard       : Boolean;           // see WorthGuard
   isBody      : Boolean;           // a native body, see CompileNativeBodies
   usesCtx     : Boolean;           // calls the host in its normal course
   saveArgs    : Boolean;           // may leave arguments on the ArgStack when it raises
@@ -359,6 +361,8 @@ var
   MaxSize     : SizeInt;
   Colds       : array of TColdCode;
   ColdCount   : Int32;
+  HasCase     : Boolean;           // a jump table in it
+  LocalsEnd   : Int32;             // the locals a register may hold are below it
   NodeCode    : array of record Node: Int32; Code: PByte; end; // see EmitHandlers
   AliasList   : TFrameRanges;
   Overlaid    : TFrameRanges;     // see FindOverlaid
@@ -416,39 +420,94 @@ var
     Inc(ColdCount);
   end;
 
+  // Notes for cold code C what the registers hold now: all of it, or only what
+  // memory does not have the value of
+  procedure NoteRegisters(C: Int32; All: Boolean);
+  var
+    k, n: Int32;
+    x: EXMMReg;
+    s: TColdSpill;
+    other: TOperand;
+    r: EReg;
+  begin
+    n := 0;
+    SetLength(Colds[C].Spills, 5 + Ord(High(EXMMReg)) + 1);
+    FillChar(s, SizeOf(s), 0);
+    for k := 0 to 4 do
+      if GPRAlloc.CachedLocal(k, s.Gpr, s.Local) then
+      begin
+        s.Dirty := GPRAlloc.DirtyLocal(k, r, other);
+        if not All and not s.Dirty then Continue;
+        Colds[C].Spills[n] := s;
+        Inc(n);
+      end;
+    s.InXMM := True;
+    for x := Low(EXMMReg) to High(EXMMReg) do
+      if XMMAlloc.CachedLocal(x, s.Local) then
+      begin
+        s.Dirty := XMMAlloc.DirtyLocal(x, other);
+        if not All and not s.Dirty then Continue;
+        s.Xmm := x;
+        Colds[C].Spills[n] := s;
+        Inc(n);
+      end;
+    SetLength(Colds[C].Spills, n);
+  end;
+
   // The code from Start to here follows a script's pointer. The registers'
   // unsaved variables have to be written back if it is a bad one.
   procedure MarkAccess(Start: PByte);
   {$IFDEF xpr_JitFaultMap}
-  var
-    c, k: Int32;
-    x: EXMMReg;
-    s: TColdSpill;
+  var c: Int32;
   begin
     if First < 0 then Exit;
     c := AddCold(ckFault, nil);
     Colds[c].Lo := Start;
     Colds[c].Hi := Emitter.CurrentPosition;
-    FillChar(s, SizeOf(s), 0);
-    for k := 0 to 4 do
-      if GPRAlloc.DirtyLocal(k, s.Gpr, s.Local) then
-      begin
-        SetLength(Colds[c].Spills, Length(Colds[c].Spills) + 1);
-        Colds[c].Spills[High(Colds[c].Spills)] := s;
-      end;
-    s.InXMM := True;
-    for x := Low(EXMMReg) to High(EXMMReg) do
-      if XMMAlloc.DirtyLocal(x, s.Local) then
-      begin
-        s.Xmm := x;
-        SetLength(Colds[c].Spills, Length(Colds[c].Spills) + 1);
-        Colds[c].Spills[High(Colds[c].Spills)] := s;
-      end;
+    NoteRegisters(c, False);
   end;
   {$ELSE}
   begin
   end;
   {$ENDIF}
+
+  // Is a check where a store goes cheaper than to write back and read again?
+  // Measured, it is where the next step waits for what would be read again: a
+  // loop around a `case`, as in an interpreter, with more in the registers than
+  // a variable or two. Straight code runs ahead of the reads and gains nothing.
+  function WorthGuard(): Boolean;
+  var
+    k, n: Int32;
+    x: EXMMReg;
+    r: EReg;
+    held: TOperand;
+  begin
+    if (LocalsEnd = 0) or not HasCase then Exit(False);
+    n := 0;
+    for k := 0 to 4 do
+      if GPRAlloc.CachedLocal(k, r, held) then Inc(n);
+    for x := Low(EXMMReg) to High(EXMMReg) do
+      if XMMAlloc.CachedLocal(x, held) then Inc(n);
+    Result := n > 2;
+  end;
+
+  // The code for a store through a pointer comes next. It may point into this
+  // very frame, whether by the script's design or not: then what is in the
+  // registers has to be written back before, and read again after the store.
+  // That is found out when it runs, all other stores leave the registers be.
+  // Returns the cold code, for EndStore.
+  function GuardStore(Addr: EReg; Offset: Int32): Int32;
+  begin
+    Result := AddCold(ckOwnFrame, Emitter.JumpIfInFrame(Addr, Offset, LocalsEnd));
+    Colds[Result].Lo := Emitter.CurrentPosition;
+    NoteRegisters(Result, True);
+  end;
+
+  procedure EndStore(Cold: Int32);
+  begin
+    Colds[Cold].Hi     := Emitter.CurrentPosition;
+    Colds[Cold].Resume := Emitter.CurrentPosition;
+  end;
 
   // Before a read, after a write through a pointer that may point at a local
   // whose address was taken
@@ -1514,6 +1573,16 @@ var
       loc^ := PtrInt(Target) - PtrInt(loc) - 4;
     end;
 
+    procedure WriteBack(const Cold: TColdCode);
+    var n: Int32;
+    begin
+      for n := 0 to High(Cold.Spills) do
+        if Cold.Spills[n].Dirty then
+          with Cold.Spills[n] do
+            if InXMM then Emitter.Store_Float_Result(Local, Xmm)
+            else          Emitter.Store_Int_Result(Local, Gpr);
+    end;
+
     // leave the block: the interpreter runs this instruction
     procedure BailOut();
     begin
@@ -1529,6 +1598,18 @@ var
       node := NodeAt(i);
       {$ENDIF}
       if Colds[c].Jump <> nil then Here(Colds[c].Jump);
+
+      if Colds[c].Kind = ckOwnFrame then
+      begin
+        WriteBack(Colds[c]);
+        Emitter.WriteBytes(Colds[c].Lo, PtrUInt(Colds[c].Hi) - PtrUInt(Colds[c].Lo));
+        for k := 0 to High(Colds[c].Spills) do
+          with Colds[c].Spills[k] do
+            if InXMM then Emitter.Load_Float_Operand(Local, Xmm)
+            else          Emitter.Load_Int_Operand(Local, Gpr);
+        JumpBack(Colds[c].Resume);
+        Continue;
+      end;
 
       if Colds[c].Kind = ckDivMinusOne then
       begin
@@ -1595,10 +1676,7 @@ var
         ckFault:
           begin
             Colds[c].Resume := Emitter.CurrentPosition;
-            for k := 0 to High(Colds[c].Spills) do
-              with Colds[c].Spills[k] do
-                if InXMM then Emitter.Store_Float_Result(Local, Xmm)
-                else          Emitter.Store_Int_Result(Local, Gpr);
+            WriteBack(Colds[c]);
             // without a JitCtx it is the FFI's to handle: fault again, here
             Emitter.MOV_Reg_JitCtx(rax);
             Emitter.TEST_Reg_Reg(rax, rax);
@@ -2215,10 +2293,17 @@ begin
   for i := 0 to High(Overlaid) do
     inMemory[Length(AliasList) + i] := Overlaid[i];
 
-  HasTemps := False;
+  HasTemps  := False;
+  LocalsEnd := 0;
+  HasCase   := False;
   if First >= 0 then
   begin
     CollectLocals();
+    for i := 0 to Count - 1 do
+      if OwnCode[i].Code in [bcJTABLE, bcJTABLE32] then HasCase := True;
+    for i := 0 to Locals.Count - 1 do
+      if Locals.Items[i].Offset < MAX_FOLDED_OFFSET then
+        LocalsEnd := Max(LocalsEnd, Int32(Locals.Items[i].Offset) + SizeOf(Int64));
     FoldAddresses();
     if isBody then
     begin
@@ -2494,9 +2579,14 @@ begin
           // we have to spill first, all but what is not needed after this
           Release(ptr_arg, gA, excl);
           Release(bc.Args[1], gB, excl);
-          if IsSafe_ArrayStore() then
-            SpillAliased()
-          else begin
+          k := -1;
+          guard := not IsSafe_ArrayStore() and WorthGuard();
+          if IsSafe_ArrayStore() or guard then
+          begin
+            SpillAliased();
+            if guard then k := GuardStore(gA, bc.Args[3].Data.i32);
+          end else
+          begin
             GPRAlloc.SpillAll;
             XMMAlloc.SpillAllDirty;
           end;
@@ -2505,9 +2595,10 @@ begin
           access := Emitter.CurrentPosition;
           Emitter.Store_Int_Result_To_Addr(bc.Args[0], gB, gA, bc.Args[3].Data.i32);
           MarkAccess(access);
+          if k >= 0 then EndStore(k);
 
           // followed by full register invalidation
-          if not(IsSafe_ArrayStore()) then
+          if not(IsSafe_ArrayStore()) and (k < 0) then
           begin
             GPRAlloc.InvalidateAllIncludingVIP;
             XMMAlloc.InvalidateAllIncludingVIP;
@@ -2989,7 +3080,8 @@ begin
         begin
           // tricky, writing a piece to a memory that may be held in a regiester
           // we have to spill first
-          if not(IsSafe_ArrayStore()) then
+          guard := not IsSafe_ArrayStore() and WorthGuard();
+          if not IsSafe_ArrayStore() and not guard then
           begin
             GPRAlloc.SpillAll;
             XMMAlloc.SpillAllDirty;
@@ -3003,23 +3095,28 @@ begin
           ptr_arg.BaseType := xtInt64;
 
           gA := GPRAlloc.GetReg(ptr_arg);
+          Release(ptr_arg, gA, excl);
 
           ptr_arg.BaseType := dest_type;
           reg1 := XMMAlloc.GetReg(val_arg);
-          if IsSafe_ArrayStore() then SpillAliased();
-          access := Emitter.CurrentPosition;
           if val_type <> dest_type then begin
             //reg2 := XMMAlloc.Allocate;
             reg2 := XMMAlloc.GetFreeScratch(False, [reg1]);
             if dest_type = xtSingle then Emitter.CVTSD2SS_XMM_XMM(reg2, reg1)
             else                         Emitter.CVTSS2SD_XMM_XMM(reg2, reg1);
-            Emitter.Store_Float_Result_To_Addr(ptr_arg, reg2, gA, bc.Args[3].Data.i32);
-          end else
-            Emitter.Store_Float_Result_To_Addr(ptr_arg, reg1, gA, bc.Args[3].Data.i32);
+            reg1 := reg2;
+          end;
+
+          k := -1;
+          if IsSafe_ArrayStore() or guard then SpillAliased();
+          if guard then k := GuardStore(gA, bc.Args[3].Data.i32);
+          access := Emitter.CurrentPosition;
+          Emitter.Store_Float_Result_To_Addr(ptr_arg, reg1, gA, bc.Args[3].Data.i32);
           MarkAccess(access);
+          if k >= 0 then EndStore(k);
 
           // followed by full register invalidation
-          if not(IsSafe_ArrayStore()) then
+          if not(IsSafe_ArrayStore()) and (k < 0) then
           begin
             GPRAlloc.InvalidateAllIncludingVIP;
             XMMAlloc.InvalidateAllIncludingVIP;
@@ -3033,7 +3130,8 @@ begin
         begin
           // tricky, writing a piece to a memory that may be held in a regiester
           // we have to spill first
-          if not(IsSafe_ArrayStore()) then
+          guard := not IsSafe_ArrayStore() and WorthGuard();
+          if not IsSafe_ArrayStore() and not guard then
           begin
             GPRAlloc.SpillAll;
             XMMAlloc.SpillAllDirty;
@@ -3058,13 +3156,16 @@ begin
           end
           else if dest_type = xtSingle then Emitter.CVTSI2SS_XMM_Reg64(reg1, gB)
           else                              Emitter.CVTSI2SD_XMM_Reg(reg1, gB);
-          if IsSafe_ArrayStore() then SpillAliased();
+          k := -1;
+          if IsSafe_ArrayStore() or guard then SpillAliased();
+          if guard then k := GuardStore(gA, bc.Args[3].Data.i32);
           access := Emitter.CurrentPosition;
           Emitter.Store_Float_Result_To_Addr(ptr_arg, reg1, gA, bc.Args[3].Data.i32);
           MarkAccess(access);
+          if k >= 0 then EndStore(k);
 
           // followed by full register invalidation
-          if not(IsSafe_ArrayStore()) then
+          if not(IsSafe_ArrayStore()) and (k < 0) then
           begin
             GPRAlloc.InvalidateAllIncludingVIP;
             XMMAlloc.InvalidateAllIncludingVIP;
