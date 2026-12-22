@@ -133,6 +133,7 @@ type
     procedure LEA_Reg_Disp(DestReg, BaseReg: EReg; Offset: Int32);
     function  JumpIfInFrame(AddrReg: EReg; Offset, Size: Int32): PInt32;
     procedure LEA_Reg_Mem(DestReg, BaseReg, IndexReg: EReg; Scale: Byte);
+    procedure LEA_Indexed(DestReg, BaseReg, IndexReg: EReg; Scale: Byte; Offset: Int32);
     procedure EmitIndexed(Reg: Byte; BaseReg, IndexReg: EReg; Scale: Byte; Offset: Int32);
     procedure Load_Int_Indexed(BaseType: EExpressBaseType; DestReg, BaseReg, IndexReg: EReg; Scale: Byte; Offset: Int32);
     procedure Load_Float_Indexed(BaseType: EExpressBaseType; DestReg: EXMMReg; BaseReg, IndexReg: EReg; Scale: Byte; Offset: Int32);
@@ -242,6 +243,8 @@ type
     procedure ForgetAliased(const Aliased: TFrameRanges);
     function  DirtyLocal(Reg: EXMMReg; out Local: TOperand): Boolean;
     function  CachedLocal(Reg: EXMMReg; out Local: TOperand): Boolean;
+    function  IsVIPReg(Reg: EXMMReg): Boolean;
+    procedure Drop(Reg: EXMMReg);
     function  FindReg(Offset: PtrInt; out Reg: EXMMReg): Boolean;
     function  Take(Offset: PtrInt; out Reg: EXMMReg): Boolean;
     function  GetFreeScratch(MarkAsUsed: Boolean = False; Exclude: TXMMRegSet = []): EXMMReg;
@@ -750,6 +753,12 @@ begin
   end;
 end;
 
+procedure TJitEmitter.LEA_Indexed(DestReg, BaseReg, IndexReg: EReg; Scale: Byte; Offset: Int32);
+begin
+  WriteBytes([$48,$8D]);
+  EmitIndexed(Ord(DestReg), BaseReg, IndexReg, Scale, Offset);
+end;
+
 procedure TJitEmitter.Load_Int_Indexed(BaseType: EExpressBaseType; DestReg, BaseReg, IndexReg: EReg; Scale: Byte; Offset: Int32);
 begin
   case BaseJITType(BaseType) of
@@ -1159,6 +1168,19 @@ function TXMMRegisterAllocator.CachedLocal(Reg: EXMMReg; out Local: TOperand): B
 begin
   Local  := Regs[Reg].VarArg;
   Result := Isset(Reg) and (Local.Pos = mpLocal) and (Local.Data.Addr >= 0);
+end;
+
+// Does Reg have one variable for the whole block?
+function TXMMRegisterAllocator.IsVIPReg(Reg: EXMMReg): Boolean;
+begin
+  Result := Ord(Reg) < Ord(Low(EXMMReg)) + Length(VIPMap);
+end;
+
+// Nobody needs what Reg holds: it is not written back
+procedure TXMMRegisterAllocator.Drop(Reg: EXMMReg);
+begin
+  Unset(Reg);
+  Regs[Reg].IsDirty := False;
 end;
 
 procedure TXMMRegisterAllocator.AnalyzeTrace(CodeList: PBytecodeInstruction; Count: Integer; Settings: PCompilerSettings; const Aliased: TFrameRanges);
