@@ -1,0 +1,6 @@
+// a cast to a larger type as a target would write over the next field
+type R = record
+  a, b, c, d: Int8
+var r: R
+Int64(r.b) := 9
+print r.a

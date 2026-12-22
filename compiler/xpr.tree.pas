@@ -3787,6 +3787,11 @@ begin
     // TC(Self.R()).Get(..): a call has no place, its value is the subject
     if SourceVar = NullResVar then
       Exit(Self.Compile(NullResVar, []));
+    // Int64(r.b) := v of a smaller r.b would write over what lies behind it
+    if (Expression.ResType() <> nil) and (Expression.ResType().BaseType <> xtUnknown) and
+       (Expression.ResType().Size < Self.ResType().Size) then
+      ctx.RaiseExceptionFmt('Cannot write a `%s` (%d bytes) into a `%s` (%d bytes)',
+        [Self.ResType().ToString(), Self.ResType().Size, Expression.ResType().ToString(), Expression.ResType().Size], FDocPos);
     Result := SourceVar;
     Result.VarType := Self.ResType();
     Exit;
