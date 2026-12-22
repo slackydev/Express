@@ -291,20 +291,19 @@ func test_strtoint64()
   sc_check(StrToInt('12 items') = 0, 'not a number')
 
 // -- a length whose size in bytes does not fit an Int ---------
-// JIT off: compiled whole, a function does not catch an error of its own SetLen
-@jit('off')
-func sc_setlen_huge<T>(a: array of T): String
+func sc_setlen_huge<T>(a: array of T; len: Int): String
   Result := 'accepted'
   try
-    a.SetLen($3FFFFFFFFFFFFFFF)
+    a.SetLen(len)
   except on E: EOutOfMemory do
     Result := 'out of memory'
 
 func test_setlen_huge()
   var a := [1, 2]
   var s := ['a', 'b']
-  sc_check(sc_setlen_huge(a) = 'out of memory', 'SetLen of a huge length')
-  sc_check(sc_setlen_huge(s) = 'out of memory', 'SetLen of a huge length, strings')
+  sc_check(sc_setlen_huge(a, $3FFFFFFFFFFFFFFF) = 'out of memory', 'SetLen of a huge length')
+  sc_check(sc_setlen_huge(a, $100000000000) = 'out of memory', 'SetLen of more than any memory')
+  sc_check(sc_setlen_huge(s, $3FFFFFFFFFFFFFFF) = 'out of memory', 'SetLen of a huge length, strings')
   sc_check((a = [1, 2]) and (s[1] = 'b'), 'the arrays are as they were')
 
 // -- a list comprehension up to the last value of a type ------
