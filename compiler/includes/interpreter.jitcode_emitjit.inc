@@ -168,6 +168,7 @@ begin
 end;
 
 const
+  MAX_FOLDED_OFFSET = $3FFFFFFF; // of an address, see FoldAddresses
   JIT_COPY_MAX = 128; // bytes copied with plain loads and stores
 
 // a bcMOV or bcSTORE of a record or other plain block, which has no typed op
@@ -220,6 +221,83 @@ type
     Lo, Hi: PByte;         // ckFault: the code that may fault
     Spills: array of TColdSpill;
   end;
+
+// What EmitJITBlock knows about a local of the block, see FoldAddresses and
+// FindTemps
+type
+  TBlockLocal = record
+    Offset: PtrInt;
+    InMemory: Boolean;    // a pointer may point at it, or it is used in several ways
+    IsTemp: Boolean;      // every read follows a write in the same basic block
+    WrittenAt: Int32;     // the last instruction to write it so far, or -1
+    LastUse: Int32;       // in the basic block that is being emitted
+    // its value, valid as long as neither has been written since DefAt:
+    // the local DefBase + DefDisp
+    DefAt, DefBase, DefGroup: Int32;
+    DefDisp: Int64;
+  end;
+
+  TBlockLocals = record
+    Items: array of TBlockLocal;
+    Count: Int32;
+    Slots: array of Int32;  // a hash table: index in Items + 1, 0 is free
+    function Find(Offset: PtrInt): Int32;
+    function Add(Offset: PtrInt): Int32;
+  end;
+
+function TBlockLocals.Find(Offset: PtrInt): Int32;
+var h, mask: Int32;
+begin
+  mask := High(Slots);
+  h    := Int32(Offset and $7FFFFFFF);
+  h    := (h xor (h shr 3) xor (h shr 11)) and mask;
+  while Slots[h] <> 0 do
+  begin
+    if Items[Slots[h] - 1].Offset = Offset then Exit(Slots[h] - 1);
+    h := (h + 1) and mask;
+  end;
+  Result := -1 - h; // where it goes
+end;
+
+function TBlockLocals.Add(Offset: PtrInt): Int32;
+begin
+  Result := Find(Offset);
+  if Result >= 0 then Exit;
+  Slots[-1 - Result] := Count + 1;
+  Result := Count;
+  Inc(Count);
+  Items[Result].Offset    := Offset;
+  Items[Result].InMemory  := False;
+  Items[Result].IsTemp    := True;
+  Items[Result].WrittenAt := -1;
+  Items[Result].LastUse   := -1;
+  Items[Result].DefAt     := -1;
+end;
+
+// The instructions whose operands are what OperandUse says, and nothing else
+function HasPlainOperands(Code: EBytecode): Boolean;
+begin
+  case Code of
+    bcJZ, bcJNZ, bcJNIL,
+    bcDREF..bcDREF64, bcINC_i32..bcINC_u64, bcFMAD64_64..bcFMA_u64,
+    bcADD..bcSAR_u64, bcMOV..bcMOVF64_f64, bcSTORE..bcSTOREF64_f64:
+      Result := True;
+    else
+      Result := False;
+  end;
+end;
+
+// Is the operand an address, whatever type it has?
+function IsAddressOperand(Code: EBytecode; Arg: Int32): Boolean;
+begin
+  case Code of
+    bcDREF..bcDREF64:           Result := Arg = 1;
+    bcSTORE..bcSTOREF64_f64:    Result := Arg = 0;
+    bcFMAD64_64..bcFMAD32_32:   Result := Arg = 2;
+    bcFMA_i8..bcFMA_u64:        Result := Arg in [2, 3];
+    else                        Result := False;
+  end;
+end;
 
 function TInterpreter.EmitJITBlock(CodeList: PBytecodeInstruction; Count: Int32;
                                 var TotalSize: SizeInt; Settings:PCompilerSettings; CanJMP: Boolean = False;
@@ -285,10 +363,14 @@ var
   AliasList   : TFrameRanges;
   Overlaid    : TFrameRanges;     // see FindOverlaid
   inMemory    : TFrameRanges;
+  OwnCode     : array of TBytecodeInstruction; // CodeList, from CollectLocals on
+  Locals      : TBlockLocals;
+  HasTemps    : Boolean;          // see FindTemps
   CaseTables  : array of record Lea: PInt32; At: Int32; end; // jump tables to place
   CaseTargets : array of PByte;
   tbl         : PByte;
   k, slot     : Int32;
+  disp        : Int32;            // see FoldAddresses
   access      : PByte;            // see MarkAccess
   align       : PtrUInt;          // loop header alignment
   LoopHeaders : array of Boolean; // which BC indices are back-edge targets
@@ -587,7 +669,7 @@ var
     globalDest.Pos := mpUnknown;
     standIns := 0;
     if (NativeBC = nil) or not HasGlobals(bc) then Exit;
-    at := (PtrUInt(CodeList) - PtrUInt(@NativeBC^.Code.Data[0])) div SizeOf(TBytecodeInstruction) + i;
+    at := First + i;
     if (at >= Length(GlobalSlot)) or (GlobalSlot[at] = 0) then Exit;
     standIns := GlobalSlot[at];
 
@@ -693,7 +775,7 @@ var
     end;
     Result := PJitOp(JitOps[JitOpCount div JIT_OPS_CHUNK]) + JitOpCount mod JIT_OPS_CHUNK;
     Result^.Instr := Instr;
-    Result^.Loc   := CodeList + i;
+    Result^.Loc   := @NativeBC^.Code.Data[First + i]; // CodeList is gone after this
     Inc(JitOpCount);
   end;
 
@@ -740,7 +822,7 @@ var
   // the same for a routine that only has to know where it is
   procedure CallLocHelper(Func: TJitLocFunc);
   begin
-    CallHelper(TJitHostFunc(Func), PJitOp(CodeList + i));
+    CallHelper(TJitHostFunc(Func), PJitOp(@NativeBC^.Code.Data[First + i]));
   end;
 
   // an instruction with r11 (JitCtx) as its base, on a field of the
@@ -978,7 +1060,7 @@ var
   begin
     Result := False;
     if NativeBC = nil then Exit;
-    at := (PtrUInt(CodeList) - PtrUInt(@NativeBC^.Code.Data[0])) div SizeOf(TBytecodeInstruction) + i;
+    at := First + i;
     if (at >= Length(HostCall)) or (HostCall[at] >= 0) then Exit;
     // the whole group has to be in this block
     if -HostCall[at] - 1 < at - i then Exit;
@@ -1586,6 +1668,298 @@ var
     if (At >= 0) and (At <= Count) then SpillAt[At] := True;
   end;
 
+  // Does a basic block start here?
+  function StartsBlock(At: Int32): Boolean;
+  begin
+    Result := (At = 0) or SpillAt[At] or LoopHeaders[At] or
+              ((CodeList+At-1)^.Code in [bcJZ, bcJNZ, bcJNIL, bcRELJMP, bcJTABLE, bcJTABLE32, bcRET]);
+  end;
+
+  function IsPlain(At: Int32): Boolean;
+  begin
+    Result := (Host[At] = hoNone) and HasPlainOperands((CodeList+At)^.Code);
+  end;
+
+  // Copies the block's code, to change it, and lists its locals
+  procedure CollectLocals();
+  var at, k, n, size: Int32;
+  begin
+    SetLength(OwnCode, Count);
+    n := 0;
+    for at := 0 to Count - 1 do
+    begin
+      OwnCode[at] := (CodeList+at)^;
+      Inc(n, OwnCode[at].nArgs);
+      // where FoldAddresses puts an offset
+      if OwnCode[at].Code in [bcDREF, bcDREF32, bcDREF64, bcSTORE..bcSTOREF64_f64] then
+        OwnCode[at].Args[3].Data.Arg := 0;
+    end;
+    CodeList := @OwnCode[0];
+
+    size := 16;
+    while size < 2 * n do size := size * 2;
+    SetLength(Locals.Slots, size);
+    for k := 0 to size - 1 do Locals.Slots[k] := 0;
+    SetLength(Locals.Items, n);
+    Locals.Count := 0;
+    for at := 0 to Count - 1 do
+      for k := 0 to Min(OwnCode[at].nArgs, Length(OwnCode[at].Args)) - 1 do
+        if OwnCode[at].Args[k].Pos = mpLocal then
+          Locals.Add(OwnCode[at].Args[k].Data.Addr);
+    for k := 0 to Locals.Count - 1 do
+      Locals.Items[k].InMemory := (Locals.Items[k].Offset < 0) or InFrameRanges(inMemory, Locals.Items[k].Offset);
+  end;
+
+  // `P^.A[1].B` is a chain of additions of constants to P, and a load from
+  // where that ends. Each of them is made relative to the start of the chain,
+  // which leaves the ones in between without a use (see FindTemps).
+  procedure FoldAddresses();
+  var
+    at, k, t, base, group: Int32;
+    disp: Int64;
+    p: PBytecodeInstruction;
+
+    function Is64(const Op: TOperand): Boolean;
+    begin
+      Result := BaseJITType(Op.BaseType) in [xtInt64, xtUInt64];
+    end;
+
+    // Is Op a local with a value that is known as base + disp?
+    function Known(const Op: TOperand): Boolean;
+    begin
+      Result := False;
+      if Op.Pos <> mpLocal then Exit;
+      t := Locals.Find(Op.Data.Addr);
+      if (Locals.Items[t].DefAt < 0) or (Locals.Items[t].DefGroup <> group) or
+         (Locals.Items[t].WrittenAt <> Locals.Items[t].DefAt) then Exit;
+      base := Locals.Items[t].DefBase;
+      disp := Locals.Items[t].DefDisp;
+      Result := Locals.Items[base].WrittenAt <= Locals.Items[t].DefAt;
+    end;
+
+  begin
+    group := 0;
+    for at := 0 to Count - 1 do
+    begin
+      if StartsBlock(at) then Inc(group);
+      p := @OwnCode[at];
+      // a call, say, may write any of them
+      if not IsPlain(at) then
+      begin
+        Inc(group);
+        Continue;
+      end;
+
+      case p^.Code of
+        bcDREF, bcDREF32, bcDREF64:
+          if (BaseJITType(p^.Args[0].BaseType) <> xtUnknown) and Known(p^.Args[1]) then
+          begin
+            p^.Args[1].Data.Addr := Locals.Items[base].Offset;
+            p^.Args[3].Data.Arg  := disp;
+          end;
+        bcSTORE..bcSTOREF64_f64:
+          if (BaseJITType(p^.Args[0].BaseType) <> xtUnknown) and Known(p^.Args[0]) then
+          begin
+            p^.Args[0].Data.Addr := Locals.Items[base].Offset;
+            p^.Args[3].Data.Arg  := disp;
+          end;
+        bcFMA_i8..bcFMA_u64:
+          if Known(p^.Args[2]) and (disp = 0) then
+            p^.Args[2].Data.Addr := Locals.Items[base].Offset;
+      end;
+
+      base := -1;
+      if (p^.Code = bcADD_i64) and (p^.Args[0].Pos = mpLocal) and (p^.Args[1].Pos = mpConst) and
+         (p^.Args[2].Pos = mpLocal) and Is64(p^.Args[0]) and Is64(p^.Args[1]) and Is64(p^.Args[2]) then
+      begin
+        if not Known(p^.Args[0]) then
+        begin
+          base := Locals.Find(p^.Args[0].Data.Addr);
+          disp := 0;
+        end;
+        disp := disp + PInt64(MemBases[mpConst] + p^.Args[1].Data.Addr)^;
+        if (disp >= -MAX_FOLDED_OFFSET) and (disp <= MAX_FOLDED_OFFSET) then
+        begin
+          p^.Args[0].Data.Addr := Locals.Items[base].Offset;
+          p^.Args[1].Pos       := mpImm;
+          p^.Args[1].Data.Arg  := disp;
+        end else
+          base := -1;
+      end;
+
+      for k := 0 to p^.nArgs - 1 do
+        if (p^.Args[k].Pos = mpLocal) and (OperandUse(p^.Code, k) <> ouRead) then
+          Locals.Items[Locals.Find(p^.Args[k].Data.Addr)].WrittenAt := at;
+
+      if base >= 0 then
+      begin
+        t := Locals.Find(p^.Args[2].Data.Addr);
+        if (t <> base) and not Locals.Items[t].InMemory and not Locals.Items[base].InMemory then
+        begin
+          Locals.Items[t].DefAt    := at;
+          Locals.Items[t].DefBase  := base;
+          Locals.Items[t].DefDisp  := disp;
+          Locals.Items[t].DefGroup := group;
+        end;
+      end;
+    end;
+  end;
+
+  // A temporary holds nothing anyone reads once the basic block is past its
+  // last use of it, so it need not be written back to the frame then. In a
+  // whole function only: the interpreter may go on with what a trace leaves.
+  procedure FindTemps();
+  var
+    at, k, t, block, from: Int32;
+    unknownFrom: PtrInt;
+    p: PBytecodeInstruction;
+    Written: array of Int32;   // the basic block that last wrote each local
+    Used: array of Boolean;
+
+    procedure NotTemps(Lo, Size: PtrInt);
+    var q: Int32; o: PtrInt;
+    begin
+      if Size > 64 then
+      begin
+        for q := 0 to Locals.Count - 1 do
+          if (Locals.Items[q].Offset + 8 > Lo) and (Locals.Items[q].Offset < Lo + Size) then
+            Locals.Items[q].IsTemp := False;
+        Exit;
+      end;
+      o := Lo - 7;
+      while o < Lo + Size do
+      begin
+        q := Locals.Find(o);
+        if q >= 0 then Locals.Items[q].IsTemp := False;
+        Inc(o);
+      end;
+    end;
+
+    // How much of the frame operand k may stand for, -1: not known
+    function OperandSize(k: Int32): PtrInt;
+    var nf, n: Int32; pop: PBytecodeInstruction;
+    begin
+      Result := XprTypeSize[p^.Args[k].BaseType];
+      case p^.Code of
+        bcPUSHREF, bcPOPH, bcADDR: Result := SizeOf(Pointer); // (what ADDR points at is in inMemory)
+        bcFILL:   Result := p^.Args[1].Data.Addr;
+        bcPOP:    Result := p^.Args[0].Data.Addr;
+        bcDREF:   if k = 0 then Result := p^.Args[2].Data.Addr;
+        bcMOV, bcSTORE:
+          if Result < 0 then Result := p^.Args[2].Data.i32;
+        bcCALL:
+          if (p^.RefArgs and (1 shl k)) <> 0 then
+            Result := SizeOf(Pointer)
+          else if (Result < 0) and (k > 0) and (p^.Args[0].Pos = mpGlobal) then
+          begin
+            nf := NativeCalleeFrame(NativeBC^, p^.Args[0].Data.Addr);
+            if nf < 0 then Exit;
+            n := 0;
+            while NativeBC^.Code.Data[nf + 1 + n].Code in [bcPOP, bcPOPH] do Inc(n);
+            if (k > n) then Exit;
+            pop := @NativeBC^.Code.Data[nf + n - k + 1];
+            // by reference: the callee writes to it
+            if pop^.Code = bcPOP then Result := pop^.Args[0].Data.Addr;
+          end;
+      end;
+    end;
+
+  begin
+    SetLength(Written, Locals.Count);
+    SetLength(Used, Locals.Count);
+    for t := 0 to Locals.Count - 1 do
+    begin
+      Written[t] := -1;
+      Used[t]    := False;
+      if Locals.Items[t].InMemory then Locals.Items[t].IsTemp := False;
+    end;
+
+    unknownFrom := High(PtrInt);
+    block := 0;
+    for at := 0 to Count - 1 do
+    begin
+      if StartsBlock(at) then Inc(block);
+      p := @OwnCode[at];
+      if p^.Code = bcPUSH_FP then unknownFrom := Low(PtrInt); // all of the frame
+      for k := 0 to Min(p^.nArgs, Length(p^.Args)) - 1 do
+      begin
+        if p^.Args[k].Pos <> mpLocal then Continue;
+        if not IsPlain(at) or
+           ((BaseJITType(p^.Args[k].BaseType) = xtUnknown) and not IsAddressOperand(p^.Code, k)) then
+        begin
+          if OperandSize(k) >= 0 then
+            NotTemps(p^.Args[k].Data.Addr, OperandSize(k))
+          else
+            unknownFrom := Min(unknownFrom, p^.Args[k].Data.Addr);
+        end
+        else if OperandUse(p^.Code, k) <> ouWrite then
+        begin
+          t := Locals.Find(p^.Args[k].Data.Addr);
+          Used[t] := True;
+          if Written[t] <> block then Locals.Items[t].IsTemp := False;
+        end;
+      end;
+      if IsPlain(at) then
+        for k := 0 to p^.nArgs - 1 do
+          if (p^.Args[k].Pos = mpLocal) and (OperandUse(p^.Code, k) = ouWrite) then
+            Written[Locals.Find(p^.Args[k].Data.Addr)] := block;
+    end;
+    if unknownFrom < High(PtrInt) then
+      for t := 0 to Locals.Count - 1 do
+        if Locals.Items[t].Offset >= unknownFrom - 7 then Locals.Items[t].IsTemp := False;
+
+    // One that is written and never read may be the header of a static array,
+    // which is reached through the address of the items after it. Not so what
+    // FoldAddresses left without a use.
+    for t := 0 to Locals.Count - 1 do
+      if not Used[t] and (Locals.Items[t].DefAt < 0) then Locals.Items[t].IsTemp := False;
+
+    // the additions FoldAddresses left without a use
+    for at := 0 to Count - 1 do
+    begin
+      p := @OwnCode[at];
+      if (p^.Code = bcADD_i64) and (p^.Args[1].Pos = mpImm) and IsPlain(at) then
+      begin
+        t := Locals.Find(p^.Args[2].Data.Addr);
+        if Locals.Items[t].IsTemp and not Used[t] then
+        begin
+          p^.Code := bcNOOP;
+          p^.nArgs := 0;
+        end;
+      end;
+    end;
+  end;
+
+  // At the start of a basic block: where each temporary is used last in it
+  procedure FindLastUses(At: Int32);
+  var k, t: Int32;
+  begin
+    repeat
+      if IsPlain(At) then
+        for k := 0 to OwnCode[At].nArgs - 1 do
+          if OwnCode[At].Args[k].Pos = mpLocal then
+          begin
+            t := Locals.Find(OwnCode[At].Args[k].Data.Addr);
+            Locals.Items[t].LastUse := At;
+          end;
+      Inc(At);
+    until (At >= Count) or StartsBlock(At);
+  end;
+
+  // Forgets the temporaries whose last use was before At
+  procedure DropTemps(At: Int32);
+  var k, t: Int32; offset: Int64;
+  begin
+    if not HasTemps then Exit;
+    for k := 0 to 4 do
+      if GPRAlloc.HeldLocal(k, offset) then
+      begin
+        t := Locals.Find(offset);
+        if (t >= 0) and Locals.Items[t].IsTemp and (Locals.Items[t].LastUse < At) then
+          GPRAlloc.Drop(k);
+      end;
+  end;
+
   // Where a jump to Target lands: inside the block, its end, or past it (an
   // `if` around something the JIT can't do). The last leaves the block like
   // a bail-out: the interpreter goes on at Target.
@@ -1597,7 +1971,7 @@ var
     else if Target = Count then
       Result := SuccessLabel
     else begin
-      if not ((CodeList+Target)^.Code in [bcRET, bcDecTry]) then
+      if (First < 0) or not (NativeBC^.Code.Data[First + Target].Code in [bcRET, bcDecTry]) then
         JitLeaves := True;
       Result := Emitter.CurrentPosition;
       Emitter.MOV_Reg_Imm32(rax, Target + 1);
@@ -1731,6 +2105,18 @@ begin
   for i := 0 to High(Overlaid) do
     inMemory[Length(AliasList) + i] := Overlaid[i];
 
+  HasTemps := False;
+  if First >= 0 then
+  begin
+    CollectLocals();
+    FoldAddresses();
+    if isBody then
+    begin
+      FindTemps();
+      HasTemps := True;
+    end;
+  end;
+
   XMMAlloc.Init(@Emitter);
   XMMAlloc.InvalidateAll;
   XMMAlloc.AnalyzeTrace(CodeList, Count, Settings, inMemory);
@@ -1773,6 +2159,12 @@ begin
     code     := bc.Code;
     arg_type := BaseJITType(bc.Args[0].BaseType);
     bcAsIs   := bc;
+    if HasTemps then
+    begin
+      if StartsBlock(i) then FindLastUses(i);
+      DropTemps(i);
+      if (code = bcNOOP) and (Host[i] = hoNone) then Continue;
+    end;
     standIns := 0;
     globalDest.Pos := mpUnknown;
     {$IFNDEF EXPRESS}
@@ -1908,6 +2300,7 @@ begin
         bcJZ: begin
           GPRAlloc.RestoreVIPs;
           gA := GPRAlloc.GetReg(bc.Args[0]);
+          DropTemps(i + 1);
           GPRAlloc.SpillAll;
           XMMAlloc.SpillAllDirty;
           if bc.Args[0].BaseType = xtBool then Emitter.TEST_Reg8_Reg8(gA)
@@ -1919,6 +2312,7 @@ begin
         bcJNZ: begin
           GPRAlloc.RestoreVIPs;
           gA := GPRAlloc.GetReg(bc.Args[0]);
+          DropTemps(i + 1);
           GPRAlloc.SpillAll;
           XMMAlloc.SpillAllDirty;
           if bc.Args[0].BaseType = xtBool then Emitter.TEST_Reg8_Reg8(gA)
@@ -1988,7 +2382,7 @@ begin
           gB := GPRAlloc.GetReg(bc.Args[1], GPRAlloc.MaskOf(gA));
           if IsSafe_ArrayStore() then SpillAliased();
           access := Emitter.CurrentPosition;
-          Emitter.Store_Int_Result_To_Addr(bc.Args[0], gB, gA);
+          Emitter.Store_Int_Result_To_Addr(bc.Args[0], gB, gA, bc.Args[3].Data.i32);
           MarkAccess(access);
 
           // followed by full register invalidation
@@ -2031,7 +2425,20 @@ begin
         end;
 
         bcADD, bcADD_i32, bcADD_u32, bcADD_i64, bcADD_u64: begin
-          if DestIsA(bc) then begin
+          if bc.Args[1].Pos = mpImm then begin
+            // from FoldAddresses
+            gA := GPRAlloc.GetReg(bc.Args[0]);
+            if DestIsA(bc) then
+            begin
+              Emitter.ADD_Reg_Imm32(gA, bc.Args[1].Data.i32);
+              GPRAlloc.SetResult(gA, bc.Args[2]);
+            end else
+            begin
+              gDest := GPRAlloc.GetResultReg(bc.Args[2], GPRAlloc.MaskOf(gA));
+              Emitter.LEA_Reg_Disp(gDest, gA, bc.Args[1].Data.i32);
+              GPRAlloc.SetResult(gDest, bc.Args[2]);
+            end;
+          end else if DestIsA(bc) then begin
             gA := GPRAlloc.GetReg(bc.Args[0]);
             gB := GPRAlloc.GetReg(bc.Args[1], GPRAlloc.MaskOf(gA));
             Emitter.ADD_Reg_Reg(gA, gB);
@@ -2384,15 +2791,16 @@ begin
           gA    := GPRAlloc.GetReg(ptr_arg);
           gDest := GPRAlloc.GetResultReg(bc.Args[0], GPRAlloc.MaskOf(gA));
           SpillAliased();
+          disp   := bc.Args[3].Data.i32;
           access := Emitter.CurrentPosition;
           case BaseJITType(bc.Args[0].BaseType) of
-            xtInt8:   Emitter.MOVSX_Reg_Mem_i8(gDest, gA, 0);
-            xtInt16:  Emitter.MOVSX_Reg_Mem_i16(gDest, gA, 0);
-            xtInt32:  Emitter.MOVSXD_Reg_Mem_i32(gDest, gA, 0);
-            xtUInt8:  Emitter.MOVZX_Reg_Mem_i8(gDest, gA, 0);
-            xtUInt16: Emitter.MOVZX_Reg_Mem_i16(gDest, gA, 0);
-            xtUInt32: Emitter.MOV_Reg_Mem_i32(gDest, gA, 0);
-            else      Emitter.MOV_Reg_Mem_i64(gDest, gA, 0);
+            xtInt8:   Emitter.MOVSX_Reg_Mem_i8(gDest, gA, disp);
+            xtInt16:  Emitter.MOVSX_Reg_Mem_i16(gDest, gA, disp);
+            xtInt32:  Emitter.MOVSXD_Reg_Mem_i32(gDest, gA, disp);
+            xtUInt8:  Emitter.MOVZX_Reg_Mem_i8(gDest, gA, disp);
+            xtUInt16: Emitter.MOVZX_Reg_Mem_i16(gDest, gA, disp);
+            xtUInt32: Emitter.MOV_Reg_Mem_i32(gDest, gA, disp);
+            else      Emitter.MOV_Reg_Mem_i64(gDest, gA, disp);
           end;
           MarkAccess(access);
           GPRAlloc.SetResult(gDest, bc.Args[0]);
@@ -2460,9 +2868,9 @@ begin
             reg2 := XMMAlloc.GetFreeScratch(False, [reg1]);
             if dest_type = xtSingle then Emitter.CVTSD2SS_XMM_XMM(reg2, reg1)
             else                         Emitter.CVTSS2SD_XMM_XMM(reg2, reg1);
-            Emitter.Store_Float_Result_To_Addr(ptr_arg, reg2, gA);
+            Emitter.Store_Float_Result_To_Addr(ptr_arg, reg2, gA, bc.Args[3].Data.i32);
           end else
-            Emitter.Store_Float_Result_To_Addr(ptr_arg, reg1, gA);
+            Emitter.Store_Float_Result_To_Addr(ptr_arg, reg1, gA, bc.Args[3].Data.i32);
           MarkAccess(access);
 
           // followed by full register invalidation
@@ -2507,7 +2915,7 @@ begin
           else                              Emitter.CVTSI2SD_XMM_Reg(reg1, gB);
           if IsSafe_ArrayStore() then SpillAliased();
           access := Emitter.CurrentPosition;
-          Emitter.Store_Float_Result_To_Addr(ptr_arg, reg1, gA);
+          Emitter.Store_Float_Result_To_Addr(ptr_arg, reg1, gA, bc.Args[3].Data.i32);
           MarkAccess(access);
 
           // followed by full register invalidation
@@ -2626,8 +3034,8 @@ begin
           reg1 := XMMAlloc.Allocate;
           SpillAliased();
           access := Emitter.CurrentPosition;
-          if code = bcDREF32 then Emitter.MOVSS_XMM_Mem(reg1, gA, 0)
-          else                    Emitter.MOVSD_XMM_Mem(reg1, gA, 0);
+          if code = bcDREF32 then Emitter.MOVSS_XMM_Mem(reg1, gA, bc.Args[3].Data.i32)
+          else                    Emitter.MOVSD_XMM_Mem(reg1, gA, bc.Args[3].Data.i32);
           MarkAccess(access);
           XMMAlloc.SetResult(reg1, bc.Args[0]);
         end;

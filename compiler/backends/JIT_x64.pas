@@ -130,6 +130,7 @@ type
     procedure SHR_Reg32_CL(DestReg: EReg);
     procedure SAR_Reg32_CL(DestReg: EReg);
     procedure Normalize_Int_Reg(Reg: EReg; BaseType: EExpressBaseType);
+    procedure LEA_Reg_Disp(DestReg, BaseReg: EReg; Offset: Int32);
     procedure LEA_Reg_Mem(DestReg, BaseReg, IndexReg: EReg; Scale: Byte);
 
     // Float moves
@@ -194,8 +195,8 @@ type
     procedure Store_Int_Result(const arg: TOperand; Reg: EReg);
     procedure Load_Float_Operand(const arg: TOperand; Reg: EXMMReg; TmpReg: EReg = rbp);
     procedure Store_Float_Result(const arg: TOperand; Reg: EXMMReg);
-    procedure Store_Int_Result_To_Addr(const arg: TOperand; ValueReg, AddrReg: EReg);
-    procedure Store_Float_Result_To_Addr(const arg: TOperand; ValueReg: EXMMReg; AddrReg: EReg);
+    procedure Store_Int_Result_To_Addr(const arg: TOperand; ValueReg, AddrReg: EReg; Offset: Int32 = 0);
+    procedure Store_Float_Result_To_Addr(const arg: TOperand; ValueReg: EXMMReg; AddrReg: EReg; Offset: Int32 = 0);
   end;
   PJitEmitter = ^TJitEmitter;
 
@@ -289,6 +290,8 @@ type
     procedure ForgetLocalRange(Offset, Size: Int64);
     procedure ClearSlot(Reg: EReg);
     procedure ForceEvict(Reg: EReg);
+    function  HeldLocal(Idx: Int32; out Offset: Int64): Boolean;
+    procedure Drop(Idx: Int32);
     function  MaskOf(Reg: EReg): Byte; inline;
     function  IsVIPReg(Reg: EReg): Boolean;
     function  IsSlotDirty(Reg: EReg): Boolean;
@@ -697,6 +700,13 @@ begin
   end;
 end;
 
+procedure TJitEmitter.LEA_Reg_Disp(DestReg, BaseReg: EReg; Offset: Int32);
+begin
+  EmitRex(DestReg, BaseReg, True, False);
+  WriteBytes([$8D]);
+  EmitMem(DestReg, BaseReg, Offset);
+end;
+
 procedure TJitEmitter.LEA_Reg_Mem(DestReg, BaseReg, IndexReg: EReg; Scale: Byte);
 var sb: Byte;
 begin
@@ -943,8 +953,16 @@ begin
   end;
 end;
 
-procedure TJitEmitter.Store_Int_Result_To_Addr(const arg: TOperand; ValueReg, AddrReg: EReg);
+procedure TJitEmitter.Store_Int_Result_To_Addr(const arg: TOperand; ValueReg, AddrReg: EReg; Offset: Int32);
 begin
+  if Offset <> 0 then
+    case BaseJITType(arg.BaseType) of
+      xtInt8,  xtUInt8:  MOV_Mem_Reg_i8 (AddrReg, Offset, ValueReg);
+      xtInt16, xtUInt16: MOV_Mem_Reg_i16(AddrReg, Offset, ValueReg);
+      xtInt32, xtUInt32: MOV_Mem_Reg_i32(AddrReg, Offset, ValueReg);
+      else               MOV_Mem_Reg_i64(AddrReg, Offset, ValueReg);
+    end
+  else
   case BaseJITType(arg.BaseType) of
     xtInt8,  xtUInt8:  MOV_RegAddr_Reg_i8 (AddrReg, ValueReg);
     xtInt16, xtUInt16: MOV_RegAddr_Reg_i16(AddrReg, ValueReg);
@@ -953,11 +971,11 @@ begin
   end;
 end;
 
-procedure TJitEmitter.Store_Float_Result_To_Addr(const arg: TOperand; ValueReg: EXMMReg; AddrReg: EReg);
+procedure TJitEmitter.Store_Float_Result_To_Addr(const arg: TOperand; ValueReg: EXMMReg; AddrReg: EReg; Offset: Int32);
 begin
   case BaseJITType(arg.BaseType) of
-    xtSingle: MOVSS_RegAddr_XMM(AddrReg, ValueReg);
-    xtDouble: MOVSD_RegAddr_XMM(AddrReg, ValueReg);
+    xtSingle: MOVSS_Mem_XMM(AddrReg, Offset, ValueReg);
+    xtDouble: MOVSD_Mem_XMM(AddrReg, Offset, ValueReg);
     else raise Exception.Create('Store_Float_Result_To_Addr: unexpected type');
   end;
 end;
