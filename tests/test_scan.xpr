@@ -140,8 +140,65 @@ func test_loop_record()
   sc_check(sc_loop_record(), 'the objects of an array outlive a copy of its items')
   sc_check(sc_freed = 4, 'and are freed once')
 
+// -- sorting more than one run of items that hold references --
+operator <= (a, b: TScanItem): Bool
+  Result := a.ob.k <= b.ob.k
+operator > (a, b: TScanItem): Bool
+  Result := a.ob.k > b.ob.k
+
+func sc_sort_objects(n: Int; weighted: Bool): Bool
+  ref sc_freed
+  var a: array of TScanItem
+  var w: array of Int
+  a.SetLen(n)
+  for (var i := 0; i < n; i += 1) do
+    a[i].ob := new TScanOb((i * 7919) % 1009)
+    w.Append(a[i].ob.k)
+  if weighted then
+    a.Sort(w)
+  else
+    a.Sort()
+  Result := sc_freed = 0
+  for (var i := 1; i < n; i += 1) do
+    if a[i-1].ob.k > a[i].ob.k then Result := False
+
+func sc_few_objects(): Bool
+  ref sc_freed
+  var a: array of TScanOb
+  for (var i := 0; i < 5; i += 1) do a.Append(new TScanOb(i))
+  a.Delete(1)
+  Result := sc_freed = 1
+  a.Insert(1, new TScanOb(9))
+  a.Remove(a[2])
+  Result := Result and (sc_freed = 2)
+  a.Reverse()
+  Result := Result and (a.Len() = 4) and (a[0].k = 4) and (a[2].k = 9)
+
+func test_sort_managed()
+  ref sc_freed
+  sc_freed := 0
+  sc_check(sc_sort_objects(300, False), 'sort of 300 objects')
+  sc_check(sc_freed = 300, 'each is freed once after the sort')
+  sc_freed := 0
+  sc_check(sc_sort_objects(300, True), 'weighted sort of 300 objects')
+  sc_check(sc_freed = 300, 'each is freed once after the weighted sort')
+  var s: array of String
+  var w: array of Int
+  for (var i := 0; i < 200; i += 1) do
+    w.Append((i * 7919) % 1009)
+    s.Append('item ' + w[i].ToStr())
+  s.Sort(w)
+  var ok := s.Len() = 200
+  for (var i := 0; i < s.Len(); i += 1) do
+    if s[i] != 'item ' + w[i].ToStr() then ok := False
+  sc_check(ok, 'weighted sort of 200 strings')
+  sc_freed := 0
+  sc_check(sc_few_objects(), 'delete, insert, remove and reverse')
+  sc_check(sc_freed = 6, 'each is freed once after those')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
 test_dictionary_keys()
 test_loop_record()
+test_sort_managed()
