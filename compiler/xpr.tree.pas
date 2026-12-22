@@ -1183,7 +1183,7 @@ begin
         StaticAddrCache := nil;
     end;
     Result := Node.ctx.GetTempVar(Node.ctx.GetType(xtPointer));
-    Node.Emit(GetInstr(icADDR, [Result, A]), Node.FDocPos);
+    Node.Emit(GetInstr(icADDR, [Result, A, Immediate(V.VarType.Size()), Immediate(-Shift)]), Node.FDocPos);
     with Node.ctx do
     begin
       SetLength(StaticAddrCache, Length(StaticAddrCache) + 1);
@@ -1317,7 +1317,8 @@ begin
   T := XType_StaticArray(V.VarType);
   A := V;
   A.Addr := V.Addr - T.Lo * T.ItemType.Size();
-  Node.Emit(GetInstr(icADDR, [StaticSlotVar(Node.ctx, V), A]), Node.FDocPos);
+  // (the operands past the second: see FindAliases)
+  Node.Emit(GetInstr(icADDR, [StaticSlotVar(Node.ctx, V), A, Immediate(T.Size()), Immediate(V.Addr - A.Addr)]), Node.FDocPos);
   with Node.ctx do
   begin
     SetLength(StaticSlots, Length(StaticSlots) + 1);
@@ -8264,7 +8265,7 @@ begin
   Self.Emit(GetInstr(icMOV, [H, ctx.RegConst(Int64(T.Count - 1))]), FDocPos);
 
   Result := ctx.GetTempVar(Self.ResType());
-  Self.Emit(GetInstr(icADDR, [Result, V]), FDocPos);
+  Self.Emit(GetInstr(icADDR, [Result, V, Immediate(T.Size)]), FDocPos);
   if Dest <> NullResVar then
   begin
     Self.Emit(GetInstr(icMOV, [Dest, Result]), FDocPos);

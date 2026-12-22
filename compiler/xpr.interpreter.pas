@@ -29,6 +29,12 @@ uses
   xpr.Errors;
 
 const
+  // Returned by a block: something in it raised (see TJitMethod)
+  JIT_RAISED = -2;
+  // Returned by a block compiled without calls into the host: a native call
+  // in it overflowed a stack
+  JIT_STACK_OVERFLOW = -1;
+
   // STACK_SIZE (16MB, main stack: globals and every frame) comes from xpr.BytecodeEmitter.
   // A thread gets a stack of its own for its frames; globals stay on the main one.
   // 2MB fits the largest static array a frame may hold (1MB) with room to spare.
@@ -114,8 +120,9 @@ type
   TSuperMethod = procedure();
   // A JIT block runs on BasePtr. It returns 0 when it falls through, i+1
   // when it leaves at trace index i (a bail-out, or a RET), and a negative
-  // value when a native call inside it overflowed a stack (JIT_STACK_OVERFLOW).
-  // Ctx is the interpreter's JitCtx: only native calls read it.
+  // value when a native call inside it overflowed a stack (JIT_STACK_OVERFLOW)
+  // or something in it raised (JIT_RAISED: the exception is set, as after a
+  // bcRAISE). Ctx is the interpreter's JitCtx, for calls out of the block.
   // (compiled by Express: native code, which the FFI calls)
   TJitMethod   = function(BasePtr: Pointer; Ctx: Pointer): Int32{$IFDEF EXPRESS}; cdecl{$ENDIF};
 
@@ -127,7 +134,31 @@ type
     StackTop: PByte;        // StackPtr when the block was entered: where a
                             // call from a trace places the callee's frame
     AltStackTop: PByte;     // the native stack blocks that make calls run on
+    Interp: Pointer;        // the interpreter this is part of
+    HostStack: PtrUInt;     // rsp of the thread's stack while on AltStack, else 0
+    BC: Pointer;            // PBytecode
+    // for JitInterpEntry: what JitPrepareCall made ready
+    CalleeFrame: PBytecodeInstruction;
+    CalleeStart: Int32;
   end;
+
+  // An instruction in compiled code that follows a script's pointer, and
+  // where the code goes on when that is a bad one (see JitRedirectFault)
+  TJitFault = record
+    Lo, Hi, Code: PByte;
+  end;
+
+  // How the host runs an instruction for compiled code, see HostOpOf
+  EHostOp = (
+    hoNone,     // it does not: the JIT has code for it
+    hoQuiet,    // can not raise
+    hoRaise,
+    hoPush,     // PUSH, PUSHREF onto the ArgStack
+    hoPop,      // POP, POPH after the first instructions, which are the caller's to run
+    hoCall,     // INVOKE, INVOKE_VIRTUAL and CALL, through JitPrepareCall
+    hoTry,      // IncTry, DecTry
+    hoReraise   // RET_RAISE, of a native body
+  );
 
   TInterpreter = record
     MemBases: array[EMemPos] of PByte;
@@ -155,7 +186,29 @@ type
     FnIndex: array of Int32;        // the function table by DataLocation, while the JIT is built
     GlobalSlot: array of Int32;     // see FindGlobalSlots, while the JIT is built
     HostCall: array of Int32;       // see FindHostCalls, while the JIT is built
+    TryNode: array of Int32;        // see FindTryNodes, while the JIT is built
+    TryNodes: array of record
+      Parent: Int32;        // the try around it, -1 for none
+      Handler, Depth: Int32;
+      IsFinally: Boolean;
+    end;
+    ForceHost: array of Boolean;    // the JIT gave up on it: run by the host, see JitOp
+    AliasOf: array of Int32;        // see FindAliases, while the JIT is built
+    Aliases: array of TFrameRanges;
+    HostCallsOK: Boolean;   // blocks may make calls whose target is not known
     JitLeaves: Boolean;     // the block last emitted has a jump to code past it
+    JitUsesCtx: Boolean;    // ... and calls that need JitCtx
+    JitTryBase: PtrInt;     // where the frame of the body being compiled has its try slots
+    JitThunk, JitInterpEntry, JitGrowThunk: Pointer;  // see BuildJitThunks
+    JitOps: array of Pointer;           // the PJitOps in compiled code
+    JitOpCount: Int32;
+    JitFaults: array of TJitFault;      // see PublishFaults
+    JitFaultCount: Int32;
+    JitFaultTable: Pointer;
+    // The calls an exception came through that have no CallStack frame, as
+    // compiled code made them: from the innermost, for the error's trace
+    JitTrace: array[0..11] of PBytecodeInstruction;
+    JitTraceCount: Int32;
     CodeChunks: array of record    // the memory the JIT's code is in, see NewCode
       Base: PByte;
       Size, Used: SizeInt;
@@ -204,6 +257,15 @@ type
                           FrameSize: SizeInt = -1; NativeBC: PBytecode = nil): Pointer;
     procedure FindGlobalSlots(var BC: TBytecode);
     procedure FindHostCalls(var BC: TBytecode);
+    procedure FindAliases(var BC: TBytecode);
+    function FindTryNodes(var BC: TBytecode; Start, Stop: Int32): Boolean;
+    function JitOp(var BC: TBytecode; Idx: Int32; Jumps: Boolean; out Host: EHostOp): Boolean;
+    procedure DropHostCalls(At: Int32);
+    procedure BuildJitThunks();
+    {$IFNDEF EXPRESS}
+    procedure PublishFaults();
+    procedure RetractFaults();
+    {$ENDIF}
     function CanTraceOp(var BC: TBytecode; Idx: Int32; Jumps: Boolean): Boolean;
     procedure BuildFunctionIndex(const BC: TBytecode);
     function NativeCalleeFrame(const BC: TBytecode; DataLoc: PtrInt): Int32;
@@ -225,7 +287,11 @@ type
     function GetCurrentExceptionString(): string;
     procedure WriteExceptionStr(ToExceptionClass: Pointer; Message: string);
 
+    procedure AddJitTrace(Loc: PBytecodeInstruction);
+    function UnwindTo(Floor: Int32; var BC: TBytecode): Boolean;
+
     // runtime
+    function ExecInstruction(pc: PBytecodeInstruction; var BC: TBytecode): PtrInt;
     procedure CallExternal(FuncPtr: Pointer; ArgCount: UInt16; hasReturn: Boolean); inline;
     function BoundsCheck(pc: PBytecodeInstruction): Int32;
     procedure HandleMOV(pc: PBytecodeInstruction);
@@ -237,8 +303,9 @@ type
     procedure HandleStringOp(pc: PBytecodeInstruction; var BC: TBytecode);
     procedure HandlePrint(pc: PBytecodeInstruction);
     procedure RaiseStackOverflow();
+    procedure RaiseNilCall();
     procedure RaiseJitStackOverflow();
-    procedure PrepareJitContext();
+    procedure PrepareJitContext(var BC: TBytecode);
     procedure FreeJitStack();
     procedure PushTryFrame(pc: PBytecodeInstruction);
     function EnterCall(pc: PBytecodeInstruction; var BC: TBytecode): PBytecodeInstruction;
@@ -302,6 +369,9 @@ uses
     {$ENDIF}
     {$IFDEF UNIX},
     BaseUnix, Unix
+    {$ENDIF}
+    {$IFNDEF EXPRESS},
+    SysConst, ctypes
     {$ENDIF}
   {$ENDIF};
 
@@ -720,6 +790,10 @@ begin
   FillByte(JitCtx, SizeOf(JitCtx), 0);
   JitHasCalls := False;
   JitAltStack := nil;
+  JitFaultTable := nil;
+  JitFaultCount := 0;
+  JitOpCount := 0;
+  JitTraceCount := 0;
 
   IsThread := False;
 
@@ -748,6 +822,9 @@ begin
   FillByte(JitCtx, SizeOf(JitCtx), 0); // set by the thread's own first Run
   JitHasCalls := MainInterp.JitHasCalls;
   JitAltStack := nil;                  // a stack of its own, made on first Run
+  JitInterpEntry := MainInterp.JitInterpEntry;
+  JitFaultTable  := nil;               // the main interpreter's
+  JitTraceCount  := 0;
 
   ProgramStart := EntryPC;
   ProgramBase  := MainInterp.ProgramBase;
@@ -1197,6 +1274,47 @@ begin
 
     Result += Format('  from (%s) [pc=%d]', [LineInfo, CallSitePC]) + LineEnding;
   end;
+end;
+
+procedure TInterpreter.AddJitTrace(Loc: PBytecodeInstruction);
+begin
+  if JitTraceCount > High(JitTrace) then Exit;
+  JitTrace[JitTraceCount] := Loc;
+  Inc(JitTraceCount);
+end;
+
+// For an interpreter that runs inside compiled code (JitRunInterpreted): makes
+// the handler of the innermost try the next to run. False when there is none
+// above Floor; the exception is then the compiled caller's to handle.
+// The same as in RunSafe.
+function TInterpreter.UnwindTo(Floor: Int32; var BC: TBytecode): Boolean;
+var
+  TryFrame: TCallFrame;
+  i: Int32;
+begin
+  repeat
+    if TryStack.Top <= Floor then Exit(False);
+    TryFrame := TryStack.Pop();
+  until (Self.RunCode <> VM_SOFT_STOP) or
+        (BC.Code.Data[PtrUInt(TryFrame.ReturnAddress)].Code <> bcGET_EXCEPTION) or
+        (Self.HaltRequested and (TryFrame.FunctionHeaderPC = 1));
+
+  AddJitTrace(Self.ProgramRawLocation);
+  if (TryFrame.CallTop >= -1) and (TryFrame.CallTop < CallStack.Top) then
+  begin
+    for i := CallStack.Top downto TryFrame.CallTop + 1 do
+      if CallStack.Frames[i].ReturnAddress <> nil then
+        AddJitTrace(CallStack.Frames[i].ReturnAddress);
+    Dec(RecursionDepth, CallStack.Top - TryFrame.CallTop);
+    CallStack.Top := TryFrame.CallTop;
+  end;
+
+  StackPtr := TryFrame.StackPtr;
+  BasePtr  := TryFrame.FrameBase;
+  if TryFrame.ArgCount >= 0 then
+    ArgStack.Count := TryFrame.ArgCount;
+  ProgramCounter := PtrUInt(TryFrame.ReturnAddress);
+  Result := True;
 end;
 
 (*
@@ -1691,6 +1809,13 @@ var
     ExceptionStack.Insert(ProgramCounter, 0);
     if ExceptionStack.Size > 12 then
       ExceptionStack.Pop();
+    for i := 0 to JitTraceCount - 1 do
+    begin
+      ExceptionStack.Insert((PtrUInt(JitTrace[i]) - PtrUInt(@BC.Code.Data[0])) div SizeOf(TBytecodeInstruction), 0);
+      if ExceptionStack.Size > 12 then
+        ExceptionStack.Pop();
+    end;
+    JitTraceCount := 0;
 
     if TryStack.Top = -1 then
       IsFatal := True;
@@ -1742,8 +1867,12 @@ const
   E_FROM: string = 'from ';
 var
   PrevCtxInterp, PrevCtxBC: Pointer;
+  SavedHostStack: PtrUInt;
+  SavedAltStack: PByte;
 begin
   XprEnterVM();
+  SavedHostStack := Self.JitCtx.HostStack;
+  SavedAltStack  := Self.JitCtx.AltStackTop;
   // A nested RunSafe (e.g. a callback run from native code) puts the outer
   // context back when it returns, so the outer script never creates
   // callbacks against the inner, short-lived interpreter.
@@ -1784,6 +1913,10 @@ begin
     except
       on E: Exception do // Catches BOTH native FPC errors and our VM raise
       begin
+        // it may have left compiled code
+        Self.JitCtx.HostStack := SavedHostStack;
+        if SavedAltStack <> nil then Self.JitCtx.AltStackTop := SavedAltStack;
+
         // Halt(): stop the script, unwinding like a soft stop
         if E is EXprHalt then
         begin
@@ -1890,6 +2023,137 @@ end;
 // Not inlined into Run on purpose: inlining TryStack.Push there (twice, one
 // per branch) is enough to make FPC keep pc and Self in memory for the whole
 // of Run, costing ~25% on every interpreted op.
+// One instruction for compiled code (see JitExec), as Run does it, except
+// for those that only the JIT itself or Run can do: jumps, calls, frames.
+// Returns 0, or JIT_RAISED with the exception and RunCode set.
+function TInterpreter.ExecInstruction(pc: PBytecodeInstruction; var BC: TBytecode): PtrInt;
+var
+  Obj: Pointer;
+begin
+  Result := 0;
+  case pc^.Code of
+    bcNOOP: ;
+
+    bcPUSH:         ArgStack.Push(MEMBASE_0);
+    bcPUSHREF:      ArgStack.Push(PPointer(MEMBASE_0)^);
+    bcPUSH_FP:      ArgStack.Push(BasePtr);
+    bcPUSH_CLOSURE: Self.PushClosure(Pointer(MEMBASE_0));
+    bcPOPH:         PPointer(MEMBASE_0)^ := ArgStack.Pop();
+    bcPOP:          Move(ArgStack.Pop()^, Pointer(MEMBASE_1)^, pc^.Args[0].Data.Addr);
+    bcRPOP:         Move(Pointer(MEMBASE_0)^, ArgStack.Pop()^, pc^.Args[1].Data.Addr);
+
+    bcINVOKEX:
+      CallExternal(Pointer(pc^.Args[0].Data.Addr), pc^.Args[1].Data.u16, pc^.Args[2].Data.i8 <> 0);
+    bcFFICALL:
+      XprCallImport(Self, PXprNativeImport(pc^.Args[0].Data.Addr)^);
+    bcFFICALL_DYN:
+      XprCallDynamicImport(Self, PXprNativeImport(pc^.Args[0].Data.Addr)^);
+    bcCREATE_CALLBACK:
+      PPointer(MEMBASE_2)^ := Self.CreateFFICallback(pc, Pointer(MEMBASE_0), Pointer(pc^.Args[1].Data.Addr));
+    bcSPAWN: Self.RunThreadOpcode(pc, BC);
+    bcPRINT: HandlePrint(pc);
+
+    bcLOAD_GLOBAL: PPointer(MEMBASE_0)^ := Global(pc^.Args[1].Data.Addr);
+    bcCOPY_GLOBAL: PPointer(MEMBASE_0)^ := PPointer(Global(pc^.Args[1].Data.Addr))^;
+    bcFILL:        FillByte(Pointer(MEMBASE_0)^, pc^.Args[1].Data.Addr, pc^.Args[2].Data.u8);
+
+    bcSET_ERRHANDLER:
+      if pc^.Args[1].Data.Addr <= Ord(High(ENativeErrorKind)) then
+        Self.NativeTemplates[ENativeErrorKind(pc^.Args[1].Data.Addr)] := PPointer(MEMBASE_0)^;
+
+    bcBCHK:
+      if Self.BoundsCheck(pc) = 1 then
+      begin
+        Self.RunCode := VM_EXCEPTION;
+        Result := JIT_RAISED;
+      end;
+
+    bcRAISE:
+      begin
+        // see Run: the reference moves to CurrentException
+        if PPointer(MEMBASE_0)^ <> Self.CurrentException then
+        begin
+          if Self.CurrentException <> nil then
+            Self.ReleaseException(Self.CurrentException);
+          Self.CurrentException := PPointer(MEMBASE_0)^;
+        end;
+        if Self.SoftStopPending then Self.RunCode := VM_SOFT_STOP
+        else Self.RunCode := VM_EXCEPTION;
+        Result := JIT_RAISED;
+      end;
+
+    bcGET_EXCEPTION:
+      if PPointer(MEMBASE_0)^ <> Self.CurrentException then
+      begin
+        if PPointer(MEMBASE_0)^ <> nil then
+          Self.ReleaseException(PPointer(MEMBASE_0)^);
+        PPointer(MEMBASE_0)^ := Self.CurrentException;
+        if Self.CurrentException <> nil then
+          Self.IncRef(Self.CurrentException, xtClass);
+      end;
+
+    bcUNSET_EXCEPTION:
+      begin
+        Self.ReleaseException(Self.CurrentException);
+        Self.CurrentException := nil;
+      end;
+
+    bcIncTry: Self.PushTryFrame(pc);
+    bcDecTry: TryStack.Pop();
+
+    bcNEW:     Self.NewClassOpcode(pc, BC);
+    bcDYNCAST: Self.DynCastOpcode(BC.ClassVMTs, pc);
+    bcRELEASE:
+      begin
+        FreeMem(PPointer(MEMBASE_0)^ - SizeOf(Pointer)*3);
+        PPointer(MEMBASE_0)^ := nil;
+      end;
+    bcIS:
+      begin
+        Obj := PPointer(MEMBASE_1)^;
+        PBoolean(MEMBASE_0)^ := (Obj <> nil) and
+          Self.IsA(BC.ClassVMTs, BC.ClassVMTs.Data[PPtrInt(Obj - SizeOf(Pointer) * 3)^].SelfID, pc^.Args[2].Data.i32);
+      end;
+
+    bcINCLOCK: Self.IncRef(PPointer(MEMBASE_0)^, pc^.Args[0].BaseType);
+    bcDECLOCK: Self.DecRef(PPointer(MEMBASE_0)^, pc^.Args[0].BaseType);
+    bcREFCNT:
+      Self.ArrayRefcount(PPointer(Pointer(MEMBASE_0)^)^, PPointer(MEMBASE_1)^, pc^.Args[0].BaseType);
+    bcUNIQUE_LIT:
+      if pc^.Args[1].Data.Arg = 0 then
+        UniqueLiteralStr(MEMBASE_0)
+      else
+        UniqueLiteralStr(PPointer(MEMBASE_0)^);
+
+    bcLOAD_STR, bcLOAD_USTR, bcADD_STR, bcADD_USTR, bcCh2Str, bcCh2UStr:
+      HandleStringOp(pc, BC);
+
+    bcDREF:       Move(Pointer(PPointer(MEMBASE_1)^)^, Pointer(MEMBASE_0)^, pc^.Args[2].Data.Addr);
+    bcMOV:        HandleMOV(pc);
+    bcSTORE:      HandleSTORE(pc);
+    bcADD..bcSAR: HandleBinary(pc);
+
+    bcDIV_i32: PInt32 (MEMBASE_2)^ := PInt32 (MEMBASE_0)^ div PInt32 (MEMBASE_1)^;
+    bcDIV_u32: PUInt32(MEMBASE_2)^ := PUInt32(MEMBASE_0)^ div PUInt32(MEMBASE_1)^;
+    bcDIV_i64: PInt64 (MEMBASE_2)^ := PInt64 (MEMBASE_0)^ div PInt64 (MEMBASE_1)^;
+    bcDIV_u64: PUInt64(MEMBASE_2)^ := PUInt64(MEMBASE_0)^ div PUInt64(MEMBASE_1)^;
+    bcMOD_i32: PInt32 (MEMBASE_2)^ := PInt32 (MEMBASE_0)^ mod PInt32 (MEMBASE_1)^;
+    bcMOD_u32: PUInt32(MEMBASE_2)^ := PUInt32(MEMBASE_0)^ mod PUInt32(MEMBASE_1)^;
+    bcMOD_i64: PInt64 (MEMBASE_2)^ := PInt64 (MEMBASE_0)^ mod PInt64 (MEMBASE_1)^;
+    bcMOD_u64: PUInt64(MEMBASE_2)^ := PUInt64(MEMBASE_0)^ mod PUInt64(MEMBASE_1)^;
+    bcMOD_f32: PFloat32(MEMBASE_2)^ := PFloat32(MEMBASE_0)^ mod PFloat32(MEMBASE_1)^;
+    bcMOD_f64: PFloat64(MEMBASE_2)^ := PFloat64(MEMBASE_0)^ mod PFloat64(MEMBASE_1)^;
+    bcPOW_i32: PInt32  (MEMBASE_2)^ := Power(PInt32  (MEMBASE_0)^, PInt32  (MEMBASE_1)^);
+    bcPOW_u32: PUInt32 (MEMBASE_2)^ := Power(PUInt32 (MEMBASE_0)^, PUInt32 (MEMBASE_1)^);
+    bcPOW_i64: PInt64  (MEMBASE_2)^ := Power(PInt64  (MEMBASE_0)^, PInt64  (MEMBASE_1)^);
+    bcPOW_u64: PUInt64 (MEMBASE_2)^ := Power(PUInt64 (MEMBASE_0)^, PUInt64 (MEMBASE_1)^);
+    bcPOW_f32: PFloat32(MEMBASE_2)^ := Power(PFloat32(MEMBASE_0)^, PFloat32(MEMBASE_1)^);
+    bcPOW_f64: PFloat64(MEMBASE_2)^ := Power(PFloat64(MEMBASE_0)^, PFloat64(MEMBASE_1)^);
+  else
+    RaiseNotImplemented(pc);
+  end;
+end;
+
 procedure TInterpreter.PushTryFrame(pc: PBytecodeInstruction);
 begin
   // a finally handler is pushed with FuncHeaderPC = 1 (see XTree_TryFinally)
@@ -1904,7 +2168,8 @@ end;
   do, without the ArgStack. Operand 0 is the function, operands 1..k the
   values the PUSHes would have pushed, in push order; the callee's pops take
   them last first. Returns the callee's last prologue instruction, so the
-  main loop's Inc(pc) lands on the first instruction of its body. }
+  main loop's Inc(pc) lands on the first instruction of its body. Returns nil
+  when the callee, run natively, raised. }
 function TInterpreter.EnterCall(pc: PBytecodeInstruction; var BC: TBytecode): PBytecodeInstruction;
 var
   Entry: PtrInt;
@@ -1952,8 +2217,13 @@ begin
     r := TJitMethod((p+1)^.Args[4].Data.Addr)(Frame, @JitCtx);
     if (r = 0) or ((r > 0) and ((p + r)^.Code = bcRET)) then
       Exit(pc);
-    if r < 0 then
+    if r = JIT_STACK_OVERFLOW then
       RaiseJitStackOverflow();
+    if r < 0 then
+    begin
+      AddJitTrace(pc);
+      Exit(nil);
+    end;
 
     // bailed out mid-body: set the call up as usual and let the
     // interpreter run the failing instruction (as bcJIT does)
@@ -1979,6 +2249,11 @@ begin
     [Self.RecursionDepth + 1, Length(Data) div 1024]);
 end;
 
+procedure TInterpreter.RaiseNilCall();
+begin
+  raise EXprNilCall.Create('Access violation: call of a nil routine');
+end;
+
 // What native calls between JIT bodies need (see TJitContext). A block
 // that makes native calls switches to a stack of its own when it is entered
 // (the thread's stack may be far smaller than the VM's: native calls must
@@ -1992,10 +2267,12 @@ const
   {$ENDIF}
   JIT_ALT_STACK_MARGIN = 64 * 1024; // left at the bottom, for signal handlers
 
-procedure TInterpreter.PrepareJitContext();
+procedure TInterpreter.PrepareJitContext(var BC: TBytecode);
 var Size: SizeInt;
 begin
   JitCtx.StackEnd := @Data[0] + Length(Data);
+  JitCtx.Interp   := @Self;
+  JitCtx.BC       := @BC;
   {$IF DEFINED(CPUX86_64) and not DEFINED(xpr_DisableJIT)}
   if JitHasCalls and (JitAltStack = nil) then
   begin
@@ -2075,12 +2352,15 @@ begin
     Self.GenerateSuperInstructions(BC, JumpTable);
     {$ENDIF}
     SealCode();
+    {$IFNDEF EXPRESS}
+    PublishFaults();
+    {$ENDIF}
     Self.HasCreatedJIT := True;
     {$IFDEF VERBOSE}
     WriteLn('JIT compilation successful');
     {$ENDIF}
   end;
-  Self.PrepareJitContext();
+  Self.PrepareJitContext(BC);
   {$ENDIF}
 
   // Set up the PC and start blasting
@@ -2647,8 +2927,11 @@ begin
           if PtrInt(Left) = 0 then
             Inc(pc, pc^.Args[3].Data.Addr-1) // the trace's length
           else if PtrInt(Left) < 0 then
-            Self.RaiseJitStackOverflow()
-          else
+          begin
+            if PtrInt(Left) = JIT_STACK_OVERFLOW then Self.RaiseJitStackOverflow();
+            pc := nil; // it raised, as bcRAISE does
+            continue;
+          end else
           begin
             Inc(pc, PtrInt(Left) - 1); // Increment towards failure point
             continue;
@@ -2842,14 +3125,18 @@ begin
 
       bcINVOKE:
         begin
-          Inc(Self.RecursionDepth);
           PtrUInt(left) := PPtrInt(MEMBASE_0)^;
+          if left = nil then RaiseNilCall(); // no function is at 0: the program starts there
+          Inc(Self.RecursionDepth);
           CallStack.Push(pc, StackPtr, BasePtr, PtrUInt(left));
           pc := @BC.Code.Data[PtrUInt(left)];
         end;
 
       bcCALL:
-        pc := Self.EnterCall(pc, BC);
+        begin
+          pc := Self.EnterCall(pc, BC);
+          if pc = nil then continue;
+        end;
 
       bcINVOKEX:
         CallExternal(Pointer(pc^.Args[0].Data.Addr), pc^.Args[1].Data.u16, pc^.Args[2].Data.i8 <> 0);
@@ -2958,5 +3245,9 @@ begin
   {$ENDIF}
 end;
 
+{$IFDEF xpr_JitFaultMap}
+initialization
+  InitCriticalSection(JitFaultLock);
+{$ENDIF}
 
 end.

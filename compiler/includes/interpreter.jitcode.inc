@@ -64,6 +64,16 @@ begin
   for i := 0 to BC.Code.High do
     if BC.Code.Data[i].Code in [bcSUPER, bcJIT] then
       BC.Code.Data[i].Args[4].Data.Addr := 0;
+  {$IFNDEF EXPRESS}
+  if not IsThread then
+  begin
+    RetractFaults();
+    for i := 0 to JitOpCount - 1 do
+      Dispose(PJitOp(JitOps[i]));
+    JitOps     := nil;
+    JitOpCount := 0;
+  end;
+  {$ENDIF}
   for i := 0 to High(CodeChunks) do
     FreeExecutableMemory(CodeChunks[i].Base, 0);
   CodeChunks := nil;
@@ -571,7 +581,8 @@ begin
             if HostCall[j] < 0 then j := -HostCall[j] - 1  // step over the inner group
             else ok := False;
           else
-            ok := CanTraceOp(BC, j, False) and not JitCanBail(BC.Code.Data[j], MemBases[mpConst]);
+            ok := CanTraceOp(BC, j, False) and not ForceHost[j] and
+                  (JIT_HOST_OPS or not JitCanBail(BC.Code.Data[j], MemBases[mpConst]));
         end;
     end;
     for m := j + 1 to i do
@@ -595,8 +606,195 @@ begin
   {$ENDIF}
 end;
 
-// An instruction that can be part of a block: the JIT compiles it, or it
-// belongs to a call of a native routine.
+// Something in a group could not be compiled: its pushes push after all
+procedure TInterpreter.DropHostCalls(At: Int32);
+var m, k, call: Int32;
+begin
+  for call := At to Min(At + 2*HOST_CALL_MAX_SPAN, High(HostCall)) do
+    if (HostCall[call] < 0) and (-HostCall[call] - 1 <= At) then
+    begin
+      m := -HostCall[call] - 1;
+      for k := m to call - 1 do
+        if HostCall[k] = call + 1 then HostCall[k] := 0;
+      HostCall[call] := 0;
+    end;
+end;
+
+//----------------------------------------------------------------------------
+// The locals of each function that pointers may point at, as their address
+// is taken somewhere in it (bcADDR). A block must not keep those in registers
+// where the pointer is followed (see SpillAliased in EmitJITBlock).
+//   AliasOf[i]: index in Aliases of the function instruction i is in, or -1
+// The compiler may tell how far the pointer reaches (Args[2]: a size, from
+// Args[3] bytes past the address, as the base of an array from 5 lies before
+// it). A pointer to a record without that counts for the rest of the frame.
+//----------------------------------------------------------------------------
+procedure TInterpreter.FindAliases(var BC: TBytecode);
+var
+  i, top, n: Int32;
+  Open: array of Int32;   // the functions around instruction i, as indices in Aliases
+  instr: PBytecodeInstruction;
+
+  procedure Add(Fn: Int32; const Instr: TBytecodeInstruction);
+  var k: Int32; lo, hi: PtrInt;
+  begin
+    lo := Instr.Args[1].Data.Addr;
+    if (Instr.nArgs > 3) and (Instr.Args[3].Pos = mpImm) then Inc(lo, Instr.Args[3].Data.Arg);
+    if (Instr.nArgs > 2) and (Instr.Args[2].Pos = mpImm) then
+      hi := lo + Max(8, Instr.Args[2].Data.Arg)
+    else if BaseJITType(Instr.Args[1].BaseType) <> xtUnknown then
+      hi := lo + 8
+    else
+      hi := High(PtrInt) div 2;
+    for k := 0 to High(Aliases[Fn]) do
+      if (Aliases[Fn][k].Lo <= lo) and (Aliases[Fn][k].Hi >= hi) then Exit;
+    SetLength(Aliases[Fn], Length(Aliases[Fn]) + 1);
+    Aliases[Fn][High(Aliases[Fn])].Lo := lo;
+    Aliases[Fn][High(Aliases[Fn])].Hi := hi;
+  end;
+
+begin
+  SetLength(AliasOf, BC.Code.Size);
+  SetLength(Aliases, 1);  // 0: the top level, whose locals are the globals
+  Aliases[0] := nil;
+  n   := 1;
+  top := 0;
+  SetLength(Open, 16);
+  Open[0] := 0;
+  for i := 0 to BC.Code.High do
+  begin
+    instr := @BC.Code.Data[i];
+    if instr^.Code = bcNEWFRAME then
+    begin
+      Inc(top);
+      if top > High(Open) then SetLength(Open, top * 2);
+      if n > High(Aliases) then SetLength(Aliases, n * 2 + 16);
+      Open[top]  := n;
+      Aliases[n] := nil;
+      Inc(n);
+    end;
+    AliasOf[i] := Open[top];
+    if instr^.Code = bcADDR then
+      if instr^.Args[1].Pos = mpGlobal then
+        Add(0, instr^)
+      else if instr^.Args[1].Pos = mpLocal then
+        Add(Open[top], instr^);
+    if (instr^.Code = bcRET_RAISE) and (top > 0) then Dec(top);
+  end;
+end;
+
+// Can instruction Idx be in a block, as code of the JIT's (Host = hoNone) or
+// run by the host?
+function TInterpreter.JitOp(var BC: TBytecode; Idx: Int32; Jumps: Boolean; out Host: EHostOp): Boolean;
+var
+  Code: EBytecode;
+  frame: Int32;
+begin
+  Host := hoNone;
+  Code := BC.Code.Data[Idx].Code;
+  if Code in [bcCALL, bcINVOKE, bcINVOKE_VIRTUAL] then
+  begin
+    if (Idx < Length(NativeCallOK)) and NativeCallOK[Idx] then Exit(True);
+    frame := -1;
+    if (Code <> bcINVOKE_VIRTUAL) and (BC.Code.Data[Idx].Args[0].Pos = mpGlobal) then
+      frame := NativeCalleeFrame(BC, BC.Code.Data[Idx].Args[0].Data.Addr);
+    if HostCallsOK or ((frame >= 0) and (BC.Settings.Data[frame].JIT in [2, 3])) then
+      Host := HostOpOf(BC.Code.Data[Idx]);
+    Exit(Host <> hoNone);
+  end;
+  if not ((Idx < Length(ForceHost)) and ForceHost[Idx]) and CanTraceOp(BC, Idx, Jumps) then
+    Exit(True);
+  Host   := HostOpOf(BC.Code.Data[Idx]);
+  Result := Host <> hoNone;
+end;
+
+//----------------------------------------------------------------------------
+// Which try is each instruction of a native body in? The interpreter keeps
+// the open ones on its TryStack, compiled code has to know. Follows every
+// path from Start to Stop. False if two paths to one place disagree.
+//   TryNode[i]: index in TryNodes of the innermost try, -1: none
+//----------------------------------------------------------------------------
+function TInterpreter.FindTryNodes(var BC: TBytecode; Start, Stop: Int32): Boolean;
+const
+  NOT_SEEN = -2;
+var
+  Work: array of Int32;
+  nWork, i, k, node: Int32;
+  instr: PBytecodeInstruction;
+  ok: Boolean;
+
+  procedure Reach(At, Node: Int32);
+  begin
+    if (At < Start) or (At > Stop) then
+      ok := False
+    else if TryNode[At] = NOT_SEEN then
+    begin
+      TryNode[At] := Node;
+      if nWork >= Length(Work) then SetLength(Work, nWork * 2 + 32);
+      Work[nWork] := At;
+      Inc(nWork);
+    end
+    else if TryNode[At] <> Node then
+      ok := False;
+  end;
+
+begin
+  ok := False;
+  for i := Start to Stop do
+    if BC.Code.Data[i].Code = bcIncTry then ok := True;
+  for i := Start to Stop do TryNode[i] := -1;
+  if not ok then Exit(True);
+
+  for i := Start to Stop do TryNode[i] := NOT_SEEN;
+  nWork := 0;
+  Reach(Start, -1);
+  while ok and (nWork > 0) do
+  begin
+    Dec(nWork);
+    i     := Work[nWork];
+    node  := TryNode[i];
+    instr := @BC.Code.Data[i];
+    case instr^.Code of
+      bcRET, bcRAISE: ;
+      bcRET_RAISE:
+        if node <> -1 then ok := False;
+      bcRELJMP:
+        Reach(i + instr^.Args[0].Data.i32 + 1, node);
+      bcJZ, bcJNZ, bcJNIL:
+        begin
+          Reach(i + 1, node);
+          Reach(i + instr^.Args[1].Data.i32 + 1, node);
+        end;
+      bcJTABLE, bcJTABLE32:
+        for k := i + 1 to i + 1 + instr^.Args[2].Data.i32 do
+          Reach(k, node);
+      bcIncTry:
+        begin
+          SetLength(TryNodes, Length(TryNodes) + 1);
+          with TryNodes[High(TryNodes)] do
+          begin
+            Parent    := node;
+            Handler   := instr^.Args[0].Data.i32;
+            IsFinally := (instr^.nArgs > 1) and (instr^.Args[1].Data.Arg = 1);
+            if node >= 0 then Depth := TryNodes[node].Depth + 1 else Depth := 1;
+          end;
+          Reach(instr^.Args[0].Data.i32, node);
+          Reach(i + 1, High(TryNodes));
+        end;
+      bcDecTry:
+        if node < 0 then ok := False
+        else             Reach(i + 1, TryNodes[node].Parent);
+      else
+        Reach(i + 1, node);
+    end;
+  end;
+  for i := Start to Stop do
+    if TryNode[i] = NOT_SEEN then TryNode[i] := -1;
+  Result := ok;
+end;
+
+// An instruction the JIT itself compiles, or one that belongs to a call of a
+// native routine.
 function TInterpreter.CanTraceOp(var BC: TBytecode; Idx: Int32; Jumps: Boolean): Boolean;
 var
   instr: TBytecodeInstruction;
@@ -616,32 +814,40 @@ begin
 end;
 
 //----------------------------------------------------------------------------
-// Native bodies: functions whose whole body is one JIT block that cannot
-// bail out, so it can be run from other JIT code as a plain native call
-// (see EmitJITBlock, bcCALL), with no interpreter frame. Such a body:
-//   - is NEWFRAME, POP/POPHs (at most 4, to locals), then the body, which
-//     ends in a RET right before the function's RET_RAISE (no try frame)
-//   - has only ops the JIT compiles, at JIT level 2 or 3, none of which can
-//     bail out (range checks, integer division, literal copies), and jumps
-//     that stay inside it
-//   - calls (bcCALL) only other native bodies, through a function global
-//     the script never assigns or takes the address of
-// The calls make this a fixpoint: a body is dropped when a body it calls is.
+// Native bodies: functions whose whole body is one JIT block that never
+// leaves for the interpreter, so it can be run from other JIT code as a plain
+// native call (see EmitNativeCall), with no interpreter frame. Such a body:
+//   - is NEWFRAME, POP/POPHs to locals, then the body with its RET_RAISE
+//   - is at JIT level 2 or 3, has only ops that the JIT compiles or the host
+//     can run for it (see JitOp), and jumps that stay inside it
+//   - opens and closes its try blocks the same way on every path
+// A bcCALL or bcINVOKE through a function global that the script never
+// assigns or takes the address of goes straight to the other body. Any other
+// call finds its target when it is made (see JitPrepareCall).
+//
+// A call into a function that is not compiled runs an interpreter inside the
+// compiled code, which is slower than to interpret both. So a body has no
+// calls to a function that the script turned the JIT off or low for, and none
+// whose target is unknown when there is any such function (HostCallsOK).
+// Without host calls at all (JIT_HOST_OPS) a body calls other bodies only.
+// That makes it a fixpoint: a body is dropped when a body it calls is.
 //
 // The body's bcNEWFRAME is tagged as in a whole-body trace (Args[1] holds
 // the code, which is also the cell native calls go through), and also
 //   Args[2] (mpImm): the index of the RET_RAISE, where the other passes
 //                    resume scanning
-//   Args[3] (mpImm): set when the body makes native calls itself. Those
-//                    place the callee frames after its own, so it must run
-//                    on the VM stack (the FFI binders check this).
+//   Args[3] (mpImm): set when the body needs JitCtx. The callees' frames go
+//                    after its own, so it must also run on the VM stack (the
+//                    FFI binders check this).
+//   RefArgs:         JIT_IS_BODY, JIT_HAS_STUB
 //----------------------------------------------------------------------------
 procedure TInterpreter.CompileNativeBodies(var BC: TBytecode);
 type
   TNativeBody = record
     NewFrame, Start, Stop: Int32;
     FrameSize: SizeInt;
-    Live, HasCalls: Boolean;
+    TryBase: PtrInt;
+    Live, UsesCtx: Boolean;
     Code: Pointer;
   end;
 var
@@ -650,10 +856,10 @@ var
   nEscaped: Int32;
   BodyOf: array of Int32;    // the body whose bcNEWFRAME is at a code index, or -1
   InFunction: array of Boolean;
-  f, i, j, n, p, nf, b: Int32;
+  f, i, j, k, n, p, nf, b: Int32;
+  h: EHostOp;
   instr: PBytecodeInstruction;
   ok, changed, failed: Boolean;
-  total: SizeInt;
 
   function BodyAt(NewFrame: Int32): Int32;
   begin
@@ -730,6 +936,7 @@ var
     if PPtrInt(MemBases[mpGlobal] + call.Args[0].Data.Addr)^ <> cf - 1 then Exit;
     cp := BodyAt(cf);
     if (cp < 0) or not Bodies[cp].Live then Exit;
+    if call.Code = bcINVOKE then Exit(cp); // the arguments are on the ArgStack
     if Bodies[cp].Start - cf - 1 <> call.nArgs - 1 then Exit;
     for a := 1 to call.nArgs - 1 do
       if call.RefArgs and (1 shl a) <> 0 then
@@ -748,7 +955,38 @@ var
       bcRELJMP:    t := idx + BC.Code.Data[idx].Args[0].Data.i32 + 1;
       else Exit(True);
     end;
-    Result := (t >= Start) and (t < Stop);
+    Result := (t >= Start) and (t < Stop) or (JIT_HOST_OPS and (t = Stop));
+  end;
+
+  procedure FindNativeCalls();
+  var k: Int32;
+  begin
+    for k := 0 to BC.Code.High do
+      NativeCallOK[k] := (BC.Code.Data[k].Code in [bcCALL, bcINVOKE]) and (BC.Settings.Data[k].JIT in [2, 3]) and
+                         (CallTarget(BC.Code.Data[k]) >= 0);
+  end;
+
+  // Compiles a body. What turns out to have no code is left to the host.
+  function CompileBody(var Body: TNativeBody): Boolean;
+  var
+    at, len: Int32;
+    size: SizeInt;
+  begin
+    len := Body.Stop - Body.Start;
+    if JIT_HOST_OPS then Inc(len); // with its RET_RAISE
+    repeat
+      JitTryBase := Body.TryBase;
+      Body.Code  := EmitJITBlock(@BC.Code.Data[Body.Start], len, size, @BC.Settings.Data[Body.Start], True,
+                                 Body.FrameSize, @BC);
+      Result := Body.Code <> nil;
+      if Result then Break;
+      at := Body.Start + JitFailAt;
+      if ForceHost[at] or (HostOpOf(BC.Code.Data[at]) = hoNone) or
+         (BC.Code.Data[at].Code in [bcCALL, bcINVOKE]) then Break;
+      ForceHost[at] := True;
+      DropHostCalls(at);
+    until False;
+    Body.UsesCtx := JitUsesCtx;
   end;
 
 begin
@@ -757,6 +995,11 @@ begin
   nEscaped := 0;
   NativeCallOK := nil;
   if (MemBases[mpGlobal] = nil) or (Length(BC.FunctionTable) = 0) then Exit;
+  SetLength(NativeCallOK, BC.Code.Size);
+  for i := 0 to High(NativeCallOK) do NativeCallOK[i] := False;
+  SetLength(TryNode, BC.Code.Size);
+  for i := 0 to High(TryNode) do TryNode[i] := -1;
+  TryNodes := nil;
 
   // 1. candidates, by shape
   SetLength(InFunction, BC.Code.Size);
@@ -774,12 +1017,13 @@ begin
     begin
       instr := @BC.Code.Data[p];
       if instr^.Code = bcPOP then
-        ok := (instr^.Args[1].Pos = mpLocal) and (instr^.Args[0].Data.Addr in [1, 2, 4, 8])
+        ok := (instr^.Args[1].Pos = mpLocal) and
+              (JIT_HOST_OPS or (instr^.Args[0].Data.Addr in [1, 2, 4, 8]))
       else
         ok := instr^.Args[0].Pos = mpLocal;
       Inc(p);
     end;
-    if (not ok) or (p - nf - 1 > 4) then Continue;
+    if (not ok) or ((p - nf - 1 > 4) and not JIT_HOST_OPS) then Continue;
 
     // the body runs to the function's RET_RAISE
     i := p;
@@ -787,20 +1031,37 @@ begin
       Inc(i);
     if (i > BC.Code.High) or (BC.Code.Data[i].Code <> bcRET_RAISE) then Continue;
     for j := nf to i do InFunction[j] := True;
-    if (i - p < MIN_JIT_OPCODE_COUNT) or (BC.Code.Data[i - 1].Code <> bcRET) then Continue;
+    // (what a body returns with is found from its RET, which the bcJIT would hide)
+    if (i - p < MIN_JIT_OPCODE_COUNT) or (BC.Code.Data[p].Code = bcRET) then Continue;
+    if not JIT_HOST_OPS and (BC.Code.Data[i - 1].Code <> bcRET) then Continue;
 
     for j := p to i - 1 do
     begin
       instr := @BC.Code.Data[j];
       if not (BC.Settings.Data[j].JIT in [2, 3]) then ok := False
-      else if instr^.Code = bcCALL then ok := True
+      else if instr^.Code in [bcCALL, bcINVOKE] then
+        ok := JIT_HOST_OPS or (instr^.Code = bcCALL)
       // freeing an object runs through all it holds: not on the JIT stack
-      else if (instr^.Code in [bcDECLOCK, bcREFCNT]) and (instr^.Args[0].BaseType = xtClass) then ok := False
-      else ok := CanTraceOp(BC, j, True) and not JitCanBail(instr^, MemBases[mpConst])
-                 and JumpStaysIn(j, p, i);
+      else if not JIT_HOST_OPS and (instr^.Code in [bcDECLOCK, bcREFCNT]) and
+              (instr^.Args[0].BaseType = xtClass) then ok := False
+      else
+        ok := JitOp(BC, j, True, h) and JumpStaysIn(j, p, i) and
+              (JIT_HOST_OPS or not JitCanBail(instr^, MemBases[mpConst]));
       if not ok then Break;
     end;
-    if not ok then Continue;
+    if not ok or not FindTryNodes(BC, p, i) then Continue;
+
+    // room in the frame for what its tries keep (see TrySlot)
+    k := (BC.Code.Data[nf].Args[0].Data.Addr + 7) and not 7;
+    n := 0;
+    for j := p to i do
+      if TryNode[j] >= 0 then n := Max(n, TryNodes[TryNode[j]].Depth);
+    if n > 0 then BC.Code.Data[nf].Args[0].Data.Addr := k + n * SizeOf(Pointer);
+
+    BC.Code.Data[nf].RefArgs := 0;
+    for j := p to i do
+      if BC.Code.Data[j].Code in [bcCALL, bcINVOKE, bcINVOKE_VIRTUAL] then
+        BC.Code.Data[nf].RefArgs := JIT_HAS_STUB;
 
     SetLength(Bodies, Length(Bodies) + 1);
     with Bodies[High(Bodies)] do
@@ -810,7 +1071,8 @@ begin
       Stop      := i;
       FrameSize := BC.Code.Data[nf].Args[0].Data.Addr;
       Live      := True;
-      HasCalls  := False;
+      UsesCtx   := False;
+      TryBase   := k;
       Code      := nil;
     end;
     BodyOf[nf] := High(Bodies);
@@ -832,11 +1094,12 @@ begin
   // 3. fixpoint over the calls, compile, and again if a body did not compile
   repeat
     repeat
+      FindNativeCalls();
       changed := False;
       for b := 0 to High(Bodies) do
         if Bodies[b].Live then
           for j := Bodies[b].Start to Bodies[b].Stop - 1 do
-            if (BC.Code.Data[j].Code = bcCALL) and (CallTarget(BC.Code.Data[j]) < 0) then
+            if (BC.Code.Data[j].Code in [bcCALL, bcINVOKE]) and not JitOp(BC, j, True, h) then
             begin
               Bodies[b].Live := False;
               changed := True;
@@ -846,40 +1109,18 @@ begin
 
     failed := False;
     for b := 0 to High(Bodies) do
-      if Bodies[b].Live then
+      if Bodies[b].Live and not CompileBody(Bodies[b]) then
       begin
-        n := Bodies[b].Stop - Bodies[b].Start;
-        Bodies[b].Code := EmitJITBlock(@BC.Code.Data[Bodies[b].Start], n, total,
-                                       @BC.Settings.Data[Bodies[b].Start], True,
-                                       Bodies[b].FrameSize, @BC);
-        if Bodies[b].Code = nil then
-        begin
-          {$IFDEF VERBOSE}WriteLn('INFO (JIT x64): native body ', Bodies[b].Start, '..', Bodies[b].Stop-1, ' did not compile');{$ENDIF}
-          Bodies[b].Live := False;
-          failed := True;
-        end;
+        {$IFDEF VERBOSE}WriteLn('INFO (JIT x64): native body ', Bodies[b].Start, '..', Bodies[b].Stop-1, ' did not compile');{$ENDIF}
+        Bodies[b].Live := False;
+        failed := True;
       end;
-
-    if failed then
-      for b := 0 to High(Bodies) do
-        if Bodies[b].Code <> nil then
-          Bodies[b].Code := nil;
   until not failed;
 
-  // 4. the calls traces may make natively too (see x86_64_Compile)
-  SetLength(NativeCallOK, BC.Code.Size);
-  for i := 0 to BC.Code.High do
-    NativeCallOK[i] := (BC.Code.Data[i].Code = bcCALL) and (BC.Settings.Data[i].JIT in [2, 3]) and
-                       (CallTarget(BC.Code.Data[i]) >= 0);
-
-  // 5. tag them (the code they call through is only filled in here)
+  // 4. tag them (the code they call through is only filled in here)
   for b := 0 to High(Bodies) do
     if Bodies[b].Live then
     begin
-      for j := Bodies[b].Start to Bodies[b].Stop - 1 do
-        if BC.Code.Data[j].Code = bcCALL then
-          Bodies[b].HasCalls := True;
-
       {$IFDEF VERBOSE}WriteLn('SUCCESS (JIT x64): native body ', Bodies[b].Start, '..', Bodies[b].Stop-1);{$ENDIF}
       instr := @BC.Code.Data[Bodies[b].Start];
       instr^.Code              := bcJIT;
@@ -895,7 +1136,8 @@ begin
       instr^.Args[1].Pos       := mpImm;
       instr^.Args[2].Data.Addr := Bodies[b].Stop;
       instr^.Args[2].Pos       := mpImm;
-      if Bodies[b].HasCalls then
+      instr^.RefArgs           := instr^.RefArgs or JIT_IS_BODY;
+      if Bodies[b].UsesCtx then
         instr^.Args[3].Pos := mpImm;
     end;
 end;
@@ -914,19 +1156,14 @@ var
   searchIdx, newFrameIdx, failAt: Int32;
   isWholeBody: Boolean;
 
-  // a bcCALL to a native body joins a trace as a native call
+  // The host's instructions join in loops only: a call to the host costs about
+  // what it takes the interpreter to run them.
   function CanTrace(idx: Int32; Jumps: Boolean): Boolean;
+  var h: EHostOp;
   begin
-    Result := CanTraceOp(BC, idx, Jumps) or
-              ((BC.Code.Data[idx].Code = bcCALL) and (idx < Length(NativeCallOK)) and NativeCallOK[idx]);
-  end;
-
-  function TraceHasCalls(): Boolean;
-  var m: Int32;
-  begin
-    for m := trace_start to trace_start + trace_len - 1 do
-      if BC.Code.Data[m].Code = bcCALL then Exit(True);
-    Result := False;
+    Result := JitOp(BC, idx, Jumps, h) and
+              ((h = hoNone) or
+               (AllowJumps and (h <> hoReraise) and (BC.Settings.Data[idx].LoopDepth > 0)));
   end;
 
   // Where a trace that can have Len instructions should end: not inside a
@@ -965,20 +1202,6 @@ var
     end;
   end;
 
-  // Something in a group could not be compiled: the interpreter runs it all
-  procedure DropHostCalls(At: Int32);
-  var m, k, call: Int32;
-  begin
-    for call := At to Min(At + 2*HOST_CALL_MAX_SPAN, High(HostCall)) do
-      if (HostCall[call] < 0) and (-HostCall[call] - 1 <= At) then
-      begin
-        m := -HostCall[call] - 1;
-        for k := m to call - 1 do
-          if HostCall[k] = call + 1 then HostCall[k] := 0;
-        HostCall[call] := 0;
-      end;
-  end;
-
   // the RELJMPs of the jump table at idx: its slots, and at each slot's
   // target the jump right before it that leaves the previous body for the
   // end (or past it)
@@ -1008,6 +1231,17 @@ begin
   begin
     BuildFunctionIndex(BC);
     FindGlobalSlots(BC);
+    FindAliases(BC);
+    SetLength(ForceHost, BC.Code.Size);
+    for i := 0 to High(ForceHost) do ForceHost[i] := False;
+    HostCallsOK := JIT_HOST_OPS;
+    found := False;
+    for i := 0 to BC.Code.High do
+      if BC.Settings.Data[i].JIT in [2, 3] then
+        found := True
+      else if BC.Code.Data[i].Code = bcNEWFRAME then
+        HostCallsOK := False;
+    if found then BuildJitThunks();
     FindHostCalls(BC);
     CompileNativeBodies(BC);
     FindLoops();
@@ -1026,7 +1260,8 @@ begin
     end;
 
     if CanTrace(i, False) and
-       (BC.Settings.Data[i].JIT in [2, 3]) and (BC.Code.Data[i].Code <> bcBCHK) then
+       (BC.Settings.Data[i].JIT in [2, 3]) and
+       (JIT_HOST_OPS or (BC.Code.Data[i].Code <> bcBCHK)) then
     begin
 
       trace_start := i;
@@ -1109,6 +1344,12 @@ begin
           if execMem <> nil then Break;
           failAt    := trace_start + JitFailAt;
           DropHostCalls(failAt);
+          if not ForceHost[failAt] and (HostOpOf(BC.Code.Data[failAt]) <> hoNone) and
+             (BC.Settings.Data[failAt].LoopDepth > 0) then
+          begin
+            ForceHost[failAt] := True;
+            if CanTrace(failAt, AllowJumps) then Continue;
+          end;
           trace_len := CutTrace(JitFailAt);
         until trace_len < MIN_JIT_OPCODE_COUNT;
         i := trace_start + trace_len;
@@ -1160,11 +1401,14 @@ begin
             begin
               // SUCCESS! Store the JitBodyPtr directly in bcNEWFRAME Args[1]
               newFrameIdx := searchIdx;
-              BC.Code.Data[newFrameIdx].Args[1].Data.Addr := NativeInt(execMem);
-              BC.Code.Data[newFrameIdx].Args[1].Pos       := mpImm; // Tag it as valid
-              // native calls place their frames on the VM stack (see CompileNativeBodies)
-              // and the interpreter goes on after a jump out of the block
-              if TraceHasCalls() or JitLeaves then
+              // Not one that needs the interpreter's own frame to be set up
+              // for it. The interpreter goes on after a jump out of the block.
+              if not JitUsesCtx then
+              begin
+                BC.Code.Data[newFrameIdx].Args[1].Data.Addr := NativeInt(execMem);
+                BC.Code.Data[newFrameIdx].Args[1].Pos       := mpImm; // Tag it as valid
+              end;
+              if JitUsesCtx or JitLeaves then
                 BC.Code.Data[newFrameIdx].Args[3].Pos := mpImm;
             end;
           end;
@@ -1191,5 +1435,10 @@ begin
     FnIndex := nil;
     HostCall := nil;
     GlobalSlot := nil;
+    ForceHost := nil;
+    AliasOf := nil;
+    Aliases := nil;
+    TryNode := nil;
+    TryNodes := nil;
   end;
 end;

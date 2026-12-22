@@ -2614,11 +2614,19 @@ var
   M:        XType_Method;
   foundIdx: Int32;
   matched:  Boolean;
+  oldJIT:   Int8;
 begin
-  AST := Parse('__internal__', Self, Source);
+  // the ones with a body here (Abs, Move, ...) are the compiler's own code
+  oldJIT := FSettings.JIT;
+  FSettings.JIT := JIT_AUTO;
+  try
+    AST := Parse('__internal__', Self, Source);
 
-  // Pass 1: register all types + function signatures + variables
-  AST.Compile(NullResVar, [cfRootBody]);
+    // Pass 1: register all types + function signatures + variables
+    AST.Compile(NullResVar, [cfRootBody]);
+  finally
+    FSettings.JIT := oldJIT;
+  end;
 
   // Patch: for each binding, find the exact registered var overload and overwrite
   // its Addr + MemPos. If it's a function, mark it as compiled.
