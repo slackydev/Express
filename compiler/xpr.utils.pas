@@ -42,6 +42,8 @@ function StrPosEx(const SubStr, Text: string): UTIntArray;
 function StrExplode(const Text, Sep: string): UTStringArray;
 function StartsWith(const Prefix, Text: string): Boolean;
 function xprHash(P: PByte; const Len: UInt32; const Seed: UInt32 = 0): UInt32;
+// 64 bits (FNV-1a): to tell whether a text is the same as before
+function HashText(const Text: string; Seed: UInt64 = 0): UInt64;
 
 const
   //asssuming default color theme
@@ -299,6 +301,14 @@ end;
 {$PUSH}
 {$Q-}
 {$R-}
+function HashText(const Text: string; Seed: UInt64): UInt64;
+var i: SizeInt;
+begin
+  Result := UInt64($CBF29CE484222325) xor Seed;
+  for i := 1 to Length(Text) do
+    Result := (Result xor Ord(Text[i])) * UInt64($100000001B3);
+end;
+
 function xprHash(P: PByte; const Len: UInt32; const Seed: UInt32): UInt32;
 const
   PRIME32_1 = UInt32(2654435761);

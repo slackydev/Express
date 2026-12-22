@@ -179,6 +179,7 @@ type
     function ParseExpressionList(Insensitive: Boolean; AllowEmpty: Boolean=False): XNodeArray;
     function ParseAnnotation(): XTree_ExprList;
     function ParseStatement(): XTree_Node;
+    procedure KeepTemplates(Node: XTree_Node; First: Int32);
   end;
 
   function Parse(Tokenizer: TTokenizer; ctx: TCompilerContext = nil): XTree_Node;
@@ -3041,6 +3042,7 @@ function TParser.ParseStatement(): XTree_Node;
 var
   Annotation: XTree_ExprList;
   hadDirective: Boolean;
+  First: Int32;
 begin
   Result := nil;
   SkipNewline;
@@ -3058,6 +3060,7 @@ begin
   if hadDirective then
     Exit(nil);
 
+  First := FPos;
   Annotation := ParseAnnotation();
 
   case Current.Token of
@@ -3093,7 +3096,31 @@ begin
   else if Annotation <> nil then
     RaiseException(Current.Value + ' does not support annotations.');
 
+  if FContext.RecordUnits then KeepTemplates(Result, First);
+
   SkipTokens(SEPARATORS);
+end;
+
+// Keeps the tokens of a statement (from First to here) that declares generics:
+// what a precompiled unit has of them.
+procedure TParser.KeepTemplates(Node: XTree_Node; First: Int32);
+var i, n: Int32;
+begin
+  if Node is XTree_ExprList then
+  begin
+    for i := 0 to High(XTree_ExprList(Node).List) do
+      KeepTemplates(XTree_ExprList(Node).List[i], First);
+  end
+  else if (Node is XTree_GenericFunction) or
+     ((Node is XTree_TypeDecl) and (Length(XTree_TypeDecl(Node).TypeParams) > 0)) or
+     ((Node is XTree_ClassDecl) and (Length(XTree_ClassDecl(Node).TypeParams) > 0)) then
+  begin
+    n := Length(FContext.Templates);
+    SetLength(FContext.Templates, n + 1);
+    FContext.Templates[n].Node   := Node;
+    FContext.Templates[n].UnitID := 0;
+    FContext.Templates[n].Tokens := System.Copy(FTokenizer.Tokens, First, FPos - First);
+  end;
 end;
 
 end.

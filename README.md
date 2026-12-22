@@ -169,6 +169,19 @@ program's own names hide bare ones, and a unit later in `uses` hides an
 earlier one, while the qualified name always reaches the unit's own. A unit
 used by several others is compiled and initialized once.
 
+#### Compiled units
+
+`main --unit-cache=<dir> script.xpr`, or `UnitCacheDir` of `TExpress` in a host,
+keeps each imported unit compiled in a file of its own (`.xpu`). The next compile
+that imports the unit reads that instead of parsing and compiling its source. A
+unit is compiled again when its source changes, when what an import of it
+declares changes, or when the host does. The folder can be deleted at any time.
+
+Units that use each other, and Pascal units that declare generics, are always
+compiled from source, and so are the units that import those. `UnitCache.Problems`
+lists them.
+
+
 ### Field visibility
 
 `public` (the default), `protected` and `private` go in front of the field they

@@ -9,16 +9,22 @@ uses
   SysUtils,
   xpr.Utils,
   xpr.Types,
-  xpr.Express;
+  xpr.Express,
+  testunitcache;
 
-procedure RunScript(const FileName: string);
+// CacheDir: where compiled units are kept, '' to compile all from source
+procedure RunScript(const FileName: string; const CacheDir: string = '');
 var
   Script: TExpress;
 begin
   Script := TExpress.Create();
   Script.Context.LibrarySearchPaths.Add('../../');
+  Script.UnitCacheDir := CacheDir;
   Script.CompileFile(FileName);
-  WriteLn(Script.BC.ToString());
+  if CacheDir = '' then
+    WriteLn(Script.BC.ToString())
+  else
+    WriteLn('Units compiled: ', Script.UnitCache.Built, ', read from their files: ', Script.UnitCache.Loaded);
   try
     Script.Run();
   except
@@ -32,6 +38,10 @@ begin
   Script.Free();
 end;
 
+const
+  CACHE_DIR = 'unit-cache';
+var
+  i: Int32;
 begin
   FormatSettings.DecimalSeparator := '.';
   FormatSettings.ThousandSeparator := ',';
@@ -39,4 +49,14 @@ begin
   RunScript('../run_tests.xpr');
   // by itself: it is compiled differently in a program with the JIT off somewhere
   RunScript('../test_jit_whole.xpr');
+
+  // the same with precompiled units: made, then read
+  WriteLn('---- Unit files -----------------------------------------------');
+  if RunUnitCacheTests() > 0 then
+    ExitCode := 1;
+  for i := 1 to 2 do
+  begin
+    RunScript('../run_tests.xpr', CACHE_DIR);
+    RunScript('../units/import_jit_whole.xpr', CACHE_DIR);
+  end;
 end.

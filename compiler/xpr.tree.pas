@@ -184,6 +184,13 @@ type
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
   end;
 
+  // Runs a section that a unit file brought: its finalization, at program exit
+  XTree_RunSection = class(XTree_Node)
+    Section: Int32;
+    constructor Create(ASection: Int32; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
+    function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+  end;
+
   XTree_TypeDecl = class(Xtree_Node)
     Name: string;
     TypeDef: XType;
@@ -1068,6 +1075,9 @@ type
   end;
 
 function CompileAST(astnode:XTree_Node; writeTree: Boolean=False; doFree:Boolean = True): TIntermediateCode;
+procedure CompilePrelude(ctx: TCompilerContext);
+function StaticRangeHeader(Count: Int64): Pointer;
+function StaticRangeCount(P: Pointer): Int64;
 
 operator + (left: XNodeArray; Right: XTree_Node): XNodeArray;
 function NodeArray(Arr: array of XTree_Node): XNodeArray;
@@ -1114,6 +1124,20 @@ var
 // A not-owned array header for `Count` items, with no items behind it: what a
 // range check (BCHK) reads to bound a 0-based index of a static array. One
 // per distinct count, kept for the life of the process.
+// The count such a header is for, -1 if P is not one
+function StaticRangeCount(P: Pointer): Int64;
+var i: Int32;
+begin
+  Result := -1;
+  EnterCriticalSection(StaticHeaderLock);
+  try
+    for i := 0 to High(StaticHeaders) do
+      if StaticHeaders[i].P = P then Exit(StaticHeaders[i].Count);
+  finally
+    LeaveCriticalSection(StaticHeaderLock);
+  end;
+end;
+
 function StaticRangeHeader(Count: Int64): Pointer;
 var
   i: Int32;
@@ -1691,6 +1715,40 @@ end;
 
 
 
+// Compiles the bodies that were put off, and those that they bring
+procedure CompileDelayed(Root: XTree_ExprList);
+begin
+  Root.DelayedCompile(NullResVar, []);
+  while Length(Root.ctx.DelayedNodes) > 0 do
+  begin
+    Root.DelayedList := Root.ctx.DelayedNodes;
+    Root.ctx.DelayedNodes := [];
+    Root.DelayedCompile(NullResVar, []);
+  end;
+end;
+
+(*
+  Finishes what was compiled before the program, the system library. So it
+  comes out the same whatever the program is, and a precompiled unit can refer
+  to it.
+*)
+procedure CompilePrelude(ctx: TCompilerContext);
+var
+  Root: XTree_ExprList;
+  Settings: TCompilerSettings;
+begin
+  Settings := ctx.FSettings; // Emit changes them
+  Root := XTree_ExprList.Create(XNodeArray(nil), ctx, NoDocPos);
+  try
+    CompileDelayed(Root);
+    Root.DelayedList := nil;
+  finally
+    Root.Free();
+  end;
+  ctx.FSettings := Settings;
+  ctx.StartProgram();
+end;
+
 function CompileAST(astnode: XTree_Node; writeTree: Boolean = False; doFree: Boolean = True): TIntermediateCode;
 var
   i, u, LateUnit, tryFinallyPatch: Int32;
@@ -1737,7 +1795,16 @@ begin
   // The program's globals first, then each unit's own, the last imported first
   u := 1;
   repeat
-    if u > 1 then astnode.ctx.RunSection(skFinish, u);
+    // a unit from a file has its release with it
+    if astnode.ctx.Units[u].FileHash <> 0 then
+    begin
+      if astnode.ctx.Units[u].ReleaseSection >= 0 then
+        astnode.Emit(GetInstr(icSECTION, [Immediate(astnode.ctx.Units[u].ReleaseSection)]), astnode.ctx.CurrentDocPos());
+      Dec(u);
+      Continue;
+    end;
+
+    if u > 1 then astnode.ctx.RunSection(skRelease, u);
     managed := astnode.ctx.GetGlobalManagedDeclarations(u);
     for i := managed.High downto 0 do
     begin
@@ -1755,7 +1822,7 @@ begin
   until u <= 1;
 
   // Free Exception handlers
-  if LateUnit > 1 then astnode.ctx.RunSection(skFinish, LateUnit);
+  if LateUnit > 1 then astnode.ctx.RunSection(skRelease, LateUnit);
   for nek := High(ENativeErrorKind) downto Low(ENativeErrorKind) do
     if FreeLast[Ord(nek)] <> NullVar then astnode.ctx.EmitFinalizeVar(FreeLast[Ord(nek)], True);
   if LateUnit > 1 then astnode.ctx.CloseSection();
@@ -1765,14 +1832,7 @@ begin
   // which skips globals, so globals would not be finalized if we used it here.
   astnode.ctx.Emit(GetInstr(icRET, []), astnode.ctx.CurrentDocPos(), astnode.ctx.FSettings);
 
-  astnode.DelayedCompile(NullResVar);
-
-  while Length(astnode.ctx.DelayedNodes) > 0 do
-  begin
-    XTree_ExprList(astnode).DelayedList := astnode.ctx.DelayedNodes;
-    astnode.ctx.DelayedNodes := [];
-    astnode.DelayedCompile(NullResVar);
-  end;
+  CompileDelayed(astnode as XTree_ExprList);
 
   astnode.ctx.PlaceUnits();
   astnode.ctx.FinishClasses();
@@ -2467,10 +2527,12 @@ var
 begin
   if PrivNS = '' then
   begin
-    Inc(ctx.UnitCounter);
     ctx.NoteSpelling(UnitIdent);
+    ctx.Units[ctx.CurrentUnit].Ident := UnitIdent;
     // `!` cannot be written in a name, so no other code can reach these
-    PrivNS := ctx.CurrentNamespace + '!' + XprCase(UnitIdent) + IntToStr(ctx.UnitCounter) + '::';
+    // (the number is of the unit, so it is the same in every compile)
+    PrivNS := ctx.CurrentNamespace + '!' + XprCase(UnitIdent) +
+      IntToStr(HashText(ctx.Units[ctx.CurrentUnit].Name + '|' + ctx.Units[ctx.CurrentUnit].Key)) + '::';
   end;
 
   MarkHeaders();
@@ -2622,6 +2684,18 @@ begin
   Result := NullResVar;
 end;
 
+constructor XTree_RunSection.Create(ASection: Int32; ACTX: TCompilerContext; DocPos: TDocPos);
+begin
+  inherited Create(ACTX, DocPos);
+  Self.Section := ASection;
+end;
+
+function XTree_RunSection.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+begin
+  Self.Emit(GetInstr(icSECTION, [Immediate(Section)]), ctx.CurrentDocPos());
+  Result := NullResVar;
+end;
+
 function XTree_ImportUnit.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 begin
   // The compile step simply delegates the work to the compiler context.
@@ -2647,6 +2721,7 @@ begin
   begin
     ctx.GenericTypeMap[XprCase(Self.Name)] := Self;
     ctx.GenericTypeUnits[XprCase(Self.Name)] := ctx.DeclaringUnit();
+    ctx.NoteTemplate(Self);
     Self.GenericNS := ctx.CurrentNamespace;
     Exit(NullResVar);
   end;
@@ -3742,6 +3817,7 @@ begin
   begin
     ctx.GenericTypeMap[XprCase(Self.ClassDeclName)] := Self;
     ctx.GenericTypeUnits[XprCase(Self.ClassDeclName)] := ctx.DeclaringUnit();
+    ctx.NoteTemplate(Self);
     Self.GenericNS := ctx.CurrentNamespace;
     Exit(NullResVar);
   end;
@@ -5188,6 +5264,7 @@ var
     end;
 
     ctx.Intermediate.AddNativeImport(Import);
+    ctx.NoteNativeImport(Import, libName, symName, Self.MethodVar.VarType);
 
     Self.Emit(GetInstr(icFFICALL,
       [Immediate(PtrInt(Import), ctx.GetType(xtPointer)),
@@ -5367,6 +5444,7 @@ begin
     Self.PrevOverload := XTree_GenericFunction(Existing);
   ctx.GenericMap[XprCase(Self.GenericFunction.Name)] := Self;
   Self.UnitID := ctx.DeclaringUnit();
+  ctx.NoteTemplate(Self);
   Result := NullResVar;
 end;
 
@@ -6248,7 +6326,7 @@ begin
   try
     FwdVar := Fwd.Compile(NullResVar, []);
     // one box class per type; types live as long as the context
-    BoxT := ctx.SpecializeType('TClosureBox', '!ClosureBox' + IntToHex(PtrUInt(T), 1), [T], FDocPos);
+    BoxT := ctx.SpecializeType('TClosureBox', '!ClosureBox' + T.Hash(), [T], FDocPos);
   finally
     Dec(ctx.DetachedCompile);
   end;
@@ -8048,6 +8126,7 @@ begin
       ctx.RaiseException('Failed to build FFI CIF for dynamic call', FDocPos);
     end;
     ctx.Intermediate.AddNativeImport(Import);
+    ctx.NoteNativeImport(Import, '', '', FuncType);
 
     Self.Emit(GetInstr(icFFICALL_DYN,
       [Immediate(PtrInt(Import), ctx.GetType(xtPointer)),

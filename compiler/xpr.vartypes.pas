@@ -236,6 +236,8 @@ type
   XType_Class = class(XType_Pointer)
     Parent: XType_Class;
     ClassID: SizeInt;
+    // names the class in Hash, the same in every compile (ClassID is not)
+    UID: string;
     VMT: TVMT;
 
     FieldNames: XStringList;
@@ -274,7 +276,7 @@ type
 implementation
 
 uses
-  xpr.Langdef;
+  xpr.Langdef, xpr.Utils;
 
 function XType_Numeric.CanAssign(Other: XType): Boolean;
 begin
@@ -1577,7 +1579,10 @@ end;
 
 function XType_Class.Hash(): string;
 begin
-  Result := 'class{' + IntToStr(Self.ClassID) + '}';
+  if UID <> '' then
+    Result := 'class{' + UID + '}'
+  else
+    Result := 'class{' + IntToStr(Self.ClassID) + '}';
 end;
 
 
@@ -1640,8 +1645,17 @@ begin
 end;
 
 function XType_Enum.Hash(): string;
+var
+  i: Int32;
+  H: UInt64;
+  S: string;
 begin
-  Result := 'enum:' + Self.Name;
+  // the members too: units may have different enums of one name
+  S := '';
+  for i := 0 to High(MemberNames) do
+    S += MemberNames[i] + '=' + IntToStr(MemberValues[i]) + ',';
+  H := HashText(S);
+  Result := 'enum:' + Self.Name + ':' + IntToStr(H and $FFFFFFFF);
 end;
 
 function XType_Enum.ToString(): string;

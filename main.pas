@@ -26,6 +26,8 @@ const
 var
   // extra unit search paths given on the command line (-u <dir>)
   SearchPaths: array of string;
+  // where compiled units are kept (--unit-cache=<dir>)
+  UnitCacheDir: string = '';
 
   MemTracking: record
     Enabled: Boolean;
@@ -60,6 +62,7 @@ end;
 procedure AddSearchPaths(Script: TExpress);
 var i: Int32;
 begin
+  Script.UnitCacheDir := UnitCacheDir;
   for i := 0 to High(SearchPaths) do
     Script.Context.LibrarySearchPaths.Add(SearchPaths[i]);
   // last, the folder of this executable: system/ is found from anywhere
@@ -196,6 +199,9 @@ begin
   WriteLn('  -u <dir>, -u<dir>, -Fu<dir>, --unit-path=<dir>');
   WriteLn('             also look for imported units / `uses` units in <dir>;');
   WriteLn('             repeat it, or give several separated by ''', PathSeparator, '''');
+  WriteLn('  --unit-cache=<dir>');
+  WriteLn('             keep imported units compiled in <dir>, and read them from there');
+  WriteLn('             for as long as their source stays the same');
   WriteLn('  -p         run as the Pascal test (default script tests/pascal-test.pas)');
   WriteLn('  -h         this text');
   WriteLn('With no script, tests/run_tests.xpr runs.');
@@ -224,6 +230,8 @@ begin
     end
     else if Arg.StartsWith('--unit-path=') then
       AddSearchPathList(Copy(Arg, Length('--unit-path=') + 1, MaxInt))
+    else if Arg.StartsWith('--unit-cache=') then
+      UnitCacheDir := Copy(Arg, Length('--unit-cache=') + 1, MaxInt)
     else if Arg.StartsWith('-Fu') then
       AddSearchPathList(Copy(Arg, 4, MaxInt))
     else if Arg.StartsWith('-u') then
