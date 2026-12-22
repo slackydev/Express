@@ -68,3 +68,6 @@ import 'tests/test_free.xpr'
 
 print 'Running test_scan:'
 import 'tests/test_scan.xpr'
+
+print 'Running test_recursive_records:'
+import 'tests/test_recursive_records.xpr'

@@ -508,85 +508,82 @@ func test_exception_freed()
   sc_freed := 0
   sc_check((sc_handler_loop() = 4) and (sc_freed = 4), 'break and continue do too')
 
-// -- a record that refers to itself -------------------------
-var sc_leafs := 0
-type TScLeaf = class
+// -- nested functions of one name --------------------------
+func sc_walk_a(t: Int): Int
+  var steps := 0
+  func Walk(t: Int)
+    steps += 1
+    if t > 0 then Walk(t - 1)
+  Walk(t)
+  Result := steps
+
+func sc_walk_b(t: Int; p: Int): Int
+  func Walk(t: Int): Int
+    func Inner(t: Int): Int
+      Result := if (t = p) t * 10 else Walk(t + 1)
+    Result := Inner(t)
+  Result := Walk(t)
+
+func sc_walk_c(t: Int): Int
+  func Inner(t: Int): Int
+    Result := if (t = 0) 7 else Inner(t - 1)
+  Result := Inner(t)
+
+func test_nested_same_name()
+  sc_check(sc_walk_a(2) = 3, 'each calls its own nested function')
+  sc_check(sc_walk_b(1, 3) = 30, 'with a function of the same name in it')
+  sc_check(sc_walk_c(3) = 7, 'and not one that is deeper elsewhere')
+
+// -- with o do o := nil -------------------------------------
+var sc_with_log := ''
+type TScHeld = class
+  var s: String
+  var next: TScHeld
   func Free()
-    ref sc_leafs
-    sc_leafs -= 1
+    ref sc_with_log
+    sc_with_log += '-' + self.s
 
-type TScTree = record
-  kids: array of TScTree
-  name: String
-  leaf: TScLeaf
-  v: Int
+func sc_held(s: String): TScHeld
+  Result := new TScHeld()
+  Result.s := s
 
-type TScTree2 = record
-  kids: array of TScTree2
-  name: String
-  leaf: TScLeaf
-  v: Int
+func sc_with_nil()
+  ref sc_with_log
+  var o := sc_held('a')
+  o.next := sc_held('b')
+  with o do
+    o := nil
+    var p := sc_held('c')
+    sc_with_log += s + next.s
+  sc_with_log += '.'
 
-type PScNode = ^TScNode
-type TScNode = record
-  next: PScNode
-  v: Int
+func sc_with_leave(way: Int)
+  var o := sc_held('d')
+  for var i := 0; i < 2; i += 1 do
+    with o do
+      if way = 0 then continue
+      if way = 1 then break
+      if way = 2 then raise Exception(s)
+      return
 
-type TScA = record
-  bs: array of TScB
-  v: Int
-type TScB = record
-  list: array of TScA
-  v: Int
+var sc_with_global := sc_held('g')
+with sc_with_global do
+  sc_with_global := nil
+  sc_with_log += s
 
-func sc_tree(v: Int): TScTree
-  ref sc_leafs
-  sc_leafs += 1
-  Result.v := v
-  Result.name := 'n' + v.ToStr()
-  Result.leaf := new TScLeaf()
-
-func sc_sum(t: TScTree): Int
-  Result := t.v
-  for var k in t.kids do Result += sc_sum(k)
-
-func sc_tree_work()
-  var t := sc_tree(1)
-  t.kids += sc_tree(2)
-  t.kids += sc_tree(3)
-  t.kids[1].kids += sc_tree(4)
-  sc_check(sc_sum(t) = 10, 'a tree of records')
-  var u: TScTree
-  u := t.kids[1]
-  sc_check((u.v = 3) and (u.kids[0].name = 'n4'), 'a branch is copied')
-  sc_check((t = t) and (t != u), 'trees are compared')
-  var other: TScTree2
-  other := t
-  sc_check(other.kids[1].kids[0].v = 4, 'to another type with the same fields')
-  var all: array of TScTree = [t, u, sc_tree(9)]
-  sc_check(sc_sum(all[0]) + sc_sum(all[2]) = 19, 'an array of trees')
-  t := sc_tree(5)
-  sc_check((sc_sum(t) = 5) and (sc_sum(all[0]) = 10), 'the tree is replaced')
-
-func test_recursive_records()
-  ref sc_leafs
-  sc_tree_work()
-  sc_check(sc_leafs = 0, 'all that was in the trees is freed')
-
-  var a, b: TScNode
-  a.v := 4
-  b.next := addr(a)
-  sc_check(b.next^.v = 4, 'a node points to another')
-  b := b.next^
-  sc_check((b.v = 4) and (b.next = nil), 'and is replaced by it')
-
-  var x: TScA
-  var y: TScB
-  y.v := 6
-  y.list += x
-  x.bs += y
-  y := x.bs[0]
-  sc_check((y.v = 6) and (y.list.Len() = 1), 'two records that refer to each other')
+func test_with_held()
+  ref sc_with_log
+  sc_check(sc_with_log = 'g-g', 'an object of the program in a with')
+  sc_with_log := ''
+  sc_with_nil()
+  sc_check(sc_with_log = 'ab-c-a-b.', 'an object is kept until its with ends')
+  for var way := 0; way < 4; way += 1 do
+    sc_with_log := ''
+    try
+      sc_with_leave(way)
+    except on E: Exception do
+      sc_check((way = 2) and (E.Message = 'd'), 'an exception leaves a with')
+    sc_check(sc_with_log = '-d', 'released once after way ' + way.ToStr())
 
 // -- run ---
 test_leave_try()
@@ -612,4 +609,5 @@ test_free_with_default()
 test_overload_sign()
 test_capture_after_block()
 test_exception_freed()
-test_recursive_records()
+test_nested_same_name()
+test_with_held()

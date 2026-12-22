@@ -996,6 +996,7 @@ begin
   begin
     D := @ctx.Declared[i];
     if (D^.UnitID <> UnitID) or (D^.Index < 0) then Continue;
+    if (D^.Index <= High(ctx.NestedVars)) and (ctx.NestedVars[D^.Index] <> 0) then Continue;
     // gone: a header that got its body, a name of a block
     Standing := False;
     if ctx.VarDecl[0].Get(D^.Key, List) then
