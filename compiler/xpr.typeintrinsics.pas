@@ -74,8 +74,11 @@ const
     '  self[j] := self[j + 1]'                          + LineEnding +
     'self.SetLen(self.Len() - 1)'                       + LineEnding;
 
+  // an index from 0 to the length: at the length it appends
   SRC_INSERT =
-    'if(self = nil) then return'                        + LineEnding +
+    '@opt(''rangechecks:on'')'                          + LineEnding +
+    'if(Index < 0) or (Index > self.Len()) then'        + LineEnding +
+    '  self[-1] := Value'                               + LineEnding +
     'self.SetLen(self.Len() + 1)'                       + LineEnding +
     'var h := self.High()'                              + LineEnding +
     JIT_RC_STATE                                        + LineEnding +

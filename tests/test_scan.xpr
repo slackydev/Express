@@ -196,9 +196,29 @@ func test_sort_managed()
   sc_check(sc_few_objects(), 'delete, insert, remove and reverse')
   sc_check(sc_freed = 6, 'each is freed once after those')
 
+// -- Insert: an empty array, and an index outside of it -------
+func test_insert()
+  var a: array of Int
+  a.Insert(0, 5)
+  a.Insert(1, 7)
+  a.Insert(1, 6)
+  sc_check(a = [5, 6, 7], 'insert into an empty array, and at the end')
+  for var pos in [-1, 4] do
+    var got := ''
+    try
+      a.Insert(pos, 9)
+    except on E: ERangeError do
+      got := 'range'
+    sc_check((got = 'range') and (a = [5, 6, 7]), 'insert at ' + pos.ToStr() + ' raises')
+  var s: array of String
+  s.Insert(0, 'b')
+  s.Insert(0, 'a')
+  sc_check((s.Len() = 2) and (s[0] = 'a') and (s[1] = 'b'), 'insert of strings')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
 test_dictionary_keys()
 test_loop_record()
 test_sort_managed()
+test_insert()
