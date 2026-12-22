@@ -689,6 +689,9 @@ function TTypeIntrinsics.FunctionDef(FuncName: string; ArgNames: TStringArray; B
 begin
   Result := XTree_Function.Create(FuncName, ArgNames, ByRef, ArgTypes, ReturnType, Body, FContext, FDocPos);
   Result.InternalFlags += [cfNoCollect];
+  // a method made for code with the JIT off serves the rest of the program too
+  if FContext.FSettings.JIT = 0 then
+    Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
 end;
 
 { ============================================================ }

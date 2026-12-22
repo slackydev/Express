@@ -235,6 +235,12 @@ type
   end;
   PBytecode = ^TBytecode;
 
+  // parts of a function's frame, [Lo, Hi) of each
+  TFrameRanges = array of record Lo, Hi: PtrInt; end;
+
+// Does a variable (of up to 8 bytes) at Offset lie in one of them?
+function InFrameRanges(const Ranges: TFrameRanges; Offset: PtrInt): Boolean;
+
 // A part of a new frame that must read as zero, [Lo, Hi) in bytes. Args[4]
 // and Args[3] of its NEWFRAME hold two of them, the second only if the first
 // is not empty. xpr.FrameInit works them out.
@@ -253,6 +259,14 @@ procedure InitFrame(Frame: PByte; FrameSize: SizeInt; Zero1, Zero2: Int64);
 implementation
 
 uses math, typinfo, xpr.Utils;
+
+function InFrameRanges(const Ranges: TFrameRanges; Offset: PtrInt): Boolean;
+var i: Int32;
+begin
+  for i := 0 to High(Ranges) do
+    if (Offset < Ranges[i].Hi) and (Offset + 8 > Ranges[i].Lo) then Exit(True);
+  Result := False;
+end;
 
 function PackFrameZero(Lo, Hi: Int64): Int64;
 begin

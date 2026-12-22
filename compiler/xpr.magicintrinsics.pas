@@ -275,7 +275,7 @@ begin
   begin
     Result := Dest;
     if Result = NullResVar then Result := ctx.GetTempVar(ResType());
-    Self.Emit(icADDR, [Result, LeftVar], FDocPos);
+    Self.Emit(icADDR, [Result, LeftVar, Immediate(LeftVar.VarType.Size())], FDocPos);
   end
   else
   begin

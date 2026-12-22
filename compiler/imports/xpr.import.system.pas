@@ -457,7 +457,6 @@ begin
   try
     Compile(NullResVar, []);
   finally
-    ctx.FSettings.JIT := oldJIT;
     Free();
   end;  
   
@@ -486,6 +485,8 @@ begin
   try
     Compile(NullResVar, []);
   finally
+    // before Free: inside the with, ctx is the node's own (freed) field
+    ctx.FSettings.JIT := oldJIT;
     Free();
   end;
 

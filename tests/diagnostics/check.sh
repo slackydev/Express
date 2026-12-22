@@ -16,6 +16,9 @@ for f in "$DIR"/*.xpr; do
   err=$(mktemp)
   out=$(cd "$ROOT" && timeout 10 "$HOST" "tests/diagnostics/$(basename "$f")" 2>"$err")
   got="$out"$'\n''--- stderr'$'\n'"$(cat "$err")"; rm -f "$err"
+  # a runtime error: bytecode positions change with every change to the
+  # system units, and so does the state of the VM after it
+  got=$(echo "$got" | sed -e 's/ \[pc=[0-9]*\]$//' -e '/^=== Stacktrace/,/^$/d')
   got=$(echo "$got")  # no trailing newlines, as $(cat case.txt) has none
   if [ "$2" = "--update" ]; then echo "$got" > "$b.txt"; continue; fi
   if [ "$got" != "$(cat "$b.txt")" ]; then

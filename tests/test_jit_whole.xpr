@@ -1,0 +1,303 @@
+{$jit max}{$rangechecks on}
+// Functions the JIT compiles whole, whatever is in them. In a program where
+// the JIT is off nowhere, as calls to unknown targets are only compiled there:
+// tests/runtests runs this file by itself, besides as part of run_tests.
+func jw_check(actual, expected: String; lbl: String)
+  if actual != expected then
+    print 'FAIL: ' + lbl + ': ' + actual + ' instead of ' + expected
+    raise Exception('test_jit_whole failed: ' + lbl)
+  print 'passed: ' + lbl
+
+// --- any number and size of parameters
+type TJWRec = record
+  a: Int
+  b: Double
+  c: Int32
+
+type TJWBig = record
+  v: array[0..15] of Int
+
+func jw_seven(a, b, c, d, e, f, g: Int): Int
+  Result := a + b*2 + c*3 + d*4 + e*5 + f*6 + g*7
+
+func jw_recs(r: TJWRec; n: Int; big: TJWBig; s: String): String
+  r.a += n
+  big.v[3] := big.v[3] + 1
+  Result := s + ':' + r.a.ToStr() + ':' + r.c.ToStr() + ':' + (big.v[3] + big.v[15]).ToStr()
+
+func jw_params(n: Int): String
+  var r: TJWRec
+  var big: TJWBig
+  var sum: Int
+  r.a := 5; r.b := 1.5; r.c := 77
+  for var i: Int := 0; i < 16; i += 1 do big.v[i] := i * i
+  for var i: Int := 0; i < n; i += 1 do
+    sum += jw_seven(i, i+1, i+2, i+3, i+4, i+5, i+6)
+  Result := sum.ToStr() + ' ' + jw_recs(r, 10, big, 'x' + n.ToStr()) + ' ' + r.a.ToStr() + ' ' + big.v[3].ToStr()
+
+// --- try, except, finally, raise
+var jw_log: String
+
+func jw_thrower(n: Int): Int
+  if n % 3 = 0 then raise ERangeError('three ' + n.ToStr())
+  if n % 3 = 1 then raise EConvertError('one ' + n.ToStr())
+  Result := n
+
+func jw_deep(n, depth: Int): Int
+  var keep: String := 'k' + depth.ToStr()   // to be released when it raises
+  if depth = 0 then return jw_thrower(n)
+  try
+    Result := jw_deep(n, depth - 1) + 1
+  finally
+    jw_log += keep
+
+func jw_tries(n: Int): String
+  ref jw_log
+  var kept: Int := 1000
+  for var i: Int := 0; i < n; i += 1 do
+    kept += i
+    try
+      try
+        try
+          kept += jw_deep(i, 3)
+          if i = 5 then continue
+          jw_log += '.'
+        except on E: ERangeError do
+          Result += '[' + E.Message + ']'
+      finally
+        kept += 1
+    except on E: Exception do
+      Result += '(' + E.ClassName() + ')'
+      if i = 7 then break
+  Result += kept.ToStr() + ' ' + jw_log
+
+func jw_reraise(n: Int): String
+  try
+    try
+      jw_thrower(n)
+      Result += 'no'
+    except on E: Exception do
+      Result += 'a'
+      raise E
+    Result += 'never'
+  except on E: Exception do
+    Result += E.Message
+
+func jw_exit_finally(n: Int): Int
+  ref jw_log
+  for var i: Int := 0; i < 10; i += 1 do
+    try
+      if i = n then return i * 100
+    finally
+      jw_log += i.ToStr()
+  Result := -1
+
+// --- errors in the middle of a loop: what was counted is not lost
+type TJWNode = class
+  var next: TJWNode
+  var val: Int
+  constructor Create(v: Int; n: TJWNode)
+    self.val  := v
+    self.next := n
+  @virtual
+  func Sum(k: Int): Int
+    Result := self.val + k
+
+type TJWSub = class(TJWNode)
+  @override
+  func Sum(k: Int): Int
+    Result := self.val * k
+
+func jw_nil(): String
+  var p := new TJWNode(1, new TJWNode(2, new TJWSub(3, nil)))
+  var sum, rounds: Int
+  var f: Double
+  try
+    while true do
+      rounds += 1
+      f += 1.5
+      sum += p.val
+      p := p.next
+  except on E: EAccessViolation do
+    Result := 'nil '
+  Result += sum.ToStr() + ' ' + rounds.ToStr() + ' ' + f.ToStr()
+
+func jw_pointers(n: Int): String
+  var p: ^Int
+  var sum: Int
+  for var i: Int := 0; i < n; i += 1 do
+    var x := i * 3
+    p := Addr(x)
+    if i % 4 = 3 then p := nil
+    try
+      sum += p^
+      p^ := 1
+      sum += x
+    except on E: ENativeError do
+      sum += 1000
+  Result := sum.ToStr()
+
+func jw_range(): String
+  var a: array of Int := [1, 2, 3, 4]
+  var i, sum: Int
+  try
+    while true do
+      sum += a[i]
+      i += 1
+  except on E: ERangeError do
+    Result := sum.ToStr() + ' at ' + i.ToStr()
+
+func jw_div(a, b: Int): String
+  try
+    Result := (a div b).ToStr() + ' ' + (a % b).ToStr()
+  except on E: ENativeError do
+    Result := E.ClassName()
+
+func jw_div32(a, b: Int32): String
+  try
+    Result := (a div b).ToStr() + ' ' + (a % b).ToStr()
+  except on E: ENativeError do
+    Result := E.ClassName()
+
+// --- calls whose target is known when they are made
+type TJWFunc = lambda(Int): Int
+
+func jw_apply(f: TJWFunc; n: Int): Int
+  for var i: Int := 0; i < n; i += 1 do
+    Result += f(i)
+
+func jw_closures(k: Int): String
+  Result := jw_apply(lambda(x: Int): Int => x * k + 1, 10).ToStr()
+  Result += ' ' + jw_apply(lambda(x: Int): Int => jw_apply(lambda(y: Int): Int => y + x * k, 3), 4).ToStr()
+  var none: TJWFunc
+  try
+    jw_apply(none, 1)
+  except on E: ENativeError do
+    Result += ' ' + E.ClassName()
+
+func jw_virtual(n: Int): String
+  var objs: array of TJWNode := [new TJWNode(4, nil), new TJWSub(5, nil), nil]
+  var sum: Int
+  for var i: Int := 0; i < n; i += 1 do
+    try
+      sum += objs[i % 3].Sum(i)
+    except on E: EAccessViolation do
+      sum -= 1
+  Result := sum.ToStr()
+
+// --- a function that runs out of stack: in the middle of other functions
+func jw_forever(n: Int; s: String): Int
+  Result := jw_forever(n + 1, s) + 1
+
+func jw_forever_virtual(x: TJWNode; f: TJWFunc): Int
+  Result := f(x.Sum(1)) + 1
+
+func jw_overflow(): String
+  for var i: Int := 0; i < 3; i += 1 do
+    try
+      Result += jw_forever(i, 'abc').ToStr()
+    except on E: EStackOverflow do
+      Result += 'o'
+
+// --- arguments that are on their way when it raises
+func jw_args(n: Int): String
+  var sum: Int
+  for var i: Int := 0; i < n; i += 1 do
+    try
+      sum += jw_seven(1, 2, 3, 4, 5, 6, jw_thrower(i))
+    except
+      sum += 1
+  Result := sum.ToStr()
+
+// --- errors of what the host does for compiled code
+func jw_cast(n: Int): String
+  var o: TJWNode := new TJWNode(1, nil)
+  if n = 1 then o := new TJWSub(2, nil)
+  try
+    Result := (o as TJWSub).val.ToStr() + StrToInt('12').ToStr()
+  except on E: EInvalidCast do
+    Result := E.ClassName()
+
+func jw_strings(n: Int): String
+  var s: String
+  for var i: Int := 0; i < n; i += 1 do
+    s := 'abc'
+    s[1] := Chr(65 + i % 26)
+    Result += s
+  Result += Result.Len().ToStr()
+
+func jw_power(a, b: Double; n: Int): String
+  var r: Double := a
+  for var i: Int := 0; i < n; i += 1 do
+    r := (r ** b) % 7.5
+  Result := Round(r * 1000).ToStr()
+
+func jw_case(n: Int): Int
+  for var i: Int := 0; i < n; i += 1 do
+    switch i % 6 of
+      case 0: Result += 1
+      case 1: Result += 10
+      case 2: Result += 100
+      case 3: Result += jw_seven(1, 1, 1, 1, 1, 1, i)
+    else
+      Result -= 1
+
+// --- a pointer to a local: what it reads and writes is the variable
+func jw_alias_flt(n: Int): Double
+  var x: Double := 0
+  var y: Double := 0
+  var p := Addr(x)
+  for var i: Int := 0; i < n; i += 1 do
+    x := x + 1.5
+    y := y + p^
+    p[0] := y
+    y := y - x*0.5
+  return y
+
+func jw_alias_two(n: Int): Int
+  var x: Int := 0
+  var p := Addr(x)
+  var y: Int := 0
+  for var i: Int := 0; i < n; i += 1 do
+    if i % 3 = 0 then
+      p := Addr(y)
+    else
+      p := Addr(x)
+    x += 1
+    y += p^
+    p^ := p^ + 1
+    y := (y + x) % 100003
+  return y
+
+func jw_alias_static(n: Int): Int
+  var a: array[4] of Int
+  for var i: Int := 0; i < n; i += 1 do
+    a[1] := i
+    Result += a[i % 4]
+    a[i % 4] := 7
+    Result += a[1]
+
+jw_check(jw_params(100),       '149800 x100:15:77:235 5 9', '1.1 parameters')
+jw_check(jw_tries(9),          '[three 0](EConvertError)[three 3](EConvertError)[three 6](EConvertError)1049 k1k2k3k1k2k3k1k2k3.k1k2k3k1k2k3k1k2k3k1k2k3k1k2k3', '2.1 tries')
+jw_check(jw_reraise(0),        'athree 0', '2.2 raised again')
+jw_check(jw_reraise(2),        'nonever', '2.3 not raised')
+jw_log := ''
+jw_check(jw_exit_finally(3).ToStr() + ' ' + jw_log, '300 0123', '2.4 a return runs finally')
+jw_check(jw_nil(),             'nil 6 4 6', '3.1 a nil object')
+jw_check(jw_pointers(8),       '2060', '3.2 a nil pointer')
+jw_check(jw_range(),           '10 at 4', '3.3 a range error')
+jw_check(jw_div(17, -5),       '-3 2', '3.4 a division')
+jw_check(jw_div(17, 0),        'EDivByZero', '3.5 a division by zero')
+jw_check(jw_div(-17, -1),      '17 0', '3.6 a division by -1')
+jw_check(jw_div32(-2147483647 - 1, -1), '-2147483648 0', '3.7 the lowest Int32 by -1')
+jw_check(jw_closures(3),       '145 66 EAccessViolation', '4.1 closures')
+jw_check(jw_virtual(12),       '140', '4.2 virtual methods')
+jw_check(jw_overflow(),        'ooo', '5.1 stack overflow')
+jw_check(jw_args(9),           '384', '5.2 arguments left behind')
+jw_check(jw_cast(0) + jw_cast(1), 'EInvalidCast212', '5.3 a bad cast')
+jw_check(jw_strings(4),        'aAcaBcaCcaDc12', '6.1 literals are copied')
+jw_check(jw_power(3, 1.7, 5),  '5728', '6.2 power and modulo of floats')
+jw_check(jw_case(60).ToStr(),  '3400', '6.3 case')
+jw_check(Round(jw_alias_flt(10) * 100).ToStr(), '8500', '7.1 a pointer to a Double')
+jw_check(jw_alias_two(100).ToStr(), '4374', '7.2 a pointer to one of two')
+jw_check(jw_alias_static(20).ToStr(), '309', '7.3 an item of a static array')
