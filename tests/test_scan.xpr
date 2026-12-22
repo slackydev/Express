@@ -409,6 +409,16 @@ func test_destructure_swap()
   (q.y, q.x) := q
   sc_check((q.x = 'left2') and (q.y = 'right1') and (s = 'right1'), 'string fields')
 
+// -- an array as the default of a parameter -------------------
+func sc_array_default(a: array of Int = [1, 2]; b: array of Int = nil): Int
+  a[0] += 1
+  b.Append(3)
+  Result := a[0] * 10 + b.Len()
+
+func test_array_default()
+  var got := [sc_array_default(), sc_array_default(), sc_array_default(b := [5])]
+  sc_check(got = [21, 21, 22], 'each call has its own default array')
+
 // -- run ---
 test_leave_try()
 test_float_old_copy()
@@ -428,3 +438,4 @@ test_inner_initialiser()
 test_compound_once()
 test_record_from_itself()
 test_destructure_swap()
+test_array_default()

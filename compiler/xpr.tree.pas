@@ -621,6 +621,7 @@ type
     constructor Create(AFunc: XTree_Node; ArgList: XNodeArray; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     function ToString(Offset:string=''): string; override;
     function InfoString(funcType: XType): string;
+    function DefaultArg(FuncType: XType; Param: Int32): XTree_Node;
     function StaticRewrite(): Boolean;
     function ResolveMethodInner(out Func: TXprVar; out FuncType: XType): Boolean;
     function ResolveMethod(out Func: TXprVar; out FuncType: XType): Boolean;
@@ -7683,6 +7684,20 @@ begin
 end;
 
 
+// The default of a parameter, as an argument. Its value is made once and shared
+// by all calls, so an array, which the function may write to, is passed as a copy.
+function XTree_Invoke.DefaultArg(FuncType: XType; Param: Int32): XTree_Node;
+var Default: XTree_Node; M: XType_Method;
+begin
+  M := FuncType as XType_Method;
+  Default := XTree_VarStub.Create(M.ParamDefaults[Param], ctx, FDocPos);
+  if (M.Passing[Param] = pbRef) or not (M.Params[Param] is XType_Array) or
+     (M.Params[Param] is XType_String) then Exit(Default);
+  Result := XTree_Invoke.Create(XTree_Identifier.Create('Copy', ctx, FDocPos), [], ctx, FDocPos);
+  XTree_Invoke(Result).SelfExpr := Default;
+  Result.FSettings := Self.FSettings;
+end;
+
 function XTree_Invoke.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
   Func: TXprVar;
@@ -7799,7 +7814,7 @@ var
       begin
         if (k + impliedArgs < Length(FuncType.ParamDefaults)) and
            (FuncType.ParamDefaults[k + impliedArgs] <> NullVar) then
-          resolvedArgs[k] := XTree_VarStub.Create(FuncType.ParamDefaults[k + impliedArgs], ctx, FDocPos)
+          resolvedArgs[k] := DefaultArg(FuncType, k + impliedArgs)
         else
           ctx.RaiseExceptionFmt('Required parameter `%s` not provided',
             [FuncType.ParamNames[k + impliedArgs]], FDocPos);
@@ -8082,7 +8097,7 @@ begin
       while (Length(Args) < expectedArgs) and
             (Length(Args) + paramOffset < Length(FuncType.ParamDefaults)) and
             (FuncType.ParamDefaults[Length(Args) + paramOffset] <> NullVar) do
-        Args += XTree_VarStub.Create(FuncType.ParamDefaults[Length(Args) + paramOffset], ctx, FDocPos);
+        Args += DefaultArg(FuncType, Length(Args) + paramOffset);
 
       if Length(Args) <> expectedArgs then
         ctx.RaiseExceptionFmt('Expected %d argument(s), got %d',
