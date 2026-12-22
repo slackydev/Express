@@ -24,12 +24,6 @@ func __object_free(obj: Pointer)
     body(obj)
     obj := __object_release(obj, True)
 
-// Frees a Pascal object now, whatever refers to it: nothing counts those.
-func __object_dispose(obj: Pointer)
-  PInt(obj - 2 * SizeOf(Int))^ := 1
-  obj := __object_release(obj, True)
-  if obj != nil then __object_free(obj)
-
 (*
   ArraySetLength from Lape. Direct translation of implementation.
   

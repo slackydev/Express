@@ -1,18 +1,4 @@
 // Pascal
-
-// TObject in Pascal source. Its objects are not reference counted, they live
-// until Free, as in FPC.
-type
-  TPascalObject = class
-    @virtual
-    func Destroy()
-      pass
-
-    func Free()
-      if Pointer(self) != nil then
-        self.Destroy()
-        __internal::__object_dispose(Pointer(self))
-
 const MaxInt: Int32 := 2147483647
 const MaxLongInt: Int32 := 2147483647
 const LineEnding: String := Chr(10)

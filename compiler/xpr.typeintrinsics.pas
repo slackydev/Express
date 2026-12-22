@@ -1015,9 +1015,6 @@ begin
       Body.List += MethodCall(SelfIdent, 'SetLen', [IntLiteral(0)]);
 
     xtClass:
-    if not SelfType.IsRefcounted() then
-      // a Pascal object: freed by hand
-    else
     begin
       Body.List += ReturnIfNil(SelfIdent);
       Body.List += VarDecl(['HeaderSize'], FContext.GetType(xtInt), IntLiteral(2 * SizeOf(SizeInt)));

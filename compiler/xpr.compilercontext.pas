@@ -58,7 +58,6 @@ type
     function ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType; virtual;
     function Equals(Other: XType): Boolean;  virtual; reintroduce;
     function ToString(): string; override;
-    function IsRefcounted(): Boolean;
     function IsManagedType(ctx: TCompilerContext): Boolean; inline;
   end;
   XTypeArray = array of XType;
@@ -190,6 +189,8 @@ type
   TUnwindInfo = record
     Kind: EUnwindKind;
     FinallyBody: XTree_Node; // Assigned only for ukFinally
+    FirstVar: Int32;         // ukLoop, ukFunction: variables made inside start here
+    WithDepth: Int32;        // the size of WithStack around it
   end;
   TUnwindList = specialize TArrayList<TUnwindInfo>;
 
@@ -415,6 +416,8 @@ type
       assignment (i.e. IsTemporary is still True).
       Call this immediately after compiling each statement. }
     procedure EmitAbandonedTempCleanup(HighWater: Int32);
+    procedure EmitLeaveCleanup(Kind: EUnwindKind);
+    procedure CompileFinally(const Item: TUnwindInfo; Flags: TCompilerFlags);
 
     // docpos
     function CurrentDocPos(): TDocPos;
@@ -561,6 +564,7 @@ function OpAddr(v: PtrInt; loc:EMemPos=mpHeap): TXprVar;
 operator =  (L,R: TXprVar): Boolean;
 operator <> (L,R: TXprVar): Boolean;
 operator + (left: XNodeArray; Right: XNodeArray): XNodeArray;
+procedure OpenNodes(var Arr: XNodeArray; At, Count: Int32);
 operator + (left: XTypeArray; Right: XType): XTypeArray;
 
 implementation
@@ -895,6 +899,8 @@ var Unwind: TUnwindInfo;
 begin
   Unwind.Kind := ukLoop;
   Unwind.FinallyBody := nil;
+  Unwind.FirstVar := TempHighWater();
+  Unwind.WithDepth := WithStack.Size;
   UnwindStack.Add(Unwind);
 
   LoopScopeStack.Add(NameScopeDepth);
@@ -953,6 +959,8 @@ var Unwind: TUnwindInfo;
 begin
   Unwind.Kind := ukFunction;
   Unwind.FinallyBody := nil;
+  Unwind.FirstVar := TempHighWater();
+  Unwind.WithDepth := WithStack.Size;
   Self.UnwindStack.Add(Unwind);
 
   Self.FCurrentMethodStack.Add(Method);
@@ -2020,7 +2028,6 @@ begin
 
   Result := TVirtualMethodTable.Create(ClassTyp.ClassID, ParentID);
   if ClassTyp.Name <> '' then Result.Name := ClassTyp.Name else Result.Name := Name;
-  if XprCase(Result.Name) = PASCAL_ROOT_CLASS then Result.Name := 'TObject'; // what the source says
 
   // not needed
   if ClassTyp.Parent <> nil then
@@ -2061,7 +2068,7 @@ var
       for k := 0 to Rec.FieldTypes.High do
         AddManaged(Rec.FieldTypes.Data[k], Offset + Rec.FieldOffset(Rec.FieldNames.Data[k]));
     end
-    else if (Typ <> nil) and Typ.IsRefcounted() then
+    else if (Typ <> nil) and (Typ.BaseType in XprRefcountedTypes) then
     begin
       n := Length(Types);
       SetLength(Types, n + 1);
@@ -2132,9 +2139,12 @@ begin
   begin
     Table := Intermediate.ClassVMTs.Data[i];
     Table.FreeAddr := -1;
-    if XType_Class(Table.DeclType).ManualFree then Continue; // freed by hand
 
-    FreeVar := ResolveMethod('Free', [], XType_Class(Table.DeclType), nil, [], CurrentDocPos(), nil, True, True);
+    FreeVar := NullVar;
+    if XType_Class(Table.DeclType).IsPascal then
+      FreeVar := ResolveMethod('Destroy', [], XType_Class(Table.DeclType), nil, [], CurrentDocPos(), nil, True, True);
+    if FreeVar = NullVar then
+      FreeVar := ResolveMethod('Free', [], XType_Class(Table.DeclType), nil, [], CurrentDocPos(), nil, True, True);
     if (FreeVar.VarType is XType_Method) and (XType_Method(FreeVar.VarType).ReturnType = nil) then
       Table.FreeAddr := FreeVar.Addr;
 
@@ -2840,6 +2850,47 @@ end;
 
 
 
+// Exit, break and continue leave statements half done (an `if`, a `with`, a
+// for-in): releases the temporaries those hold. Cleared too, since the code
+// that releases them at the end of the statement may still run, for a break.
+procedure TCompilerContext.EmitLeaveCleanup(Kind: EUnwindKind);
+var
+  i, k: Int32;
+  V: TXprVar;
+begin
+  k := UnwindStack.High;
+  while (k >= 0) and (UnwindStack.Data[k].Kind <> Kind) do Dec(k);
+  if k < 0 then Exit;
+  for i := UnwindStack.Data[k].FirstVar to Self.Variables.High do
+  begin
+    V := Self.Variables.Data[i];
+    if (not V.IsTemporary) or V.Reference or V.IsBorrowedRef or (V.VarType = nil) then Continue;
+    if not V.VarType.IsManagedType(Self) then Continue;
+    Self.EmitCollect(V);
+    Self.Emit(GetInstr(icFILL, [V, Immediate(V.VarType.Size()), Immediate(0)]), CurrentDocPos(), FSettings);
+  end;
+end;
+
+// Compiles a copy of a finally body for a way out of its try. The `with`
+// subjects in scope there are those around the try, not where the exit is.
+procedure TCompilerContext.CompileFinally(const Item: TUnwindInfo; Flags: TCompilerFlags);
+var
+  Saved: TWithStack;
+  Node: XTree_Node;
+  i: Int32;
+begin
+  Saved := WithStack;
+  WithStack.Init([]);
+  for i := 0 to Item.WithDepth - 1 do WithStack.Add(Saved.Data[i]);
+  Node := Item.FinallyBody.Copy();
+  try
+    Node.Compile(NullVar, Flags);
+  finally
+    Node.Free();
+    WithStack := Saved;
+  end;
+end;
+
 (*
   Extracts the latest docpos
 *)
@@ -2865,7 +2916,7 @@ begin
   begin
     if Rec.FieldTypes.Data[i] = nil then Continue; // Skip nil fields
 
-    if Rec.FieldTypes.Data[i].IsRefcounted() then
+    if Rec.FieldTypes.Data[i].BaseType in XprRefcountedTypes then
       Result := True
     else if Rec.FieldTypes.Data[i] is XType_Record then
       Result := Self.IsManagedRecord(Rec.FieldTypes.Data[i]);
@@ -3543,8 +3594,7 @@ const
     begin
       SetLength(EffectiveArgs, Length(Arguments) + 1);
       EffectiveArgs[0] := SelfType;
-      if Length(Arguments) > 0 then
-        Move(Arguments[0], EffectiveArgs[1], SizeOf(XType)*Length(Arguments));
+      for j := 0 to High(Arguments) do EffectiveArgs[j + 1] := Arguments[j];
     end else
     begin
       EffectiveArgs := Arguments;
@@ -4632,18 +4682,10 @@ begin
   Result := Self.BaseType = Other.BaseType;
 end;
 
-// A reference that is counted. One to a Pascal object is not: like FPC, that
-// object lives until Free, and nothing may touch its count after that.
-function XType.IsRefcounted(): Boolean;
-begin
-  Result := (Self.BaseType in XprRefcountedTypes) and
-            not ((Self.BaseType = xtClass) and (Self is XType_Class) and XType_Class(Self).ManualFree);
-end;
-
 function XType.IsManagedType(ctx: TCompilerContext): Boolean;
 begin
   System.Assert(Self <> nil, 'XType.IsManagedType: It should be impossible');
-  Result := Self.IsRefcounted() or
+  Result := ((Self.BaseType in XprRefcountedTypes)) or
             ((Self is XType_Record) and ctx.IsManagedRecord(Self));
 end;
 
@@ -4705,7 +4747,7 @@ function TXprVar.IsManaged(ctx: TCompilerContext): Boolean;
 begin
   if Self.IsTemporary then Exit(False);
 
-  Result := Self.VarType.IsRefcounted() or
+  Result := ((Self.VarType.BaseType in XprRefcountedTypes)) or
             ((Self.VarType is XType_Record) and ctx.IsManagedRecord(Self.VarType));
 end;
 
@@ -4784,14 +4826,23 @@ end;
 
 
 operator + (left: XNodeArray; Right: XNodeArray): XNodeArray;
+var i: Int32;
 begin
   SetLength(Result, Length(left)+Length(right));
 
-  if Length(left) > 0 then
-    Move(left[0], Result[0], Length(left)*SizeOf(XTree_Node));
+  for i := 0 to High(left) do Result[i] := left[i];
 
-  if Length(right) > 0 then
-    Move(right[0], Result[Length(left)], Length(right)*SizeOf(XTree_Node));
+  for i := 0 to High(right) do Result[Length(left) + i] := right[i];
+end;
+
+// Opens Count places at At. By assignment, not Move: objects are counted when
+// Express compiles this. What is in the places is to be written over.
+procedure OpenNodes(var Arr: XNodeArray; At, Count: Int32);
+var i: Int32;
+begin
+  SetLength(Arr, Length(Arr) + Count);
+  for i := High(Arr) downto At + Count do
+    Arr[i] := Arr[i - Count];
 end;
 
 operator + (left: XTypeArray; Right: XType): XTypeArray;
@@ -5085,12 +5136,7 @@ begin
       method := XTree_Function(cloneClass.Methods[i]);
       if method.ProgramBlock = nil then Continue;
 
-      oldLen := Length(method.ProgramBlock.List);
-      SetLength(method.ProgramBlock.List, oldLen + Length(TypeParams));
-      if oldLen > 0 then
-        Move(method.ProgramBlock.List[0],
-             method.ProgramBlock.List[Length(TypeParams)],
-             oldLen * SizeOf(XTree_Node));
+      OpenNodes(method.ProgramBlock.List, 0, Length(TypeParams));
       for j := 0 to High(TypeParams) do
       begin
         //Writeln('[',ConcreteTypeName,'] Injecting: ', TypeParams[j],' = ', ExplicitParams[j].ToString());
@@ -5109,11 +5155,7 @@ begin
         if cloneClass.TypeDecls[j] is XTree_TypeDecl then Inc(nested);
       if nested > 0 then
       begin
-        oldLen := Length(method.ProgramBlock.List);
-        SetLength(method.ProgramBlock.List, oldLen + nested);
-        Move(method.ProgramBlock.List[Length(TypeParams)],
-             method.ProgramBlock.List[Length(TypeParams) + nested],
-             (oldLen - Length(TypeParams)) * SizeOf(XTree_Node));
+        OpenNodes(method.ProgramBlock.List, Length(TypeParams), nested);
         k := Length(TypeParams);
         for j := 0 to High(cloneClass.TypeDecls) do
           if cloneClass.TypeDecls[j] is XTree_TypeDecl then
@@ -5167,11 +5209,7 @@ begin
           method.RetType := SubstTypeParams(method.RetType, TypeParams, ExplicitParams);
         if method.ProgramBlock <> nil then
         begin
-          oldLen := Length(method.ProgramBlock.List);
-          SetLength(method.ProgramBlock.List, oldLen + Length(TypeParams));
-          if oldLen > 0 then
-            Move(method.ProgramBlock.List[0], method.ProgramBlock.List[Length(TypeParams)],
-                 oldLen * SizeOf(XTree_Node));
+          OpenNodes(method.ProgramBlock.List, 0, Length(TypeParams));
           for j := 0 to High(TypeParams) do
             method.ProgramBlock.List[j] := XTree_TypeDecl.Create(TypeParams[j], ExplicitParams[j], Self, DocPos);
         end;

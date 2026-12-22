@@ -176,8 +176,6 @@ const
   XprSimpleTypes     = XprBoolTypes + XprCharTypes + XprIntTypes + XprFloatTypes;
   XprOrdinalTypes    = XprBoolTypes + XprCharTypes + XprIntTypes;
   XprNumericTypes    = XprSignedInts + XprUnsignedInts + XprFloatTypes;
-  // what a Pascal class without a parent descends from: TObject in Pascal source
-  PASCAL_ROOT_CLASS = 'tpascalobject';
   XprRefcountedTypes = [xtArray, xtAnsiString, xtUnicodeString, xtClass];
 
 

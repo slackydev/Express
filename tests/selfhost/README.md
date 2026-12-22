@@ -60,9 +60,11 @@ Limits of the self-compiled Express (as a test, not for use):
   `EXPRESS`); `hello_jit.pas` runs a JIT-compiled loop. The low JIT
   (superinstructions, which need labels and goto) is left out
   (`xpr_DisableLowJIT`), as are the JIT's FFI call stubs;
-* Pascal objects are not reference counted, as in FPC: `X.Free` runs `Destroy` and
-  gives the memory back. Without it a TExpress keeps some 18 MB. The host's "Memory
-  spilled" counts what the guest allocated too, so it shows such a leak;
+* Pascal objects are counted and collected here, not freed by hand as in FPC:
+  `X.Free` gives up the reference `X` holds, and `Destroy` runs when the last
+  one goes. Objects that refer to each other are collected without a `Destroy`.
+  A `Move` of class references, or one kept in a plain `Pointer`, is not counted,
+  so the units assign those one by one;
 * native routines (IntToStr, ...) are the running Express's own functions
   called through a procedure pointer, which works for the ones tried;
 * `uses xpr.Dictionary` first: with `xpr.Express` first the tokenizer's

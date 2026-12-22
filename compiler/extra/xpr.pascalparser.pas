@@ -345,11 +345,6 @@ begin
   for i := 0 to High(PascalPlatformDefines()) do
     FDefines += XprCase(PascalPlatformDefines()[i]);
   Preprocess();
-  // TObject is Pascal's own here: its objects are not reference counted
-  if FContext.GetType(PASCAL_ROOT_CLASS) <> nil then
-    for i := 0 to High(FTokenizer.Tokens) do
-      if (FTokenizer.Tokens[i].Token = tkIDENT) and (XprCase(FTokenizer.Tokens[i].Value) = 'tobject') then
-        FTokenizer.Tokens[i].Value := PASCAL_ROOT_CLASS;
   SkipNewlines();
 end;
 
@@ -3178,7 +3173,7 @@ begin
       // TObject's and Exception's virtuals (Destroy, ToString, ...) are not
       // all Express's: overriding one that is not there declares it
       if (ModName = 'override') and (ClsName <> '') and
-         ((FClassParent = '') or (FClassParent = PASCAL_ROOT_CLASS) or (FClassParent = 'tobject') or (FClassParent = 'exception')) then
+         ((FClassParent = '') or (FClassParent = 'tobject') or (FClassParent = 'exception')) then
         AddAnnot('override_rtl', nil);
     end
     else if ModName = 'reintroduce' then

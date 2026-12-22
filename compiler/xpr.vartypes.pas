@@ -246,9 +246,9 @@ type
     // FinalFieldCount-1 fields and FinalParent as parent: a new walk is a no-op
     FinalFieldCount: Int32;
     FinalParent: XType_Class;
-    // a class declared in Pascal source: as in FPC, references to it are not
-    // counted, and its objects live until Free (system/pascal.xpr)
-    ManualFree: Boolean;
+    // a class declared in Pascal source, or a descendant of one: its Destroy
+    // runs when the last reference goes, as the Free of an Express class does
+    IsPascal: Boolean;
 
     constructor Create(AParent: XType_Class; AFieldNames: XStringList; AFieldTypes: XTypeList;AFieldInfo: XFieldInfoList); reintroduce; virtual;
     destructor Destroy; override;
