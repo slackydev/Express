@@ -156,6 +156,13 @@ begin
   Result := JIT_RAISED;
 end;
 
+// A jump back found RunCode not VM_RUNNING: a stop, or a pause to wait out
+function JitStop(Ctx: PJitContext; Op: PJitOp; Frame, Top: PByte): PtrInt;
+begin
+  if PInterpreter(Ctx^.Interp)^.MustStop() then Result := JIT_RAISED
+  else                                          Result := 0;
+end;
+
 // RET_RAISE: the cleanup is done, the exception goes on to the caller
 function JitReraise(Ctx: PJitContext; Op: PJitOp; Frame, Top: PByte): PtrInt;
 var I: PInterpreter;
@@ -183,7 +190,7 @@ begin
       Exit(JIT_RAISED);
     I^.SoftStopPending := True;
   end;
-  I^.RunCode := VM_RUNNING;
+  I^.SetRunning();
   if Op^.Instr.Args[0].Data.Addr >= 0 then
     I^.ArgStack.Count := PSizeInt(Frame + Op^.Instr.Args[0].Data.Addr)^;
   Result := 0;
@@ -259,7 +266,7 @@ begin
     end;
     if I^.RunCode in [VM_RUNNING, VM_HALTED] then
     begin
-      I^.RunCode := VM_RUNNING;
+      I^.SetRunning();
       Result := 0;
       Break;
     end;

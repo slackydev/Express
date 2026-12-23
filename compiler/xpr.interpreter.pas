@@ -55,6 +55,7 @@ const
   VM_RUNNING   = 0;   // Normal execution state
   VM_EXCEPTION = 1;   // An exception was raised; currently unwinding to find a catch block
   VM_SOFT_STOP = 2;   // External termination requested; unwinding memory cleanups only
+  VM_PAUSED    = 4;   // Told to wait: see PauseRequested
   VM_HALTED    = 255; // Execution has completely finished, or fatally crashed
 
 type
@@ -180,7 +181,10 @@ type
     NativeTemplates: array[ENativeErrorKind] of Pointer;
     CurrentException: Pointer;
 
-    RunCode: Byte;
+    RunCode: Int32;
+    // The host has paused the script. It waits at its next jump back, where a
+    // stop is seen too: the host sets RunCode to VM_PAUSED to have it look.
+    PauseRequested: Boolean;
     // A host soft stop seen by Run. Run resets RunCode on each re-entry so
     // cleanup code can finish; this keeps the stop alive across those runs.
     SoftStopPending: Boolean;
@@ -357,6 +361,13 @@ type
 
     procedure PushClosure(ClosureRec: Pointer);
     procedure RunThreadOpcode(pc: PBytecodeInstruction; var bc: TBytecode);
+    // SetRunning: RunCode := VM_RUNNING, and still paused if it was
+    procedure SetRunning();
+    procedure Pause();
+    procedure Resume();
+    // At a jump back with RunCode not VM_RUNNING: waits out a pause, False if
+    // that was all
+    function MustStop(): Boolean;
     function NewObject(var BC: TBytecode; ClassID, Size: SizeInt): Pointer;
     procedure NewClassOpcode(pc: PBytecodeInstruction; var bc: TBytecode);
     procedure TransferArgsFromInterp(var Src: TInterpreter; var BC: TBytecode; ArgCount: Int32; var Held: TThreadHeldArgs);
@@ -823,6 +834,7 @@ begin
   ErrorTraceOf := nil;
   OnOutput := nil;
   OnRuntimeError := nil;
+  PauseRequested := False;
 
   IsThread := False;
 
@@ -857,6 +869,7 @@ begin
   ErrorTraceOf    := nil;
   OnOutput        := MainInterp.OnOutput;
   OnRuntimeError  := MainInterp.OnRuntimeError;
+  PauseRequested  := False;
 
   ProgramStart := EntryPC;
   ProgramBase  := MainInterp.ProgramBase;
@@ -1771,6 +1784,42 @@ begin
     RunFromLambda();
 end;
 
+// Changes RunCode, unless the script has changed it in the meantime
+procedure SwapRunCode(var RunCode: Int32; Old, Value: Int32);
+begin
+  {$IFDEF EXPRESS}
+  if RunCode = Old then RunCode := Value;
+  {$ELSE}
+  InterlockedCompareExchange(RunCode, Value, Old);
+  {$ENDIF}
+end;
+
+procedure TInterpreter.SetRunning();
+begin
+  RunCode := VM_RUNNING;
+  if PauseRequested then SwapRunCode(RunCode, VM_RUNNING, VM_PAUSED);
+end;
+
+procedure TInterpreter.Pause();
+begin
+  PauseRequested := True;
+  SwapRunCode(RunCode, VM_RUNNING, VM_PAUSED);
+end;
+
+procedure TInterpreter.Resume();
+begin
+  PauseRequested := False;
+  SwapRunCode(RunCode, VM_PAUSED, VM_RUNNING);
+end;
+
+function TInterpreter.MustStop(): Boolean;
+begin
+  while PauseRequested and (RunCode = VM_PAUSED) do
+    Sleep(5);
+  SwapRunCode(RunCode, VM_PAUSED, VM_RUNNING);
+  Result := RunCode <> VM_RUNNING;
+end;
+
 // Size is with the header, which is before the address this returns
 function TInterpreter.NewObject(var BC: TBytecode; ClassID, Size: SizeInt): Pointer;
 var left: Pointer;
@@ -2491,7 +2540,7 @@ begin
   // once they are done (see bcRET_RAISE).
   if Self.RunCode = VM_SOFT_STOP then
     Self.SoftStopPending := True;
-  Self.RunCode := VM_RUNNING;
+  Self.SetRunning();
 
   WHILE_CASE_ENTER:
   while pc <> nil do
@@ -2502,7 +2551,7 @@ begin
       bcJMP:
         begin
           pc := @BC.Code.Data[pc^.Args[0].Data.i32];
-          if (Self.RunCode <> VM_RUNNING) and (PtrUInt(pc) < PtrUInt(Self.ProgramRawLocation)) then
+          if (Self.RunCode <> VM_RUNNING) and (PtrUInt(pc) < PtrUInt(Self.ProgramRawLocation)) and Self.MustStop() then
           begin
             pc := nil;
             continue;
@@ -2510,7 +2559,7 @@ begin
         end;
 
       bcRELJMP:
-          if (pc^.Args[0].Data.i32 < 0) and (Self.RunCode <> VM_RUNNING) then
+          if (pc^.Args[0].Data.i32 < 0) and (Self.RunCode <> VM_RUNNING) and Self.MustStop() then
           begin
             pc := nil;
             continue;
@@ -2519,7 +2568,7 @@ begin
 
       bcJZ:
         if (not PBoolean(MEMBASE_0)^) then
-          if (pc^.Args[1].Data.i32 < 0) and (Self.RunCode <> VM_RUNNING) then
+          if (pc^.Args[1].Data.i32 < 0) and (Self.RunCode <> VM_RUNNING) and Self.MustStop() then
           begin
             pc := nil;
             continue;
@@ -2528,7 +2577,7 @@ begin
 
       bcJNZ:
         if PBoolean(MEMBASE_0)^ then
-          if (pc^.Args[1].Data.i32 < 0) and (Self.RunCode <> VM_RUNNING) then
+          if (pc^.Args[1].Data.i32 < 0) and (Self.RunCode <> VM_RUNNING) and Self.MustStop() then
           begin
             pc := nil;
             continue;
@@ -2537,7 +2586,7 @@ begin
 
       bcJNIL:
         if (PPointer(MEMBASE_0)^ = nil) then
-          if (pc^.Args[1].Data.i32 < 0) and (Self.RunCode <> VM_RUNNING) then
+          if (pc^.Args[1].Data.i32 < 0) and (Self.RunCode <> VM_RUNNING) and Self.MustStop() then
           begin
             pc := nil;
             continue;

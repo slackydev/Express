@@ -161,10 +161,15 @@ type
     // Both raise a lpException
     function  Compile(): Boolean; virtual;
     procedure Run(); virtual;
-    // Runs a procedure of the script without parameters, once it has run
+    // Runs a procedure of the script without parameters, once it has run or while
+    // it is paused
     procedure CallProc(ProcName: lpString); virtual;
     // From another thread. Run returns, no error
     procedure Stop(); virtual;
+    // From another thread too, see TExpress.Pause. CallProc works meanwhile.
+    procedure Pause(); virtual;
+    procedure Resume(); virtual;
+    function  isPaused(): Boolean; virtual;
 
     // A new object of a type that was added as `object`, for a native to
     // return: PPointer(Result)^ := Compiler.NewObject('TImage', Instance).
@@ -863,6 +868,21 @@ end;
 procedure TLapeCompiler.Stop();
 begin
   FExpress.Stop();
+end;
+
+procedure TLapeCompiler.Pause();
+begin
+  FExpress.Pause();
+end;
+
+procedure TLapeCompiler.Resume();
+begin
+  FExpress.Resume();
+end;
+
+function TLapeCompiler.isPaused(): Boolean;
+begin
+  Result := FExpress.IsPaused();
 end;
 
 function TLapeCompiler.NewObject(const AName: lpString; Instance: Pointer): Pointer;

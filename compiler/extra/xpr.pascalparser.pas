@@ -66,6 +66,7 @@ type
     FInPrivate: Boolean;      // in a unit, after its interface
     // the units this file uses (and its own name), in XprCase: `Unit.Name`
     // is that unit's Name
+    FLape: Boolean;      // {$mode lape}
     FUsedUnits: array of string;
 
     // -- static-array lowering: what the parser knows about types and variables
@@ -190,7 +191,8 @@ type
     function ParseTypeBlock(): XNodeArray;
     function ParseTypeDefinition(): XType;
     function ParseSetOf(): XType;
-    function MakeSetType(Elem: XType; Lo, Hi: Int64): XType;
+    procedure ParsePassing(out IsRef, MayUntype: Boolean);
+    function ParseParamType(var IsRef: Boolean; MayUntype: Boolean): XType;
     function SetConstType(Expr: XTree_Node): XType;
     function SpliceGenericMethod(const ClsName: string; Fn: XTree_Function): Boolean;
     function ParseClassProperty(const ClsName: string; const Known: XNodeArray): XNodeArray;
@@ -877,11 +879,16 @@ begin
     'interfaces', 'stackframes', 'w', 'objectchecks', 'iochecks', 'i', 'smartlinkrtti',
     'safefpuexceptions', 'fputype', 'linklib', 'l', 'link', 'push', 'pop':
       Exit;
-    // {$mode lape}: what Lape reads differently, so far that strings count
-    // from 1. The other modes change nothing.
+    // {$mode lape}: what Lape reads differently. Strings count from 1, there is
+    // `operator +=`, raise takes a text, a var parameter needs no type.
+    // The other modes change nothing.
     'mode':
       begin
-        if XprCase(Arg) = 'lape' then FContext.FSettings.OneBasedStrings := True;
+        if XprCase(Arg) = 'lape' then
+        begin
+          FLape := True;
+          FContext.FSettings.OneBasedStrings := True;
+        end;
         Exit;
       end;
   end;
@@ -1140,7 +1147,7 @@ var
   Pass: TPassArgsBy;
   Types: XTypeArray;
   Defs, CallArgs: XNodeArray;
-  HasDefs, IsRef: Boolean;
+  HasDefs, IsRef, MayUntype: Boolean;
   PT, RecT: XType;
   D: XTree_Node;
   Call: XTree_Invoke;
@@ -1157,17 +1164,14 @@ begin
     begin
       while Current.Token <> tkRPARENTHESES do
       begin
-        IsRef := NextIf(tkKW_VAR) or NextIf(tkKW_REF) or NextIfIdent('out');
-        // constref is read-only: passing it by value is the same, and lets calls convert
-        if NextIf(tkKW_CONST) or NextIfIdent('constref') then IsRef := False;
+        ParsePassing(IsRef, MayUntype);
         n := 0;
         repeat
           Names += Current.Value;
           Inc(n);
           Consume(tkIDENT);
         until not NextIf(tkCOMMA);
-        Consume(tkCOLON);
-        PT := ParseTypeDefinition();
+        PT := ParseParamType(IsRef, MayUntype);
         D := nil;
         if NextIf(tkEQ) or NextIf(tkASGN) then
         begin
@@ -1678,6 +1682,7 @@ var
   Nested: XNodeArray;
   ClassNode: XTree_Node;
   SetT: XType;
+  Scoped: Boolean;
   i, j: Int32;
   OuterParams: TStringArray;
 begin
@@ -1760,13 +1765,16 @@ begin
       Continue;
     end;
 
-    // set of (a, b = 5): the enum is declared in place, its members are global
-    if (Current.Token = tkIDENT) and (XprCase(Current.Value) = 'set') and
-       (Peek(1).Token = tkKW_OF) and (Peek(2).Token = tkLPARENTHESES) then
+    // set of (a, b = 5): the enum is declared in place, its members are global.
+    // Lape's set of enum(a, b): they are members of the set's name.
+    if (Current.Token = tkIDENT) and (XprCase(Current.Value) = 'set') and (Peek(1).Token = tkKW_OF) and
+       ((Peek(2).Token = tkLPARENTHESES) or
+        ((Peek(2).Token = tkIDENT) and (XprCase(Peek(2).Value) = 'enum') and (Peek(3).Token = tkLPARENTHESES))) then
     begin
       Next(); Next();
-      Result += ParseEnum('!' + TypeName + '.elem', False);
-      SetT := SameType(TypeName, MakeSetType(FContext.GetType('!' + TypeName + '.elem'), 0, 255));
+      Scoped := NextIfIdent('enum');
+      Result += ParseEnum('!' + TypeName + '.elem', Scoped);
+      SetT := SameType(TypeName, FContext.NewSetType(FContext.GetType('!' + TypeName + '.elem'), 0, 255, DocPos));
       Result += XTree_TypeDecl.Create(TypeName, SetT, FContext, Doc);
       SetLength(FNamedTypes, Length(FNamedTypes) + 1);
       FNamedTypes[High(FNamedTypes)].Name := XprCase(TypeName);
@@ -1886,27 +1894,30 @@ end;
 
 // `set of T`, after `set of`: T is a type, an integer or char subrange, or (in a
 // type block) an enum written in place.
-function TPascalParser.MakeSetType(Elem: XType; Lo, Hi: Int64): XType;
-var i: Int32;
+// In front of a parameter's name: var, out, const or constref
+procedure TPascalParser.ParsePassing(out IsRef, MayUntype: Boolean);
 begin
-  Elem := ResolveParseType(Elem);
-  if Elem is XType_Enum then
+  IsRef     := NextIf(tkKW_VAR) or NextIf(tkKW_REF) or NextIfIdent('out');
+  MayUntype := IsRef;
+  // constref is read-only: passing it by value is the same, and lets calls convert
+  if NextIf(tkKW_CONST) or NextIfIdent('constref') then
   begin
-    Lo := High(Int64); Hi := Low(Int64);
-    for i := 0 to High(XType_Enum(Elem).MemberValues) do
-    begin
-      if XType_Enum(Elem).MemberValues[i] < Lo then Lo := XType_Enum(Elem).MemberValues[i];
-      if XType_Enum(Elem).MemberValues[i] > Hi then Hi := XType_Enum(Elem).MemberValues[i];
-    end;
-  end
-  else if (Elem <> nil) and (Elem.BaseType = xtBool) then
-  begin
-    Lo := 0; Hi := 1;
+    IsRef     := False;
+    MayUntype := True;
   end;
-  if (Elem = nil) or not (Elem.BaseType in XprOrdinalTypes) then
-    FContext.RaiseException('A set holds ordinals (integers, chars, booleans, enums)', DocPos);
-  Result := XType_Set.Create(Elem, FContext.GetType(xtUInt64), Lo, Hi);
-  FContext.AddManagedType(Result);
+end;
+
+// Behind it. In {$mode lape} one with such a word needs no type, and then it is
+// the address of any variable.
+function TPascalParser.ParseParamType(var IsRef: Boolean; MayUntype: Boolean): XType;
+begin
+  if FLape and MayUntype and (Current.Token in [tkSEMI, tkRPARENTHESES]) then
+  begin
+    IsRef := True;
+    Exit(FContext.UntypedVar());
+  end;
+  Consume(tkCOLON);
+  Result := ParseTypeDefinition();
 end;
 
 function TPascalParser.ParseSetOf(): XType;
@@ -1941,10 +1952,10 @@ begin
     Lo := Bound();
     Consume(tkDOTDOT);
     Hi := Bound();
-    if IsChar then Exit(MakeSetType(FContext.GetType(xtAnsiChar), Lo, Hi));
-    Exit(MakeSetType(FContext.GetType(xtInt32), Lo, Hi));
+    if IsChar then Exit(FContext.NewSetType(FContext.GetType(xtAnsiChar), Lo, Hi, DocPos));
+    Exit(FContext.NewSetType(FContext.GetType(xtInt32), Lo, Hi, DocPos));
   end;
-  Result := MakeSetType(ParseTypeDefinition(), 0, 255);
+  Result := FContext.NewSetType(ResolveParseType(ParseTypeDefinition()), 0, 255, DocPos);
 end;
 
 (*
@@ -2288,7 +2299,8 @@ begin
   SetLength(Names, 0);
   SetLength(Values, 0);
 
-  while Current.Token = tkIDENT do
+  // enum(Off, On)
+  while Current.Token in [tkIDENT, tkKW_ON] do
   begin
     EnumName := Current.Value;
     Next();
@@ -3152,7 +3164,7 @@ var
 
 var
   FullMName, SavedMods, SavedSelf, SavedInherit, SavedInheritParent, SavedStaticSelf: string;
-  NestedInMethod: Boolean;
+  NestedInMethod, MayUntype: Boolean;
   SelfWith: XTree_With;
   j, SavedVars, BodyStart: Int32;
   SavedInheritArgs: TStringArray;
@@ -3181,13 +3193,21 @@ begin
     begin
       Next(); Next();
     end;
-    FuncName := OperatorFuncName(TokenToOperatorArr[Current.Token]);
+    // operator += (var L: T; R: U): T;
+    if FLape and (TokenToOperatorArr[Current.Token] in CompoundOps) then
+      FuncName := AssignOperatorFuncName(CompoundToBinaryOp(TokenToOperatorArr[Current.Token]))
+    else
+      FuncName := OperatorFuncName(TokenToOperatorArr[Current.Token]);
     if FuncName = '' then
       FContext.RaiseException('Invalid operator overload', Doc);
     Next;
   end else
   begin
     FuncName := Current.Value;
+    // a method can have the name, a routine cannot: Write(x) is the statement
+    if (ClsName = '') and (Peek(1).Token <> tkDOT) and
+       ((XprCase(FuncName) = 'write') or (XprCase(FuncName) = 'writeln')) then
+      FContext.RaiseExceptionFmt('`%s` can be the name of a method only', [FuncName], DocPos);
     Consume(tkIDENT);
   end;
 
@@ -3263,9 +3283,7 @@ begin
     while Current.Token <> tkRPARENTHESES do
     begin
       // Passing convention: var / out / constref by reference, const by value
-      IsRef := NextIf(tkKW_VAR) or NextIf(tkKW_REF) or NextIfIdent('out');
-      // constref is read-only: passing it by value is the same, and lets calls convert
-      if NextIf(tkKW_CONST) or NextIfIdent('constref') then IsRef := False;
+      ParsePassing(IsRef, MayUntype);
 
       SetLength(ParamIdents, 0);
       repeat
@@ -3273,8 +3291,7 @@ begin
         Consume(tkIDENT);
       until not NextIf(tkCOMMA);
 
-      Consume(tkCOLON);
-      ParamType := ParseTypeDefinition();
+      ParamType := ParseParamType(IsRef, MayUntype);
 
       // Optional default value
       DefaultExpr := nil;
@@ -4481,6 +4498,7 @@ begin
     ParseExpression();
   end;
   Result := XTree_Raise.Create(ExcExpr, FContext, Doc);
+  Result.AllowText := FLape;
 end;
 
 // -----------------------------------------------------------------------------
@@ -4694,11 +4712,11 @@ begin
   N := XprCase(XTree_Identifier(First).Name);
   for i := High(FEnumMemberNames) downto 0 do
     if FEnumMemberNames[i] = N then
-      Exit(MakeSetType(FEnumMemberTypes[i], 0, 0));
+      Exit(FContext.NewSetType(FEnumMemberTypes[i], 0, 0, DocPos));
   // a member of an enum from a used unit
   V := FContext.TryGetVar(XTree_Identifier(First).Name);
   if V.VarType is XType_Enum then
-    Exit(MakeSetType(V.VarType, 0, 0));
+    Exit(FContext.NewSetType(V.VarType, 0, 0, DocPos));
 end;
 
 procedure TPascalParser.AddIntConst(const Name: string; V: Int64);
@@ -5653,7 +5671,9 @@ begin
           if binOp = op_Unknown then
             FContext.RaiseExceptionFmt('Unsupported compound assignment operator: %s',
               [OperatorToStr(CurrentOP)], DocPos);
-          if CurrentOP = op_AsgnADD then
+          if FLape then
+            Left := XTree_OpAssign.Create(binOp, Left, Right, FContext, Doc)
+          else if CurrentOP = op_AsgnADD then
             Left := XTree_AddAssign.Create(Left, Right, FContext, Doc)
           else
             Left := XTree_Assign.Create(

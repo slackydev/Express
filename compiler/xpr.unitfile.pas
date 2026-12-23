@@ -75,7 +75,7 @@ uses
 
 const
   // Raise this when the format, or what the compiler puts in it, changes
-  UNIT_FILE_VERSION = 5;
+  UNIT_FILE_VERSION = 6;
   UNIT_FILE_MAGIC   = 'XPRUNIT';
   EXPORT_FILE_MAGIC = 'XPREXPORT';
   UNIT_FILE_EXT     = '.xpu';
@@ -1929,7 +1929,7 @@ begin
     tyFloat:       Result := XType_Float.Create(BaseType);
     tyRecord:      Result := XType_Record.Create(NoNames, NoTypes);
     tyStaticArray: Result := XType_StaticArray.Create(nil, 0, 0);
-    tySet:         Result := XType_Set.Create(nil, nil, 0, 0);
+    tySet:         Result := XType_Set.Create(nil, nil, 0, 0, 0);
     tyPointer:     Result := XType_Pointer.Create(nil);
     tyArray:       Result := XType_Array.Create(nil);
     tyString:      Result := XType_String.Create(Any);

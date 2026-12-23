@@ -46,7 +46,7 @@ func HeavyWork(n: Int)
 
 ## Features
 
-- Static typing with integers, floats, strings, booleans, enums, arrays, records and classes
+- Static typing with integers, floats, strings, booleans, enums, sets, arrays, records and classes
 - Single-inheritance classes with virtual dispatch and `inherited` calls, all rooted in `TObject`
 - `if/elif/else`, `for`, `while`, `repeat..until`, `break`, `continue`
 - Typed exceptions via `try/except on E: SomeType do`, bare `raise` to re-raise, and runtime errors raised as their own classes (`EDivByZero`, `EAccessViolation`, `ERangeError`, ...)
@@ -327,11 +327,11 @@ Script.OnOutput       := @Form.ScriptOutput;  // procedure(const Text: string; N
 Script.OnRuntimeError := @Form.ScriptError;   // procedure(const Msg: string; const DocPos: TDocPos; const Trace: string) of object
 ```
 
-`Script.Stop()`, called from another thread, ends a running script. A tight loop compiled with `{$jit max}` does not see it yet.
+`Script.Stop()`, called from another thread, ends a running script. `Script.Pause()` holds it until `Script.Resume()`, and `Script.Call` works meanwhile. A script sees them at the next round of a loop, so not inside a native such as a long `Sleep`, and not in a loop under `{$jit max}` that makes no calls.
 
 ### Hosts written for Lape
 
-`compiler/extra/xpr.lape.pas` has a `TLapeCompiler` with the calls that a host such as [Simba](https://github.com/Villavu/Simba) makes to Lape: `addGlobalFunc`, `addGlobalType`, `addProperty`, `addClassConstructor` and so on. Natives keep Lape's calling convention. An `object` type of the host becomes a class, which scripts create with `new TImage(...)` or `TImage.Create(...)`. Scripts run in `{$mode lape}`, where strings count from 1. `tests/runtests/testlape.pas` is a small host that shows all of it.
+`compiler/extra/xpr.lape.pas` has a `TLapeCompiler` with the calls that a host such as [Simba](https://github.com/Villavu/Simba) makes to Lape: `addGlobalFunc`, `addGlobalType`, `addProperty`, `addClassConstructor` and so on. Natives keep Lape's calling convention. An `object` type of the host becomes a class, which scripts create with `new TImage(...)` or `TImage.Create(...)`. Scripts run in `{$mode lape}`: strings count from 1, `operator +=` and its like can be declared, `raise 'text'` raises an `Exception`, and a `var` or `constref` parameter needs no type. `tests/runtests/testlape.pas` is a small host that shows all of it.
 
 ```pascal
 uses xpr.Lape;

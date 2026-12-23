@@ -20,7 +20,7 @@
   
 - ~Properties [read/write] and index for classes and maybe records.~
   
-- ~Enums are implemented sets dont exist.~
+- ~Enums and sets (`set of EColor`).~
 
 - ~Foreign function interface (FFI), consider stealing the one in Lape.~
 

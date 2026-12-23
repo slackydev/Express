@@ -1,0 +1,16 @@
+2 4
+201 402
+301 502
+602 1004
+18 ab
+802 2 1
+16
+[Center, Right] False 4 6
+[Far] 32
+1[Center, Right]2
+On
+257
+[0, 9, 9, 0] 18 2
+00
+one
+number 2

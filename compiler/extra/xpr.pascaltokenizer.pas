@@ -821,7 +821,13 @@ begin
           end;
 
           if PascalKeywordMap.Get(XprCase(identStr), tok) then
-            Result.Append(tok, identStr)
+          begin
+            // Stream.Write, procedure Write(..), ESwitch.On: a name
+            if (tok in [tkKW_PRINT, tkKW_ON]) and (Result.FArrHigh > 0) and
+               (Result.Tokens[Result.FArrHigh - 1].Token in [tkDOT, tkKW_FUNC]) then
+              tok := tkIDENT;
+            Result.Append(tok, identStr);
+          end
           else
             Result.Append(tkIDENT, identStr);
         end;
