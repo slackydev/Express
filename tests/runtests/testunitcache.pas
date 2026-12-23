@@ -595,6 +595,23 @@ begin
   Check(Error = '', What);
 end;
 
+// Units that spell each other's names in different ways. Where a file is found
+// by either (Windows), it is one file.
+procedure TestSpelling();
+const
+  MAIN: array[0..3] of string = ('program p;', 'uses LEFTY, Righty;', 'var Result: Integer;',
+    'begin Result := A(4) + B(1); end.');
+begin
+  Write('lefty.pas', ['unit Lefty;', 'interface', 'function A(n: Integer): Integer;', 'implementation',
+    'uses RIGHTY;', 'function A(n: Integer): Integer;', 'begin if n = 0 then Exit(1); Result := B(n - 1) + 1; end;', 'end.']);
+  Write('middle.pas', ['unit Middle;', 'interface', 'uses righty;', 'implementation', 'end.']);
+  Write('righty.pas', ['unit Righty;', 'interface', 'function B(n: Integer): Integer;', 'implementation',
+    'uses Middle, lefty;', 'function B(n: Integer): Integer;', 'begin Result := A(n); end;', 'end.']);
+  Run('names of units in other letter case',      MAIN, '7', 3, 3, 0, xlPascal);
+  Run('and they are read the next time', MAIN, '7', 0, 3, 0, xlPascal);
+  CheckNone(Export('lefty.pas', []), 'they are exported');
+end;
+
 function Holds(const FileName, Text: string): Boolean;
 var
   Bytes: TMemoryStream;
@@ -820,6 +837,7 @@ begin
     TestPascal();
     TestCircle();
     TestCircleEnds();
+    TestSpelling();
     TestRecursive();
     TestPascalGenerics();
     TestSameCode();
