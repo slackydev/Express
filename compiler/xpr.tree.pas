@@ -1078,10 +1078,21 @@ type
   // Strings and chars are written as they are, other values through ToStr.
   XTree_Write = class(XTree_Print)
     NewLine: Boolean;
+    ToText: string;               // the method that makes a value a string
     Widths, Decimals: XNodeArray; // parallel to Args; nil entries = none
     Target: XTree_Node;           // WriteStr(Target, ...): the text goes there
     constructor Create(ArgList: XNodeArray; ANewLine: Boolean; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function Copy(): XTree_Node; override;
+  end;
+
+  // ToString(x) in {$mode lape}: the text Write writes there
+  XTree_LapeStr = class(XTree_Node)
+    Value: XTree_Node;
+    constructor Create(AValue: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
+    function ResType(): XType; override;
+    function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
     function Copy(): XTree_Node; override;
   end;
 
@@ -3714,6 +3725,17 @@ var
   end;
 
 begin
+  // TPointArray([]), TIntArray([1, 2]): built as that type
+  if (Expression is XTree_InitializerList) and
+     (Self.ResType() is XType_Array) and not (Self.ResType() is XType_String) then
+  begin
+    Result := Dest;
+    if Result = NullResVar then
+      Result := ctx.GetTempVar(Self.ResType());
+    Expression.SetResTypeHint(Self.ResType());
+    Exit(Expression.Compile(Result, Flags));
+  end;
+
   RetypeUntypedDeref();
   // TIntArray(static): a new dynamic array with a copy of the items
   if (Self.ResType() is XType_Array) and not (Self.ResType() is XType_String) and
@@ -3840,6 +3862,10 @@ function XTree_TypeCast.CompileLValue(Dest: TXprVar): TXprVar;
 var
   SourceVar: TXprVar;
 begin
+  // TPointArray([]) has no place, its value is what is used
+  if (Expression is XTree_InitializerList) and (Length(XTree_InitializerList(Expression).Items) = 0) then
+    Exit(Self.Compile(NullResVar, []));
+
   RetypeUntypedDeref();
   if (Self.ResType() is XType_Pointer) or (Self.ResType().BaseType in XprOrdinalTypes) or
      // Double(p^) := x, Double(i64) := x: the same memory seen as a float
@@ -6992,6 +7018,9 @@ begin
       Field   := Right as XTree_Identifier;
       Offset := XType_Record(Self.Left.ResType()).FieldOffset(Field.Name);
 
+      // a read property is a value, not a place
+      if (Offset = -1) and (ctx.ResolveMethod(Field.Name, [], Self.Left.ResType(), nil, [], FDocPos) <> NullResVar) then
+        Exit(NullResVar);
       if Offset = -1 then
         ctx.RaiseExceptionFmt(eSyntaxError, 'Unrecognized fieldname `%s`', [Field.Name], Field.FDocPos);
       CheckFieldVisible(ctx, Self.Left, Field.Name, Field.FDocPos);
@@ -7506,6 +7535,24 @@ begin
   if retType = nil then
     retType := Self.FResTypeHint;
 
+  // points.IndexOf([1, 2]): what is looked for is an item, a record here.
+  // points.Equals([]): another array of the same type
+  if (SelfExpr <> nil) and (Method is XTree_Identifier) and (Length(Args) = 1) and
+     (Args[0] is XTree_InitializerList) then
+  begin
+    selfResType := SelfExpr.ResType();
+    case XprCase(XTree_Identifier(Method).Name) of
+      'equals', 'difference', 'symdifference', 'intersection':
+        if (selfResType is XType_Array) and (Length(XTree_InitializerList(Args[0]).Items) = 0) then
+          XTree_InitializerList(Args[0]).TypedAs := selfResType;
+      'indexof', 'indicesof', 'contains':
+        if (selfResType is XType_Array) and (XType_Array(selfResType).ItemType is XType_Record) and
+           (XType_Record(XType_Array(selfResType).ItemType).FieldNames.Size =
+            Length(XTree_InitializerList(Args[0]).Items)) then
+          Args[0].SetResTypeHint(XType_Array(selfResType).ItemType);
+    end;
+  end;
+
   ArgNames := nil;
   SetLength(ArgNames, Length(Self.Args));
   for i:=0 to High(Args) do
@@ -7542,6 +7589,7 @@ begin
     end
     else if (Self.Args[i] is XTree_Field) and (XTree_Field(Self.Args[i]).FResType = nil) and
             not IsPropertyRead(XTree_Field(Self.Args[i])) and
+            not ((Self.Args[i] is XTree_FieldOrCall) and (XTree_FieldOrCall(Self.Args[i]).AsCall() <> nil)) and
             (XTree_BoundMethod.TryFrom(Self.Args[i], ctx) <> nil) then
       // obj.Method as an argument (addr(obj.Method)): typed as the bound closure
       Arguments[i] := XTree_BoundMethod.TryFrom(Self.Args[i], ctx).ResType()
@@ -8174,7 +8222,10 @@ begin
     self.ResolveMethod(Func, XType(FuncType));
 
     // should we deny access?
-    if (FuncType <> nil) and (FuncType.AccessStyle in [mtRead, mtWrite]) and (not PropertyAccess) then
+    // (what the compiler writes itself may meet a property of the program's, such
+    // as Simba's String.High, and then reads it)
+    if (FuncType <> nil) and (FuncType.AccessStyle in [mtRead, mtWrite]) and (not PropertyAccess) and
+       ((FDocPos.Document <> '__internal__') or (Length(Args) > 0)) then
       ctx.RaiseExceptionFmt('Property "%s" cannot be invoked', [XTree_Identifier(Self.Method).Name], FDocPos);
 
     // --- Field stored function pointer
@@ -11552,6 +11603,15 @@ var
     if overload <> NullResVar then
       Result := XType_Method(overload.VarType).ReturnType;
   end;
+
+  procedure TypeEmptyList(List, Other: XTree_Node);
+  begin
+    if (List is XTree_InitializerList) and (Length(XTree_InitializerList(List).Items) = 0) and
+       not (Other is XTree_InitializerList) and
+       (Other.ResType() is XType_Array) and not (Other.ResType() is XType_String) then
+      XTree_InitializerList(List).TypedAs := Other.ResType();
+  end;
+
 begin
   if Self.Left = nil then
     ctx.RaiseException('Left operand of binary operator cannot be nil', FDocPos);
@@ -11560,6 +11620,12 @@ begin
 
   if (FResType = nil) then
   begin
+    // arr = []: an empty array of arr's type
+    if OP in [op_EQ, op_NEQ] then
+    begin
+      TypeEmptyList(Left, Right);
+      TypeEmptyList(Right, Left);
+    end;
     NodeTypeHint(Left, Right);
     RedefineConstant(Left, Right);
     RedefineConstant(Right, Left);
@@ -12978,6 +13044,19 @@ begin
       nil, [],
       FDocPos
     );
+
+    // `x.Prop[i] := [1, 2]`: when no write takes what the list is by itself,
+    // the list is what reading the property gives
+    if (func = NullResVar) and (Self.Right is XTree_InitializerList) and (PropSelfType <> nil) then
+    begin
+      try
+        PropArgTypes[High(PropArgTypes)] := Left.ResType();
+      except
+        PropArgTypes[High(PropArgTypes)] := nil;
+      end;
+      if PropArgTypes[High(PropArgTypes)] <> nil then
+        func := ctx.ResolveMethod(FunctionName, PropArgTypes, PropSelfType, nil, [], FDocPos);
+    end;
 
     // write properties will be resolved here!
     if (func <> NullResVar) and (func.VarType is XType_Method) and
@@ -14418,6 +14497,66 @@ end;
 function XTree_AddAssign.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var Call: XTree_Invoke; LT: XType; Items: XTree_Node; Tmp: TXprVar;
 
+  // map.Value['a'] += x, for a property that gives an array: x goes to what was
+  // read, which is then written. nil when Left is something else.
+  function PropertyTarget(): XTree_Node;
+  var
+    Prop: XTree_Node;
+    Indices: XNodeArray;
+    Types: XTypeArray;
+    Read: TXprVar;
+    i: Int32;
+  begin
+    Result  := nil;
+    Prop    := Left;
+    Indices := nil;
+    if Left is XTree_Index then
+    begin
+      Prop    := XTree_Index(Left).Expr;
+      Indices := XTree_Index(Left).Indices;
+    end;
+    if not ((Prop is XTree_Field) and (XTree_Field(Prop).Right is XTree_Identifier)) then Exit;
+    SetLength(Types, Length(Indices));
+    for i := 0 to High(Indices) do
+      Types[i] := Indices[i].ResType();
+    Read := ctx.ResolveMethod(XTree_Identifier(XTree_Field(Prop).Right).Name, Types,
+                              XTree_Field(Prop).Left.ResType(), nil, [], FDocPos);
+    if not (Read.VarType is XType_Method) or (XType_Method(Read.VarType).AccessStyle <> mtRead) then Exit;
+    if Indices = nil then Exit(Left);
+
+    // an index is worked out once
+    Indices := System.Copy(Indices);
+    for i := 0 to High(Indices) do
+      if not (Indices[i] is XTree_Const) then
+        Indices[i] := XTree_VarStub.Create(Indices[i].Compile(NullResVar, Flags).IfRefDeref(ctx), ctx, FDocPos);
+    Result := XTree_Index.Create(Prop, Indices, ctx, FDocPos);
+    Result.FSettings := Left.FSettings;
+  end;
+
+  procedure AppendToProperty(Target: XTree_Node);
+  var
+    Value: XTree_VarStub;
+    Kept: TXprVar;
+  begin
+    // a variable, not a temp: it counts as an owner of the array it holds
+    Kept  := ctx.RegVar('%append' + IntToStr(ctx.Variables.Size), LT, FDocPos);
+    Value := XTree_VarStub.Create(Kept, ctx, FDocPos);
+    with XTree_Assign.Create(op_Asgn, Value, Target, ctx, FDocPos) do
+    begin
+      FSettings := Self.FSettings;
+      Compile(NullResVar, Flags);
+    end;
+    Call := XTree_Invoke.Create(XTree_Identifier.Create('Append', ctx, FDocPos), [Right], ctx, FDocPos);
+    Call.SelfExpr  := Value;
+    Call.FSettings := Self.FSettings;
+    Call.Compile(NullResVar, Flags);
+    with XTree_Assign.Create(op_Asgn, Target, Value, ctx, FDocPos) do
+    begin
+      FSettings := Self.FSettings;
+      Compile(NullResVar, Flags);
+    end;
+  end;
+
   function ListOfLists(L: XTree_InitializerList): Boolean;
   var i: Int32;
   begin
@@ -14468,6 +14607,12 @@ begin
   end;
   if IsAppend() then
   begin
+    Items := PropertyTarget();
+    if Items <> nil then
+    begin
+      AppendToProperty(Items);
+      Exit(NullResVar);
+    end;
     Call := XTree_Invoke.Create(XTree_Identifier.Create('Append', ctx, FDocPos), [Right], ctx, FDocPos);
     Call.SelfExpr := Left;
     Call.FSettings := Self.FSettings;
@@ -14833,11 +14978,47 @@ begin
   Result.FSettings := Self.FSettings;
 end;
 
+{ XTree_LapeStr }
+constructor XTree_LapeStr.Create(AValue: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos);
+begin
+  inherited Create(ACTX, DocPos);
+  Self.Value := AValue;
+end;
+
+function XTree_LapeStr.ResType(): XType;
+begin
+  Self.FResType := ctx.GetType(xtAnsiString);
+  Result := inherited;
+end;
+
+function XTree_LapeStr.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+var Call: XTree_Invoke;
+begin
+  // into a var first, so the method has something to be called on
+  Call := XTree_Invoke.Create(XTree_Identifier.Create('__lapestr__', ctx, FDocPos), [], ctx, FDocPos);
+  Call.SelfExpr  := XTree_VarStub.Create(Value.Compile(NullResVar, Flags).IfRefDeref(ctx), ctx, FDocPos);
+  Call.FSettings := Self.FSettings;
+  Result := Call.Compile(Dest, Flags);
+end;
+
+function XTree_LapeStr.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+begin
+  Value.DelayedCompile(Dest, Flags);
+  Result := NullResVar;
+end;
+
+function XTree_LapeStr.Copy(): XTree_Node;
+begin
+  Result := XTree_LapeStr.Create(Self.Value.Copy(), FContext, FDocPos);
+  Result.FSettings := Self.FSettings;
+end;
+
 { XTree_Write }
 constructor XTree_Write.Create(ArgList: XNodeArray; ANewLine: Boolean; ACTX: TCompilerContext; DocPos: TDocPos);
 begin
   inherited Create(ArgList, ACTX, DocPos);
   Self.NewLine := ANewLine;
+  Self.ToText  := 'ToStr';
   SetLength(Self.Widths,   Length(ArgList));
   SetLength(Self.Decimals, Length(ArgList));
 end;
@@ -14874,7 +15055,7 @@ begin
         piece := XTree_BinaryOp.Create(op_Add, XTree_String.Create('', ctx, FDocPos), piece, ctx, FDocPos)
       else if not ((argType <> nil) and (argType.BaseType in [xtAnsiString, xtUnicodeString])) then
       begin
-        piece := XTree_Invoke.Create(XTree_Identifier.Create('ToStr', ctx, FDocPos), [], ctx, FDocPos);
+        piece := XTree_Invoke.Create(XTree_Identifier.Create(Self.ToText, ctx, FDocPos), [], ctx, FDocPos);
         XTree_Invoke(piece).SelfExpr := XTree_VarStub.Create(argVar, ctx, FDocPos);
       end;
       if (Length(Self.Widths) > i) and (Self.Widths[i] <> nil) then
@@ -14916,6 +15097,7 @@ end;
 function XTree_Write.Copy(): XTree_Node;
 begin
   Result := XTree_Write.Create(CopyNodeArray(Self.Args), Self.NewLine, FContext, FDocPos);
+  XTree_Write(Result).ToText   := Self.ToText;
   XTree_Write(Result).Widths   := CopyNodeArray(Self.Widths);
   XTree_Write(Result).Decimals := CopyNodeArray(Self.Decimals);
   if Self.Target <> nil then XTree_Write(Result).Target := Self.Target.Copy();

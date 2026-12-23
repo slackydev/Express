@@ -523,6 +523,15 @@ begin
       'end.']),
       '5 1 image of 4 1|');
 
+    Report('containers', RunOutput([
+      'function ToString(constref I: TImage): String; override; begin Result := ''an image''; end;',
+      'var m: TMap<String, TPoint>; s: TStringMap(TImage);',
+      'begin',
+      '  m.Value[''a''] := [1, 2]; WriteLn(m.Values, m.Exists(''b''));',
+      '  s.Value[''x''] := new TImage(2, 2); WriteLn(s.Count, '' '', s.Values, '' '', ToString(s.Value[''X'']));',
+      'end.']),
+      '[{X = 1, Y = 2}]False|1 [an image] an image|');
+
     Report('error in the script', RunOutput(['begin', '  Nope(1);', 'end.']),
       'Function `Nope` is not defined [script.simba 2:3]|');
 

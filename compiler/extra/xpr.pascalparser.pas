@@ -1560,8 +1560,20 @@ begin
   FInInterface := False;
   FInPrivate   := False;
   if IsUnit then
-  begin
     FlushSection();
+
+  // Simba's TMap, THeap and so on are there without asking. In front of all
+  // else, so what the program declares by those names hides them.
+  if FLape then
+  begin
+    ImportNode := XTree_ImportUnit.Create('system/containers.pas', '', FContext, DocPos);
+    ImportNode.UsesUnit := True;
+    if IsUnit then Insert(XTree_Node(ImportNode), Sections[0], 0)
+    else           Insert(XTree_Node(ImportNode), RootNodes, 0);
+  end;
+
+  if IsUnit then
+  begin
     for k := 0 to 3 do
       if Sections[k] <> nil then
         Lists[k] := XTree_ExprList.Create(Sections[k], FContext, DocPos)
@@ -1839,6 +1851,8 @@ begin
       begin
         GenericType.OwnTypes := Nested;
         Insert(GenericType, FGenericRecords, Length(FGenericRecords));
+        // its properties are specialized with it, like its methods
+        GenericType.Methods += FPendingProps; FPendingProps := nil;
       end;
     end else
     begin
@@ -2231,7 +2245,7 @@ begin
     end;
 
     // TList<Integer>: a specialization, as with `specialize`
-    if Current.Token = tkLT then
+    if (Current.Token = tkLT) or (FLape and (Current.Token = tkLPARENTHESES)) then
       Exit(SpecializeNamed(TypeName, DocPos));
 
     // 'string[N]' - treat as plain string
@@ -2417,15 +2431,17 @@ var
   Mangled, ArgName: string;
   ExplicitTypes: XTypeArray;
   i, j: Int32;
-  Known, OwnParam: Boolean;
+  Known, OwnParam, Parens: Boolean;
 begin
   ExplicitTypes := nil;
-  Consume(tkLT);
+  // Lape: TStringMap(Int32) too
+  Parens := FLape and (Current.Token = tkLPARENTHESES);
+  if Parens then Next() else Consume(tkLT);
   repeat
     SetLength(ExplicitTypes, Length(ExplicitTypes) + 1);
     ExplicitTypes[High(ExplicitTypes)] := ParseTypeDefinition();
   until not NextIf(tkCOMMA);
-  Consume(tkGT);
+  if Parens then Consume(tkRPARENTHESES) else Consume(tkGT);
 
   Mangled := '!spec.' + SourceName + '<';
   for i := 0 to High(ExplicitTypes) do
@@ -3970,6 +3986,7 @@ begin
       while NextIf(tkCOMMA) do Args += ParseExpression();
       Consume(tkRPARENTHESES);
       Result := XTree_Write.Create(Args, False, FContext, Doc);
+      if FLape then XTree_Write(Result).ToText := '__lapestr__';
       XTree_Write(Result).Target := WTarget;
       Exit;
     end;
@@ -4108,6 +4125,7 @@ begin
   W := XTree_Write.Create(Args, IsLn, FContext, Doc);
   W.Widths   := Widths;
   W.Decimals := Decs;
+  if FLape then W.ToText := '__lapestr__';
   Result := W;
 end;
 
@@ -5238,6 +5256,15 @@ begin
     begin
       FTokenizer.Tokens[FPos].Value := 'FillChar';
       S := 'fillchar';
+    end;
+
+    // Lape writes values its own way (GenerateLapeStr)
+    if FLape and ((S = 'tostring') or (S = 'tostr')) and (Peek(1).Token = tkLPARENTHESES) and (ArgCountAhead() = 1) then
+    begin
+      Next(); Consume(tkLPARENTHESES);
+      LValue := ParseExpression();
+      Consume(tkRPARENTHESES);
+      Exit(XTree_LapeStr.Create(LValue, FContext, Doc));
     end;
 
     // Ord(x)  ->  Int64(x): any ordinal (the system Ord only takes a Char)
