@@ -74,7 +74,7 @@ type
     function ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType; virtual;
     function Equals(Other: XType): Boolean;  virtual; reintroduce;
     function ToString(): string; override;
-    function IsManagedType(ctx: TCompilerContext): Boolean; inline;
+    function IsManagedType(ctx: TCompilerContext): Boolean;
   end;
   XTypeArray = array of XType;
 
@@ -661,6 +661,7 @@ type
     procedure EmitCollect(VarToFinalize: TXprVar);
     procedure EmitDecref(VarToDecref: TXprVar);
     procedure EmitIncref(VarToIncref: TXprVar);
+    procedure EmitStaticRefs(Arr: TXprVar; Inc: Boolean);
     function EmitUpcastIfNeeded(VarToCast: TXprVar; TargetType: XType; DerefIfUpcast:Boolean): TXprVar;
     procedure VarToDefault(TargetVar: TXprVar);
     procedure EmitRangeCheck(ArrVar, IndexVar, ExceptionVar: TXprVar; DocPos: TDocPos);
@@ -2922,7 +2923,7 @@ var
       for k := 0 to Rec.FieldTypes.High do
         AddManaged(Rec.FieldTypes.Data[k], Offset + Rec.FieldOffset(Rec.FieldNames.Data[k]));
     end
-    else if (Typ <> nil) and (Typ.BaseType in XprRefcountedTypes) then
+    else if (Typ <> nil) and Typ.IsManagedType(Self) then // a static array too: one entry
     begin
       n := Length(Types);
       SetLength(Types, n + 1);
@@ -2932,6 +2933,7 @@ var
       Table.ManagedFields[n].BaseType  := Typ.BaseType;
       Table.ManagedFields[n].ClassID   := -1;
       if Typ is XType_Class then Table.ManagedFields[n].ClassID := XType_Class(Typ).ClassID;
+      Table.ManagedFields[n].Count     := 0;
       Table.ManagedFields[n].ItemSize  := 0;
       Table.ManagedFields[n].ItemFirst := 0;
       Table.ManagedFields[n].ItemLast  := -1;
@@ -2973,7 +2975,7 @@ begin
     end;
     Table.ManagedCount := Length(Types);
 
-    // the item parts of arrays go last; arrays among those add their own
+    // the item parts of arrays, static ones too, go last; arrays among those add their own
     k := 0;
     while k < Length(Types) do
     begin
@@ -2982,6 +2984,14 @@ begin
         Table.ManagedFields[k].ItemSize  := XType_Array(Types[k]).ItemType.Size();
         Table.ManagedFields[k].ItemFirst := Length(Types);
         AddManaged(XType_Array(Types[k]).ItemType, 0);
+        Table.ManagedFields[k].ItemLast  := High(Types);
+      end
+      else if Types[k] is XType_StaticArray then
+      begin
+        Table.ManagedFields[k].Count     := XType_StaticArray(Types[k]).Count;
+        Table.ManagedFields[k].ItemSize  := XType_StaticArray(Types[k]).ItemType.Size();
+        Table.ManagedFields[k].ItemFirst := Length(Types);
+        AddManaged(XType_StaticArray(Types[k]).ItemType, 0);
         Table.ManagedFields[k].ItemLast  := High(Types);
       end;
       Inc(k);
@@ -3884,27 +3894,28 @@ begin
     Result :=  Self.Intermediate.DocPos.Data[Self.Intermediate.DocPos.High];
 end;
 
+// A record with a managed field, or a static array of managed items
 function TCompilerContext.IsManagedRecord(ARec: XType): Boolean;
 var
   i: Int32;
   Rec: XType_Record;
 begin
+  Result := False;
+  if ARec is XType_StaticArray then
+  begin
+    ARec := XType_StaticArray(ARec).ItemType;
+    Exit((ARec <> nil) and ARec.IsManagedType(Self));
+  end;
   if not(ARec is XType_Record) then
     RaiseException('This is illegal', CurrentDocPos);
 
-  Result := False;
   Rec := ARec as XType_Record;
   if Rec = nil then Exit; // Safety check
   for i:=0 to Rec.FieldTypes.High do
   begin
     if Rec.FieldTypes.Data[i] = nil then Continue; // Skip nil fields
 
-    if Rec.FieldTypes.Data[i].BaseType in XprRefcountedTypes then
-      Result := True
-    else if Rec.FieldTypes.Data[i] is XType_Record then
-      Result := Self.IsManagedRecord(Rec.FieldTypes.Data[i]);
-
-    if Result then Exit;
+    if Rec.FieldTypes.Data[i].IsManagedType(Self) then Exit(True);
   end;
 end;
 
@@ -3997,6 +4008,61 @@ begin
     Self.PatchJump(noCollect);
 end;
 
+// Takes or gives up a reference on every item of a static array: a few one by
+// one, more in a loop
+procedure TCompilerContext.EmitStaticRefs(Arr: TXprVar; Inc: Boolean);
+const
+  UNROLLED = 8;
+var
+  T: XType_StaticArray;
+  Item, Base, Ptr, Left, More: TXprVar;
+  i: Int32;
+  Start: PtrInt;
+
+  procedure OnItem();
+  begin
+    if Inc then Self.EmitIncref(Item) else Self.EmitDecref(Item);
+  end;
+
+begin
+  T := XType_StaticArray(Arr.VarType);
+  if (T.Count <= UNROLLED) and not Arr.Reference then
+  begin
+    for i := 0 to T.Count - 1 do
+    begin
+      Item := Arr;
+      Item.VarType := T.ItemType;
+      Item.Addr := Arr.Addr + i * T.ItemType.Size();
+      OnItem();
+    end;
+    Exit;
+  end;
+
+  Ptr := GetTempVar(GetType(xtPointer));
+  Base := Arr;
+  if Arr.Reference then
+  begin
+    Base.Reference := False;
+    Base.VarType := Ptr.VarType;
+    Self.Emit(GetInstr(icMOV, [Ptr, Base]), CurrentDocPos(), FSettings);
+  end else
+    Self.Emit(GetInstr(icADDR, [Ptr, Base, Immediate(T.Size()), Immediate(0)]), CurrentDocPos(), FSettings);
+  Left := GetTempVar(GetType(xtInt));
+  Self.Emit(GetInstr(icMOV, [Left, RegConst(Int64(T.Count))]), CurrentDocPos(), FSettings);
+
+  System.Inc(BasicBlockID); // the loop comes back here
+  Start := CodeSize();
+  Item := Ptr;
+  Item.Reference := True;
+  Item.VarType := T.ItemType;
+  OnItem();
+  Self.Emit(GetInstr(icADD, [Ptr, RegConst(Int64(T.ItemType.Size())), Ptr]), CurrentDocPos(), FSettings);
+  Self.Emit(GetInstr(icSUB, [Left, RegConst(Int64(1)), Left]), CurrentDocPos(), FSettings);
+  More := GetTempVar(GetType(xtBool));
+  Self.Emit(GetInstr(icGT, [Left, RegConst(Int64(0)), More]), CurrentDocPos(), FSettings);
+  Self.Emit(GetInstr(icJNZ, [More, RelAddr(Start)]), CurrentDocPos(), FSettings);
+end;
+
 procedure TCompilerContext.EmitDecref(VarToDecref: TXprVar);
 var
   i: Int32;
@@ -4016,6 +4082,9 @@ begin
     end;
 
     xtRecord:
+    if VarToDecref.VarType is XType_StaticArray then
+      Self.EmitStaticRefs(VarToDecref, False)
+    else
     begin
       // recursive to find arrays
       RecType := VarToDecref.VarType as XType_Record;
@@ -4060,6 +4129,9 @@ begin
     end;
 
     xtRecord:
+    if VarToIncref.VarType is XType_StaticArray then
+      Self.EmitStaticRefs(VarToIncref, True)
+    else
     begin
       RecType := VarToIncref.VarType as XType_Record;
       VarNode := XTree_VarStub.Create(VarToIncref, Self, CurrentDocPos);
@@ -5912,8 +5984,8 @@ end;
 function XType.IsManagedType(ctx: TCompilerContext): Boolean;
 begin
   System.Assert(Self <> nil, 'XType.IsManagedType: It should be impossible');
-  Result := ((Self.BaseType in XprRefcountedTypes)) or
-            ((Self is XType_Record) and ctx.IsManagedRecord(Self));
+  Result := (Self.BaseType in XprRefcountedTypes) or
+            ((Self.BaseType = xtRecord) and ctx.IsManagedRecord(Self));
 end;
 
 (*~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~*)
@@ -5973,9 +6045,7 @@ end;
 function TXprVar.IsManaged(ctx: TCompilerContext): Boolean;
 begin
   if Self.IsTemporary then Exit(False);
-
-  Result := ((Self.VarType.BaseType in XprRefcountedTypes)) or
-            ((Self.VarType is XType_Record) and ctx.IsManagedRecord(Self.VarType));
+  Result := Self.VarType.IsManagedType(ctx);
 end;
 
 function TXprVar.InCurrentScope(ctx: TCompilerContext): Boolean;

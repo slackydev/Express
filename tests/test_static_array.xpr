@@ -134,9 +134,120 @@ func test_static_stack()
   while (ts.Len() > 0) do ThreadJoin(ts.Pop())
   sa_check(sa_thread_res.ToStr() = '[131071, 131072, 131073, 131074]', '6.1 a 1MB static array in a thread')
 
+// --- items that are counted: strings, arrays, objects
+type TSaNames = array[3] of string
+type TSaNode = class
+  var names: TSaNames
+  var next: array[2] of TSaNode
+  var lists: array[40] of array of Int
+
+  func Free()
+    ref sa_freed
+    sa_freed += 1
+
+type TSaPair = record
+  n: array[2, 2] of string
+  k: Int
+
+var sa_freed: Int = 0
+
+func sa_mk(n: Int): TSaNames
+  for (var i := 0; i < 3; i += 1) do Result[i] := 'v' + (n+i).ToStr()
+
+func sa_join(x: array of string): string
+  for (var e in x) do Result += e
+
+func sa_change(x: TSaNames): string
+  x[0] += '!'
+  return x[0]
+
+func sa_change_ref(ref x: TSaNames)
+  x[0] += '!'
+
+func sa_objects(fails: Bool)
+  var a: array[2] of TSaNode
+  a[0] := new TSaNode()
+  a[1] := new TSaNode()
+  var b := a
+  a[0] := nil
+  a[1] := b[1]
+  if (fails) then raise Exception('sa')
+
+func test_static_managed()
+  ref sa_freed
+  var a := sa_mk(1)
+  var b := a
+  b[2] := 'c' + 1.ToStr()
+  sa_check((a.ToStr() = "['v1', 'v2', 'v3']") and (b[2] = 'c1'), '7.1 a copy of an array of strings')
+  sa_check((a != b) and (a = sa_mk(1)), '7.2 = compares the items')
+  a := a
+  a := b
+  sa_check(sa_join(a) = 'v1v2c1', '7.3 passed as an open array')
+  sa_check((sa_change(a) = 'v1!') and (a[0] = 'v1'), '7.4 passed by value')
+  sa_change_ref(a)
+  sa_check(a[0] = 'v1!', '7.5 passed by reference')
+  sa_check(sa_mk(5)[1] + sa_join(sa_mk(7)) = 'v6v7v8v9', '7.6 a result read in place')
+
+  var p: TSaPair
+  p.n[1, 0] := 'q' + 2.ToStr()
+  var q := p
+  q.n[0] := p.n[1]
+  sa_check((p.n[0, 0] = '') and (q.n[0, 0] = 'q2'), '7.7 rows, in a record')
+
+  var c: array[20] of string
+  for (var i := 0; i < 20; i += 1) do c[i] := i.ToStr()
+  var d := c
+  c[3] := ''
+  sa_check((d[3] = '3') and (d[19] = '19'), '7.8 an array long enough for a loop')
+
+  var l: array of TSaNames
+  l.Append(sa_mk(1)); l.Append(a); l.Append(sa_mk(2))
+  l.Delete(0)
+  sa_check(l.ToStr() = "[['v1!', 'v2', 'c1'], ['v2', 'v3', 'v4']]", '7.9 a list of them')
+
+  var n := new TSaNode()
+  n.names := sa_mk(9)
+  n.next[0] := new TSaNode()
+  n.next[0].next[1] := new TSaNode()
+  n.next[0].next[0] := new TSaNode()
+  n.lists[39] := [1, 2, 3]
+  sa_check(sa_join(n.names) + n.lists[39].ToStr() = 'v9v10v11[1, 2, 3]', '7.10 fields of an object')
+  sa_freed := 0
+  n.next := n.next[0].next
+  sa_check(sa_freed = 1, '7.11 assigned what an item of it holds')
+  n := nil
+  sa_check(sa_freed = 4, '7.12 released with the object')
+
+  sa_freed := 0
+  sa_objects(False)
+  sa_check(sa_freed = 2, '7.13 released at the end of a function')
+  try
+    sa_objects(True)
+  except on e: Exception do
+    sa_freed += 10
+  sa_check(sa_freed = 14, '7.14 released by an exception')
+
+var sa_names_res: array of string
+func sa_names_work(id: Int)
+  ref sa_names_res
+  var x: TSaNames
+  for (var i := 0; i < 2000; i += 1) do
+    x := sa_mk(i + id)
+  sa_names_res[id] := x[2]
+
+func test_static_managed_threads()
+  ref sa_names_res
+  sa_names_res.SetLen(4)
+  var ts: array of Int
+  for (var i := 0; i < 4; i += 1) do ts.Append(ThreadSpawn(sa_names_work, i))
+  while (ts.Len() > 0) do ThreadJoin(ts.Pop())
+  sa_check(sa_join(sa_names_res) = 'v2001v2002v2003v2004', '8.1 in threads')
+
 test_static_layout()
 test_static_values()
 test_static_bounds()
 test_static_nested()
 test_static_intrinsics()
 test_static_stack()
+test_static_managed()
+test_static_managed_threads()

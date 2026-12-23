@@ -859,9 +859,6 @@ begin
   Consume(tkKW_OF);
 
   Result := ParseAddType('', False, AllowUntyped);
-  if (Result.BaseType <> xtUnknown) and not (Result is XType_StaticArray) and Result.IsManagedType(FContext) then
-    FContext.RaiseExceptionFmt('Static arrays of managed items (strings, dynamic arrays, classes) are not supported yet: `%s`',
-      [Result.ToString()], DocPos);
   for k := High(Counts) downto 0 do
   begin
     Result := XType_StaticArray.Create(Result, Los[k], Counts[k]);

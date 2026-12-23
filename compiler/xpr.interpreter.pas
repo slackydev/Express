@@ -667,10 +667,17 @@ end;
 procedure XprReleaseFields(Base: Pointer; const Fields: TManagedFields; First, Last: Int32);
 var
   k: Int32;
+  n: SizeInt;
   Slot: PPointer;
 begin
   for k := First to Last do
   begin
+    if Fields[k].BaseType = xtRecord then // a static array
+    begin
+      for n := 0 to Fields[k].Count - 1 do
+        XprReleaseFields(Base + Fields[k].Offset + n * Fields[k].ItemSize, Fields, Fields[k].ItemFirst, Fields[k].ItemLast);
+      Continue;
+    end;
     Slot := PPointer(Base + Fields[k].Offset);
     XprReleaseManaged(Slot^, Fields[k].BaseType, Fields, k);
   end;
