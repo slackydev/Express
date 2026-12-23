@@ -301,3 +301,103 @@ jw_check(jw_case(60).ToStr(),  '3400', '6.3 case')
 jw_check(Round(jw_alias_flt(10) * 100).ToStr(), '8500', '7.1 a pointer to a Double')
 jw_check(jw_alias_two(100).ToStr(), '4374', '7.2 a pointer to one of two')
 jw_check(jw_alias_static(20).ToStr(), '309', '7.3 an item of a static array')
+
+// --- conditions of several parts: each comparison jumps by itself
+var jw_lim: Int := 6
+var jw_low: Int := 2
+
+func jw_conds(n: Int): String
+  var a, o, m, w, k: Int
+  for var i: Int := 0; i < n; i += 1 do
+    if (i > 2) and (i < 8) then a += 1
+    if (i < 2) or (i > 8) then o += 10
+    if ((i > 1) and (i < 5)) or ((i = 7) and (n > 7)) then m += 100
+    if (i >= 3) and ((i % 2 = 0) or (i = 5)) and (i != 6) then w += 1000
+    if not ((i > 3) and (i < 6)) then k += 1
+  Result := a.ToStr() + ' ' + o.ToStr() + ' ' + m.ToStr() + ' ' + w.ToStr() + ' ' + k.ToStr()
+
+// the value of the condition is needed too
+func jw_cond_kept(n: Int): Int
+  for var i: Int := 0; i < n; i += 1 do
+    var both: Bool := (i > 2) and (i < 6)
+    if both then Result += 1
+    if both and (i = 4) then Result += 10
+    if not both then Result += 100
+
+// (no `ref`: through one they would be read into a local first)
+func jw_cond_globals(n: Int): Int
+  for var i: Int := 0; i < n; i += 1 do
+    if (jw_lim > i) and (i > jw_low) then Result += 1
+    if (jw_low > i) or (jw_lim < i) then Result += 10
+
+func jw_cond_floats(n: Int): Int
+  for var i: Int := 0; i < n; i += 1 do
+    var x: Double := i * 0.5
+    if (x > 1.0) and (x <= 3.0) then Result += 1
+    if (x < 1.0) or (i > 8) then Result += 10
+
+func jw_shellsort(n: Int): String
+  var a: array of Int
+  a.SetLen(n)
+  for var i: Int := 0; i < n; i += 1 do a[i] := (i * 7919) % 101 - 50
+  var gap: Int := n div 2
+  while gap > 0 do
+    for var i: Int := gap; i < n; i += 1 do
+      var key: Int := a[i]
+      var j: Int := i - gap
+      while (j >= 0) and (a[j] > key) do
+        a[j + gap] := a[j]
+        j -= gap
+      a[j + gap] := key
+    gap := gap div 2
+  var bad: Int
+  for var i: Int := 1; i < n; i += 1 do
+    if a[i - 1] > a[i] then bad += 1
+  Result := bad.ToStr() + ' ' + a[0].ToStr() + ' ' + a[n - 1].ToStr()
+
+jw_check(jw_conds(10),                '5 30 400 3000 8', '8.1 and, or, not')
+jw_check(jw_cond_kept(8).ToStr(),     '513', '8.2 a condition kept in a variable')
+jw_check(jw_cond_globals(10).ToStr(), '53', '8.3 comparisons with globals')
+jw_check(jw_cond_floats(10).ToStr(),  '34', '8.4 comparisons of floats')
+jw_check(jw_shellsort(200),           '0 -50 50', '8.5 and with an array item')
+
+// --- more variables in a loop than there are registers for them
+func jw_step(ref x: Int; y: Int): Int
+  x += y
+  Result := x xor y
+
+func jw_registers(n: Int): String
+  var a, b, c, d, e, f, g: Int
+  a := 1; b := 2; c := 3; d := 4; e := 5; f := 6; g := 7
+  for var i: Int := 0; i < n; i += 1 do
+    a := (a * 3 + b) & 65535
+    b := b xor c
+    c := c + d - i
+    d := (d shl 1) & 4095
+    e := e + (a shr 3)
+    f := f + e % 7
+    g := g + f div 3
+    d += jw_step(e, i)   // a call between the uses
+    d := d & 8191
+  Result := a.ToStr() + ' ' + b.ToStr() + ' ' + c.ToStr() + ' ' + d.ToStr() + ' ' + e.ToStr() + ' ' + f.ToStr() + ' ' + g.ToStr()
+
+// every width goes through every register that can hold a variable
+func jw_widths(n: Int): String
+  var i8: Int8; var u8: UInt8; var i16: Int16; var u16: UInt16
+  var i32: Int32; var u32: UInt32; var i64: Int64
+  var bytes: array of Int8; var words: array of UInt16; var ints: array of Int32; var flts: array of Double
+  bytes.SetLen(n); words.SetLen(n); ints.SetLen(n); flts.SetLen(n)
+  for var i: Int := 0; i < n; i += 1 do
+    i8 += 7; u8 += 7; i16 += 3001; u16 += 3001
+    i32 += 300000001; u32 += 300000001; i64 += i32
+    bytes[i] := i8; words[i] := u16; ints[i] := i32; flts[i] := i * 0.5
+  var s: Int
+  var x: Double
+  for var i: Int := 0; i < n; i += 1 do
+    var p: Int := bytes[i]; var q: Int := words[i]; var r: Int := ints[i]
+    s += p + q * 2 + r * 3
+    x += flts[i]
+  Result := i8.ToStr() + ' ' + u8.ToStr() + ' ' + i16.ToStr() + ' ' + u16.ToStr() + ' ' + i32.ToStr() + ' ' + u32.ToStr() + ' ' + i64.ToStr() + ' ' + s.ToStr() + ' ' + Round(x * 2).ToStr()
+
+jw_check(jw_registers(50), '45451 43439 202781 3487 196270 133 1186', '9.1 seven variables and a call')
+jw_check(jw_widths(40), '24 24 -11032 54504 -884901848 3410065448 1186864948 3563026224 780', '9.2 every width')
