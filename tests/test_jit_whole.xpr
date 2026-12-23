@@ -391,7 +391,7 @@ func jw_widths(n: Int): String
     i8 += 7; u8 += 7; i16 += 3001; u16 += 3001
     i32 += 300000001; u32 += 300000001; i64 += i32
     bytes[i] := i8; words[i] := u16; ints[i] := i32; flts[i] := i * 0.5
-  var s: Int
+  var s: Int64
   var x: Double
   for var i: Int := 0; i < n; i += 1 do
     var p: Int := bytes[i]; var q: Int := words[i]; var r: Int := ints[i]

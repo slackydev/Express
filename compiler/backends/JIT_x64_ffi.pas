@@ -64,7 +64,7 @@ const
 procedure EmitCallImm64(var E: TJitEmitter; Target: Pointer);
 var Imm: Int64;
 begin
-  Imm := Int64(Target);
+  Imm := Int64(PtrInt(Target));
   E.WriteBytes([$49, $BA]);      // mov r10, imm64
   E.WriteBytes(@Imm, 8);
   E.WriteBytes([$41, $FF, $D2]); // call r10
@@ -215,7 +215,7 @@ begin
   ExecMem := AllocateExecutableMemory(TRAMPOLINE_ALLOC_SIZE);
   Emitter.Init(ExecMem, nil);
 
-  Emitter.MOV_Reg_Imm64(rax, Int64(BasePtrMem));
+  Emitter.MOV_Reg_Imm64(rax, Int64(PtrInt(BasePtrMem)));
 
   {$IFDEF WINDOWS}
   Win64Pos := 0;
@@ -328,7 +328,7 @@ begin
   // --- Read Return Value straight from the stack -----------------------------
   if TypeInfo^.HasReturn then
   begin
-    Emitter.MOV_Reg_Imm64(rax, Int64(BasePtrMem));
+    Emitter.MOV_Reg_Imm64(rax, Int64(PtrInt(BasePtrMem)));
     Offset := Data^.FrameSize; // This is the slot where the JIT wrote the result!
 
     case BaseJITType(TypeInfo^.RetType) of

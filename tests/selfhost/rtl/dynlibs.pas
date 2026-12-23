@@ -4,7 +4,7 @@ unit dynlibs;
 interface
 
 type
-  TLibHandle = Int64;
+  TLibHandle = PtrInt;
 
 const
   NilHandle: TLibHandle = 0;
@@ -29,7 +29,7 @@ end;
 
 function GetProcAddress(Lib: TLibHandle; ProcName: string): Pointer;
 begin
-  Result := Pointer(GetProc(Lib, ProcName));
+  Result := Pointer(PtrInt(GetProc(Lib, ProcName)));
 end;
 
 function FreeLibrary(Lib: TLibHandle): Boolean;

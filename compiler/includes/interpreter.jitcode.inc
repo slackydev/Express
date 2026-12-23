@@ -153,6 +153,9 @@ begin
   if Result and (isBinary or isSlowBinary) and (Arg.Args[2].BaseType in XprOrdinalTypes)
      and (XprTypeSize[Arg.Args[0].BaseType] > SizeOf(SizeInt)) then
     Result := False;
+  // these check for -1 first (see Div32)
+  if Arg.Code in [bcDIV_i32, bcMOD_i32] then
+    Result := False;
   {$ENDIF}
 end;
 

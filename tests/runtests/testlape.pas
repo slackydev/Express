@@ -145,7 +145,7 @@ begin
     if Header.EndsWith('native;') then
       Compiler.addGlobalFunc(Copy(Header, 1, Length(Header) - 7), Addr)
     else
-      Compiler.addGlobalFunc(Header, Addr, FFI_DEFAULT_ABI);
+      Compiler.addGlobalFunc(Header, Addr, FFI_CDECL);
   end;
   TCode(GetProcAddress(Handle, 'GetCode'))(A);
   Compiler.pushCode(A);
@@ -179,7 +179,7 @@ begin
         if Argument = '' then
           raise Exception.Create('give what?');
         Sender.addGlobalType('record N: Int32; end', 'T' + Argument);
-        Sender.addGlobalFunc('function ' + Argument + '(const A, B: Int32): Int32;', @Within, FFI_DEFAULT_ABI);
+        Sender.addGlobalFunc('function ' + Argument + '(const A, B: Int32): Int32;', @Within, FFI_CDECL);
         Sender.addGlobalFunc('function Seven' + Argument + ': Int32;', @_Seven);
         Sender.addGlobalVar(5, Argument + 'Five').isConstant := True;
         Sender.addBaseDefine('HAS' + Argument);
@@ -188,7 +188,7 @@ begin
     'PACKED':
       begin
         Sender.addGlobalType('packed record A: Byte; B: Int32; end', 'TOdd');
-        Sender.addGlobalFunc('procedure Odd(A: TOdd);', @Within, FFI_DEFAULT_ABI);
+        Sender.addGlobalFunc('procedure Odd(A: TOdd);', @Within, FFI_CDECL);
       end;
     'BADCODE': Sender.pushCode('function Bad: Int32;'#10'begin'#10'  Result := Nope;'#10'end;');
   else

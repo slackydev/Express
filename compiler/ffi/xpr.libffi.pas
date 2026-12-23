@@ -169,10 +169,8 @@ const
     {$ENDIF}
     {$IFDEF TARGET_ARM64} FFI_SYSV {$ENDIF};
 
-  // Alias recognised by xpr.ffi for the cdecl ABI on all platforms.
-  {$IFDEF TARGET_X86}
-  FFI_CDECL = FFI_SYSV;
-  {$ENDIF}
+  // C's, on every platform
+  FFI_CDECL = {$IFDEF TARGET_X86} FFI_SYSV {$ELSE} FFI_DEFAULT_ABI {$ENDIF};
 
 
 // =============================================================================

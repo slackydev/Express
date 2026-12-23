@@ -8,6 +8,7 @@ library testplugin;
 uses
   SysUtils;
 
+{$PACKRECORDS C} // as Express lays records out (on 32-bit Linux FPC does not by itself)
 type
   TPoint      = record X, Y: Int32; end;
   TPointArray = array of TPoint;

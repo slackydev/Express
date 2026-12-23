@@ -3,7 +3,7 @@ type TPointArray = array of TPoint;
 
 // allowing compact versions
 @opt('jit:full;rangechecks:off')
-func quicksort(ref arr: array of Int): array of Int
+func quicksort(ref arr: array of Int64): array of Int64
   if(arr.Len() <= 1) then return arr
   var pivot := arr[0]
   var rest  := arr[1..-1]
