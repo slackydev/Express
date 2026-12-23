@@ -4894,11 +4894,11 @@ begin
 end;
 
 { array[lo..hi, ...] of T  |  array[TEnum] of T  |  array[Byte] of T
-  With constant bounds and an item type that is not managed this is a real
-  static array (XType_StaticArray): a value, stored inline, 0-based inside,
-  Lo only shifting a direct index. Otherwise (strings, dynamic arrays or
-  classes as items, bounds not known here) it is lowered to nested dynamic
-  arrays, and every level is remembered with its bounds. }
+  With constant bounds this is a real static array (XType_StaticArray): a
+  value, stored inline, 0-based inside, Lo only shifting a direct index.
+  Otherwise (bounds not known here, or refcounted items too many for the
+  stack) it is lowered to nested dynamic arrays, and every level is remembered
+  with its bounds. }
 function TPascalParser.ParseStaticArray(): XType;
 var
   Dims, ElemDims, LevelDims: TStaticDims;
@@ -4910,7 +4910,8 @@ var
   MinV, MaxV: Int64;
   RawLo, RawHi: XNodeArray;
   Los, His: array of Int64;
-  Real, HasNamedIndex, Trusted: Boolean;
+  Total: Int64;
+  Real, Trusted: Boolean;
 begin
   Doc := DocPos;
   Consume(tkLSQUARE);
@@ -4995,25 +4996,14 @@ begin
 
   // a real static array, when everything about it is known
   Named := ResolveParseType(Elem);
-  HasNamedIndex := False;
-  for k := 0 to High(Dims) do
-    if Dims[k].IndexName <> '' then HasNamedIndex := True;
-  // array[TEnumOfAnotherUnit] of PByte: neither is known here, both are
-  // when it compiles. The item type is taken on trust (a managed one is
-  // refused then, as for any static array)
-  // So is array[0..64] of PFFIType or of EMemPos from another unit, as
-  // Pascal names a pointer type P<Name> and an enum E<Name>; an unknown item
-  // type of another name may be managed (XNodeArray), so that array is
-  // lowered to a dynamic one
+  // array[TEnumOfAnotherUnit] of PByte, array[0..64] of TFoo from another
+  // unit: what is not known here is when it compiles
   Trusted := (Length(ElemDims) = 0) and (Elem <> nil) and
-             ((Named = nil) or (Named.BaseType = xtUnknown)) and
-             (HasNamedIndex or ((Length(Elem.Name) > 1) and (Elem.Name[1] in ['P', 'E']) and
-                                (Elem.Name[2] in ['A'..'Z'])));
+             ((Named = nil) or (Named.BaseType = xtUnknown));
   if Trusted then
     Named := Elem;
   if (Length(ElemDims) = 0) and (Named <> nil) and
-     ((Named.BaseType <> xtUnknown) or Trusted) and
-     not Named.IsManagedType(FContext) then
+     ((Named.BaseType <> xtUnknown) or Trusted) then
   begin
     SetLength(Los, Length(Dims)); SetLength(His, Length(Dims));
     Real := True;
@@ -5024,6 +5014,13 @@ begin
       end
       else if not (TryConstInt(RawLo[k], Los[k]) and TryConstInt(RawHi[k], His[k])) or (His[k] < Los[k]) then
         Real := False;
+    if Real and not Trusted and Named.IsManagedType(FContext) then
+    begin
+      Total := Named.Size();
+      for k := 0 to High(Dims) do
+        if Total <= MAX_STATIC_VAR_SIZE then Total := Total * (His[k] - Los[k] + 1);
+      Real := Total <= MAX_STATIC_VAR_SIZE;
+    end;
     if Real then
     begin
       T := Named;

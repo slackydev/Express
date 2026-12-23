@@ -128,6 +128,12 @@ var
   begin
     for k := First to Last do
     begin
+      if Fields[k].BaseType = xtRecord then // a static array
+      begin
+        for n := 0 to Fields[k].Count - 1 do
+          Visit(Base + Fields[k].Offset + n * Fields[k].ItemSize, Fields, Fields[k].ItemFirst, Fields[k].ItemLast, What);
+        Continue;
+      end;
       P := PPointer(Base + Fields[k].Offset)^;
       if P = nil then Continue;
       if Fields[k].BaseType = xtArray then

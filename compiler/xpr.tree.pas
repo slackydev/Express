@@ -1271,6 +1271,14 @@ begin
   end;
 end;
 
+// A temp that holds a copy of what something else owns: nothing releases it
+function BorrowedTemp(ctx: TCompilerContext; T: XType): TXprVar;
+begin
+  Result := ctx.GetTempVar(T);
+  Result.IsBorrowedRef := True;
+  ctx.Variables.Data[ctx.Variables.High].IsBorrowedRef := True;
+end;
+
 // Dst := Src for two values of one static array type (or any plain block of
 // Size bytes). Either side may be a Reference (a slot holding the address).
 procedure EmitStaticCopy(Node: XTree_Node; Dst, Src: TXprVar; Size: SizeInt);
@@ -1340,7 +1348,7 @@ begin
       Node.Emit(GetInstr(icMOVH, [D, S, Immediate(Size)]), Node.FDocPos);
   end else
   begin
-    T := Node.ctx.GetTempVar(Src.VarType);
+    T := BorrowedTemp(Node.ctx, Src.VarType);
     EmitStaticCopy(Node, T, Src, Size);
     EmitStaticCopy(Node, Dst, T, Size);
   end;
@@ -1355,20 +1363,50 @@ begin
     Node.Emit(GetInstr(icFILL, [Dst, Immediate(Dst.VarType.Size), Immediate(0)]), Node.FDocPos)
   else
   begin
-    T := Node.ctx.GetTempVar(Dst.VarType);
+    T := BorrowedTemp(Node.ctx, Dst.VarType);
     Node.Emit(GetInstr(icFILL, [T, Immediate(T.VarType.Size), Immediate(0)]), Node.FDocPos);
     EmitStaticCopy(Node, Dst, T, Dst.VarType.Size);
   end;
 end;
 
-// Items that need refcounting: not supported in a static array yet
-const
-  MAX_STATIC_VAR_SIZE = 1024 * 1024;
-
-function StaticHasManaged(ctx: TCompilerContext; T: XType): Boolean;
+// Dst := Src for two static arrays of one type, whose items may be refcounted:
+// the new items are kept, the old ones released
+procedure EmitStaticAssign(Node: XTree_Node; Dst, Src: TXprVar; Flags: TCompilerFlags);
+var
+  Old, T: TXprVar;
+  Size: SizeInt;
 begin
-  while T is XType_StaticArray do T := XType_StaticArray(T).ItemType;
-  Result := (T <> nil) and (T.BaseType <> xtUnknown) and T.IsManagedType(ctx);
+  Size := Dst.VarType.Size();
+  if not Dst.IsManaged(Node.ctx) then
+  begin
+    EmitStaticCopy(Node, Dst, Src, Size);
+    Exit;
+  end;
+  if (not Dst.Reference) and (not Src.Reference) and (Dst.Addr = Src.Addr) and
+     (Dst.MemPos = Src.MemPos) and (Dst.IsGlobal = Src.IsGlobal) then Exit;
+
+  // what Src refers to may be gone with the old items: node.kids := node.kids[0].kids
+  if Src.Reference then
+  begin
+    T := BorrowedTemp(Node.ctx, Dst.VarType);
+    EmitStaticCopy(Node, T, Src, Size);
+    Src := T;
+  end;
+  Src.VarType := Dst.VarType;
+  if not (cfNoRefcount in Flags) then
+    Node.ctx.EmitIncref(Src);
+
+  if not (cfNoCollect in Flags) then
+  begin
+    Old := Dst;
+    if Dst.Reference then
+    begin
+      Old := BorrowedTemp(Node.ctx, Dst.VarType);
+      EmitStaticCopy(Node, Old, Dst, Size);
+    end;
+    Node.ctx.EmitCollect(Old);
+  end;
+  EmitStaticCopy(Node, Dst, Src, Size);
 end;
 
 // The base word of a static array local: Addr(item Lo) - Lo * ItemSize
@@ -3112,12 +3150,7 @@ begin
     Exit(NullResVar);
   end;
 
-  if (Self.VarType is XType_StaticArray) and StaticHasManaged(ctx, Self.VarType) then
-    ctx.RaiseExceptionFmt('Static arrays of managed items (strings, dynamic arrays, classes) are not supported yet: `%s`',
-      [Self.VarType.ToString()], FDocPos);
-
-  // Static arrays live inline on the VM stack (16MB, globals included; 2MB in
-  // a thread), so a huge one would overflow it. Refuse clearly until heap-backed storage exists.
+  // a huge one would overflow the stack
   if (Self.VarType is XType_StaticArray) and (Self.VarType.Size() > MAX_STATIC_VAR_SIZE) then
     ctx.RaiseExceptionFmt('Static array `%s` is too large (%d bytes, limit %d); use a dynamic array',
       [Self.VarType.ToString(), Self.VarType.Size(), MAX_STATIC_VAR_SIZE], FDocPos);
@@ -3804,6 +3837,13 @@ begin
      Self.ResType().CanAssign(Expression.ResType()) then
   begin
     Result := Dest;
+    // items that are refcounted stay where they are, held by what holds them
+    if (Result = NullResVar) and Self.ResType().IsManagedType(ctx) then
+    begin
+      Result := StaticValue(Expression, Flags);
+      Result.VarType := Self.ResType();
+      Exit;
+    end;
     if Result = NullResVar then
       Result := ctx.GetTempVar(Self.ResType());
     EmitStaticCopy(Self, Result, StaticValue(Expression, Flags), Self.ResType().Size);
@@ -5576,8 +5616,8 @@ begin
         end else
         begin
           Self.Emit(GetInstr(icPOP, [Immediate(arg.VarType.Size), arg]), FDocPos);
-          InitStaticSlot(Self, arg);
         end;
+        InitStaticSlot(Self, arg);
       end;
     end;
 
@@ -7589,18 +7629,24 @@ begin
             ctx.RaiseExceptionFmt('Cannot change the length of a static array (`%s`)', [T.ToString()], FDocPos);
         end;
 
-      // a.M(): `array of T`'s method, unless the static type has its own M
-      if (FStaticNode = nil) and (Target = SelfExpr) then
+      // a.M(): `array of T`'s method, unless the static type has its own M.
+      // Copy(a, 1, 2) of Pascal is an `array of T` too, whatever a's length
+      if (FStaticNode = nil) and ((Target = SelfExpr) or ((Name = 'copy') and FSettings.PascalInts)) then
       begin
-        Concrete := False;
+        Concrete := Name = 'collect';
         Cands := ctx.GetVarList(Name);
         for i := 0 to Cands.High do
-          if (Cands.Data[i].VarType is XType_Method) and XType_Method(Cands.Data[i].VarType).TypeMethod and
+          if (Cands.Data[i].VarType is XType_Method) and
+             (XType_Method(Cands.Data[i].VarType).TypeMethod = (Target = SelfExpr)) and
              (Length(XType_Method(Cands.Data[i].VarType).Params) > 0) and
              XType_Method(Cands.Data[i].VarType).Params[0].Equals(T) then
             Concrete := True;
-        if not Concrete then
-          SelfExpr := XTree_StaticView.Create(SelfExpr, ctx, SelfExpr.FDocPos);
+        if Concrete then
+          // as it is
+        else if Target = SelfExpr then
+          SelfExpr := XTree_StaticView.Create(SelfExpr, ctx, SelfExpr.FDocPos)
+        else
+          Args[0] := XTree_StaticView.Create(Args[0], ctx, Args[0].FDocPos);
       end;
     end;
 
@@ -8858,6 +8904,8 @@ begin
   begin
     D := ctx.GetTempVar(T);
     EmitStaticCopy(Self, D, V, T.Size);
+    if T.IsManagedType(ctx) then
+      ctx.EmitIncref(D); // released with the other temps of the statement
     V := D;
   end;
 
@@ -9083,6 +9131,7 @@ begin
       Result := ArrVar;
       Result.Addr += (K - T.Lo) * ItemSize;
       Result.VarType := T.ItemType;
+      if not LValue then Result.IsBorrowedRef := T.ItemType.IsManagedType(ctx);
       Exit;
     end;
 
@@ -11984,6 +12033,14 @@ begin
       end;
     end;
 
+    // a static array in an expression is what `array of T` would be there
+    if (FResType = nil) and ((leftType is XType_StaticArray) or (rightType is XType_StaticArray)) then
+    begin
+      if leftType  is XType_StaticArray then Left  := XTree_StaticView.Create(Left,  ctx, Left.FDocPos);
+      if rightType is XType_StaticArray then Right := XTree_StaticView.Create(Right, ctx, Right.FDocPos);
+      Exit(Self.ResType());
+    end;
+
     if FResType = nil then
       ctx.RaiseExceptionFmt(eNotCompatible3, [OperatorToStr(OP), leftType.ToString(), rightType.ToString()], FDocPos);
 
@@ -13456,7 +13513,7 @@ begin
     LeftVar  := Left.CompileLValue(NullResVar);
     if LeftVar = NullResVar then
       ctx.RaiseException('Left-hand side of assignment is not a valid destination.', Left.FDocPos);
-    EmitStaticCopy(Self, LeftVar, RightVar, Left.ResType().Size);
+    EmitStaticAssign(Self, LeftVar, RightVar, Flags);
     Exit(NullResVar);
   end;
 

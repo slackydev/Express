@@ -1094,7 +1094,7 @@ begin
   PType := Args[0] as XType_Pointer;
 
   Body := ExprList();
-  if PType.ItemType is XType_Record then
+  if PType.ItemType.BaseType = xtRecord then
     Body.List += Parse('__internal__', FContext,
       'left^ := right^;' + LineEnding
     )
@@ -1149,6 +1149,13 @@ begin
 
   case SelfType.BaseType of
     xtRecord:
+    if SelfType is XType_StaticArray then
+      Body.List += ForLoop(
+        VarDecl(['!i'], FContext.GetType(xtInt), IntLiteral(XType_StaticArray(SelfType).Lo)),
+        BinOp(op_LTE, Id('!i'), IntLiteral(XType_StaticArray(SelfType).Hi)),
+        Assign(Id('!i'), BinOp(op_ADD, Id('!i'), IntLiteral(1))),
+        ExprList([MethodCall(Index(SelfId(), Id('!i')), 'Collect', [])]))
+    else
     begin
       RecType := SelfType as XType_Record;
       for i := 0 to RecType.FieldTypes.High do

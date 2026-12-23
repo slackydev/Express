@@ -189,6 +189,10 @@ const
   // the variable in place.
   XPR_STATIC_HEADER = 3 * SizeOf(SizeInt);
 
+  // Static arrays live inline on the VM stack (16MB, globals included; 2MB in
+  // a thread): a variable may not be larger than this
+  MAX_STATIC_VAR_SIZE = 1024 * 1024;
+
   // what xpr_PoisonFrames (header.inc) fills a new frame with
   XPR_FRAME_POISON = $A5;
 
@@ -248,8 +252,9 @@ type
   // runtime can finalize an object it frees natively.
   TManagedField = record
     Offset: PtrInt;
-    BaseType: EExpressBaseType;
+    BaseType: EExpressBaseType; // xtRecord: a static array, of Count items
     ClassID: Int32;          // declared class of an xtClass, else -1
+    Count: SizeInt;
     ItemSize: SizeInt;       // arrays: bytes per item, and where in the same
     ItemFirst, ItemLast: Int32; // list the managed parts of an item are
   end;
