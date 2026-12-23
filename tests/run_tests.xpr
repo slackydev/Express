@@ -15,6 +15,9 @@ import 'tests/units/lambda_block.xpr' as LambdaBlock
 print 'Running test_sets:'
 import 'tests/test_sets.xpr'
 
+print 'Running test_containers:'
+import 'tests/test_containers.xpr'
+
 print 'Running test_for_in:'
 import 'tests/test_for_in.xpr'
 

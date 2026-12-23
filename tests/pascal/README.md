@@ -26,7 +26,8 @@ changing the Express language. This folder measures that against Lape's own test
   brought it to 103/190.
   `new T(...)`, multi-line `"..."` strings and `{$mode lape}` (strings count from 1; X_lape_mode) left the count unchanged.
   So did sets of an enum written in place, sets of 4 bytes, `operator +=`, `raise 'text'`, untyped var parameters and methods named `Write` (X_lape_gaps, X_set_sizes).
-  Lape prints a record as {X = 1}; lape_rewrite.py turns such expectations into Express's (1).
+  Simba's containers, a list in a cast, indexed array properties and Lape's text of values under `{$mode lape}` (X_lape_containers, X_list_casts, X_record_properties, X_lape_text) brought it to 104/190.
+  Outside `{$mode lape}` Lape prints a record as {X = 1}; lape_rewrite.py turns such expectations into Express's (1).
   Output is compared after trimming trailing whitespace, as Lape's own runner (lptest.pas) does.
 
 Out of scope by design: 1-indexed strings outside `{$mode lape}`, Variant, WideString/UnicodeString, string

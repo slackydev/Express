@@ -436,6 +436,7 @@ type
     function GenerateLen(SelfType: XType; Args: array of XType): XTree_Function;
     function GenerateLow(SelfType: XType; Args: array of XType): XTree_Function;
     function GenerateToStr(SelfType: XType; Args: array of XType): XTree_Function;
+    function GenerateLapeStr(const Name: string; SelfType: XType; Args: array of XType): XTree_Function;
     function GeneratePtrAssign(SelfType: XType; Args: array of XType; FuncName: string = ''): XTree_Function;
     function GeneratePtrDispose(SelfType: XType; Args: array of XType; FuncName: string = ''): XTree_Function;
     function GenerateCollect(SelfType: XType; Args: array of XType): XTree_Function;
@@ -970,7 +971,118 @@ begin
   Result := FunctionDef('ToStr', [], nil, [], StringType, Body);
   Result.SelfType := SelfType;
   Result.InternalFlags := [];
-  Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
+end;
+
+// The text of a value as Lape writes it, for {$mode lape}: strings have no
+// quotes in a list, a record is {X = 1, Y = 2}. A function ToString(T) of the
+// program, or the type's own ToString method, says it for its type, inside
+// lists and records too. What is not listed here is as ToStr has it.
+function TTypeIntrinsics.GenerateLapeStr(const Name: string; SelfType: XType; Args: array of XType): XTree_Function;
+var
+  Body: XTree_ExprList;
+  Text: XTree_Node;
+  StringType: XType;
+  RecType: XType_Record;
+  i: Int32;
+
+  function HasFunction(): Boolean;
+  var
+    List: TXprVarList;
+    M: XType_Method;
+    k: Int32;
+  begin
+    Result := False;
+    List := FContext.GetVarList('ToString');
+    for k := 0 to List.High() do
+      if List.Data[k].VarType is XType_Method then
+      begin
+        M := XType_Method(List.Data[k].VarType);
+        if (not M.TypeMethod) and (Length(M.TypeArgs) = 0) and (Length(M.Params) = 1) and
+           (M.Params[0] <> nil) and M.Params[0].Equals(SelfType) and
+           (M.ReturnType <> nil) and (M.ReturnType.BaseType = xtAnsiString) then
+          Exit(True);
+      end;
+  end;
+
+  function HasMethod(): Boolean;
+  var M: TXprVar;
+  begin
+    Result := False;
+    if not (SelfType.BaseType in [xtRecord, xtClass]) then Exit;
+    M := FContext.ResolveMethod('ToString', [], SelfType, nil, [], FDocPos, nil, True);
+    Result := (M.VarType is XType_Method) and (XType_Method(M.VarType).ReturnType <> nil) and
+              (XType_Method(M.VarType).ReturnType.BaseType = xtAnsiString);
+  end;
+
+  procedure ListText();
+  begin
+    Body.List += VarDecl(['!r'], StringType, StringLiteral('['));
+    Body.List += ForLoop(
+      VarDecl(['!i'], FContext.GetType(xtInt), MethodCall(SelfId(), 'Low', [])),
+      BinOp(op_LTE, Id('!i'), MethodCall(SelfId(), 'High', [])),
+      Assign(Id('!i'), BinOp(op_ADD, Id('!i'), IntLiteral(1))),
+      ExprList([
+        IfStmt(BinOp(op_GT, Id('!i'), MethodCall(SelfId(), 'Low', [])),
+          Assign(Id('!r'), BinOp(op_ADD, Id('!r'), StringLiteral(', '))),
+          nil),
+        Assign(Id('!r'), BinOp(op_ADD, Id('!r'),
+          MethodCall(Index(SelfId(), Id('!i')), '__lapestr__', [])))
+      ])
+    );
+    Body.List += ReturnStmt(BinOp(op_ADD, Id('!r'), StringLiteral(']')));
+  end;
+
+begin
+  if SelfType = nil then Exit(nil);
+  if Length(Args) > 0 then Exit(nil);
+
+  Body := ExprList();
+  StringType := FContext.GetType(xtAnsiString);
+
+  if HasFunction() then
+    Body.List += ReturnStmt(Call('ToString', [SelfId()]))
+  else if HasMethod() then
+  begin
+    if SelfType.BaseType = xtClass then
+      Body.List += IfStmt(BinOp(op_EQ, SelfId(), NilPointer()), ReturnStmt(StringLiteral('nil')), nil);
+    Body.List += ReturnStmt(MethodCall(SelfId(), 'ToString', []));
+  end
+  else if SelfType is XType_Set then
+    Body.List += ReturnStmt(MethodCall(SelfId(), 'ToStr', []))
+  else if SelfType is XType_StaticArray then
+    ListText()
+  else case SelfType.BaseType of
+    xtAnsiString, xtUnicodeString:
+      Body.List += ReturnStmt(SelfId());
+
+    xtAnsiChar, xtUnicodeChar:
+      Body.List += ReturnStmt(BinOp(op_Add, StringLiteral(''), SelfId()));
+
+    xtArray:
+      ListText();
+
+    xtRecord:
+    begin
+      RecType := SelfType as XType_Record;
+      Text := StringLiteral('{');
+      for i := 0 to RecType.FieldNames.High do
+      begin
+        if i > 0 then
+          Text := BinOp(op_ADD, Text, StringLiteral(', '));
+        Text := BinOp(op_ADD, Text, StringLiteral(RecType.FieldNames.Data[i] + ' = '));
+        Text := BinOp(op_ADD, Text, MethodCall(
+          XTree_Field.Create(SelfId(), Id(RecType.FieldNames.Data[i]), FContext, FDocPos),
+          '__lapestr__', []));
+      end;
+      Body.List += ReturnStmt(BinOp(op_ADD, Text, StringLiteral('}')));
+    end;
+  else
+    Body.List += ReturnStmt(MethodCall(SelfId(), 'ToStr', []));
+  end;
+
+  Result := FunctionDef(Name, [], nil, [], StringType, Body);
+  Result.SelfType := SelfType;
+  Result.InternalFlags := [];
 end;
 
 function TTypeIntrinsics.GeneratePtrAssign(SelfType: XType; Args: array of XType; FuncName: string = ''): XTree_Function;

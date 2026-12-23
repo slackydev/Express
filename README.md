@@ -331,7 +331,16 @@ Script.OnRuntimeError := @Form.ScriptError;   // procedure(const Msg: string; co
 
 ### Hosts written for Lape
 
-`compiler/extra/xpr.lape.pas` has a `TLapeCompiler` with the calls that a host such as [Simba](https://github.com/Villavu/Simba) makes to Lape: `addGlobalFunc`, `addGlobalType`, `addProperty`, `addClassConstructor` and so on. Natives keep Lape's calling convention. An `object` type of the host becomes a class, which scripts create with `new TImage(...)` or `TImage.Create(...)`. Scripts run in `{$mode lape}`: strings count from 1, `operator +=` and its like can be declared, `raise 'text'` raises an `Exception`, and a `var` or `constref` parameter needs no type. `tests/runtests/testlape.pas` is a small host that shows all of it.
+`compiler/extra/xpr.lape.pas` has a `TLapeCompiler` with the calls that a host such as [Simba](https://github.com/Villavu/Simba) makes to Lape: `addGlobalFunc`, `addGlobalType`, `addProperty`, `addClassConstructor` and so on. Natives keep Lape's calling convention. An `object` type of the host becomes a class, which scripts create with `new TImage(...)` or `TImage.Create(...)`. Scripts run in `{$mode lape}`: strings count from 1, `operator +=` and its like can be declared, `raise 'text'` raises an `Exception`, and a `var` or `constref` parameter needs no type. Values are written as Lape writes them, `[a, b]` and `{X = 1, Y = 2}`, and a `function ToString(const v: T): string; override` says it for its type. `tests/runtests/testlape.pas` is a small host that shows all of it.
+
+Simba's `TMap<K, V>`, `TStringMap<V>`, `THeap<V>` and `TArrayBuffer<V>` are in `system/containers.pas`. `{$mode lape}` has them without asking, and a script can use the names for its own types. Express code imports the file, as it does `system/collections.xpr`:
+
+```pascal
+import 'system/containers.pas' as *
+type TScores = specialize TMap<String, Int32>
+var scores: TScores   // a record: nothing to create
+scores.Value['ann'] := 3
+```
 
 ```pascal
 uses xpr.Lape;

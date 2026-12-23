@@ -1,0 +1,62 @@
+// Simba's containers (system/containers.pas), which Express has to import
+import '../system/containers.pas' as *
+
+func ContainersCheck(name, got, want: string)
+  if got = want then
+    print 'passed:', name
+  else
+    raise new Exception(name + ': got ' + got + ', expected ' + want)
+
+type TCountMap = specialize TMap<String, Int32>
+type TTextMap  = specialize TStringMap<String>
+type TRealHeap = specialize THeap<Double>
+type TIntBuffer = specialize TArrayBuffer<Int32>
+
+func TestMap()
+  var m: TCountMap
+  m.Value['a'] := 3
+  m.Value['b'] := 4
+  m.Value['a'] := 5
+  m.InvalidVal := -1
+  ContainersCheck('TMap', m.Keys.ToStr() + m.Values.ToStr() + m.Value['c'].ToStr(), "['a', 'b'][5, 4]-1")
+  m.Delete('a')
+  ContainersCheck('TMap.Delete', m.Keys.ToStr() + m.Count.ToStr(), "['b']1")
+
+// against what the keys and values must be; the items are moved as raw memory
+func TestStringMap()
+  var m: TTextMap
+  m.CaseSens := True
+  for(var i := 0; i < 600; i += 1) do
+    m.Value['key' + ((i * 7919) % 600).ToStr()] := 'value' + ((i * 7919) % 600).ToStr()
+  var wrong := 0
+  for(var i := 0; i < 600; i += 2) do m.Delete('key' + i.ToStr())
+  for(var i := 0; i < 600; i += 1) do
+    var want := ''
+    if i % 2 = 1 then want := 'value' + i.ToStr()
+    if m.Value['key' + i.ToStr()] != want then wrong += 1
+  ContainersCheck('TStringMap', wrong.ToStr() + ' ' + m.Count.ToStr() + ' ' + m.Exists('KEY1').ToStr(), '0 300 False')
+
+func TestHeap()
+  var h: TRealHeap
+  for(var i := 0; i < 100; i += 1) do h.Push(Double((i * 37) % 100), i)
+  var wrong := 0
+  for(var i := 0; i < 100; i += 1) do
+    if h.Pop().Value != i then wrong += 1
+  ContainersCheck('THeap', wrong.ToStr() + ' ' + h.Count.ToStr(), '0 0')
+  var said := ''
+  try
+    h.Pop()
+  except on E: Exception do
+    said := E.Message
+  ContainersCheck('THeap when empty', said, 'Index 0 out of range (Low:0, High:-1)')
+
+func TestBuffer()
+  var b: TIntBuffer
+  b.Add(5)
+  b.Add([1, 2, 3])
+  ContainersCheck('TArrayBuffer', b.ToArray().ToStr() + b.Pop().ToStr() + b.Last().ToStr() + b.Count.ToStr(), '[5, 1, 2, 3]323')
+
+TestMap()
+TestStringMap()
+TestHeap()
+TestBuffer()

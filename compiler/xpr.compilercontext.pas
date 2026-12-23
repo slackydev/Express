@@ -891,6 +891,7 @@ begin
 end;
 
 const
+  LAPE_STR = '__lapestr__'; // see TTypeIntrinsics.GenerateLapeStr
   UNIT_EXTENSIONS: array[0..2] of string = ('.xpr', '.pas', '.pp');
 
 (*
@@ -4395,7 +4396,9 @@ begin
   // a set's own operations come first: Len, ToStr and Contains mean something else for it
   if SelfType is XType_Set then
     Result := (TypeIntrinsics as TTypeIntrinsics).GenerateSetOp(Name, SelfType, Arguments);
-  if Result = nil then
+  if (Result = nil) and (Pos(LAPE_STR, Name) = 1) then
+    Result := (TypeIntrinsics as TTypeIntrinsics).GenerateLapeStr(Name, SelfType, Arguments)
+  else if Result = nil then
   case XprCase(Name) of
     // Core
     '_refcnt': Result := (TypeIntrinsics as TTypeIntrinsics).GenerateRefcount(SelfType, Arguments);
@@ -4800,6 +4803,11 @@ begin
     ExplicitTypeParams := System.Copy(ExplicitTypeParams);
   for i := 0 to High(ExplicitTypeParams) do
     Self.ResolveToFinalType(ExplicitTypeParams[i]);
+
+  // the text has the names of a record's fields, and (X, Y) is the same type as
+  // (W, H): one method for each spelling
+  if (Name = LAPE_STR) and (SelfType <> nil) then
+    Name := LAPE_STR + XprCase(SelfType.ToString());
 
   LName := XprCase(Name);
 
