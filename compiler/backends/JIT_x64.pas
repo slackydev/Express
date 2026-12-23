@@ -789,11 +789,14 @@ begin
   EmitIndexed(Ord(DestReg), BaseReg, IndexReg, Scale, Offset);
 end;
 
+// Both copy the whole register (movaps). movsd and movss between registers keep
+// the upper part of DestReg, so the CPU waits for what was in it: in a loop, for
+// the last round's division.
 procedure TJitEmitter.MOVSD_XMM_XMM(DestReg, SourceReg: EXMMReg);
-begin Enc($F2, False, [$0F,$10], 3, Ord(DestReg), Ord(SourceReg), 0); end;
+begin Enc(0, False, [$0F,$28], 3, Ord(DestReg), Ord(SourceReg), 0); end;
 
 procedure TJitEmitter.MOVSS_XMM_XMM(DestReg, SourceReg: EXMMReg);
-begin Enc($F3, False, [$0F,$10], 3, Ord(DestReg), Ord(SourceReg), 0); end;
+begin Enc(0, False, [$0F,$28], 3, Ord(DestReg), Ord(SourceReg), 0); end;
 
 procedure TJitEmitter.MOVSD_XMM_Mem(DestReg: EXMMReg; BaseReg: EReg; Offset: Int64);
 begin Enc($F2, False, [$0F,$10], 2, Ord(DestReg), Ord(BaseReg), Offset); end;
@@ -814,10 +817,16 @@ procedure TJitEmitter.MOVSS_RegAddr_XMM(AddrReg: EReg; SourceReg: EXMMReg);
 begin Enc($F3, False, [$0F,$11], 0, Ord(SourceReg), Ord(AddrReg), 0); end;
 
 procedure TJitEmitter.CVTSS2SD_XMM_XMM(DestReg, SourceReg: EXMMReg);
-begin Enc($F3, False, [$0F,$5A], 3, Ord(DestReg), Ord(SourceReg), 0); end;
+begin
+  if DestReg <> SourceReg then XORPS_XMM_XMM(DestReg, DestReg); // see CVTSI2SD_XMM_Reg
+  Enc($F3, False, [$0F,$5A], 3, Ord(DestReg), Ord(SourceReg), 0);
+end;
 
 procedure TJitEmitter.CVTSD2SS_XMM_XMM(DestReg, SourceReg: EXMMReg);
-begin Enc($F2, False, [$0F,$5A], 3, Ord(DestReg), Ord(SourceReg), 0); end;
+begin
+  if DestReg <> SourceReg then XORPS_XMM_XMM(DestReg, DestReg); // see CVTSI2SD_XMM_Reg
+  Enc($F2, False, [$0F,$5A], 3, Ord(DestReg), Ord(SourceReg), 0);
+end;
 
 procedure TJitEmitter.ADDSD_XMM_XMM(D,S: EXMMReg); begin Enc($F2, False, [$0F,$58], 3, Ord(D), Ord(S), 0); end;
 procedure TJitEmitter.MULSD_XMM_XMM(D,S: EXMMReg); begin Enc($F2, False, [$0F,$59], 3, Ord(D), Ord(S), 0); end;
@@ -874,8 +883,11 @@ begin Enc($66, False, [$0F,$2E], 3, Ord(Reg1), Ord(Reg2), 0); end;
 procedure TJitEmitter.UCOMISS_XMM_XMM(Reg1, Reg2: EXMMReg);
 begin Enc(0, False, [$0F,$2E], 3, Ord(Reg1), Ord(Reg2), 0); end;
 
+// The conversions of an integer keep the upper part of DestReg, so the CPU waits
+// for what was in it, often a slow result of the loop's last round. Clearing it
+// first ends that wait.
 procedure TJitEmitter.CVTSI2SD_XMM_Reg(DestReg: EXMMReg; SourceReg: EReg);
-begin Enc($F2, True, [$0F,$2A], 3, Ord(DestReg), Ord(SourceReg), 0); end;
+begin XORPS_XMM_XMM(DestReg, DestReg); Enc($F2, True, [$0F,$2A], 3, Ord(DestReg), Ord(SourceReg), 0); end;
 
 // Unsigned 64-bit integer to float. Values below 2^63 convert directly; for
 // larger ones, halve (keeping the low bit so rounding stays right), convert
@@ -908,10 +920,10 @@ begin
 end;
 
 procedure TJitEmitter.CVTSI2SS_XMM_Reg32(DestReg: EXMMReg; SourceReg: EReg);
-begin Enc($F3, False, [$0F,$2A], 3, Ord(DestReg), Ord(SourceReg), 0); end;
+begin XORPS_XMM_XMM(DestReg, DestReg); Enc($F3, False, [$0F,$2A], 3, Ord(DestReg), Ord(SourceReg), 0); end;
 
 procedure TJitEmitter.CVTSI2SS_XMM_Reg64(DestReg: EXMMReg; SourceReg: EReg);
-begin Enc($F3, True, [$0F,$2A], 3, Ord(DestReg), Ord(SourceReg), 0); end;
+begin XORPS_XMM_XMM(DestReg, DestReg); Enc($F3, True, [$0F,$2A], 3, Ord(DestReg), Ord(SourceReg), 0); end;
 
 procedure TJitEmitter.TEST_Reg_Reg(Reg1, Reg2: EReg);
 begin Enc(0, True, [$85], 3, Ord(Reg2), Ord(Reg1), 0); end;

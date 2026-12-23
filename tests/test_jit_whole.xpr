@@ -501,3 +501,38 @@ jw_check(jw_no_room(jw_leaf),         'caught', '10.6 no room for the frame')
 jw_check(jw_captures().ToStr(),       '79500', '10.7 captured variables')
 jw_check(jw_nested(lambda(x: Int): Int => x, 50).ToStr(), '1276', '10.8 closures in closures')
 jw_check(jw_leaf.Rec(1000).ToStr(),   '1004', '10.9 the same after the errors')
+
+// --- conversions between every number type, in one loop: each clears the
+// register it writes, which must not be one that still holds a variable
+func jw_conversions(n: Int): String
+  var s, t: Single
+  var d: Double := 0.1
+  var u: UInt64 := UInt64(-1)
+  for var i: Int := 0 - 5; i < n; i += 1 do
+    s += Single(i) / 3.0
+    d := d + Double(s)
+    t := d
+    t := s - t
+    d += t
+    d -= i
+    u -= 3
+    d += Double(u) / 1.0e19
+  Result := Round(s * 1000).ToStr() + ' ' + Round(d * 1000).ToStr() + ' ' + Round(t * 1000).ToStr()
+
+@opt('jit:off')
+func jw_conversions_off(n: Int): String
+  var s, t: Single
+  var d: Double := 0.1
+  var u: UInt64 := UInt64(-1)
+  for var i: Int := 0 - 5; i < n; i += 1 do
+    s += Single(i) / 3.0
+    d := d + Double(s)
+    t := d
+    t := s - t
+    d += t
+    d -= i
+    u -= 3
+    d += Double(u) / 1.0e19
+  Result := Round(s * 1000).ToStr() + ' ' + Round(d * 1000).ToStr() + ' ' + Round(t * 1000).ToStr()
+
+jw_check(jw_conversions(50), jw_conversions_off(50), '11.1 conversions between number types')
