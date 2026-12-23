@@ -169,8 +169,12 @@ const
     {$ENDIF}
     {$IFDEF TARGET_ARM64} FFI_SYSV {$ENDIF};
 
-  // C's, on every platform
-  FFI_CDECL = {$IFDEF TARGET_X86} FFI_SYSV {$ELSE} FFI_DEFAULT_ABI {$ENDIF};
+  // C's, on every platform. On 32-bit Windows a record of 1, 2, 4 or 8 bytes
+  // is returned in registers, which FFI_SYSV does not do.
+  FFI_CDECL =
+    {$IFDEF TARGET_X86}
+      {$IFDEF WINDOWS}    FFI_MS_CDECL {$ELSE} FFI_SYSV {$ENDIF}
+    {$ELSE}               FFI_DEFAULT_ABI {$ENDIF};
 
 
 // =============================================================================
@@ -542,13 +546,13 @@ begin
     FFI_UNKNOWN_ABI: Result := '';
     FFI_LAST_ABI:    Result := '';
     {$IFDEF TARGET_X86}
-    FFI_SYSV:        Result := 'cdecl';
+    FFI_SYSV:        Result := {$IFDEF WINDOWS}'sysv'{$ELSE}'cdecl'{$ENDIF};
     FFI_STDCALL:     Result := 'stdcall';
     FFI_THISCALL:    Result := 'thiscall';
     FFI_FASTCALL:    Result := 'fastcall';
     FFI_PASCAL:      Result := 'pascal';
     FFI_REGISTER:    Result := 'register';
-    FFI_MS_CDECL:    Result := 'ms_cdecl';
+    FFI_MS_CDECL:    Result := {$IFDEF WINDOWS}'cdecl'{$ELSE}'ms_cdecl'{$ENDIF};
     {$ENDIF}
     {$IFDEF TARGET_X64}
       {$IFDEF WINDOWS}
@@ -580,7 +584,8 @@ begin
     Delete(Lower, 1, 4);
 
   {$IFDEF TARGET_X86}
-  if (Lower = 'cdecl')    or (Lower = 'sysv')    then Exit(FFI_SYSV);
+  if (Lower = 'cdecl')                           then Exit(FFI_CDECL);
+  if (Lower = 'sysv')                            then Exit(FFI_SYSV);
   if Lower = 'stdcall'                           then Exit(FFI_STDCALL);
   if Lower = 'thiscall'                          then Exit(FFI_THISCALL);
   if Lower = 'fastcall'                          then Exit(FFI_FASTCALL);
