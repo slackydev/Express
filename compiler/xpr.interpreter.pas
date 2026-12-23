@@ -208,6 +208,7 @@ type
     JitUsesCtx: Boolean;    // ... and calls that need JitCtx
     JitTryBase: PtrInt;     // where the frame of the body being compiled has its try slots
     JitThunk, JitInterpEntry, JitGrowThunk: Pointer;  // see BuildJitThunks
+    JitEntries: array of Pointer;       // by code index, see EmitDynamicEntry
     JitOps: array of Pointer;           // the TJitOps in compiled code, JIT_OPS_CHUNK in each
     JitOpCount, JitOpsKept: Int32;      // all of them, those of finished blocks
     JitFaults: array of TJitFault;      // see PublishFaults
@@ -275,6 +276,7 @@ type
     function JitOp(var BC: TBytecode; Idx: Int32; Jumps: Boolean; out Host: EHostOp): Boolean;
     procedure DropHostCalls(At: Int32);
     procedure BuildJitThunks();
+    procedure EmitDynamicEntry(var BC: TBytecode; NewFrame: Int32);
     {$IFNDEF EXPRESS}
     procedure PublishFaults();
     procedure RetractFaults();
