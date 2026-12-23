@@ -559,7 +559,7 @@ var
   Parts: TStringArray;
   First, Language: EExpressLanguage;
 begin
-  Source := ExpandFileName(FileName);
+  Source := FContext.RealPath(ExpandFileName(FileName));
   if not FileExists(Source) then
     raise EUnitFile.CreateFmt('Cannot find unit file: `%s`', [FileName]);
   First := LanguageOf(Source);

@@ -1641,7 +1641,7 @@ begin
       if not ctx.UnitIDs.Get(ctx.UnitKey(Group[i].Key, Group[i].ResolvedPath), ID) then
         Refuse('it has another name on its own');
       if (Length(Group) > 1) and (ctx.Units[ID].Name <> Group[i].ResolvedPath) then
-        Refuse('there are two units named ' + Group[i].Path);
+        Refuse('there are two units named ' + Group[i].Path + ': ' + ctx.Units[ID].Name + ' and ' + Group[i].ResolvedPath);
       Writers[i].Start(ctx, ID);
     end;
     if Length(ctx.UnitTypes) < Length(ctx.Units) then

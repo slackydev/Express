@@ -319,6 +319,9 @@ type
     GenericTypeUnits: TStringToIntDict; // the same for GenericTypeMap
     // Precompiled units (xpr.unitfile)
     OnLoadUnit: TLoadUnitEvent;
+    FRealDirs: array of record   // see RealPath
+      Path, Real: string;
+    end;
     ExportsUnit: Boolean;        // the file is for others
     PreludeUnits: Int32;         // units up to here were there before the program
     LinkedUnits: TUnitImportArray; // the group compiled now for its files, or nil
@@ -485,6 +488,7 @@ type
     function TypeOfUnit(const Key: string; UnitID: Int32): XType;
     function DeclaringUnit(): Int32;
     function UnseenNote(const Name: string): string;
+    function RealPath(const Path: string): string;
     function FindUnitFile(const UnitPath, ImportingFileDir: string; UsesUnit: Boolean): string;
     procedure NoteDecl(const Key: string; Index: Int32; Typ: XType);
     procedure NoteTemplate(Node: XTree_Node);
@@ -1777,6 +1781,46 @@ begin
   end;
 end;
 
+// Path in the letter case that the disk has it in. Where a file is found by
+// any (Windows, macOS), each unit can spell the name of another in its own way,
+// and they still mean one file.
+function TCompilerContext.RealPath(const Path: string): string;
+{$IF (Defined(WINDOWS) or Defined(DARWIN)) and not Defined(EXPRESS)}
+var
+  Dir, Name: string;
+  Info: TSearchRec;
+  i: Int32;
+begin
+  Dir  := ExtractFileDir(Path);
+  Name := ExtractFileName(Path);
+  if (Name = '') or (Dir = '') or (Dir = Path) then
+    Exit(UpperCase(Path)); // the drive
+
+  Result := '';
+  for i := 0 to High(FRealDirs) do
+    if FRealDirs[i].Path = Dir then Result := FRealDirs[i].Real;
+  if Result = '' then
+  begin
+    Result := IncludeTrailingPathDelimiter(RealPath(Dir));
+    i := Length(FRealDirs);
+    SetLength(FRealDirs, i + 1);
+    FRealDirs[i].Path := Dir;
+    FRealDirs[i].Real := Result;
+  end;
+
+  if FindFirst(Path, faAnyFile, Info) = 0 then
+  begin
+    if SameText(Info.Name, Name) then Name := Info.Name; // (not of a short name)
+    FindClose(Info);
+  end;
+  Result += Name;
+end;
+{$ELSE}
+begin
+  Result := Path;
+end;
+{$ENDIF}
+
 // The file an import names, '' if there is none
 function TCompilerContext.FindUnitFile(const UnitPath, ImportingFileDir: string; UsesUnit: Boolean): string;
 var
@@ -1810,6 +1854,7 @@ begin
       Result := ResolveUnitPath(LowerCase(Ext) + '.xpu', ImportingFileDir, Self.LibrarySearchPaths);
   end;
   Self.LibrarySearchPaths.Pop();
+  if Result <> '' then Result := RealPath(Result);
 end;
 
 // The unit that an import with Key finds in the file Path, as in UnitIDs.

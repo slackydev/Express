@@ -151,16 +151,19 @@ begin
 end;
 
 procedure ExportUnit();
-var Script: TExpress;
+var
+  Script: TExpress;
+  Written: string;
 begin
   Script := TExpress.Create;
   try
     AddSearchPaths(Script);
-    WriteLn('Exported ', Script.ExportUnit(ScriptArg, ExportDir));
+    Written := Script.ExportUnit(ScriptArg, ExportDir);
+    WriteLn('Exported ', Written);
   except
     on E: Exception do
     begin
-      WriteLn(E.Message);
+      WriteLn('Cannot export: ', E.Message);
       ExitCode := 1;
     end;
   end;
