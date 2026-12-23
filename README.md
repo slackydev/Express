@@ -331,7 +331,11 @@ Script.OnRuntimeError := @Form.ScriptError;   // procedure(const Msg: string; co
 
 ### Hosts written for Lape
 
-`compiler/extra/xpr.lape.pas` has a `TLapeCompiler` with the calls that a host such as [Simba](https://github.com/Villavu/Simba) makes to Lape: `addGlobalFunc`, `addGlobalType`, `addProperty`, `addClassConstructor` and so on. Natives keep Lape's calling convention. An `object` type of the host becomes a class, which scripts create with `new TImage(...)` or `TImage.Create(...)`. Scripts run in `{$mode lape}`: strings count from 1, `operator +=` and its like can be declared, `raise 'text'` raises an `Exception`, and a `var` or `constref` parameter needs no type. Values are written as Lape writes them, `[a, b]` and `{X = 1, Y = 2}`, and a `function ToString(const v: T): string; override` says it for its type. `tests/runtests/testlape.pas` is a small host that shows all of it.
+`compiler/extra/xpr.lape.pas` has a `TExpressCompiler` with the calls that a host such as [Simba](https://github.com/Villavu/Simba) makes to Lape: `addGlobalFunc`, `addGlobalType`, `addProperty`, `addClassConstructor` and so on. Natives keep Lape's calling convention. An `object` type of the host becomes a class, which scripts create with `new TImage(...)` or `TImage.Create(...)`. Scripts run in `{$mode lape}`: strings count from 1, `operator +=` and its like can be declared, `raise 'text'` raises an `Exception`, and a `var` or `constref` parameter needs no type. Values are written as Lape writes them, `[a, b]` and `{X = 1, Y = 2}`, and a `function ToString(const v: T): string; override` says it for its type. `tests/runtests/testlape.pas` is a small host that shows all of it.
+
+What is Lape's `TLapeX` is `TExpressX` here, `lpException` is `xpException` and `ltInt32` is `xtInt32`. The calls are the same, so a program can have both compilers and take either.
+
+The host has its say in the directives too, as in Lape. `OnFindFile` finds includes, `addPreprocessorMacro` and `addPreprocessorFunc` give `{$macro Name(x)}` and `{$if Name(x)}`, and `OnHandleDirective` gets every other directive. What the host adds to the compiler during that call is declared where the directive stands, which is how `{$loadlib x}` works. `addGlobalFunc` with a calling convention is for a plugin's plain functions. The directive has to stand where declarations can, and not in the middle of a `var` or `const` section. In an `{$ifdecl}`, or an `{$if}` that depends on declarations, the calls are made for all branches: only the parser knows which one counts.
 
 Simba's `TMap<K, V>`, `TStringMap<V>`, `THeap<V>` and `TArrayBuffer<V>` are in `system/containers.pas`. `{$mode lape}` has them without asking, and a script can use the names for its own types. Express code imports the file, as it does `system/collections.xpr`:
 
@@ -351,7 +355,7 @@ begin
 end;
 
 ...
-Compiler := TLapeCompiler.Create('begin WriteLn(Add(2, 3)); end.');
+Compiler := TExpressCompiler.Create('begin WriteLn(Add(2, 3)); end.');
 Compiler.addGlobalFunc('function Add(a, b: Int32): Int32', @_Add);
 Compiler.OnWrite := @Form.ScriptOutput;
 if Compiler.Compile() then

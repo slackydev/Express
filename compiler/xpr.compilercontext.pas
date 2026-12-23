@@ -33,6 +33,9 @@ const
 
   // the library name of what the host itself gives (see THostNatives)
   HOST_LIBRARY = '!host';
+  // the same, for a routine that is called through the FFI. Its name is
+  // `X:abi:consts`: see HostImport
+  HOST_FFI_LIBRARY = '!hostffi';
   UNTYPED_NAME = '!untyped'; // see TCompilerContext.UntypedVar
 
 type
@@ -492,6 +495,7 @@ type
     procedure NoteUses(UnitID: Int32);
     procedure StartProgram();
     function HostNative(const Name: string; DocPos: TDocPos): Pointer;
+    function HostImport(const Name: string; DocPos: TDocPos; out ABI: Int32; out Consts: string): Pointer;
     function UnitInSight(UnitID: Int32): Boolean;
     function InFunction(Number: Int32): Boolean;
     procedure NoteNested(Index: Int32);
@@ -1334,6 +1338,18 @@ begin
   if Pos(HOST_LIBRARY + '::', Name) <> 1 then Exit;
   if not HostNatives.Get(Copy(Name, Length(HOST_LIBRARY) + 3, Length(Name)), Result) then
     RaiseExceptionFmt('The host has no native `%s`', [Copy(Name, Length(HOST_LIBRARY) + 3, Length(Name))], DocPos);
+end;
+
+// `X:abi:consts` of HOST_FFI_LIBRARY: the address of the host's X, the calling
+// convention by its number, and a 1 for each parameter that is const, else 0
+function TCompilerContext.HostImport(const Name: string; DocPos: TDocPos; out ABI: Int32; out Consts: string): Pointer;
+var Parts: TStringArray;
+begin
+  Parts := Name.Split([':']);
+  SetLength(Parts, 3);
+  ABI    := StrToIntDef(Parts[1], 0);
+  Consts := Parts[2];
+  Result := HostNative(HOST_LIBRARY + '::' + Parts[0], DocPos);
 end;
 
 // Does nothing unless a unit is compiled to be written to a file, or for what

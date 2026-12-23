@@ -189,7 +189,7 @@ type
 implementation
 
 uses
-  xpr.Utils, xpr.Errors, xpr.Langdef, xpr.Vartypes, ffi, xpr.ffi;
+  xpr.Utils, xpr.Errors, xpr.Langdef, xpr.Vartypes, xpr.libffi, xpr.ffi;
 
 function CompoundToBinaryOp(CompOp: EOperator): EOperator;
 begin

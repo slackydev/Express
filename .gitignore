@@ -7,3 +7,4 @@ backup/
 tests/runtests/runtests
 tests/runtests/runtests.exe
 *.xpu
+tests/runtests/plugin/*.plugin

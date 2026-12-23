@@ -71,6 +71,7 @@ jobs:
         run: |
           cd tests/runtests/
           lazbuild runtests.lpi
+          lazbuild plugin/testplugin.lpi
 
       - name: Test
         continue-on-error: ${{ contains(matrix.runs-on, '-arm') }}

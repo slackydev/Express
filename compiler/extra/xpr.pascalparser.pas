@@ -544,10 +544,11 @@ begin
     begin
       j := Sig(i, -1);
       k := Sig(i, 1);
-      if (j >= 0) and (FTokenizer.Tokens[j].Token = tkIDENT) and
-         ((XprCase(FTokenizer.Tokens[j].Value) = 'procedure') or (XprCase(FTokenizer.Tokens[j].Value) = 'function')) then
+      // `procedure Name`, not `procedure Name.Method`
+      if (j >= 0) and (FTokenizer.Tokens[j].Token = tkKW_FUNC) and
+         (k < Before) and (FTokenizer.Tokens[k].Token <> tkDOT) then
         Exit(True);
-      if (j >= 0) and (FTokenizer.Tokens[j].Token in [tkKW_VAR, tkKW_CONST, tkKW_TYPE, tkSEMI, tkCOMMA, tkKW_FUNC]) and
+      if (j >= 0) and (FTokenizer.Tokens[j].Token in [tkKW_VAR, tkKW_CONST, tkKW_TYPE, tkSEMI, tkCOMMA]) and
          (k < Before) and (FTokenizer.Tokens[k].Token in [tkCOLON, tkEQ, tkCOMMA]) then
         Exit(True);
     end;
@@ -889,6 +890,13 @@ begin
           FLape := True;
           FContext.FSettings.OneBasedStrings := True;
         end;
+        Exit;
+      end;
+    'error', RAISE_ERROR:
+      FContext.RaiseException(Arg, Tok.DocPos);
+    'hint':
+      begin
+        FContext.Hint(Arg, Tok.DocPos);
         Exit;
       end;
   end;
@@ -1422,6 +1430,13 @@ begin
         InHost := False;
         ParseProgramName();
       end;
+      Continue;
+    end;
+
+    // behind an include or a plugin's declarations
+    if FLape and (Current.Token = tkKW_PROGRAM) then
+    begin
+      ParseProgramName();
       Continue;
     end;
 

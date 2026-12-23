@@ -30,6 +30,7 @@ uses
   xpr.Interpreter,
   xpr.Intermediate,
   xpr.Bytecode,
+  xpr.PascalTokenizer,
   xpr.UnitFile;
 
 type
@@ -93,6 +94,7 @@ type
     FOnRuntimeError: TRuntimeErrorEvent;
     FHostSources: THostSources;
     FHostNatives: THostNatives;
+    FPascalHost: TPascalHost;
 
     // --- Statistics ---
     FParseTimeMs: Double;
@@ -131,6 +133,10 @@ type
     // A new object of a class the compiled program has, its fields zero and
     // no constructor called: what a native returns as its result
     function NewObject(const AClass: string): Pointer;
+
+    // What the host adds to the directives of Pascal programs (xpr.PascalTokenizer),
+    // used once it gives sources. It stays the host's to free.
+    property PascalHost: TPascalHost read FPascalHost write FPascalHost;
 
     property Context: TCompilerContext read FContext;
     property Bind: TExpressBinder read FBinder;
@@ -202,7 +208,7 @@ implementation
 
 uses
   xpr.Parser,
-  xpr.PascalTokenizer, 
+
   xpr.PascalParser,    
   xpr.Import.System,
   xpr.Utils,
@@ -683,7 +689,7 @@ begin
     else
     begin
       FContext.HostSources := FHostSources;
-      tokens := TokenizePascalHost(FHostSources, ASourceName, ACode, FContext.IncludeSearchPaths());
+      tokens := TokenizePascalHost(FHostSources, ASourceName, ACode, FContext.IncludeSearchPaths(), FPascalHost);
     end;
     FTree := ParsePascal(tokens, FContext);
   end

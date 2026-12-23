@@ -35,7 +35,7 @@ uses
   xpr.Vartypes,
   xpr.Parser,
   xpr.ffi,
-  ffi, DynLibs
+  xpr.libffi, DynLibs
   {$IFDEF UNIX},BaseUnix{$ENDIF};
 
 const

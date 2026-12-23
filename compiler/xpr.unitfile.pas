@@ -191,7 +191,7 @@ function WriteUnits(ctx: TCompilerContext; const Group: TUnitImportArray; const 
 implementation
 
 uses
-  Classes, Math, xpr.Utils, xpr.Errors, xpr.Vartypes, xpr.Tree, xpr.Parser, xpr.PascalParser, xpr.PascalTokenizer, ffi, xpr.ffi;
+  Classes, Math, xpr.Utils, xpr.Errors, xpr.Vartypes, xpr.Tree, xpr.Parser, xpr.PascalParser, xpr.PascalTokenizer, xpr.libffi, xpr.ffi;
 
 type
   TPointerToInt = specialize TDictionary<PtrUInt, Int64>;

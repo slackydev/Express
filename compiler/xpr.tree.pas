@@ -1140,7 +1140,7 @@ uses
   xpr.MagicIntrinsics,
   xpr.Dictionary,
   xpr.ffi,
-  ffi,
+  xpr.libffi,
   xpr.Linker,
   Math, Variants;
 
@@ -5401,7 +5401,10 @@ var
   function FFICall(): TXprVar;
   var
     nativeStr, libName, symName: string;
-    p: Int32;
+    p, ABI: Int32;
+    Consts: string;
+    Addr, Structs: Pointer;
+    Resolved: Boolean;
     Import: PXprNativeImport;
   begin
     // nativeVal already resolved in outer scope
@@ -5421,11 +5424,22 @@ var
       ctx.RaiseException('FFI module is not loaded!');
 
     Import := AllocMem(SizeOf(TXprNativeImport));
-    if not XprResolveImport(Import^, libName, symName,
-                            XType_Method(Self.MethodVar.VarType),
-                            StrToABI(XType_Method(Self.MethodVar.VarType).CallingConvention)) then
+    if libName = HOST_FFI_LIBRARY then
+    begin
+      Addr     := ctx.HostImport(symName, FDocPos, ABI, Consts);
+      Structs  := nil;
+      Resolved := XprBuildHostImport(Import^, Addr, XType_Method(Self.MethodVar.VarType), TFFIABI(ABI), Consts, Structs);
+      if Structs <> nil then
+        ctx.Intermediate.AddNativeImport(Structs); // freed with the others
+    end else
+      Resolved := XprResolveImport(Import^, libName, symName,
+                                   XType_Method(Self.MethodVar.VarType),
+                                   StrToABI(XType_Method(Self.MethodVar.VarType).CallingConvention));
+    if not Resolved then
     begin
       FreeMem(Import);
+      if libName = HOST_FFI_LIBRARY then
+        ctx.RaiseExceptionFmt('Cannot call `%s`: it takes or returns a packed record by value', [Self.Name], FDocPos);
       ctx.RaiseExceptionFmt('Could not load "%s" from "%s"',
                             [symName, libName], FDocPos);
     end;

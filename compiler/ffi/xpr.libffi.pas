@@ -1,4 +1,4 @@
-unit ffi;
+unit xpr.libffi;
 {
   Copyright 2026 Jarl K. Holta
 
@@ -213,6 +213,9 @@ type
     size:      SizeUInt;      // byte size of the type (set by libffi)
     alignment: Word;          // natural alignment (set by libffi)
     _type:     Word;          // TFFI_CTYPE tag
+    {$IFDEF CPU64}
+    _padding:  UInt32;        // C aligns the pointer after it
+    {$ENDIF}
     elements:  PFFITypeArray; // nil for primitives; non-nil for structs
   end;
 
