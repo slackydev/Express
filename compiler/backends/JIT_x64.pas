@@ -354,8 +354,8 @@ begin
     xtSingle, xtDouble: Result := BaseType;
     xtInt8..xtInt64:    Result := BaseType;
     xtUInt8..xtUInt64:  Result := BaseType;
-    xtAnsiChar:         Result := xtInt8;
-    xtUnicodeChar:      Result := xtInt16;
+    xtAnsiChar:         Result := xtUInt8;  // Int(c) is 0 to 255
+    xtUnicodeChar:      Result := xtUInt16;
     xtBool:             Result := xtUInt8;
     xtPointer:          Result := xtInt64;
     xtArray:            Result := xtInt64;

@@ -343,12 +343,18 @@ procedure XprStrSetRef(S: Pointer; Ref: SizeInt);
 procedure XprSetJITCallable(const Funcs: array of Pointer);
 function XprIsJITCallable(Func: Pointer): Boolean;
 
+// The native routines that do what a cast to their result type does: Ord and
+// Chr. A call of one is compiled as the cast (see XTree_Invoke.Compile).
+procedure XprSetCasts(const Funcs: array of Pointer);
+function XprIsCast(Func: Pointer): Boolean;
+
 implementation
 
 uses xpr.Errors, Math;
 
 var
   JITCallable: array of Pointer;
+  CastFuncs: array of Pointer;
 
 procedure XprSetJITCallable(const Funcs: array of Pointer);
 var i: Int32;
@@ -366,6 +372,22 @@ var i: Int32;
 begin
   for i := 0 to High(JITCallable) do
     if JITCallable[i] = Func then Exit(True);
+  Result := False;
+end;
+
+procedure XprSetCasts(const Funcs: array of Pointer);
+var i: Int32;
+begin
+  SetLength(CastFuncs, Length(Funcs));
+  for i := 0 to High(Funcs) do
+    CastFuncs[i] := Funcs[i];
+end;
+
+function XprIsCast(Func: Pointer): Boolean;
+var i: Int32;
+begin
+  for i := 0 to High(CastFuncs) do
+    if CastFuncs[i] = Func then Exit(True);
   Result := False;
 end;
 

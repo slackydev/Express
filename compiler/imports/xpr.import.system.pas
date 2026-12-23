@@ -130,6 +130,7 @@ begin
   XprSetJITCallable([@_AtomicIncRef, @_AtomicDecRef, @_ArraySetLengthRaw,
     @_AnsiSetLength, @_UnicodeSetLength, @_AnsiRefcount, @_UnicodeRefcount,
     @_FreeMem, @_ReallocMem, @_AllocMem, @_GetMem, @_FillByte, @_Move]);
+  XprSetCasts([@_Ord, @_Chr]);
   {$ENDIF}
 
   // pascal compatible wrapper using generics

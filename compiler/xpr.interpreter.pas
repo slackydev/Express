@@ -1597,9 +1597,15 @@ begin
 end;
 
 procedure TInterpreter.HandleBinary(pc: PBytecodeInstruction);
+var
+  Kind: EExpressBaseType;
 begin
   // Type dispatch
-  case BaseIntType(pc^.Args[0].BaseType) of
+  Kind := BaseIntType(pc^.Args[0].BaseType);
+  // characters are ordered by their code, 0 and up, as compiled code has it
+  if pc^.Args[0].BaseType = xtAnsiChar then Kind := xtUInt8
+  else if pc^.Args[0].BaseType = xtUnicodeChar then Kind := xtUInt16;
+  case Kind of
     xtInt8:
       case pc^.Code of
         bcADD: PInt8(MEMBASE_2)^ := PInt8(MEMBASE_0)^ + PInt8(MEMBASE_1)^;
