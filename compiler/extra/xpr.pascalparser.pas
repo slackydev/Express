@@ -4894,6 +4894,7 @@ begin
   end;
   if (N is XTree_BinaryOp) and not (N is XTree_Assign) then
   begin
+    if XTree_BinaryOp(N).RealDiv then Exit; // a floating point number
     if not (TryConstInt(XTree_BinaryOp(N).Left, A) and TryConstInt(XTree_BinaryOp(N).Right, B)) then Exit;
     Result := True;
     case XTree_BinaryOp(N).OP of
@@ -5816,7 +5817,10 @@ begin
       else if (op.Token = tkKW_AS) and (Right is XTree_Identifier) then
         Left := XTree_DynCast.Create(Left, Right, FContext, Doc)
       else
+      begin
         Left := XTree_BinaryOp.Create(AsOperator(op.Token), Left, Right, FContext, Doc);
+        XTree_BinaryOp(Left).RealDiv := FLape and (op.Token = tkDIV) and (op.Value = '/');
+      end;
     end;
   end;
   Result := Left;
