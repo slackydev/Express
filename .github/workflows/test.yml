@@ -28,6 +28,7 @@ jobs:
           - name: Win32
             runs-on: windows-latest
             lazbuild-args: --cpu=i386 --os=win32
+            libffi: compiler/ffi/bin/win32/libffi.dll # the runner has a 64-bit one only
             fpclazup-url: https://github.com/LongDirtyAnimAlf/Reiniero-fpcup/releases/download/v2.4.0g/fpclazup-x86_64-win64.exe
             fpclazup-lazcommit: 98f9c7a7a102139e43b39050ebbb5c48d805f59f # 4.4
             fpclazup-fpccommit: d3a5f442eeff766a60cd7177536a9db7cc54875c # 3.2.4
@@ -73,6 +74,10 @@ jobs:
           cd tests/runtests/
           lazbuild ${{ matrix.config.lazbuild-args }} runtests.lpi
           lazbuild ${{ matrix.config.lazbuild-args }} plugin/testplugin.lpi
+
+      - name: Copy libffi
+        if: matrix.config.libffi
+        run: cp ${{ matrix.config.libffi }} tests/runtests/libffi-8.dll
 
       - name: Test
         continue-on-error: ${{ contains(matrix.runs-on, '-arm') }}

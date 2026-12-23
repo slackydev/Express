@@ -275,7 +275,16 @@ var
           patched := UInt32(Instr.Args[s].Data.Addr) + (v - Sentinels[s]);
           Move(patched, p^, SizeOf(UInt32));
           Break;
-        end;
+        end
+        {$IFDEF CPU32}
+        // FPC may add the sentinel by subtracting its negative (at -O1)
+        else if v = UInt32(-Int64(Sentinels[s])) then
+        begin
+          patched := UInt32(-Int64(Instr.Args[s].Data.Addr));
+          Move(patched, p^, SizeOf(UInt32));
+          Break;
+        end
+        {$ENDIF};
       Inc(p);
     end;
   end;
