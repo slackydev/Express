@@ -368,6 +368,7 @@ function RunLapeTests(): Int32;
 var
   Host: THost;
   Stopper: TStopper;
+  Got: string; // on its own where the host's state is read after the run: `+` has no fixed order
 begin
   Failed := 0;
   Host := THost.Create();
@@ -405,14 +406,15 @@ begin
       'end.']),
       'h l he 1 5 o|');
 
-    Report('variables', RunOutput([
+    Got := RunOutput([
       'begin',
       '  Speed := Speed * 2;',
       '  WriteLn(Speed, '' '', SCALE, '' '', MOTTO, '' '', PATH_SEP, '' '', BIG, '' '', Screen = nil);',
-      'end.']) + IntToStr(Speed),
+      'end.']);
+    Report('variables', Got + IntToStr(Speed),
       '20 3.25 it''s|here / 18446744073709551615 True|20');
 
-    Report('objects', RunOutput([
+    Got := RunOutput([
       'procedure Test;',
       'var img, other: TImage;',
       'begin',
@@ -425,7 +427,8 @@ begin
       'end;',
       'begin',
       '  Test(); WriteLn(''done'');',
-      'end.']) + IntToStr(Images),
+      'end.']);
+    Report('objects', Got + IntToStr(Images),
       '20 5 image of 20|4 20|7 20|1|done|0');
 
     Report('classes of the host', RunOutput([
@@ -436,10 +439,11 @@ begin
       'end.']),
       '2|0 0|');
 
-    Report('methods of the host', RunOutput([
+    Got := RunOutput([
       'begin',
       '  WriteLn(GetTitle()); SetTitle(''new''); WriteLn(GetTitle(''?''));',
-      'end.']) + Host.Title,
+      'end.']);
+    Report('methods of the host', Got + Host.Title,
       'none!|new?|new');
 
     // Describe and Swapped mean what they did, whatever the script calls its own
