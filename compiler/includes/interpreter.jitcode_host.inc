@@ -620,6 +620,151 @@ end;
 {$ENDIF}
 
 //----------------------------------------------------------------------------
+// Where a call whose target is only known when it is made enters a native
+// body: JitEntries[code location of the function]. Called as the body is, with
+// the frame not set up and the arguments on the ArgStack. It does what NEWFRAME
+// and the pops do and goes on in the body. Without room for the frame it
+// returns JIT_NOT_CALLED, having done nothing: JitPrepareCall raises the error.
+// A function without an entry is called through JitPrepareCall as well.
+//----------------------------------------------------------------------------
+procedure TInterpreter.EmitDynamicEntry(var BC: TBytecode; NewFrame: Int32);
+{$IFNDEF EXPRESS}
+const
+  {$IFDEF WINDOWS}
+  FRAME = rcx; CTX = rdx;
+  {$ELSE}
+  FRAME = rdi; CTX = rsi;
+  {$ENDIF}
+var
+  E: TJitEmitter;
+  Header, pop: PBytecodeInstruction;
+  Code: PByte;
+  Size, Dst, At, Total: SizeInt;
+  n, p: Int32;
+  Full: PInt32;
+  Target: PtrInt;
+
+  procedure CtxField(const Code: array of Byte; const Field);
+  var d: Int32;
+  begin
+    d := PtrInt(@Field) - PtrInt(@Self.JitCtx);
+    E.WriteBytes(Code);
+    E.WriteBytes(@d, 4);
+  end;
+
+  // stores rax over [Lo, Hi) of the frame, both multiples of 8
+  procedure Fill(Lo, Hi: SizeInt);
+  var Loop: PByte; loc: PInt32;
+  begin
+    if Hi - Lo > NATIVE_CALL_ZERO_INLINE then
+    begin
+      E.MOV_Reg_Reg(r9, FRAME);
+      if Lo > 0 then E.ADD_Reg_Imm32(r9, Lo);
+      E.MOV_Reg_Imm32(r10, (Hi - Lo) div 8);
+      Loop := E.CurrentPosition;
+      E.MOV_Mem_Reg_i64(r9, 0, rax);
+      E.ADD_Reg_Imm32(r9, 8);
+      E.ADD_Reg_Imm32(r10, -1);
+      loc  := E.Jcc_Rel32(jne);
+      loc^ := PtrInt(Loop) - PtrInt(loc) - 4;
+    end else
+      while Lo < Hi do
+      begin
+        E.MOV_Mem_Reg_i64(FRAME, Lo, rax);
+        Inc(Lo, 8);
+      end;
+  end;
+
+begin
+  Header := @BC.Code.Data[NewFrame];
+  n := 0;
+  while (Header + 1 + n)^.Code in [bcPOP, bcPOPH] do
+  begin
+    pop := Header + 1 + n;
+    if (pop^.Code = bcPOP) and (pop^.Args[0].Data.Addr > NATIVE_CALL_COPY_INLINE) then Exit;
+    Inc(n);
+  end;
+
+  Code := NewCode(NATIVE_CALL_CODE * 2 + n * PARAM_CODE);
+  if Code = nil then Exit;
+  E.Init(Code, MemBases[mpConst]);
+
+  Total := Header^.Args[0].Data.Addr + SizeOf(Pointer);
+  E.MOV_Reg_Reg(r9, FRAME);
+  E.ADD_Reg_Imm32(r9, Total);
+  E.CMP_Reg_Mem_i64(r9, CTX, 0);                // JitCtx.StackEnd
+  Full := E.Jcc_Rel32(ja);
+
+  {$IFDEF xpr_PoisonFrames}
+  E.MOV_Reg_Imm64(rax, Int64(XPR_FRAME_POISON) * $0101010101010101);
+  Fill(0, (Total div 8) * 8);
+  {$ENDIF}
+  if Header^.Args[4].Data.Arg <> 0 then
+  begin
+    E.XOR_Reg_Reg(rax, rax);
+    Fill(FrameZeroLo(Header^.Args[4].Data.Arg), FrameZeroHi(Header^.Args[4].Data.Arg));
+    Fill(FrameZeroLo(Header^.Args[3].Data.Arg), FrameZeroHi(Header^.Args[3].Data.Arg));
+  end;
+
+  if n > 0 then
+  begin
+    E.MOV_Reg_Reg(r11, CTX);
+    CtxField([$4D, $8B, $83], ArgStack.Data);   // mov r8, Data
+    CtxField([$4D, $8B, $8B], ArgStack.Count);  // mov r9, Count
+    E.WriteBytes([$4F, $8D, $04, $C8]);         // lea r8, [r8+r9*8]
+    CtxField([$49, $81, $AB], ArgStack.Count);  // sub Count, n
+    E.WriteBytes(@n, 4);
+  end;
+  for p := 1 to n do
+  begin
+    pop := Header + p;
+    E.MOV_Reg_Mem_i64(r9, r8, -p * SizeOf(Pointer));
+    if pop^.Code = bcPOPH then
+    begin
+      E.MOV_Mem_Reg_i64(FRAME, pop^.Args[0].Data.Addr, r9);
+      Continue;
+    end;
+    Size := pop^.Args[0].Data.Addr;
+    Dst  := pop^.Args[1].Data.Addr;
+    At   := 0;
+    while At < Size do
+      if Size - At >= 8 then
+      begin
+        E.MOV_Reg_Mem_i64(rax, r9, At);
+        E.MOV_Mem_Reg_i64(FRAME, Dst + At, rax);
+        Inc(At, 8);
+      end
+      else if Size - At >= 4 then
+      begin
+        E.MOV_Reg_Mem_i32(rax, r9, At);
+        E.MOV_Mem_Reg_i32(FRAME, Dst + At, rax);
+        Inc(At, 4);
+      end else
+      begin
+        E.MOVZX_Reg_Mem_i8(rax, r9, At);
+        E.MOV_Mem_Reg_i8(FRAME, Dst + At, rax);
+        Inc(At);
+      end;
+  end;
+
+  Target := Header^.Args[1].Data.Addr;
+  if Header^.RefArgs and JIT_HAS_STUB <> 0 then Inc(Target, NATIVE_ENTRY_STUB); // on the JIT's stack already
+  E.MOV_Reg_Imm64(rax, Target);
+  E.WriteBytes([$FF, $E0]);                     // jmp rax
+
+  Full^ := PtrInt(E.CurrentPosition) - PtrInt(Full) - 4;
+  E.MOV_Reg_Imm64(rax, JIT_NOT_CALLED);
+  E.WriteBytes([$C3]);
+
+  KeepCode(E.CurrentPosition - Code);
+  JitEntries[NewFrame - 1] := Code;
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
+//----------------------------------------------------------------------------
 // The instructions blocks have run for them
 //----------------------------------------------------------------------------
 function HostOpOf(const Instr: TBytecodeInstruction): EHostOp;

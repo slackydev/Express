@@ -43,6 +43,20 @@ const
   JIT_IS_BODY  = 1;
   JIT_HAS_STUB = 2;       // it starts with that switch
 
+  JIT_NOT_CALLED = -99;   // see EmitDynamicEntry
+
+  NATIVE_CALL_ZERO_INLINE = 128; // bytes zeroed with plain stores, above it rep stosq
+  NATIVE_CALL_COPY_INLINE = 64;  // bytes of a parameter copied with plain moves, above it rep movsb
+  // Upper bounds of an instruction's code: any, one that calls the host (or
+  // fills, or copies a record), a native call, a parameter of one, and what
+  // an instruction can have in the cold section
+  OP_CODE          = 140;
+  HOST_OP_CODE     = 400;
+  NATIVE_CALL_CODE = 512;
+  PARAM_CODE       = 160;
+  COLD_CODE        = 700;
+  TRY_CODE         = 250;
+
 {$I interpreter.jitcode_host.inc}
 
 procedure JitIncRef(Left: Pointer; BaseType: PtrInt);
@@ -179,19 +193,6 @@ begin
             (Instr.Args[2].Data.i32 > 0) and (Instr.Args[2].Data.i32 <= JIT_COPY_MAX);
 end;
 
-const
-  NATIVE_CALL_ZERO_INLINE = 128; // bytes zeroed with plain stores, above it rep stosq
-  NATIVE_CALL_COPY_INLINE = 64;  // bytes of a parameter copied with plain moves, above it rep movsb
-  // Upper bounds of an instruction's code: any, one that calls the host (or
-  // fills, or copies a record), a native call, a parameter of one, and what
-  // an instruction can have in the cold section
-  OP_CODE          = 140;
-  HOST_OP_CODE     = 400;
-  NATIVE_CALL_CODE = 512;
-  PARAM_CODE       = 160;
-  COLD_CODE        = 700;
-  TRY_CODE         = 250;
-
 type
   // Code of a block that is rarely run, placed after the rest of it
   EColdKind = (
@@ -202,6 +203,8 @@ type
     ckOverflow,   // no stack left for a call
     ckStop,       // the script was told to stop
     ckGrowArgs,   // a push needs room
+    ckNoEntry,    // a call that found no JitEntries entry
+    ckDynReturn,  // one that returned less than 0: raised, or was not made
     ckOwnFrame,   // a store through a pointer into the block's own frame
     ckFault       // a bad pointer
   );
@@ -1011,42 +1014,123 @@ var
     WroteLocals(dst, size);
   end;
 
-  // A call whose target is not known here, or that has no native body
+  // The arguments of a native call: the frame that comes next, JitCtx
+  procedure LoadCallArgs();
+  const
+    {$IFDEF WINDOWS}FRAME = rcx; CTX = rdx;{$ELSE}FRAME = rdi; CTX = rsi;{$ENDIF}
+  begin
+    Emitter.MOV_Reg_JitCtx(CTX);
+    if isBody then
+    begin
+      Emitter.MOV_Reg_Reg(FRAME, rbx);
+      Emitter.ADD_Reg_Imm32(FRAME, FrameSize);
+    end else
+      Emitter.MOV_Reg_Mem_i64(FRAME, CTX, 16);              // JitCtx.StackTop
+  end;
+
+  // A call whose target is not known here, or that has no native body. A
+  // native body is entered through JitEntries, for anything else, an error
+  // too, there is JitPrepareCall (see EmitUnknownCall).
   procedure EmitDynamicCall();
-  var a: Int32;
+  var
+    a, d, n: Int32;
+    start: PByte;
   begin
     if code = bcCALL then
       for a := 1 to bc.nArgs - 1 do
         EmitPush(bc.Args[a], bc.RefArgs and (1 shl a) <> 0);
 
     FlushAll();
-    Emitter.MOV_Reg_JitCtx(rax);
-    Emitter.CMP_Reg_Mem_i64(rsp, rax, 8);                   // JitCtx.NativeLimit
+    LoadCtxR11();
+    Emitter.CMP_Reg_Mem_i64(rsp, r11, 8);                   // JitCtx.NativeLimit
     AddCold(ckOverflow, Emitter.Jcc_Rel32(jb));
-    CallHelper(@JitPrepareCall, NewOp(bc));
-    Emitter.TEST_Reg_Reg(rax, rax);
-    AddCold(ckRaised, Emitter.Jcc_Rel32(je));
 
-    {$IFDEF WINDOWS}
-    Emitter.MOV_Reg_JitCtx(rdx);
-    if isBody then
+    n := ColdCount;
+    if code = bcINVOKE_VIRTUAL then
     begin
-      Emitter.MOV_Reg_Reg(rcx, rbx);
-      Emitter.ADD_Reg_Imm32(rcx, FrameSize);
+      // what self points at: the VMT's index is three pointers before it
+      CtxField([$4D, $8B, $83], ArgStack.Data);             // mov r8, Data
+      CtxField([$4D, $8B, $8B], ArgStack.Count);            // mov r9, Count
+      d := (bc.Args[2].Data.i32 - bc.Args[1].Data.i32) * SizeOf(Pointer);
+      Emitter.WriteBytes([$4B, $8B, $84, $C8]);             // mov rax, [r8+r9*8+d]
+      Emitter.WriteBytes(@d, 4);
+      start := Emitter.CurrentPosition;
+      Emitter.MOV_Reg_Mem_i64(rax, rax, 0);
+      Emitter.TEST_Reg_Reg(rax, rax);
+      AddCold(ckNoEntry, Emitter.Jcc_Rel32(je));
+      Emitter.MOV_Reg_Mem_i64(rax, rax, -3 * SizeOf(Pointer));
+      MarkAccess(start);
+      Emitter.CMP_Reg_Imm32(rax, NativeBC^.ClassVMTs.Size);
+      AddCold(ckNoEntry, Emitter.Jcc_Rel32(jae));
+      Emitter.MOV_Reg_Imm64(rdx, PtrInt(@NativeBC^.ClassVMTs.Data[0]));
+      Emitter.WriteBytes([$48, $8B, $14, $C2]);             // mov rdx, [rdx+rax*8]
+      Emitter.MOV_Reg_Mem_i64(rax, rdx, PtrInt(@TVirtualMethodTable(nil).Methods[bc.Args[0].Data.i32]));
     end else
-      Emitter.MOV_Reg_Mem_i64(rcx, rdx, 16);
-    {$ELSE}
-    Emitter.MOV_Reg_JitCtx(rsi);
-    if isBody then
     begin
-      Emitter.MOV_Reg_Reg(rdi, rbx);
-      Emitter.ADD_Reg_Imm32(rdi, FrameSize);
-    end else
-      Emitter.MOV_Reg_Mem_i64(rdi, rsi, 16);
-    {$ENDIF}
+      if bc.Args[0].Pos = mpLocal then
+        Emitter.MOV_Reg_Mem_i64(rax, rbx, bc.Args[0].Data.Addr)
+      else begin
+        LoadAddress(rax, bc.Args[0]);
+        Emitter.MOV_Reg_Mem_i64(rax, rax, 0);
+      end;
+    end;
+    Emitter.CMP_Reg_Imm32(rax, Length(JitEntries));
+    AddCold(ckNoEntry, Emitter.Jcc_Rel32(jae));
+    Emitter.MOV_Reg_Imm64(rdx, PtrInt(@JitEntries[0]));
+    Emitter.WriteBytes([$48, $8B, $04, $C2]);               // mov rax, [rdx+rax*8]
+    Emitter.TEST_Reg_Reg(rax, rax);
+    AddCold(ckNoEntry, Emitter.Jcc_Rel32(je));
+
+    LoadCallArgs();
     Emitter.WriteBytes([$FF, $D0]);                         // call rax
     Emitter.TEST_Reg_Reg(rax, rax);
-    AddCold(ckCallRaised, Emitter.Jcc_Rel32(js));
+    AddCold(ckDynReturn, Emitter.Jcc_Rel32(js));
+    for a := n to ColdCount - 1 do
+      if Colds[a].Kind in [ckNoEntry, ckDynReturn] then
+        Colds[a].Resume := Emitter.CurrentPosition;
+    ReloadAll();
+  end;
+
+  // Cold: the rest of a dynamic call that JitPrepareCall finds the target of.
+  // Everything is in memory. Falls through when the call was made and returned,
+  // with the flags of what it returned.
+  procedure EmitUnknownCall();
+  begin
+    CallHelper(@JitPrepareCall, NewOp((CodeList+i)^));
+    Emitter.TEST_Reg_Reg(rax, rax);
+    JumpToNode(Emitter.Jcc_Rel32(je), NodeAt(i));
+    LoadCallArgs();
+    Emitter.WriteBytes([$FF, $D0]);                         // call rax
+    Emitter.TEST_Reg_Reg(rax, rax);
+  end;
+
+  // The variables a closure captured go on the ArgStack: PushClosure
+  procedure EmitPushClosure();
+  var c: Int32; loop: PByte; loc, none: PInt32;
+  begin
+    FlushAll();
+    LoadAddress(rdx, bc.Args[0]);
+    Emitter.MOV_Reg_Mem_i64(rdx, rdx, 2 * SizeOf(Pointer)); // TClosureRec.Refs
+    Emitter.TEST_Reg_Reg(rdx, rdx);
+    none := Emitter.Jcc_Rel32(je);
+    LoadCtxR11();
+    Emitter.MOV_Reg_Mem_i64(rcx, rdx, -SizeOf(SizeInt));    // High
+    Emitter.ADD_Reg_Imm32(rcx, 1);
+    CtxField([$4D, $8B, $83], ArgStack.Data);               // mov r8, Data
+    CtxField([$4D, $8B, $8B], ArgStack.Count);              // mov r9, Count
+    Emitter.WriteBytes([$4F, $8D, $04, $C8]);               // lea r8, [r8+r9*8]
+    Emitter.ADD_Reg_Reg(r9, rcx);
+    CtxField([$4D, $3B, $8B], ArgStack.Capacity);           // cmp r9, Capacity
+    c := AddCold(ckExec, Emitter.Jcc_Rel32(ja));
+    CtxField([$4D, $89, $8B], ArgStack.Count);              // mov Count, r9
+    loop := Emitter.CurrentPosition;
+    Emitter.WriteBytes([$48, $8B, $44, $CA, $F8]);          // mov rax, [rdx+rcx*8-8]
+    Emitter.WriteBytes([$49, $89, $44, $C8, $F8]);          // mov [r8+rcx*8-8], rax
+    Emitter.ADD_Reg_Imm32(rcx, -1);
+    loc  := Emitter.Jcc_Rel32(jne);
+    loc^ := PtrInt(loop) - PtrInt(loc) - 4;
+    none^ := PtrInt(Emitter.CurrentPosition) - PtrInt(none) - 4;
+    Colds[c].Resume := Emitter.CurrentPosition;
     ReloadAll();
   end;
 
@@ -1093,6 +1177,11 @@ var
       hoQuiet, hoRaise:
         begin
           if code = bcNOOP then Exit;
+          if code = bcPUSH_CLOSURE then
+          begin
+            EmitPushClosure();
+            Exit;
+          end;
           FlushAll();
           if Host[i] = hoQuiet then CallHelper(@JitExecQuiet, NewOp(bc))
           else                      CallHelper(@JitExec, NewOp(bc));
@@ -1557,7 +1646,7 @@ var
   procedure EmitColdCode();
   var
     c, k, node: Int32;
-    ok: PInt32;
+    ok, raised: PInt32;
     lowest: Int64;
     {$IFNDEF EXPRESS}
     op: TBytecodeInstruction;
@@ -1673,6 +1762,27 @@ var
           end;
         ckCallRaised:
           CallLocHelper(@JitCallRaised);
+        ckNoEntry:
+          begin
+            EmitUnknownCall();
+            ok := Emitter.Jcc_Rel32(js);
+            ReloadAll();
+            JumpBack(Colds[c].Resume);
+            Here(ok);
+            CallLocHelper(@JitCallRaised);
+          end;
+        ckDynReturn:
+          begin
+            Emitter.CMP_Reg_Imm32(rax, JIT_NOT_CALLED);
+            ok := Emitter.Jcc_Rel32(jne);
+            EmitUnknownCall();
+            raised := Emitter.Jcc_Rel32(js);
+            ReloadAll();
+            JumpBack(Colds[c].Resume);
+            Here(ok);
+            Here(raised);
+            CallLocHelper(@JitCallRaised);
+          end;
         ckOverflow:
           CallLocHelper(@JitOverflow);
         ckFault:

@@ -488,10 +488,7 @@ end;
 
 // cmp Reg, qword [BaseReg + Offset]  (BaseReg is not rsp)
 procedure TJitEmitter.CMP_Reg_Mem_i64(Reg, BaseReg: EReg; Offset: Int32);
-begin
-  WriteBytes([$48, $3B]);
-  EmitMem(Reg, BaseReg, Offset);
-end;
+begin Enc(0, True, [$3B], 2, Ord(Reg), Ord(BaseReg), Offset); end;
 
 // This mirrors the current Preamble
 procedure TJitEmitter.Epilogue;

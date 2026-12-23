@@ -99,6 +99,7 @@ begin
   for i := 0 to High(CodeChunks) do
     FreeExecutableMemory(CodeChunks[i].Base, 0);
   CodeChunks := nil;
+  JitEntries := nil;
 end;
 
 //----------------------------------------------------------------------------
@@ -995,6 +996,9 @@ var
 begin
   Bodies := nil;
   Escaped := nil;
+  // compiled code has its address: it stays this long
+  SetLength(JitEntries, BC.Code.Size);
+  for i := 0 to High(JitEntries) do JitEntries[i] := nil;
   nEscaped := 0;
   NativeCallOK := nil;
   if (MemBases[mpGlobal] = nil) or (Length(BC.FunctionTable) = 0) then Exit;
@@ -1142,6 +1146,7 @@ begin
       instr^.RefArgs           := instr^.RefArgs or JIT_IS_BODY;
       if Bodies[b].UsesCtx then
         instr^.Args[3].Pos := mpImm;
+      EmitDynamicEntry(BC, Bodies[b].NewFrame);
     end;
 end;
 
