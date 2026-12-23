@@ -301,10 +301,20 @@ func sc_setlen_huge<T>(a: array of T; len: Int): String
 func test_setlen_huge()
   var a := [1, 2]
   var s := ['a', 'b']
-  sc_check(sc_setlen_huge(a, $3FFFFFFFFFFFFFFF) = 'out of memory', 'SetLen of a huge length')
-  sc_check(sc_setlen_huge(a, $100000000000) = 'out of memory', 'SetLen of more than any memory')
-  sc_check(sc_setlen_huge(s, $3FFFFFFFFFFFFFFF) = 'out of memory', 'SetLen of a huge length, strings')
+  var one: Int := 1
+  var huge: Int := (one shl (SizeOf(Int) * 8 - 2)) - 1   // $3FFF..
+  sc_check(sc_setlen_huge(a, huge) = 'out of memory', 'SetLen of a huge length')
+  if SizeOf(Int) = 8 then sc_check(sc_setlen_huge(a, $100000000000) = 'out of memory', 'SetLen of more than any memory')
+  sc_check(sc_setlen_huge(s, huge) = 'out of memory', 'SetLen of a huge length, strings')
   sc_check((a = [1, 2]) and (s[1] = 'b'), 'the arrays are as they were')
+
+// -- bounds that wrap around where they are added or subtracted ------
+func test_slice_wrap()
+  var a := [1, 2, 3, 4]
+  var one: Int := 1
+  var low: Int := one shl (SizeOf(Int) * 8 - 1)
+  sc_check(a.Slice(2, low).Len() = 0, 'Slice to the lowest Int')
+  sc_check(a.Slice(1, low + 1).Len() = 0, 'and to the one above it')
 
 // -- a list comprehension up to the last value of a type ------
 func test_comprehension_max()
@@ -611,6 +621,7 @@ test_delete_shared()
 test_generic_type_args()
 test_strtoint64()
 test_setlen_huge()
+test_slice_wrap()
 test_comprehension_max()
 test_inner_initialiser()
 test_compound_once()

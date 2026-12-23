@@ -8338,7 +8338,7 @@ begin
     FuncType := XType_Lambda(XType(FuncType)).FieldType('method') as XType_Method;
 
   // Ord(c), Chr(i): a cast, no call
-  if (SelfExpr = nil) and (Length(Args) = 1) and (Func.MemPos = mpHeap) and XprIsCast(Pointer(Func.Addr)) and
+  if (SelfExpr = nil) and (Length(Args) = 1) and (Func.MemPos = mpHeap) and XprIsCast(Pointer(PtrInt(Func.Addr))) and
      (Args[0] <> nil) and (Args[0].ResType() <> nil) and
      (Args[0].ResType().BaseType = FuncType.Params[0].BaseType) then
   begin

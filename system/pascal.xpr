@@ -68,6 +68,7 @@ func Copy<T>(x: T; start: Int): T;
 
 func Copy<T>(x: T; start, count: Int): T;
   if (count <= 0) then return Result
+  if (start + count < start) then return x.Slice(start) // MaxInt for the rest, where Int is 32 bits
   Result := x.Slice(start, start + count)
   
   
@@ -244,7 +245,7 @@ func Delete<T>(ref arr: T; index, count: Int)
   if (index < 0) then index := 0
   if (index >= n) or (count <= 0) then return
   var stop := index + count
-  if (stop >= n) then
+  if (stop >= n) or (stop < index) then
     arr := arr.Slice(0, index)
   else
     arr := arr.Slice(0, index).Concat(arr.Slice(stop))
@@ -376,7 +377,7 @@ func InterlockedDecrement(ref x: Int32): Int32
 
 // FPC's BeginThread, on Express's ThreadSpawn
 type TThreadID = Int64
-type TThreadFunc = func(Pointer): Int64
+type TThreadFunc = func(Pointer): Int
 
 // the thread runs a procedure: the routine's result has nowhere to go
 func _BeginThreadRun(f: TThreadFunc; p: Pointer)

@@ -7,7 +7,7 @@ unit Windows;
 interface
 
 type
-  TLibHandle = Int64;
+  TLibHandle = PtrInt;
   HANDLE = PtrUInt;
   HMODULE = PtrUInt;
   DWORD = UInt32;
@@ -62,7 +62,7 @@ end;
 
 function GetProcAddress(Lib: TLibHandle; ProcName: string): Pointer;
 begin
-  Result := Pointer(GetProc(Lib, ProcName));
+  Result := Pointer(PtrInt(GetProc(Lib, ProcName)));
 end;
 
 function FreeLibrary(Lib: TLibHandle): Boolean;

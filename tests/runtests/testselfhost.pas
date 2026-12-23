@@ -1,6 +1,6 @@
 unit testselfhost;
 // Express compiled by Express (tests/selfhost/hello.pas) has it compile and run
-// examples/pi.xpr (a shorter one on hosts without a JIT). All of what that takes must be given back: a reference
+// examples/pi.xpr (a shorter one on hosts without native code). All of what that takes must be given back: a reference
 // counted once too often anywhere in the compiler shows up here.
 {$i header.inc}
 
@@ -43,8 +43,8 @@ begin
     Exit;
   end;
 
-  {$IFDEF xpr_DisableJIT}
-  // pi.xpr takes minutes there
+  {$IF DEFINED(xpr_DisableJIT) or not DEFINED(CPUX86_64)}
+  // pi.xpr takes minutes without native code
   Code := StringReplace(Code, 'examples/pi.xpr', 'examples/expressions.xpr', []);
   {$ENDIF}
 

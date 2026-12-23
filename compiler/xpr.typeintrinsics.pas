@@ -1462,6 +1462,7 @@ begin
     ArgTypes := [IntType, IntType];
     ToLine   := 'if(Start < 0) then Start := 0'                                  + LineEnding +
                 'if((Stop = -1) or (Stop > self.Len())) then Stop := self.Len()' + LineEnding +
+                'if(Stop <= Start) then return nil'                              + LineEnding + // or Stop - Start could wrap
                 'var len := Stop - Start';
   end;
 

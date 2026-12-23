@@ -8,6 +8,7 @@ library testplugin;
 uses
   SysUtils;
 
+{$PACKRECORDS C} // as Express lays records out (on 32-bit Linux FPC does not by itself)
 type
   TPoint      = record X, Y: Int32; end;
   TPointArray = array of TPoint;
@@ -15,6 +16,7 @@ type
   TMix        = record A: Double; B: Int32; end; // in one of each
   TQuad       = record A, B, C, D: TPoint; end; // 32 bytes
   TTiny       = packed record A, B, C: Byte; end;
+  PTiny       = ^TTiny;
   PPointArray = ^TPointArray;
   PParamArray = ^TParamArray;
   TParamArray = array[Word] of Pointer;
@@ -73,12 +75,24 @@ begin
   Q.A.X := 0;
 end;
 
+{$IFDEF WIN32}
+// FPC cannot compile one that returns 3 bytes there (internal error 200109227).
+// This is what it is to C: the result's address goes first, and comes back.
+function Tiny(Res: PTiny; T: TTiny): PTiny; cdecl;
+begin
+  Res^.A := T.B;
+  Res^.B := T.C;
+  Res^.C := T.A;
+  Result := Res;
+end;
+{$ELSE}
 function Tiny(T: TTiny): TTiny; cdecl;
 begin
   Result.A := T.B;
   Result.B := T.C;
   Result.C := T.A;
 end;
+{$ENDIF}
 
 function Greet(const Who: String): String; cdecl;
 begin

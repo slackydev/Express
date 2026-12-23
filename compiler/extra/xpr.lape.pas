@@ -177,8 +177,9 @@ type
     procedure addClassConstructor(Obj, Params: string; Func: Pointer; IsOverload: Boolean = False); virtual;
 
     procedure addGlobalFunc(Header: string; Value: Pointer); overload; virtual;
-    // A plain function of the host's or a plugin's, called through libffi:
-    // FFI_DEFAULT_ABI is cdecl
+    // A plain function of the host's or a plugin's, called through libffi.
+    // FFI_CDECL is C's convention on every platform; FFI_DEFAULT_ABI is
+    // Pascal's `register` on 32-bit x86
     procedure addGlobalFunc(Header: string; Value: Pointer; ABI: TFFIABI); overload; virtual;
     procedure addGlobalFunc(Header: string; Body: TStringArray); overload; virtual;
     // ASelf is Params^[0], itself, as in Lape

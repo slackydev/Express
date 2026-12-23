@@ -1622,6 +1622,25 @@ begin
   end;
 end;
 
+// The lowest Int32 by -1 is itself, and leaves nothing. 64-bit code divides in 64
+// bits and gets there by itself; in 32 bits the processor stops on it, as if it
+// was divided by zero.
+function Div32(A, B: Int32): Int32; inline;
+begin
+  {$IFDEF CPU32}
+  if B = -1 then Exit(-A);
+  {$ENDIF}
+  Result := A div B;
+end;
+
+function Mod32(A, B: Int32): Int32; inline;
+begin
+  {$IFDEF CPU32}
+  if B = -1 then Exit(0);
+  {$ENDIF}
+  Result := A mod B;
+end;
+
 procedure TInterpreter.HandleBinary(pc: PBytecodeInstruction);
 var
   Kind: EExpressBaseType;
@@ -2300,11 +2319,11 @@ begin
     bcSTORE:      HandleSTORE(pc);
     bcADD..bcSAR: HandleBinary(pc);
 
-    bcDIV_i32: PInt32 (MEMBASE_2)^ := PInt32 (MEMBASE_0)^ div PInt32 (MEMBASE_1)^;
+    bcDIV_i32: PInt32 (MEMBASE_2)^ := Div32(PInt32(MEMBASE_0)^, PInt32(MEMBASE_1)^);
     bcDIV_u32: PUInt32(MEMBASE_2)^ := PUInt32(MEMBASE_0)^ div PUInt32(MEMBASE_1)^;
     bcDIV_i64: PInt64 (MEMBASE_2)^ := PInt64 (MEMBASE_0)^ div PInt64 (MEMBASE_1)^;
     bcDIV_u64: PUInt64(MEMBASE_2)^ := PUInt64(MEMBASE_0)^ div PUInt64(MEMBASE_1)^;
-    bcMOD_i32: PInt32 (MEMBASE_2)^ := PInt32 (MEMBASE_0)^ mod PInt32 (MEMBASE_1)^;
+    bcMOD_i32: PInt32 (MEMBASE_2)^ := Mod32(PInt32(MEMBASE_0)^, PInt32(MEMBASE_1)^);
     bcMOD_u32: PUInt32(MEMBASE_2)^ := PUInt32(MEMBASE_0)^ mod PUInt32(MEMBASE_1)^;
     bcMOD_i64: PInt64 (MEMBASE_2)^ := PInt64 (MEMBASE_0)^ mod PInt64 (MEMBASE_1)^;
     bcMOD_u64: PUInt64(MEMBASE_2)^ := PUInt64(MEMBASE_0)^ mod PUInt64(MEMBASE_1)^;
@@ -2622,14 +2641,14 @@ begin
       // --- FAST ADDRESSING OPERATIONS (FMA) ---
       // Dest = BaseAddr + ElementIndex * ItemSize
       bcFMAD64_64:
-        if pc^.Args[3].Pos = mpLocal then PInt64(BASEPTR_3)^ := PUInt64(PPtrInt(MEMBASE_2)^ + PInt64(MEMBASE_0)^ * pc^.Args[1].Data.Addr)^
-        else                              PInt64(MEMBASE_3)^ := PUInt64(PPtrInt(MEMBASE_2)^ + PInt64(MEMBASE_0)^ * pc^.Args[1].Data.Addr)^;
+        if pc^.Args[3].Pos = mpLocal then PInt64(BASEPTR_3)^ := PUInt64(PtrInt(PPtrInt(MEMBASE_2)^ + PInt64(MEMBASE_0)^ * pc^.Args[1].Data.Addr))^
+        else                              PInt64(MEMBASE_3)^ := PUInt64(PtrInt(PPtrInt(MEMBASE_2)^ + PInt64(MEMBASE_0)^ * pc^.Args[1].Data.Addr))^;
       bcFMAD64_32:
         if pc^.Args[3].Pos = mpLocal then PInt64(BASEPTR_3)^ := PUInt64(PPtrInt(MEMBASE_2)^ + PInt32(MEMBASE_0)^ * pc^.Args[1].Data.Addr)^
         else                              PInt64(MEMBASE_3)^ := PUInt64(PPtrInt(MEMBASE_2)^ + PInt32(MEMBASE_0)^ * pc^.Args[1].Data.Addr)^;
       bcFMAD32_64:
-        if pc^.Args[3].Pos = mpLocal then PInt32(BASEPTR_3)^ := PUInt32(PPtrInt(MEMBASE_2)^ + PInt64(MEMBASE_0)^ * pc^.Args[1].Data.Addr)^
-        else                              PInt32(MEMBASE_3)^ := PUInt32(PPtrInt(MEMBASE_2)^ + PInt64(MEMBASE_0)^ * pc^.Args[1].Data.Addr)^;
+        if pc^.Args[3].Pos = mpLocal then PInt32(BASEPTR_3)^ := PUInt32(PtrInt(PPtrInt(MEMBASE_2)^ + PInt64(MEMBASE_0)^ * pc^.Args[1].Data.Addr))^
+        else                              PInt32(MEMBASE_3)^ := PUInt32(PtrInt(PPtrInt(MEMBASE_2)^ + PInt64(MEMBASE_0)^ * pc^.Args[1].Data.Addr))^;
       bcFMAD32_32:
         if pc^.Args[3].Pos = mpLocal then PInt32(BASEPTR_3)^ := PUInt32(PPtrInt(MEMBASE_2)^ + PInt32(MEMBASE_0)^ * pc^.Args[1].Data.Addr)^
         else                              PInt32(MEMBASE_3)^ := PUInt32(PPtrInt(MEMBASE_2)^ + PInt32(MEMBASE_0)^ * pc^.Args[1].Data.Addr)^;
@@ -2732,8 +2751,12 @@ begin
 
       // --- DIV (div / /) ---
       bcDIV_i32:
+        {$IFDEF CPU32}
+        PInt32(MEMBASE_2)^ := Div32(PInt32(MEMBASE_0)^, PInt32(MEMBASE_1)^);
+        {$ELSE}
         if pc^.Args[2].Pos = mpLocal then PInt32  (BASEPTR_2)^ := PInt32  (MEMBASE_0)^ div PInt32  (MEMBASE_1)^
         else                              PInt32  (MEMBASE_2)^ := PInt32  (MEMBASE_0)^ div PInt32  (MEMBASE_1)^;
+        {$ENDIF}
       bcDIV_u32:
         if pc^.Args[2].Pos = mpLocal then PUInt32 (BASEPTR_2)^ := PUInt32 (MEMBASE_0)^ div PUInt32 (MEMBASE_1)^
         else                              PUInt32 (MEMBASE_2)^ := PUInt32 (MEMBASE_0)^ div PUInt32 (MEMBASE_1)^;
@@ -2752,8 +2775,12 @@ begin
 
       // --- MOD (mod) ---
       bcMOD_i32:
+        {$IFDEF CPU32}
+        PInt32(MEMBASE_2)^ := Mod32(PInt32(MEMBASE_0)^, PInt32(MEMBASE_1)^);
+        {$ELSE}
         if pc^.Args[2].Pos = mpLocal then PInt32  (BASEPTR_2)^ := PInt32  (MEMBASE_0)^ mod PInt32  (MEMBASE_1)^
         else                              PInt32  (MEMBASE_2)^ := PInt32  (MEMBASE_0)^ mod PInt32  (MEMBASE_1)^;
+        {$ENDIF}
       bcMOD_u32:
         if pc^.Args[2].Pos = mpLocal then PUInt32 (BASEPTR_2)^ := PUInt32 (MEMBASE_0)^ mod PUInt32 (MEMBASE_1)^
         else                              PUInt32 (MEMBASE_2)^ := PUInt32 (MEMBASE_0)^ mod PUInt32 (MEMBASE_1)^;
