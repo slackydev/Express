@@ -5819,7 +5819,7 @@ begin
       else
       begin
         Left := XTree_BinaryOp.Create(AsOperator(op.Token), Left, Right, FContext, Doc);
-        XTree_BinaryOp(Left).RealDiv := (op.Token = tkDIV) and (op.Value = '/');
+        XTree_BinaryOp(Left).RealDiv := FLape and (op.Token = tkDIV) and (op.Value = '/');
       end;
     end;
   end;

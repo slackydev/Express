@@ -32,6 +32,6 @@ changing the Express language. This folder measures that against Lape's own test
 
 Out of scope by design: 1-indexed strings outside `{$mode lape}`, Variant, WideString/UnicodeString, string
 copy-on-write beyond literals, and Lape-only switches such as `{$autoobjectify}`.
-`/` of two integers is a floating point number and `div` a whole one, as in FPC and Lape.
+`/` and `div` are the same operator, as in Oxygene. Under `{$mode lape}` `/` of two integers is a floating point number.
 
 Every Pascal change should report the new pass count and leave `tests/run_tests.xpr` unchanged.

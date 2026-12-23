@@ -1,5 +1,6 @@
+{$mode lape}
 program RealDivision;
-{ `/` of two integers is a floating point number, `div` stays whole }
+{ under Lape's mode `/` of two integers is a floating point number, `div` stays whole }
 type
   TRec = record X: Int32; end;
 

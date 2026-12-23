@@ -1042,7 +1042,7 @@ type
     ViaSetOp: string;         // a set operator: the set's intrinsic that does it
     ViaSetOpOnRight: Boolean; // the set is the right operand (a >= b is b <= a)
     FScaledPtr: Boolean;      // Pascal p + n: the step is being compiled scaled
-    RealDiv: Boolean;         // Pascal `/`: of two integers it is a Double, `div` is not
+    RealDiv: Boolean;         // Lape's `/`: of two integers it is a Double, `div` is not
 
     constructor Create(Operation:EOperator; ALeft, ARight: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     function ToString(offset:string=''): string; override;
@@ -11977,7 +11977,7 @@ var
     List.TypedAs := T;
   end;
 
-  // Pascal: 3 / 2 is 1.5. An `operator /` for the two types goes first
+  // Lape: 3 / 2 is 1.5. An `operator /` for the two types goes first
   procedure WidenRealDiv();
   var
     L, R: XType;
