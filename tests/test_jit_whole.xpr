@@ -401,3 +401,103 @@ func jw_widths(n: Int): String
 
 jw_check(jw_registers(50), '45451 43439 202781 3487 196270 133 1186', '9.1 seven variables and a call')
 jw_check(jw_widths(40), '24 24 -11032 54504 -884901848 3410065448 1186864948 3563026224 780', '9.2 every width')
+
+// --- such calls again: made through JitEntries,
+// and what still goes through the host (an error, a large parameter)
+type TJWEntryA = class
+  var k: Int
+  constructor Create(ak: Int)
+    self.k := ak
+  @virtual
+  func Rec(n: Int): Int
+    return 0
+  @virtual
+  func Many(b: TJWRec; s: String; f: Single; c: Char; w: UInt16; d: Double): String
+    return ''
+  @virtual
+  func Large(b: TJWBig; n: Int): Int
+    return 0
+  @virtual
+  func Boom(n: Int): Int
+    return 0
+
+type TJWEntryB = class(TJWEntryA)
+  @override
+  func Rec(n: Int): Int
+    if n = 0 then return self.k
+    return self.Rec(n - 1) + 1
+  @override
+  func Many(b: TJWRec; s: String; f: Single; c: Char; w: UInt16; d: Double): String
+    b.a += 1
+    return s + (b.a + b.c).ToStr() + ' ' + f.ToStr() + ' ' + Ord(c).ToStr() + ' ' + w.ToStr() + ' ' + d.ToStr()
+  @override
+  func Large(b: TJWBig; n: Int): Int
+    b.v[0] += n
+    return b.v[0] + b.v[15]
+  @override
+  func Boom(n: Int): Int
+    if n = 3 then raise Exception('boom')
+    return n
+
+type TJWEntryFn = lambda(Int): Int
+
+func jw_nil_object(): String
+  var o: TJWEntryA
+  try
+    return o.Boom(1).ToStr()
+  except on E: Exception do
+    return 'caught'
+
+func jw_nil_closure(): String
+  var f: TJWEntryFn
+  try
+    return f(1).ToStr()
+  except on E: Exception do
+    return 'caught'
+
+func jw_no_room(o: TJWEntryA): String
+  try
+    return o.Rec(100000000).ToStr()
+  except on E: Exception do
+    return 'caught'
+
+func jw_booms(o: TJWEntryA): Int
+  for var i: Int := 0; i < 1000; i += 1 do
+    try
+      Result += o.Boom(i & 7)
+    except on E: Exception do
+      Result += 10000
+
+func jw_many(o: TJWEntryA): String
+  var b: TJWRec
+  var big: TJWBig
+  b.a := 5
+  b.c := 7
+  big.v[0] := 1
+  big.v[15] := 20
+  for var i: Int := 0; i < 2; i += 1 do
+    Result += o.Many(b, 'x', 1.5, Chr(200), 60000, 2.25) + ' ' + o.Large(big, i).ToStr() + ';'
+
+func jw_captures(): Int
+  var a: Int := 1
+  var b: Int := 2
+  var f: TJWEntryFn := lambda(x: Int): Int => x + a * 10 + b * 100
+  var g: TJWEntryFn := lambda(x: Int): Int => x + 1
+  for var i: Int := 0; i < 100; i += 1 do
+    a := i
+    Result += f(i) + g(i)
+
+func jw_nested(f: TJWEntryFn; n: Int): Int
+  if n = 0 then return f(1)
+  return jw_nested(lambda(x: Int): Int => f(x) + n, n - 1)
+
+var jw_leaf: TJWEntryA := new TJWEntryB(4)
+jw_check(jw_leaf.Rec(1000).ToStr(),   '1004', '10.1 a virtual method that calls itself')
+jw_check(jw_many(jw_leaf),            'x13 1.5 200 60000 2.25 21;x13 1.5 200 60000 2.25 22;', '10.2 parameters of a virtual call')
+jw_check(jw_nil_object(),             'caught', '10.3 a nil object')
+jw_check(jw_nil_closure(),            'caught', '10.4 a nil closure')
+jw_check(jw_booms(jw_leaf).ToStr(),   '1253125', '10.5 a virtual method that raises')
+jw_check(jw_no_room(jw_leaf),         'caught', '10.6 no room for the frame')
+jw_check(jw_captures().ToStr(),       '79500', '10.7 captured variables')
+jw_check(jw_nested(lambda(x: Int): Int => x, 50).ToStr(), '1276', '10.8 closures in closures')
+jw_check(jw_leaf.Rec(1000).ToStr(),   '1004', '10.9 the same after the errors')
