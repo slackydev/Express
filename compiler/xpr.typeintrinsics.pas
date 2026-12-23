@@ -49,7 +49,7 @@ const
   // Variable names must match the FunctionDef arg names below.
 
   SRC_CONTAINS =
-    'var h := self.High()'                           + LineEnding +
+    'var h := self.Len() - 1'                           + LineEnding +
     JIT_RC_STATE                                     + LineEnding +
     'for(var i := 0; i <= h; i += 1) do'             + LineEnding +
     '  if(self[i] = Value)then'                      + LineEnding +
@@ -57,7 +57,7 @@ const
     'return False'                                   + LineEnding;
 
   SRC_INDEXOF =
-    'var h := self.High()'                           + LineEnding +
+    'var h := self.Len() - 1'                           + LineEnding +
     JIT_RC_STATE                                     + LineEnding +
     'for(var i := 0; i <= h; i += 1) do'             + LineEnding +
     '  if(self[i] = Value)then'                      + LineEnding +
@@ -69,7 +69,7 @@ const
     'if(self = nil) then return'                        + LineEnding +
     'self.SetLen(self.Len())  // its own items, if it is shared' + LineEnding +
     'Result := self[Index]'                             + LineEnding +
-    'var h := self.High()'                              + LineEnding +
+    'var h := self.Len() - 1'                              + LineEnding +
     JIT_RC_STATE                                        + LineEnding +
     'for(var j := Index; j < h; j += 1) do'             + LineEnding +
     '  self[j] := self[j + 1]'                          + LineEnding +
@@ -81,7 +81,7 @@ const
     'if(Index < 0) or (Index > self.Len()) then'        + LineEnding +
     '  self[-1] := Value'                               + LineEnding +
     'self.SetLen(self.Len() + 1)'                       + LineEnding +
-    'var h := self.High()'                              + LineEnding +
+    'var h := self.Len() - 1'                              + LineEnding +
     JIT_RC_STATE                                        + LineEnding +
     'for(var j := h; j > Index; j -= 1) do'             + LineEnding +
     '  self[j] := self[j - 1]'                          + LineEnding +
@@ -308,7 +308,7 @@ const
   SRC_SUM =
     'if(self = nil) then return 0'           + LineEnding +
     'var s := self[0]'                       + LineEnding +
-    'var h := self.High()'                   + LineEnding +
+    'var h := self.Len() - 1'                   + LineEnding +
     JIT_RC_STATE                             + LineEnding +
     'for(var i := 1; i <= h; i += 1) do'     + LineEnding +
     '  s += self[i]'                         + LineEnding +
@@ -317,7 +317,7 @@ const
   SRC_MIN =
     'if(self = nil) then return 0'           + LineEnding +
     'Result := self[0]'                      + LineEnding +
-    'var h := self.High()'                   + LineEnding +
+    'var h := self.Len() - 1'                   + LineEnding +
     JIT_RC_STATE                             + LineEnding +
     'for(var i := 1; i <= h; i += 1) do'     + LineEnding +
     '  if(self[i] < Result) then'            + LineEnding +
@@ -327,7 +327,7 @@ const
   SRC_MAX =
     'if(self = nil) then return 0'           + LineEnding +
     'Result := self[0]'                      + LineEnding +
-    'var h := self.High()'                   + LineEnding +
+    'var h := self.Len() - 1'                   + LineEnding +
     JIT_RC_STATE                             + LineEnding +
     'for(var i := 1; i <= h; i += 1) do'     + LineEnding +
     '  if(self[i] > Result) then'            + LineEnding +
@@ -339,7 +339,7 @@ const
     'if(self = nil) then return 0.0'                            + LineEnding +
     'if(self.Len() = 0) then return 0.0'                        + LineEnding +
     'var sum := 0.0'                                            + LineEnding +
-    'var h := self.High()'                                      + LineEnding +
+    'var h := self.Len() - 1'                                      + LineEnding +
     JIT_RC_STATE                                                + LineEnding +
     'for(var i := 0; i <= h; i += 1) do'                        + LineEnding +
     '  sum += Double(self[i])'                                  + LineEnding +
@@ -350,7 +350,7 @@ const
     'if(self.Len() = 0) then return 0.0'            + LineEnding +
     'var mean := self.Mean()'                       + LineEnding +
     'var sum := 0.0'                                + LineEnding +
-    'var h := self.High()'                          + LineEnding +
+    'var h := self.Len() - 1'                          + LineEnding +
     JIT_RC_STATE                                    + LineEnding +
     'for(var i := 0; i <= h; i += 1) do'            + LineEnding +
     '  var d := Double(self[i]) - mean'             + LineEnding +
@@ -850,7 +850,7 @@ begin
         for i := 0 to High(EnumT.MemberNames) do
         begin
           Branches[i].Labels.Init([IntLiteral(EnumT.MemberValues[i])]);
-          Branches[i].Body := ReturnStmt(StringLiteral(EnumT.MemberNames[i]));
+          Branches[i].Body := ReturnStmt(StringLiteral(EnumT.Scope + EnumT.MemberNames[i]));
         end;
 
         Body.List += XTree_Case.Create(
@@ -861,7 +861,7 @@ begin
           ExprList([
             ReturnStmt(
               BinOp(op_Add,
-                    BinOp(op_Add,StringLiteral('Invalid('),Call('IntToStr', [SelfId()])),
+                    BinOp(op_Add,StringLiteral(EnumT.Invalid + '('),Call('IntToStr', [SelfId()])),
                     StringLiteral(')')
               ))]),
           FContext, FDocPos
@@ -1362,7 +1362,7 @@ begin
   Body := ExprList();
   Body.List += Parse('__internal__', FContext,
     'self.SetLen(self.Len() + 1)' + LineEnding +
-    'self[self.High()] := Value'  + LineEnding);
+    'self[self.Len() - 1] := Value'  + LineEnding);
 
   Result := FunctionDef('Append', ['Value'], [pbCopy], [ItemType], nil, Body);
   Result.SelfType := SelfType;
@@ -1420,7 +1420,7 @@ begin
   ItemType := (SelfType as XType_Array).ItemType;
   Body := ExprList();
   Body.List += Parse('__internal__', FContext,
-    'Result := self[self.High()]'  + LineEnding +
+    'Result := self[self.Len() - 1]'  + LineEnding +
     'self.SetLen(self.Len() - 1)'  + LineEnding +
     'return Result'                + LineEnding);
 
@@ -1579,7 +1579,7 @@ begin
   Body := ExprList();
   Body.List += Parse('__internal__', FContext,
     'if(self.Len() != Other.Len()) then return False'  + LineEnding +
-    'var h := self.High()'                             + LineEnding +
+    'var h := self.Len() - 1'                             + LineEnding +
     JIT_RC_STATE                                       + LineEnding +
     'for(var i:=0; i<=h; i += 1) do'                   + LineEnding +
     '  if(self[i] != Other[i]) then'                   + LineEnding +
@@ -1613,7 +1613,7 @@ begin
   Body := ExprList();
   Body.List += Parse('__internal__', FContext,
     'if(self.Len() != Other.Len()) then return True'  + LineEnding +
-    'var h := self.High()'                             + LineEnding +
+    'var h := self.Len() - 1'                             + LineEnding +
     JIT_RC_STATE                                       + LineEnding +
     'for(var i:=0; i<=h; i += 1) do'                   + LineEnding +
     '  if(self[i] != Other[i]) then'                   + LineEnding +
@@ -2197,7 +2197,7 @@ begin
   Src :=
     'var res := ' + Q+Q                                  + LineEnding +
     'var i := 0'                                         + LineEnding +
-    'var h := self.High()'                               + LineEnding +
+    'var h := self.Len() - 1'                               + LineEnding +
     'var argIdx := 0'                                    + LineEnding +
     'var spec := ' + Q+Q                                 + LineEnding +
     'while i <= h do'                                    + LineEnding +

@@ -1,0 +1,9 @@
+2 1 3
+True False
+[{X = 0, Y = 0}]
+B MK O OK B NK DK HK
+6 6
+6 5 False
+True True
+4
+5

@@ -67,6 +67,7 @@ type
     // the units this file uses (and its own name), in XprCase: `Unit.Name`
     // is that unit's Name
     FLape: Boolean;      // {$mode lape}
+    FScopedEnums: Boolean; // {$scopedenums on}
     FUsedUnits: array of string;
 
     // -- static-array lowering: what the parser knows about types and variables
@@ -868,9 +869,9 @@ begin
 
   case Name of
     // Lape switches
-    'autoinvoke', 'scopedenums', 'coperators', 'booleval', 'b',
+    'autoinvoke', 'coperators', 'booleval', 'b',
     'explicitself', 'memoryinit', 'autoobjectify', 'constaddress',
-    'loose', 'x', 'extendedsyntax',
+    'loose', 'loosesemicolon', 'loosesyntax', 'x', 'extendedsyntax',
     // FPC / Delphi switches with no meaning here
     'modeswitch', 'h', 'longstrings', 'notes', 'warnings',
     'warn', 'apptype', 'codepage', 'smartlink', 'optimization', 'packrecords',
@@ -889,7 +890,13 @@ begin
         begin
           FLape := True;
           FContext.FSettings.OneBasedStrings := True;
+          FContext.NominalMethods := True;
         end;
+        Exit;
+      end;
+    'scopedenums':
+      begin
+        FScopedEnums := (Cmd[Length(Cmd)] = '+') or (XprCase(Arg) = 'on');
         Exit;
       end;
     'error', RAISE_ERROR:
@@ -1585,6 +1592,10 @@ begin
     ImportNode.UsesUnit := True;
     if IsUnit then Insert(XTree_Node(ImportNode), Sections[0], 0)
     else           Insert(XTree_Node(ImportNode), RootNodes, 0);
+    ImportNode := XTree_ImportUnit.Create('system/lape.xpr', '', FContext, DocPos);
+    ImportNode.UsesUnit := True;
+    if IsUnit then Insert(XTree_Node(ImportNode), Sections[0], 0)
+    else           Insert(XTree_Node(ImportNode), RootNodes, 0);
   end;
 
   if IsUnit then
@@ -2054,9 +2065,23 @@ var
 begin
   isPacked := False;
 
-  // Lape/Delphi strict alias:  TFoo = type Double.  Kept as a plain alias for now.
-  if Current.Token = tkKW_TYPE then
-    Next();
+  // Lape/Delphi strict alias:  TFoo = type Double.  A plain alias in Delphi code.
+  // In Lape it is a type of its own: TBar's methods are its as well, not the
+  // other way around, and not those of another `type TBar`.
+  if NextIf(tkKW_TYPE) and FLape then
+  begin
+    Result := ResolveParseType(ParseTypeDefinition());
+    if Result = nil then Exit;
+    PType := Result;
+    if (PType is XType_Array) and (PType.BaseType = xtArray) then        Result := XType_Array.Create(XType_Array(PType).ItemType)
+    else if (PType is XType_Pointer) and (PType.BaseType = xtPointer) then Result := XType_Pointer.Create(XType_Pointer(PType).ItemType)
+    else if (PType is XType_Integer) and (PType.BaseType in XprIntTypes) then Result := XType_Integer.Create(PType.BaseType)
+    else if PType is XType_Float then   Result := XType_Float.Create(PType.BaseType)
+    else Exit;
+    Result.StrictOf := PType;
+    FContext.AddManagedType(Result);
+    Exit;
+  end;
 
   // Integer subrange:  0..64,  -5..5.  Lowered to its base integer type.
   if (Current.Token = tkINTEGER) or ((Current.Token = tkMINUS) and (Peek(1).Token = tkINTEGER)) then
@@ -2329,7 +2354,7 @@ begin
   SetLength(Values, 0);
 
   // enum(Off, On)
-  while Current.Token in [tkIDENT, tkKW_ON] do
+  while Current.Token in [tkIDENT, tkKW_ON, tkKW_BREAK, tkKW_CONTINUE] do
   begin
     EnumName := Current.Value;
     Next();
@@ -2354,6 +2379,18 @@ begin
   Consume(tkRPARENTHESES);
 
   ET := XType_Enum.Create(Names, Values);
+  // Lape: at least 4 bytes, as a host's functions expect
+  if FLape and (XprTypeSize[ET.BaseType] < 4) then ET.BaseType := xtInt32;
+  // and the text of a member is TColor.Red if that is how it has to be written
+  if FLape then
+  begin
+    ET.Invalid := 'InvalidEnum';
+    if (Scoped or FScopedEnums) and (TypeName <> '') then
+      ET.Scope := TypeName + '.';
+    // set of enum(a, b): members of the set's name
+    if Pos('!', ET.Scope) = 1 then
+      ET.Scope := StringReplace(System.Copy(ET.Scope, 2, Length(ET.Scope)), '.elem.', '.', []);
+  end;
   FContext.AddManagedType(ET);
   if TypeName <> '' then ET := SameType(TypeName, ET) as XType_Enum;
   if not Scoped then
@@ -4459,6 +4496,13 @@ begin
   begin
     // Pure catch-all except block (no 'on' handlers)
     SetLength(ElseNodes, 0);
+    // Lape has no exception objects, only GetExceptionMessage() (containers.pas)
+    if FLape then
+      ElseNodes += XTree_Assign.Create(op_Asgn,
+        XTree_Identifier.Create('__ExceptionMessage', FContext, DocPos),
+        XTree_Field.Create(XTree_Identifier.Create('_e', FContext, DocPos),
+                           XTree_Identifier.Create('Message', FContext, DocPos), FContext, DocPos),
+        FContext, DocPos);
     while not (Current.Token in [tkKW_END, tkKW_FINALLY, tkUNKNOWN]) do
     begin
       if Current.Token = tkSEMI then begin Next(); Continue; end;
@@ -4466,6 +4510,16 @@ begin
       NextIf(tkSEMI);
     end;
     ElseBody := XTree_ExprList.Create(ElseNodes, FContext, DocPos);
+    if FLape then
+    begin
+      CurHandler.VarName := '_e';
+      CurHandler.ExceptionType := XType.Create(xtUnknown);
+      CurHandler.ExceptionType.Name := 'Exception';
+      FContext.AddManagedType(CurHandler.ExceptionType);
+      CurHandler.Body := ElseBody;
+      Handlers.Add(CurHandler);
+      ElseBody := nil;
+    end;
   end;
 
   // try .. except .. finally .. end (Lape) = try-finally around try-except
@@ -5468,8 +5522,10 @@ begin
         // [a, b..c] is only meaningful as the right side of `in`, which fills in Left
         if HasRange then
           Result := XTree_RangeList.Create(Args, RangeHi, FContext, Doc)
-        else
+        else begin
           Result := XTree_InitializerList.Create(Args, FContext, Doc);
+          XTree_InitializerList(Result).MayBeShort := FLape;
+        end;
       end;
 
     // specialize TDict<string, Int32>.Create(...): the specialized type by name
@@ -5511,6 +5567,13 @@ begin
     if IsPascalUnary(Current.Token) then
     begin
       op := Current; Next();
+
+      // Low(Int64): the number after the minus does not fit by itself
+      if (op.Token = tkMINUS) and (Current.Token = tkINTEGER) and (Current.Value = '9223372036854775808') then
+      begin
+        Next();
+        Exit(XTree_Int.Create('-9223372036854775808', FContext, Doc));
+      end;
 
       // Manually map Pascal unary operators to Express AST operators
       // to bypass AsOperator raising an exception for unmapped tokens like tkAT.
@@ -5607,6 +5670,12 @@ begin
 
     // After a dot comes a member name, never a builtin form (r.Inc(), x.Exit)
     if (op.Token = tkDOT) and (Current.Token = tkIDENT) then
+    begin
+      Right := XTree_Identifier.Create(Current.Value, FContext, DocPos);
+      Next();
+    end else
+    // Enum.Continue: no keywords in Pascal
+    if (op.Token = tkDOT) and (Current.Token in [tkKW_BREAK, tkKW_CONTINUE]) then
     begin
       Right := XTree_Identifier.Create(Current.Value, FContext, DocPos);
       Next();

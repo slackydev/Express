@@ -113,10 +113,9 @@ operator != (a: String; b: Char): Bool
   Result := a != ('' + b)
 
 // arr + item appends (Lape), arr + arr concatenates
-operator + <T>(a: array of T; b: T): array of T
+operator + <T, U>(a: array of T; b: U): array of T
   Result := a.Copy()
-  Result.Append(b)
-
+  Result += b
 
 @inline
 func Pred<T>(x: T): T

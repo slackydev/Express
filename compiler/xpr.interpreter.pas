@@ -2067,7 +2067,9 @@ begin
   if ResetExceptions then
   begin
     Self.CurrentException := nil;
-    FillChar(Self.NativeTemplates, SizeOf(Self.NativeTemplates), 0);
+    // (a thread, or a function that the host calls, uses those of the program)
+    if not Self.IsThread then
+      FillChar(Self.NativeTemplates, SizeOf(Self.NativeTemplates), 0);
   end;
 
   // Run loop with exception catch wrappers

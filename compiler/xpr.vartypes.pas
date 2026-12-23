@@ -225,6 +225,8 @@ type
   XType_Enum = class(XType_Ordinal)
     MemberNames:  TStringArray;
     MemberValues: array of Int64;
+    Scope:        string; // what ToStr has before the name of a member
+    Invalid:      string; // and what for a value that has none: Invalid(7)
 
     constructor Create(const ANames:  TStringArray;
                        const AValues: array of Int64); reintroduce; virtual;
@@ -1380,9 +1382,9 @@ end;
 function XType_Lambda.CanAssign(Other: XType): Boolean;
 begin
   Result := inherited;
-  // Also accept a plain func — it will be auto-wrapped at codegen time
+  // Also accept a plain func of this signature: it will be auto-wrapped at codegen time
   if not Result then
-    Result := (Other is XType_Method) and not (Other is XType_Lambda);
+    Result := (Other is XType_Method) and Self.FieldTypes.Data[0].CanAssign(Other);
 end;
 
 function XType_Lambda.ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType;
@@ -1665,6 +1667,7 @@ var i: Int32; MinV, MaxV: Int64;
 begin
   inherited Create;
 
+  Invalid := 'Invalid';
   SetLength(MemberNames,  Length(ANames));
   SetLength(MemberValues, Length(AValues));
   for i := 0 to High(ANames) do

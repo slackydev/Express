@@ -5,6 +5,7 @@ unit testlape;
   that an object's natives go through.
 }
 {$i header.inc}
+{$IF DEFINED(CPUI386) AND DEFINED(LINUX)}{$DEFINE I386_CDECL}{$ENDIF}
 
 interface
 
@@ -17,6 +18,7 @@ uses
   {$IFDEF UNIX}dynlibs,{$ENDIF}
   xpr.libffi,
   xpr.Types,
+  xpr.Express,
   xpr.Lape;
 
 type
@@ -38,6 +40,16 @@ type
   PPoint = ^TPoint;
   TPointArray = array of TPoint;
   PPointArray = ^TPointArray;
+
+  // Methods of the script that the host calls. In cdecl where 32-bit Linux
+  // would have `register`: its libffi crashes in a closure of that convention.
+  TJoinEvent  = function(N: Integer; const Text: String; P: TPoint): String of object; {$IFDEF I386_CDECL}cdecl;{$ENDIF}
+  TCountEvent = function(N: Integer; Value: Double): Integer of object; {$IFDEF I386_CDECL}cdecl;{$ENDIF}
+
+const
+  EVENT_ABI = {$IFDEF I386_CDECL}FFI_CDECL{$ELSE}FFI_DEFAULT_ABI{$ENDIF};
+
+type
   PStringArray = ^TStringArray;
 
   // a set within a record: both sides must have it in the same size
@@ -70,6 +82,13 @@ type
     procedure Execute; override;
   end;
 
+  TWorker = class(TThread)
+    Method: PExpressMethod;
+    Param: Int32;
+    Error: string;
+    procedure Execute; override;
+  end;
+
   TPauser = class(TThread)
     Compiler: TExpressCompiler;
     StoodStill, WentOn: Boolean;
@@ -80,6 +99,7 @@ var
   Output: string;         // what the script wrote
   Images: Int32;          // how many are alive
   Speed: Int32 = 10;      // a variable of the host's
+  Counter: TMethod;       // an event that the script set
   Compiler: TExpressCompiler;
   Failed: Int32;
 
@@ -233,6 +253,21 @@ begin
   Compiler.Pause();
   Sleep(20);
   Compiler.Stop();
+end;
+
+procedure TWorker.Execute;
+var Runner: TExpressCodeRunner;
+begin
+  Runner := TExpressCodeRunner.Create(Compiler);
+  try
+    try
+      Runner.Run(Method, [@Param]);
+    except
+      on E: Exception do Error := E.Message;
+    end;
+  finally
+    Runner.Free();
+  end;
 end;
 
 procedure TStopper.Execute;
@@ -404,7 +439,7 @@ end;
 procedure _Image_Copy(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
   with PPHostImage(Params^[0])^^ do
-    PPointer(Result)^ := Compiler.NewObject('TImage', THostImage.Create(Width, Height));
+    PPointer(PPointer(Result)^)^ := THostImage.Create(Width, Height);
 end;
 
 procedure _Lock_Create(const Params: PParamArray; const Result: Pointer); cdecl;
@@ -420,6 +455,53 @@ end;
 procedure _Lock_Count(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
   PInt32(Result)^ := PHostLock(Params^[0])^.Count;
+end;
+
+// two objects in an array: they are the host's to make
+procedure _Images(const Params: PParamArray; const Result: Pointer); cdecl;
+type
+  PPointers = ^TPointers;
+  TPointers = array of Pointer;
+begin
+  SetLength(PPointers(Result)^, 2);
+  PPointers(Result)^[0] := Compiler.NewObject('TImage', THostImage.Create(2, 3));
+  PPointers(Result)^[1] := Compiler.NewObject('TImage', THostImage.Create(4, 5));
+end;
+
+procedure _Join(const Params: PParamArray; const Result: Pointer); cdecl;
+var P: TPoint;
+begin
+  P.X := 7; P.Y := 8;
+  PAnsiString(Result)^ := '<' + TJoinEvent(PMethod(Params^[0])^)(5, PAnsiString(Params^[1])^, P) + '>';
+end;
+
+procedure _SetCounter(const Params: PParamArray); cdecl;
+begin
+  Counter := PMethod(Params^[0])^;
+end;
+
+procedure _GetCounter(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  PMethod(Result)^ := Counter;
+end;
+
+procedure _Count(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  if Counter.Code = nil then PInt32(Result)^ := -1
+  else PInt32(Result)^ := TCountEvent(Counter)(PInt32(Params^[0])^, 2.5);
+end;
+
+// runs the method in a thread, and waits for it
+procedure _InThread(const Params: PParamArray); cdecl;
+var Worker: TWorker;
+begin
+  Worker := TWorker.Create(True);
+  Worker.Method := Compiler.KeepMethod(Params^[0]);
+  Worker.Param  := PInt32(Params^[1])^;
+  Worker.Start();
+  Worker.WaitFor();
+  if Worker.Error <> '' then Output += 'error: ' + Worker.Error + '|';
+  Worker.Free();
 end;
 
 procedure _BaseClass_Free(const Params: PParamArray); cdecl;
@@ -474,6 +556,16 @@ begin
     addGlobalFunc('procedure TImage.Resize(W, H: Integer);', @_Image_Resize);
     addGlobalFunc('function TImage.Area: Integer;', @_Image_Area);
     addGlobalFunc('function TImage.Copy: TImage;', @_Image_Copy);
+
+    addGlobalFunc('function Images: array of TImage;', @_Images);
+
+    addGlobalType('function(N: Integer; const Text: String; P: TPoint): String of object', 'TJoinEvent', EVENT_ABI);
+    addGlobalType('function(N: Integer; Value: Double): Integer of object', 'TCountEvent', EVENT_ABI);
+    addGlobalFunc('function Join(Event: TJoinEvent; Text: String): String;', @_Join);
+    addGlobalFunc('procedure SetCounter(Event: TCountEvent);', @_SetCounter);
+    addGlobalFunc('function GetCounter: TCountEvent;', @_GetCounter);
+    addGlobalFunc('function Count(N: Integer): Integer;', @_Count);
+    addGlobalFunc('procedure InThread(Method: procedure(N: Integer) of object; N: Integer);', @_InThread);
 
     // the script holds the host's own pointer
     addGlobalType('type Pointer', 'TBaseClass');
@@ -786,7 +878,60 @@ begin
       '  WriteLn(SumBytes(a[1], 3));',
       '  try raise ''text''; except WriteLn(''caught''); end;',
       'end.']),
-      '401 502|[LEFT, RIGHT] 8 5|9|caught|');
+      '401 502|[EAlign.LEFT, EAlign.RIGHT] 8 5|9|caught|');
+
+    Report('objects in an array', RunOutput([
+      'var a: array of TImage;',
+      'begin',
+      '  a := Images(); WriteLn(a[0].Area(), '' '', a[1].Area(), '' '', a[1].Copy().Width);',
+      'end.']),
+      '6 20 4|');
+    Report('objects in an array, freed', IntToStr(Images), '0');
+
+    Report('events', RunOutput([
+      'type TBox = record Base: Integer; end;',
+      'function TBox.Add(N: Integer; Value: Double): Integer;',
+      'begin',
+      '  Result := Base + Round(N * Value);',
+      'end;',
+      'function Describe(N: Integer; const Text: String; P: TPoint): String;',
+      'begin',
+      '  Result := Text + ToStr(N) + ''-'' + ToStr(P.X) + ''-'' + ToStr(P.Y);',
+      'end;',
+      'function Failing(N: Integer; const Text: String; P: TPoint): String;',
+      'begin',
+      '  Fail(Text);',
+      'end;',
+      'var b: TBox; e: TCountEvent; i: Integer;',
+      'begin',
+      '  WriteLn(Count(1));',
+      '  WriteLn(Join(@Describe, ''a''));',
+      '  b.Base := 100; SetCounter(@b.Add); WriteLn(Count(2));',
+      '  e := GetCounter(); WriteLn(Count(4), '' '', e(6, 0.5));',
+      '  SetCounter(nil); WriteLn(Count(1), '' '', Assigned(GetCounter()));',
+      '  for i := 1 to 100 do Join(@Describe, ''again'');',
+      '  Join(@Failing, ''event''); // stops the script',
+      '  while True do Speed := 1;',
+      'end.']),
+      '-1|<a5-7-8>|105|110 103|-1 False|the host says no: event [script.simba 12:3]|calls: 1|');
+
+    Report('methods in threads', RunOutput([
+      'var Total: Integer;',
+      'procedure Work(N: Integer);',
+      'var i: Integer; s: String;',
+      'begin',
+      '  for i := 1 to N do begin Total += i; s += ''x''; end;',
+      '  WriteLn(''worked '', Length(s));',
+      'end;',
+      'procedure Bad(N: Integer);',
+      'begin',
+      '  Fail(''thread'');',
+      'end;',
+      'begin',
+      '  InThread(@Work, 1000); WriteLn(Total);',
+      '  InThread(@Bad, 1); WriteLn(''on'');',
+      'end.']),
+      'worked 1000|500500|error: script.simba:10:3: runtime error: the host says no: thread|on|');
 
     Speed := 0;
     Pauser := TPauser.Create(True);

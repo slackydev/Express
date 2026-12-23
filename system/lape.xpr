@@ -1,0 +1,22 @@
+// What Lape's methods of arrays do otherwise than Express's: for scripts in
+// {$mode lape}, which import this without asking.
+
+// the distinct items of self that are not in other
+func array.Difference<T>(other: array of T): array of T
+  for (var i := 0; i < self.Len(); i += 1) do
+    if not other.Contains(self[i]) and not Result.Contains(self[i]) then Result.Append(self[i])
+
+// the distinct items in just one of the two
+func array.SymDifference<T>(other: array of T): array of T
+  Result := self.Difference(other)
+  var rest := other.Difference(self)
+  for (var i := 0; i < rest.Len(); i += 1) do
+    Result.Append(rest[i])
+
+// the first `size` bytes of the two are the same
+func CompareMem<A, B>(ref l: A; ref r: B; size: Int): Bool
+  var p: ^UInt8 := Addr(l)
+  var q: ^UInt8 := Addr(r)
+  for (var i := 0; i < size; i += 1) do
+    if p[i] != q[i] then return False
+  Result := True

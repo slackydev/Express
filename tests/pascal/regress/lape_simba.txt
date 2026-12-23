@@ -1,0 +1,24 @@
+hi
+hi
+hi
+False False
+False
+True
+1 2
+2 1
+[1, 2147483647, -2147483648]
+ea eb ec 4
+TScoped.B TScoped.A InvalidEnum(7) eb
+xaaaaaabab
+1
+[{X = 1, Y = 1}] [{X = 1, Y = 1}, {X = 5, Y = 5}]
+False True 2
+[1]
+[{X = 3, Y = 3}] True
+True False
+True False
+2
+[1, 1, 9] 9
+True False
+oops
+9223372036854775807 -9223372036854775808
