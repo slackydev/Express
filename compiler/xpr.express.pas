@@ -22,6 +22,7 @@ uses
   SysUtils, Classes, Variants,
   xpr.Types,
   xpr.Errors,
+  xpr.Dictionary,
   xpr.Tokenizer,
   xpr.CompilerContext,
   xpr.Vartypes,
@@ -88,6 +89,10 @@ type
     FUnitCache: TUnitCache;  // precompiled units, nil: compile from source
     FOwnsUnitCache: Boolean;
     FLanguage: EExpressLanguage;
+    FOnOutput: TOutputEvent;
+    FOnRuntimeError: TRuntimeErrorEvent;
+    FHostSources: THostSources;
+    FHostNatives: THostNatives;
 
     // --- Statistics ---
     FParseTimeMs: Double;
@@ -114,6 +119,19 @@ type
     constructor Create;
     destructor Destroy; override;
 
+    // Pascal source of the host's own: types, routines and variables that every
+    // Pascal program has, compiled in front of it in the order they were added.
+    // Name is what positions in it say. AddNative gives such source, by name, a
+    // routine (called as those of Bind.AddFunction) or a variable: it declares
+    // them with a header and `external '!host' name 'X'`.
+    procedure AddSource(const Name, Text: string);
+    procedure AddNative(const Name: string; Addr: Pointer);
+    procedure ClearSources;
+
+    // A new object of a class the compiled program has, its fields zero and
+    // no constructor called: what a native returns as its result
+    function NewObject(const AClass: string): Pointer;
+
     property Context: TCompilerContext read FContext;
     property Bind: TExpressBinder read FBinder;
 
@@ -127,6 +145,15 @@ type
     function ExportUnit(const FileName, Dir: string): string;
     function CompileTime: Double;
     procedure Run(FromPosition: PtrUInt = 0);
+
+    // From another thread: the program stops as soon as it can, running its
+    // finally blocks, and Run returns. No error is reported.
+    procedure Stop();
+
+    // Where output and unhandled errors go, from the next Run or SetupVM on
+    // (see xpr.errors). Without one: to stdout.
+    property OnOutput: TOutputEvent read FOnOutput write FOnOutput;
+    property OnRuntimeError: TRuntimeErrorEvent read FOnRuntimeError write FOnRuntimeError;
 
     function RunCode(const ACode: string; const ASourceName: string = '__main__'; ALanguage: EExpressLanguage = xlExpress): Variant;
     function RunFile(const AFileName: string): Variant;
@@ -330,6 +357,7 @@ begin
   inherited;
   FContext := TCompilerContext.Create();
   FBinder := TExpressBinder.Create(Self);
+  FHostNatives := THostNatives.Create(@HashStr);
   FIsCompiled := False;
   FSystemImported := False;
   CacheTypes;
@@ -427,6 +455,7 @@ begin
   for i := 0 to Paths.High do
     if Paths.Data[i] <> 'system' then
       FContext.LibrarySearchPaths.Add(Paths.Data[i]);
+  FContext.OnDiagnostic := Old.OnDiagnostic;
   FSystemImported := False;
   FTree := nil;
   FBinder.Replay(Old);
@@ -470,6 +499,7 @@ begin
   FContextUsed := True;
   FContext.MainFileContents := ACode;
   FContext.MainFileName := ASourceName;
+  FContext.HostNatives  := FHostNatives;
   FBinder.ApplyValueVars;
   EnsureSystemImported;
   if ALanguage = xlPascal then
@@ -536,6 +566,33 @@ begin
     Builder.Free;
     CacheTypes;   // the builder has set them to its own
   end;
+end;
+
+procedure TExpress.AddSource(const Name, Text: string);
+begin
+  SetLength(FHostSources, Length(FHostSources) + 1);
+  FHostSources[High(FHostSources)].Name := Name;
+  FHostSources[High(FHostSources)].Text := Text;
+end;
+
+procedure TExpress.AddNative(const Name: string; Addr: Pointer);
+begin
+  FHostNatives[Name] := Addr;
+end;
+
+procedure TExpress.ClearSources;
+begin
+  FHostSources := nil;
+  FHostNatives.Clear();
+end;
+
+function TExpress.NewObject(const AClass: string): Pointer;
+var T: XType;
+begin
+  T := FContext.GetType(AClass);
+  if not FIsCompiled or not (T is XType_Class) then
+    raise EExpressError.CreateFmt('The program has no class `%s`', [AClass]);
+  Result := FInterpreter.NewObject(FEmitter.Bytecode, XType_Class(T).ClassID, XType_Class(T).GetInstanceSize());
 end;
 
 // By the extension
@@ -612,8 +669,14 @@ begin
   // Route to the correct pipeline based on requested language
   if ALanguage = xlPascal then
   begin
-    CompilePrelude(FContext);
-    tokens := TokenizePascal(ASourceName, ACode, FContext.IncludeSearchPaths());
+    CompilePrelude(FContext, FHostSources = nil);
+    if FHostSources = nil then
+      tokens := TokenizePascal(ASourceName, ACode, FContext.IncludeSearchPaths())
+    else
+    begin
+      FContext.HostSources := FHostSources;
+      tokens := TokenizePascalHost(FHostSources, ASourceName, ACode, FContext.IncludeSearchPaths());
+    end;
     FTree := ParsePascal(tokens, FContext);
   end
   else
@@ -659,6 +722,8 @@ begin
 
   ReleaseRunState;
   FInterpreter := TInterpreter.New(FEmitter, FromPosition, []);
+  FInterpreter.OnOutput       := FOnOutput;
+  FInterpreter.OnRuntimeError := FOnRuntimeError;
   FInterpreter.HasCreatedJIT := False;
 
   StartHeapUsed := GetFPCHeapStatus().CurrHeapUsed;
@@ -677,6 +742,11 @@ begin
   end;
 end;
 
+procedure TExpress.Stop();
+begin
+  FInterpreter.RunCode := VM_SOFT_STOP;
+end;
+
 procedure TExpress.SetupVM();
 begin
   if not FIsCompiled then
@@ -684,6 +754,8 @@ begin
 
   ReleaseRunState;
   FInterpreter := TInterpreter.New(FEmitter, 0, []);
+  FInterpreter.OnOutput       := FOnOutput;
+  FInterpreter.OnRuntimeError := FOnRuntimeError;
   FInterpreter.HasCreatedJIT := False;
 end;
 

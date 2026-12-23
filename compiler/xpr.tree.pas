@@ -282,6 +282,8 @@ type
     // also lets the rest of the declaring file use it
     Visibility: EFieldVisibility;
     UnitWide: Boolean;
+    // not '': no variable of the program's, but the host's of that name
+    HostName: string;
 
     constructor Create(AVariables: XIdentNodeList; AExpr: XTree_Node; AType: XType; Constant:Boolean; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     constructor Create(AVariable: string; AExpr: XTree_Node; AType: XType; Constant:Boolean; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
@@ -761,6 +763,12 @@ type
     function Copy(): XTree_Node; override;
   end;
 
+  // Between the host's source and the program's: what came before it is in
+  // sight everywhere, as the system library is (see TCompilerContext.StartProgram)
+  XTree_ProgramStart = class(XTree_Node)
+    function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+  end;
+
   (* exeptions *)
   XTree_Raise = class(XTree_Node)
     ExceptionObject: XTree_Node;
@@ -1083,7 +1091,8 @@ type
   end;
 
 function CompileAST(astnode:XTree_Node; writeTree: Boolean=False; doFree:Boolean = True): TIntermediateCode;
-procedure CompilePrelude(ctx: TCompilerContext);
+// Start: False when source of the host's follows, which has a XTree_ProgramStart
+procedure CompilePrelude(ctx: TCompilerContext; Start: Boolean = True);
 function StaticRangeHeader(Count: Int64): Pointer;
 function StaticRangeCount(P: Pointer): Int64;
 
@@ -1762,7 +1771,7 @@ end;
   comes out the same whatever the program is, and a precompiled unit can refer
   to it.
 *)
-procedure CompilePrelude(ctx: TCompilerContext);
+procedure CompilePrelude(ctx: TCompilerContext; Start: Boolean);
 var
   Root: XTree_ExprList;
   Settings: TCompilerSettings;
@@ -1776,7 +1785,7 @@ begin
     Root.Free();
   end;
   ctx.FSettings := Settings;
-  ctx.StartProgram();
+  if Start then ctx.StartProgram();
 end;
 
 function CompileAST(astnode: XTree_Node; writeTree: Boolean = False; doFree: Boolean = True): TIntermediateCode;
@@ -3075,6 +3084,13 @@ begin
   if Self.VarType <> nil then
     ctx.ResolveToFinalType(Self.VarType);
 
+  if Self.HostName <> '' then
+  begin
+    for i := 0 to Self.Variables.High do
+      ctx.AddExternalVar(ctx.HostNative(Self.HostName, FDocPos), Self.Variables.Data[i].Name, Self.VarType);
+    Exit(NullResVar);
+  end;
+
   if (Self.VarType is XType_StaticArray) and StaticHasManaged(ctx, Self.VarType) then
     ctx.RaiseExceptionFmt('Static arrays of managed items (strings, dynamic arrays, classes) are not supported yet: `%s`',
       [Self.VarType.ToString()], FDocPos);
@@ -4154,8 +4170,9 @@ begin
   if Result = nil then
     ctx.RaiseExceptionFmt('Undefined class type `%s`', [Self.ClassIdent], FDocPos);
 
-  // TRec.Create(..) of a Pascal record constructor: a call, its result is the record
-  if (Result is XType_Record) and (ctx.TryGetVar('!' + Self.ClassIdent + '.' + RecordCtorName()).VarType <> nil) then
+  // TRec.Create(..) of a Pascal record constructor, or of a static function
+  // Create of any type that is no class: a call, its result is the T
+  if not (Result is XType_Class) and (ctx.TryGetVar('!' + Self.ClassIdent + '.' + RecordCtorName()).VarType <> nil) then
     Exit;
   if not (Result is XType_Class) then
     ctx.RaiseExceptionFmt('`new` needs a class type, but `%s` is of kind %s', [Self.ClassIdent, BT2S(Result.BaseType)], FDocPos);
@@ -4177,7 +4194,7 @@ begin
 
   if Self.ClassTyp = nil then
     ctx.RaiseExceptionFmt('Undefined class type `%s`', [Self.ClassIdent], FDocPos);
-  if (Self.ClassTyp is XType_Record) and (ctx.TryGetVar('!' + Self.ClassIdent + '.' + RecordCtorName()).VarType <> nil) then
+  if not (Self.ClassTyp is XType_Class) and (ctx.TryGetVar('!' + Self.ClassIdent + '.' + RecordCtorName()).VarType <> nil) then
   begin
     with XTree_Invoke.Create(XTree_Identifier.Create('!' + Self.ClassIdent + '.' + RecordCtorName(), ctx, FDocPos),
                              Self.Args, ctx, FDocPos) do
@@ -5134,6 +5151,8 @@ var
   defVal, defCompiled: TXprVar;
   VMTEntries: TVMList;
   k: Int32;
+  HostName: Variant;
+  HostAddr: Pointer;
 begin
   if PreCompiled then
     Exit(methodVar);
@@ -5265,6 +5284,19 @@ begin
   i := ctx.RegMethod(Name, methodVar, FDocPos);
   if ctx.IsInsideFunction() and (SelfType = nil) and (ctx.Generating = 0) and (ctx.DetachedCompile = 0) then
     ctx.NoteNested(i);
+
+  // one of the host's own: called directly, there is no body to compile
+  if Self.Values.Get('native', HostName) then
+  begin
+    HostAddr := ctx.HostNative(VarToStr(HostName), FDocPos);
+    if HostAddr <> nil then
+    begin
+      ctx.Variables.Data[i].Addr   := PtrInt(HostAddr);
+      ctx.Variables.Data[i].MemPos := mpHeap;
+      methodVar     := ctx.Variables.Data[i];
+      FullyCompiled := True;
+    end;
+  end;
 
   // If this was a class method, we need to update the compile-time VMT entry
   // with the final, complete method type definition.
@@ -7234,6 +7266,26 @@ begin
         [XTree_Int.Create(IntToStr(Bound), ctx, FDocPos)], ctx, FDocPos);
       FStaticNode.FSettings := Self.FSettings;
       Exit(True);
+    end;
+
+    // {$zerobasedstrings off}: Low(s) is 1 and High(s) its length
+    if FSettings.OneBasedStrings and ((Name = 'high') or (Name = 'low')) then
+    begin
+      Target := nil;
+      if (SelfExpr <> nil) and (Length(Args) = 0) then Target := SelfExpr;
+      if (SelfExpr = nil)  and (Length(Args) = 1) then Target := Args[0];
+      if (Target <> nil) and (SafeResType(Target) <> nil) and (SafeResType(Target).BaseType in XprStringTypes) then
+      begin
+        if Name = 'low' then
+          FStaticNode := XTree_Int.Create('1', ctx, FDocPos)
+        else
+        begin
+          FStaticNode := XTree_Invoke.Create(XTree_Identifier.Create('Len', ctx, FDocPos), [], ctx, FDocPos);
+          XTree_Invoke(FStaticNode).SelfExpr := Target;
+        end;
+        FStaticNode.FSettings := Self.FSettings;
+        Exit(True);
+      end;
     end;
 
     Target := nil;
@@ -9832,6 +9884,13 @@ end;
 function XTree_Pass.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 begin
   Self.Emit(GetInstr(icPASS), FDocPos);
+  Result := NullResVar;
+end;
+
+function XTree_ProgramStart.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+begin
+  // the bodies too: a name in them is the host's, whatever the program declares
+  CompilePrelude(ctx);
   Result := NullResVar;
 end;
 
@@ -13820,6 +13879,7 @@ begin
   (Result as XTree_VarDecl).IsTypeOf := Self.IsTypeOf;
   (Result as XTree_VarDecl).Visibility := Self.Visibility;
   (Result as XTree_VarDecl).UnitWide := Self.UnitWide;
+  (Result as XTree_VarDecl).HostName := Self.HostName;
 
   if (Self.VarType <> nil) and (Self.VarType.TypeOfExpr <> nil) then
   begin

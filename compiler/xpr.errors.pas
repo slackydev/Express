@@ -52,6 +52,12 @@ type
   end;
   TDiagnosticArray = array of TDiagnostic;
   TDiagnosticEvent = procedure(const Diag: TDiagnostic) of object;
+
+  // What a program writes (Write, WriteLn, print), and an error that it did not
+  // handle. Set on TExpress; without one they go to stdout. A program with
+  // threads calls them from those threads too, and they must not raise.
+  TOutputEvent       = procedure(const Text: string; NewLine: Boolean) of object;
+  TRuntimeErrorEvent = procedure(const Msg: string; const DocPos: TDocPos; const Trace: string) of object;
   
 resourcestring
   eExpectedButFound      = 'Expected %s but found %s';

@@ -24,11 +24,18 @@ uses
   xpr.Tokenizer,
   xpr.Dictionary,
   xpr.Utils,
-  xpr.Types;
+  xpr.Types,
+  xpr.CompilerContext;
+
+const
+  PROGRAM_START = '!program';
 
 // SearchPaths: more folders for {$I file}, after PascalIncludePaths (the
 // unit search paths of the context that compiles the file)
 function TokenizePascal(filename, script: string; const SearchPaths: TStringArray = nil; IncludedFiles: PStringArray = nil): TTokenizer;
+// A program with the host's source in front: one stream, each token with its own
+// file and position. A PROGRAM_START directive comes between the two.
+function TokenizePascalHost(const Host: THostSources; filename, script: string; const SearchPaths: TStringArray): TTokenizer;
 // the defines every Pascal file starts with: EXPRESS, LAPE and the platform's
 function PascalPlatformDefines(): TStringArray;
 
@@ -179,16 +186,62 @@ begin
   {$IFDEF DARWIN}   Result := Result + ['DARWIN', 'MACOS']; {$ENDIF}       // MACOS
 end;
 
+procedure InitialMacros(out Macros: TMacroDefs);
+begin
+  Macros := nil;
+  SetLength(Macros, 1);
+  Macros[0].Name  := 'SIMBACOMMIT';
+  Macros[0].Value := '''f79e177''';
+end;
+
+function TokenizePascalHost(const Host: THostSources; filename, script: string; const SearchPaths: TStringArray): TTokenizer;
+var
+  Defines, Included: TStringArray;
+  Macros: TMacroDefs;
+  All: TTokenArray;
+  Part: TTokenizer;
+  i, Count: Int32;
+
+  // all but the closing tkUNKNOWN
+  procedure Take(const Tokens: TTokenArray; N: Int32);
+  var j: Int32;
+  begin
+    if Count + N > Length(All) then SetLength(All, 2 * (Count + N));
+    for j := 0 to N - 1 do
+      All[Count + j] := Tokens[j];
+    Inc(Count, N);
+  end;
+
+begin
+  Defines  := PascalPlatformDefines();
+  Included := nil;
+  InitialMacros(Macros);
+  All   := nil;
+  Count := 0;
+  for i := 0 to High(Host) do
+  begin
+    Part := TokenizePascalWith(Host[i].Name, Host[i].Text, Defines, Macros, Included, 0, SearchPaths);
+    Take(Part.Tokens, Part.FArrHigh - 1);
+  end;
+  Result := TokenizePascalWith(filename, script, Defines, Macros, Included, 0, SearchPaths);
+  SetLength(All, Count + 1 + Result.FArrHigh);
+  All[Count].Token  := tkDIRECTIVE;
+  All[Count].Value  := PROGRAM_START;
+  All[Count].DocPos := Result.Tokens[0].DocPos;
+  Inc(Count);
+  Take(Result.Tokens, Result.FArrHigh);
+  Result.Tokens   := All;
+  Result.FArrHigh := Count;
+end;
+
 function TokenizePascal(filename, script: string; const SearchPaths: TStringArray = nil; IncludedFiles: PStringArray = nil): TTokenizer;
 var
   Defines, Included: TStringArray;
   Macros: TMacroDefs;
 begin
-  Defines := PascalPlatformDefines();
-  SetLength(Macros, 1);
-  Macros[0].Name  := 'SIMBACOMMIT';
-  Macros[0].Value := '''f79e177''';
+  Defines  := PascalPlatformDefines();
   Included := nil;
+  InitialMacros(Macros);
   Result := TokenizePascalWith(filename, script, Defines, Macros, Included, 0, SearchPaths);
   if IncludedFiles <> nil then IncludedFiles^ := Included;
 end;
@@ -298,6 +351,7 @@ var
   c: Char;
   litStr: string;
   startPos, startLine, P, P2: Int32;
+  tokPos: TDocPos;
   identStr, dir, arg: string;
   tok: ETokenKind;
   IfdefDepth, SkipDepth: Int32;
@@ -685,8 +739,8 @@ begin
               Inc(Result.Pos);
               while True do
               begin
-                if Result.Current = #0 then
-                  Result.Error('Unterminated string literal: no closing '' before the end of the file', startLine);
+                if Result.Current in [#0, #10, #13] then
+                  Result.Error('Unterminated string literal: no closing '' before the end of the line', startLine);
                 if Result.Current = '''' then
                 begin
                   if Result.Peek(1) = '''' then
@@ -699,7 +753,7 @@ begin
                   Break;
                 end;
                 litStr += Result.Current;
-                Result.Next_CheckNewline();
+                Inc(Result.Pos);
               end;
             end else
             begin
@@ -721,6 +775,25 @@ begin
             Result.Append(tkCHAR, litStr)
           else
             Result.Append(tkSTRING, litStr);
+        end;
+
+      // Lape: "..." is the text as it is up to the next ", line breaks too.
+      // Always a string, also of one character.
+      '"':
+        begin
+          startLine := Result.DocPos.Line;
+          tokPos    := Result.DocPos;
+          Inc(Result.Pos);
+          startPos  := Result.Pos;
+          while Result.Current <> '"' do
+          begin
+            if Result.Current = #0 then
+              Result.Error('Unterminated string literal: no closing " before the end of the file', startLine);
+            Result.Next_CheckNewline();
+          end;
+          Result.Append(tkSTRING, Copy(Result.Data, startPos, Result.Pos - startPos));
+          Result.Tokens[Result.FArrHigh - 1].DocPos := tokPos; // where it starts
+          Inc(Result.Pos);
         end;
 
       // -- numbers --

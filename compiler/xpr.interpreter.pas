@@ -33,6 +33,7 @@ uses
   xpr.Bytecode,
   xpr.Intermediate,
   xpr.BytecodeEmitter,
+  xpr.Tokenizer,
   xpr.Errors;
 
 const
@@ -245,7 +246,9 @@ type
     hot_condition: TSuperMethod;
     JitBranchOffset: Int32;
 
-    // Error
+    // The host's, see xpr.errors. Last: compiled code knows where the rest is.
+    OnOutput: TOutputEvent;
+    OnRuntimeError: TRuntimeErrorEvent;
 
     procedure StackInit(Stack: TStackArray; StackPos: SizeInt);
     function GetProgramCounter(): Int32;
@@ -306,7 +309,7 @@ type
     procedure TraceCall(Loc: PBytecodeInstruction);
     procedure TraceExit();
     function FunctionNameAt(const BC: TBytecode; pc: PtrInt): string;
-    procedure WriteErrorTrace(const BC: TBytecode);
+    function ErrorTraceString(const BC: TBytecode): string;
     function UnwindTo(Floor: Int32; var BC: TBytecode): Boolean;
 
     // runtime
@@ -321,6 +324,7 @@ type
     // Run an implicit try/finally (a setjmp frame on every entry).
     procedure HandleStringOp(pc: PBytecodeInstruction; var BC: TBytecode);
     procedure HandlePrint(pc: PBytecodeInstruction);
+    procedure WriteOutput(const Text: string; NewLine: Boolean);
     procedure RaiseStackOverflow();
     procedure RaiseNilCall();
     procedure RaiseJitStackOverflow();
@@ -353,6 +357,7 @@ type
 
     procedure PushClosure(ClosureRec: Pointer);
     procedure RunThreadOpcode(pc: PBytecodeInstruction; var bc: TBytecode);
+    function NewObject(var BC: TBytecode; ClassID, Size: SizeInt): Pointer;
     procedure NewClassOpcode(pc: PBytecodeInstruction; var bc: TBytecode);
     procedure TransferArgsFromInterp(var Src: TInterpreter; var BC: TBytecode; ArgCount: Int32; var Held: TThreadHeldArgs);
     function CreateFFICallback(pc: PBytecodeInstruction; Lambda, CallbackType: Pointer): Pointer;
@@ -816,6 +821,8 @@ begin
   JitHeapUsed := 0;
   ErrorTraceCount := 0;
   ErrorTraceOf := nil;
+  OnOutput := nil;
+  OnRuntimeError := nil;
 
   IsThread := False;
 
@@ -848,6 +855,8 @@ begin
   JitFaultTable  := nil;               // the main interpreter's
   ErrorTraceCount := 0;
   ErrorTraceOf    := nil;
+  OnOutput        := MainInterp.OnOutput;
+  OnRuntimeError  := MainInterp.OnRuntimeError;
 
   ProgramStart := EntryPC;
   ProgramBase  := MainInterp.ProgramBase;
@@ -1343,22 +1352,24 @@ begin
   end;
 end;
 
-procedure TInterpreter.WriteErrorTrace(const BC: TBytecode);
+// The calls from the error out, a line for each
+function TInterpreter.ErrorTraceString(const BC: TBytecode): string;
 var
   i: Int32;
   pc: PtrInt;
   Name: string;
 begin
+  Result := '';
   for i := 0 to Min(ErrorTraceCount, Length(ErrorTrace)) - 1 do
   begin
     pc   := (PtrUInt(ErrorTrace[i]) - PtrUInt(@BC.Code.Data[0])) div SizeOf(TBytecodeInstruction);
     Name := FunctionNameAt(BC, pc);
     if Name <> '' then Name += ' ';
-    if i = 0 then Write('from ') else Write('  at ');
-    WriteLn(Name, '(', BC.Docpos.Data[pc].ToString(), ') [pc=', pc, ']');
+    if i = 0 then Result += 'from ' else Result += '  at ';
+    Result += Name + '(' + BC.Docpos.Data[pc].ToString() + ') [pc=' + IntToStr(pc) + ']' + LineEnding;
   end;
   if ErrorTraceCount > Length(ErrorTrace) then
-    WriteLn('  ... and ', ErrorTraceCount - Length(ErrorTrace), ' more calls');
+    Result += '  ... and ' + IntToStr(ErrorTraceCount - Length(ErrorTrace)) + ' more calls' + LineEnding;
 end;
 
 // For an interpreter that runs inside compiled code (JitRunInterpreted): makes
@@ -1760,13 +1771,14 @@ begin
     RunFromLambda();
 end;
 
-procedure TInterpreter.NewClassOpcode(pc: PBytecodeInstruction; var bc: TBytecode);
+// Size is with the header, which is before the address this returns
+function TInterpreter.NewObject(var BC: TBytecode; ClassID, Size: SizeInt): Pointer;
 var left: Pointer;
 begin
-  left := AllocMem(pc^.Args[2].Data.i32);
+  left := AllocMem(Size);
 
   // VMT index
-  SizeInt(Pointer(left)^) := pc^.Args[1].Data.i32;
+  SizeInt(Pointer(left)^) := ClassID;
   Inc(left, SizeOf(SizeInt));
 
   // Refcount: starts at 1. The result slot returned to the caller
@@ -1777,13 +1789,18 @@ begin
   Inc(left, SizeOf(SizeInt));
 
   // Object size
-  SizeInt(Pointer(left)^) := pc^.Args[2].Data.i32;
+  SizeInt(Pointer(left)^) := Size;
   Inc(left, SizeOf(SizeInt));
 
-  if BC.ClassVMTs.Data[pc^.Args[1].Data.i32].Cycles <> nil then
-    TCycleHeap(BC.ClassVMTs.Data[pc^.Args[1].Data.i32].Cycles).Add(left);
+  if BC.ClassVMTs.Data[ClassID].Cycles <> nil then
+    TCycleHeap(BC.ClassVMTs.Data[ClassID].Cycles).Add(left);
 
-  PPointer(MEMBASE_0)^ := left;
+  Result := left;
+end;
+
+procedure TInterpreter.NewClassOpcode(pc: PBytecodeInstruction; var bc: TBytecode);
+begin
+  PPointer(MEMBASE_0)^ := NewObject(bc, pc^.Args[1].Data.i32, pc^.Args[2].Data.i32);
 end;
 
 
@@ -1857,7 +1874,22 @@ end;
 procedure TInterpreter.RunSafe(var BC: TBytecode; ResetExceptions:Boolean=True);
 var
   TryFrame: TCallFrame;
-  IsFatal, WasSoftStop: Boolean;
+  IsFatal, WasSoftStop, HasReport: Boolean;
+  Report, ReportTrace: string;
+  ReportPos: TDocPos;
+
+  // For the host, which gets the first one when the run is over
+  procedure KeepReport(const Msg: string);
+  begin
+    if HasReport then Exit;
+    HasReport   := True;
+    Report      := Msg;
+    ReportTrace := ErrorTraceString(BC);
+    if ErrorTraceCount > 0 then
+      ReportPos := BC.Docpos.Data[(PtrUInt(ErrorTrace[0]) - PtrUInt(@BC.Code.Data[0])) div SizeOf(TBytecodeInstruction)]
+    else
+      ReportPos := BC.Docpos.Data[ProgramCounter];
+  end;
 
   function UnhandledException(): Boolean;
   var
@@ -1873,10 +1905,15 @@ var
       end;
 
       Self.UnhandledError := True;
-      WriteLn('Fatal: ', Self.GetCurrentExceptionString());
-      Writeln('RuntimeError: ', BC.Docpos.Data[ProgramCounter].ToString() + ' - Code:', BC.Code.Data[ProgramCounter].Code, ', pc: ', ProgramCounter);
-      Writeln();
-      WriteLn(Self.BuildStackTraceString(BC));
+      if Assigned(OnRuntimeError) then
+        KeepReport(Self.GetCurrentExceptionString())
+      else
+      begin
+        WriteLn('Fatal: ', Self.GetCurrentExceptionString());
+        Writeln('RuntimeError: ', BC.Docpos.Data[ProgramCounter].ToString() + ' - Code:', BC.Code.Data[ProgramCounter].Code, ', pc: ', ProgramCounter);
+        Writeln();
+        WriteLn(Self.BuildStackTraceString(BC));
+      end;
 
       // release object
       Self.ReleaseException(Self.CurrentException);
@@ -1944,6 +1981,7 @@ begin
   Self.ErrorTraceOf := nil;
   IsFatal := False;
   WasSoftStop := False;
+  HasReport := False;
   Self.RunCode := VM_RUNNING;
   Self.SoftStopPending := False;
   Self.HaltRequested := False;
@@ -2004,10 +2042,15 @@ begin
           if Self.RunCode = VM_EXCEPTION then
           begin
             Self.UnhandledError := True;
-            WriteLn('=== RunSafe Fatal Crashlog =================');
-            Writeln('>> ', E.ToString);
-            DumpExceptionBacktrace(Output);
-            WriteLn('============================================');
+            if Assigned(OnRuntimeError) then
+              KeepReport(E.ToString)
+            else
+            begin
+              WriteLn('=== RunSafe Fatal Crashlog =================');
+              Writeln('>> ', E.ToString);
+              DumpExceptionBacktrace(Output);
+              WriteLn('============================================');
+            end;
           end;
           Break;
         end;
@@ -2019,12 +2062,16 @@ begin
   if (not WasSoftStop) and (IsFatal and (ErrorTraceCount <> 0)) then
   begin
     Self.UnhandledError := True;
-    Writeln('=== Fatal RuntimeError ====================');
-    WriteLn(Self.GetCurrentExceptionString());
-    WriteErrorTrace(BC);
-    Writeln();
-    Writeln('=== Stacktrace ============================');
-    WriteLn(Self.BuildStackTraceString(BC));
+    if Assigned(OnRuntimeError) then
+      KeepReport(Self.GetCurrentExceptionString())
+    else
+    begin
+      Writeln('=== Fatal RuntimeError ====================');
+      WriteLn(Self.GetCurrentExceptionString());
+      WriteLn(ErrorTraceString(BC));
+      Writeln('=== Stacktrace ============================');
+      WriteLn(Self.BuildStackTraceString(BC));
+    end;
 
     // -------------------------------------------------
     // Any leftover exception? release
@@ -2041,6 +2088,9 @@ begin
   if PrevCtxInterp <> nil then
     XprRestoreCurrentContext(PrevCtxInterp, PrevCtxBC);
   XprLeaveVM();
+
+  if HasReport then
+    OnRuntimeError(Report, ReportPos, ReportTrace);
 end;
 
 
@@ -2073,9 +2123,19 @@ end;
 procedure TInterpreter.HandlePrint(pc: PBytecodeInstruction);
 begin
   if pc^.Args[1].Data.Addr <> 0 then
-    WriteLn(PAnsiString(MEMBASE_0)^)
+    WriteOutput(PAnsiString(MEMBASE_0)^, True)
   else
-    WriteLn;
+    WriteOutput('', True);
+end;
+
+procedure TInterpreter.WriteOutput(const Text: string; NewLine: Boolean);
+begin
+  if Assigned(OnOutput) then
+    OnOutput(Text, NewLine)
+  else if NewLine then
+    WriteLn(Text)
+  else
+    Write(Text);
 end;
 
 // Not inlined into Run on purpose: inlining TryStack.Push there (twice, one
