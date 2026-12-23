@@ -214,7 +214,7 @@ procedure ScanPrologue(Data: PXprClosureData; var BC: TBytecode);
 implementation
 
 uses
-  Math, xpr.Utils,
+  Math, xpr.Tokenizer, xpr.Utils,
   JIT_x64_ffi;
 
 // -- Context -------------------------------------------------------------------
@@ -723,7 +723,10 @@ begin
        > PtrUInt(Length(Interp^.Data)) then
     begin
       // no script can run here and no exception may unwind through libffi
-      WriteLn('Fatal: callback stack overflow (recursion too deep)');
+      if Assigned(Interp^.OnRuntimeError) then
+        Interp^.OnRuntimeError('callback stack overflow (recursion too deep)', NoDocPos, '')
+      else
+        WriteLn('Fatal: callback stack overflow (recursion too deep)');
       if Data^.HasReturn then FillByte(Ret^, Data^.RetSize, 0);
       Exit;
     end;

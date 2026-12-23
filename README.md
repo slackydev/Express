@@ -320,6 +320,35 @@ end.
 Global variables written by the script can be read back with `Script.GetVar('name')`. 
 Keep in mind arrays and strings are freed when the script context is destroyed, but this can be delayed.
 
+A host can take over what a script writes and what it fails with. Without these, both go to the console.
+
+```pascal
+Script.OnOutput       := @Form.ScriptOutput;  // procedure(const Text: string; NewLine: Boolean) of object
+Script.OnRuntimeError := @Form.ScriptError;   // procedure(const Msg: string; const DocPos: TDocPos; const Trace: string) of object
+```
+
+`Script.Stop()`, called from another thread, ends a running script. A tight loop compiled with `{$jit max}` does not see it yet.
+
+### Hosts written for Lape
+
+`compiler/extra/xpr.lape.pas` has a `TLapeCompiler` with the calls that a host such as [Simba](https://github.com/Villavu/Simba) makes to Lape: `addGlobalFunc`, `addGlobalType`, `addProperty`, `addClassConstructor` and so on. Natives keep Lape's calling convention. An `object` type of the host becomes a class, which scripts create with `new TImage(...)` or `TImage.Create(...)`. Scripts run in `{$mode lape}`, where strings count from 1. `tests/runtests/testlape.pas` is a small host that shows all of it.
+
+```pascal
+uses xpr.Lape;
+
+procedure _Add(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  PInt32(Result)^ := PInt32(Params^[0])^ + PInt32(Params^[1])^;
+end;
+
+...
+Compiler := TLapeCompiler.Create('begin WriteLn(Add(2, 3)); end.');
+Compiler.addGlobalFunc('function Add(a, b: Int32): Int32', @_Add);
+Compiler.OnWrite := @Form.ScriptOutput;
+if Compiler.Compile() then
+  Compiler.Run();
+```
+
 ---
 
 ## What's missing

@@ -504,8 +504,13 @@ end;
 
 // Text output without a line break, for Write-style statements (XTree_Write)
 procedure _WriteNoLn(const Params: PParamArray; const Result: Pointer); cdecl;
+var
+  Interp: ^TInterpreter;
+  Current, BC: Pointer;
 begin
-  Write(PAnsiString(Params^[0])^);
+  XprGetCurrentContext(Current, BC);
+  Interp := Current;
+  Interp^.WriteOutput(PAnsiString(Params^[0])^, False);
 end;
 
 // Ordinal string comparison: <0, 0, >0

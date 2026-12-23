@@ -11,7 +11,8 @@ uses
   xpr.Types,
   xpr.Express,
   testunitcache,
-  testselfhost;
+  testselfhost,
+  testlape;
 
 // CacheDir: where compiled units are kept, '' to compile all from source
 procedure RunScript(const FileName: string; const CacheDir: string = '');
@@ -52,6 +53,10 @@ begin
   // by itself: it is compiled differently in a program with the JIT off somewhere
   RunScript('../test_jit_whole.xpr');
   RunScript('../test_ordchr.xpr');
+
+  WriteLn('---- Under a host written for Lape -----------------------------');
+  if RunLapeTests() > 0 then
+    ExitCode := 1;
 
   WriteLn('---- Express compiled by Express ------------------------------');
   if RunSelfHostTests() > 0 then

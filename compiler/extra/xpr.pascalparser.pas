@@ -502,7 +502,7 @@ function TPascalParser.IsIncludeDirective(const Tok: TToken): Boolean;
 var Cmd, Arg, Text: string;
 begin
   SplitDirective(Tok.Value, Cmd, Arg, Text);
-  Result := (Cmd = 'i') or (Cmd = 'include') or (Cmd = 'include_once');
+  Result := (Cmd = 'i') or (Cmd = 'include') or (Cmd = 'include_once') or (Cmd = PROGRAM_START);
 end;
 
 // -----------------------------------------------------------------------------
@@ -869,7 +869,7 @@ begin
     'explicitself', 'memoryinit', 'autoobjectify', 'constaddress',
     'loose', 'x', 'extendedsyntax',
     // FPC / Delphi switches with no meaning here
-    'mode', 'modeswitch', 'h', 'longstrings', 'notes', 'warnings',
+    'modeswitch', 'h', 'longstrings', 'notes', 'warnings',
     'warn', 'apptype', 'codepage', 'smartlink', 'optimization', 'packrecords',
     'align', 'calling', 'typedaddress', 't', 'q', 'overflowchecks',
     'packenum', 'minenumsize', 'z1', 'z2', 'z4', 'codealign', 'macro',
@@ -877,6 +877,13 @@ begin
     'interfaces', 'stackframes', 'w', 'objectchecks', 'iochecks', 'i', 'smartlinkrtti',
     'safefpuexceptions', 'fputype', 'linklib', 'l', 'link', 'push', 'pop':
       Exit;
+    // {$mode lape}: what Lape reads differently, so far that strings count
+    // from 1. The other modes change nothing.
+    'mode':
+      begin
+        if XprCase(Arg) = 'lape' then FContext.FSettings.OneBasedStrings := True;
+        Exit;
+      end;
   end;
 
   FContext.ProcessDirective(Text, Tok.DocPos);
@@ -1094,13 +1101,13 @@ begin
         // `external 'lib'` calls the routine in that library (see ParseRoutine)
         FExternalLib := '';
         FExternalName := '';
-        if Current.Token = tkSTRING then
+        if Current.Token in [tkSTRING, tkCHAR] then
         begin
           FExternalLib := Current.Value;
           Next();
         end;
         if NextIfIdent('name') then
-          if Current.Token = tkSTRING then
+          if Current.Token in [tkSTRING, tkCHAR] then
           begin
             FExternalName := Current.Value;
             Next();
@@ -1312,10 +1319,22 @@ var
   UName, S, UnitIdent: string;
   ImportNode: XTree_ImportUnit;
   IsUnit: Boolean;
+  InHost: Boolean; // source of the host's is in front of the program, and this is it
   // a unit's sections: interface, implementation, initialization, finalization
   Sections: array[0..3] of XNodeArray;
   Section: Int32;
   Lists: array[0..3] of XTree_ExprList;
+
+  procedure ParseProgramName();
+  begin
+    if (Current.Token in [tkKW_PROGRAM, tkKW_SPECIALIZE {reused}]) or
+       NextIfIdent('library') then
+    begin
+      if Current.Token in [tkKW_PROGRAM] then Next();
+      if Current.Token = tkIDENT then Next(); // name
+      NextIf(tkSEMI);
+    end;
+  end;
 
   // statements up to `finalization`, `end.` or the end of the file
   procedure ParseSectionStatements();
@@ -1358,6 +1377,13 @@ begin
   Section := 0;
   for k := 0 to 3 do Sections[k] := nil;
   FInInterface := False;
+  InHost := False;
+  for i := 0 to High(FTokenizer.Tokens) do
+    if (FTokenizer.Tokens[i].Token = tkDIRECTIVE) and (FTokenizer.Tokens[i].Value = PROGRAM_START) then
+    begin
+      InHost := True;
+      Break;
+    end;
 
   // program / unit / library Name;
   if (Current.Token = tkIDENT) and (XprCase(Current.Value) = 'unit') then
@@ -1376,14 +1402,8 @@ begin
     // declarations before `interface` count as interface
     FInInterface := True;
   end
-  else if (Current.Token in [tkKW_PROGRAM, tkKW_SPECIALIZE {reused}]) or
-     NextIfIdent('library') or
-     (Current.Token = tkKW_PROGRAM) then
-  begin
-    if Current.Token in [tkKW_PROGRAM] then Next();
-    if Current.Token = tkIDENT then Next(); // name
-    NextIf(tkSEMI);
-  end;
+  else
+    ParseProgramName();
 
   // Top-level parse loop - handles both flat programs and units with
   // interface / implementation sections.
@@ -1392,6 +1412,12 @@ begin
     if Current.Token = tkDIRECTIVE then
     begin
       RootNodes += ParseDirective();
+      // behind the host's source
+      if RootNodes[High(RootNodes)] is XTree_ProgramStart then
+      begin
+        InHost := False;
+        ParseProgramName();
+      end;
       Continue;
     end;
 
@@ -1451,6 +1477,14 @@ begin
 
     if Current.Token = tkKW_BEGIN then
     begin
+      // in the host's source it is no more than statements
+      if InHost then
+      begin
+        RootNodes += ParseBlock();
+        NextIf(tkSEMI);
+        Continue;
+      end;
+
       DropRest();
       // a unit's `begin ... end.` is its initialization
       if IsUnit then EnterSection(2);
@@ -1614,6 +1648,11 @@ begin
 
     // Alias '' natively forces Express to import it into the current scope (import as *)
     Result := XTree_ImportUnit.Create(Arg, '', FContext, Tok.DocPos);
+  end
+  else if Cmd = PROGRAM_START then
+  begin
+    Next();
+    Result := XTree_ProgramStart.Create(FContext, Tok.DocPos);
   end
   else
   begin
@@ -2914,8 +2953,10 @@ var
   Idents: XIdentNodeList;
   VarType: XType;
   InitExpr: XTree_Node;
-  i: Int32;
+  i, First: Int32;
   CV: Int64;
+  Doc: TDocPos;
+  IsForward: Boolean;
 begin
   Result := nil;
   Next(); // consume 'var' / 'const'
@@ -2938,6 +2979,7 @@ begin
     if IsConst and (VarType = nil) and (InitExpr <> nil) then
       VarType := SetConstType(InitExpr);
 
+    First := Length(Result);
     Result += XTree_VarDecl.Create(Idents, InitExpr, VarType, IsConst, FContext, DocPos);
     // const N = 10: known here, so array[0..N-1] can be a real static array
     if IsConst and (VarType = nil) and (InitExpr <> nil) and TryConstInt(InitExpr, CV) then
@@ -2952,6 +2994,19 @@ begin
     end;
     if InStatement then Exit;
     Consume(tkSEMI);
+
+    // var X: T; external '!host' name 'X': a variable of the host's
+    if (not IsConst) and (InitExpr = nil) and (Current.Token = tkIDENT) and
+       (XprCase(Current.Value) = 'external') and not (Peek(1).Token in [tkCOLON, tkCOMMA]) then
+    begin
+      Doc := DocPos;
+      ConsumeModifier(IsForward);
+      if FExternalLib <> HOST_LIBRARY then
+        FContext.RaiseExceptionFmt('Only variables of the host can be external: `external ''%s'' name ''X''`', [HOST_LIBRARY], Doc);
+      if FExternalName = '' then FExternalName := Idents.Data[0].Name;
+      SetLength(Result, First + 1); // no StaticInit: it is the host's
+      XTree_VarDecl(Result[First]).HostName := HOST_LIBRARY + '::' + FExternalName;
+    end;
   end;
 end;
 
@@ -3081,6 +3136,18 @@ var
     for k := 0 to High(FMethodStubs) do
       if FMethodStubs[k].Name = Full then Exit(True);
     Result := False;
+  end;
+
+  // a method of TypePrefix
+  procedure BindToType(Fn: XTree_Function);
+  begin
+    Fn.SelfType := FContext.GetType(TypePrefix);
+    if Fn.SelfType = nil then
+    begin
+      Fn.SelfType      := XType.Create(xtUnknown);
+      Fn.SelfType.Name := TypePrefix;
+      FContext.AddManagedType(Fn.SelfType);
+    end;
   end;
 
 var
@@ -3430,7 +3497,9 @@ begin
                                     XTree_ExprList.Create(FContext, DocPos), FContext, Doc);
     (Result as XTree_Function).Annotations       := Annotations;
     (Result as XTree_Function).CallingConvention := CallConv;
+    (Result as XTree_Function).isProperty        := isProperty;
     if HasDefaults then (Result as XTree_Function).ArgDefaults := ArgsDefaults;
+    if TypePrefix <> '' then BindToType(Result as XTree_Function);
     FGenericParamNames := SavedGenParams;
     Exit(Result);
   end;
@@ -3451,16 +3520,7 @@ begin
     (Result as XTree_Function).IsForwardDecl := True;
     FGenericParamNames := SavedGenParams;
     if HasDefaults then (Result as XTree_Function).ArgDefaults := ArgsDefaults;
-    if TypePrefix <> '' then
-    begin
-      (Result as XTree_Function).SelfType := FContext.GetType(TypePrefix);
-      if (Result as XTree_Function).SelfType = nil then
-      begin
-        (Result as XTree_Function).SelfType := XType.Create(xtUnknown);
-        (Result as XTree_Function).SelfType.Name := TypePrefix;
-        FContext.AddManagedType((Result as XTree_Function).SelfType);
-      end;
-    end;
+    if TypePrefix <> '' then BindToType(Result as XTree_Function);
     Exit(Result);
   end;
 
@@ -3559,17 +3619,8 @@ begin
   (Result as XTree_Function).isProperty  := isProperty;
   if HasDefaults then (Result as XTree_Function).ArgDefaults := ArgsDefaults;
 
-  // Type-bound method
   if TypePrefix <> '' then
-  begin
-    (Result as XTree_Function).SelfType := FContext.GetType(TypePrefix);
-    if (Result as XTree_Function).SelfType = nil then
-    begin
-      (Result as XTree_Function).SelfType      := XType.Create(xtUnknown);
-      (Result as XTree_Function).SelfType.Name := TypePrefix;
-      FContext.AddManagedType((Result as XTree_Function).SelfType);
-    end;
-  end;
+    BindToType(Result as XTree_Function);
 
   // If it's a method body bound to a class (and not ForceForward), it's the implementation!
   // (an override of a type method is a new definition that shadows the old one)
@@ -5047,6 +5098,29 @@ begin
         Consume(tkRPARENTHESES);
       end;
       Exit(XTree_Return.Create(RetExpr, FContext, Doc));
+    end;
+
+    // new T(args), new T: as T.Create(args). Lape's way to make an object
+    if (S = 'new') and (Peek(1).Token = tkIDENT) then
+    begin
+      Next();
+      S2 := Current.Value;
+      Next();
+      if Current.Token = tkLT then
+        S2 := SpecializeNamed(S2, Doc).Name
+      else
+        while NextIf(tkDOT) do
+        begin
+          S2 += '.' + Current.Value;
+          Consume(tkIDENT);
+        end;
+      Args := nil;
+      if NextIf(tkLPARENTHESES) then
+      begin
+        if Current.Token <> tkRPARENTHESES then Args := ParseExpressionList();
+        Consume(tkRPARENTHESES);
+      end;
+      Exit(XTree_ClassCreate.Create(S2, Args, FContext, Doc));
     end;
 
     // Inc(x[, n])  →  x := x + n

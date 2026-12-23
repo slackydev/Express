@@ -24,10 +24,11 @@ changing the Express language. This folder measures that against Lape's own test
   the implementation, generic class and record methods written outside the type, class properties,
   `operator :=` conversions, WriteStr, `{$zerobasedstrings off}`, `System.Name`; X_selfhost_features)
   brought it to 103/190.
+  `new T(...)`, multi-line `"..."` strings and `{$mode lape}` (strings count from 1; X_lape_mode) left the count unchanged.
   Lape prints a record as {X = 1}; lape_rewrite.py turns such expectations into Express's (1).
   Output is compared after trimming trailing whitespace, as Lape's own runner (lptest.pas) does.
 
-Out of scope by design: 1-indexed strings, Variant, WideString/UnicodeString, string
+Out of scope by design: 1-indexed strings outside `{$mode lape}`, Variant, WideString/UnicodeString, string
 copy-on-write beyond literals, and Lape-only switches such as `{$autoobjectify}`.
 `/` and `div` are the same operator, as in Oxygene.
 

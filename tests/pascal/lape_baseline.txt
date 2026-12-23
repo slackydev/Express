@@ -13,7 +13,7 @@ PASS Algorithms_Mersenne-Twister
 SKIP Algorithms_N-Body
 PASS Algorithms_Pi 
 PASS Algorithms_Primes 
-EXC Algorithms_Record_Inheritance EXC: Exception: Cannot resolve type in record for field: Ohai: private 
+EXC Algorithms_Record_Inheritance EXC: ExpressError: /tmp/lc/corpus/Algorithms_Record_Inheritance.pas:33:3: error: Function `Dispose` is not defined   33 |   Dispose(p); 
 PASS Algorithms_SHA256 
 SKIP Algorithms_ShortestPath
 SKIP Algorithms_Sort_Bit
@@ -25,29 +25,29 @@ PASS Algorithms_Sort_Quick
 PASS Algorithms_Sort_Selection 
 PASS Algorithms_Sort_Shell 
 SKIP Algorithms_Spectral-Norm
-EXC Algorithms_fft EXC: ExpressError: Error: /tmp/lc/corpus/Algorithms_fft.pas:56:13 Expected `tkRPARENTHESES` but found `tkSEMI(";")` 
-EXC Arithmetics_Boolean EXC: ExpressError: Error: /tmp/lc/corpus/Arithmetics_Boolean.pas:14:2 Assert expects first argument to be of type Bool 
+SKIP Algorithms_fft
+EXC Arithmetics_Boolean EXC: ExpressError: /tmp/lc/corpus/Arithmetics_Boolean.pas:14:3: error: Assert expects first argument to be of type Bool   14 |   Assert(not Low(a), 'Low'); 
 PASS Arithmetics_Float 
-EXC Arithmetics_Integer EXC: ExpressError: Error: /tmp/lc/corpus/Arithmetics_Integer.pas:316:20 Integer literal `9223372036854775808` is out of range (Int64: -9223372036854775808..9223
+EXC Arithmetics_Integer EXC: ExpressError: /tmp/lc/corpus/Arithmetics_Integer.pas:316:21: error: Integer literal `9223372036854775808` is out of range (Int64: -9223372036854775808..
 RUNERR Arithmetics_String === Fatal RuntimeError ==================== Assertion failure: 'Length(a)' 
-EXC ArrayHelpers EXC: ExpressError: Error: /tmp/lc/corpus/ArrayHelpers.pas:54:3 Function not matched `Insert` for arguments: TIntegerArray, Int64 
-EXC Bitmap EXC: ExpressError: Error: /tmp/lc/corpus/Bitmap.pas:70:9 Identifier `new` is not defined 
+EXC ArrayHelpers EXC: ExpressError: /tmp/lc/corpus/ArrayHelpers.pas:54:4: error: No overload of `TIntegerArray.Insert` takes (TIntegerArray, Int64)   54 |   a.Insert(TInteger
+EXC Bitmap EXC: ExpressError: /tmp/lc/corpus/Bitmap.pas:70:10: error: Class `TBitmap` has no "create" method that accepts arguments.   70 |   bmp := new TBitmap(20, 20)
 PASS Bugs_ArrayAppendOpenArray 
 PASS Bugs_ArrayHelperAnonType 
 CRASH Bugs_ArrayHelperExceptionLoc === Fatal RuntimeError ==================== Access violation 
 PASS Bugs_ArrayIndexAndProp 
-EXC Bugs_AssignSystemDot EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_AssignSystemDot.pas:6:16 Identifier `system` is not defined 
-EXC Bugs_AutoInvokeTypeMethods EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_AutoInvokeTypeMethods.pas:42:12 Function not matched `getBar` 
+PASS Bugs_AssignSystemDot 
+EXC Bugs_AutoInvokeTypeMethods EXC: ExpressError: /tmp/lc/corpus/Bugs_AutoInvokeTypeMethods.pas:42:13: error: `Int32` has no method `getBar`   42 |   foo.getFoo.getBar; 
 SKIP Bugs_AutoInvoke_ShortCircuit
 WRONGOUT Bugs_BadDestVar 
 PASS Bugs_BigEnumToSet 
-EXC Bugs_BigParameter EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_BigParameter.pas:8:25 Identifier `TBigArray` is not defined 
-EXC Bugs_BoolComparison EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_BoolComparison.pas:1:75 No earlier `ToString` with this signature for `inherited` to call 
+EXC Bugs_BigParameter EXC: ExpressError: /tmp/lc/corpus/Bugs_BigParameter.pas:8:21: error: Cannot assign `set of Int64` to `array[1..3000] of UInt8`   8 |   fill: TBigArray = [Low
+EXC Bugs_BoolComparison EXC: ExpressError: /tmp/lc/corpus/Bugs_BoolComparison.pas:1:76: error: No earlier `ToString` with this signature for `inherited` to call   1 | function ToStr
 PASS Bugs_CastStatToDynArray 
 SKIP Bugs_ChainAssignment
 SKIP Bugs_ChangeConstantDynArray
 PASS Bugs_CharToStackString 
-EXC Bugs_ConstantLargeSet EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ConstantLargeSet.pas:9:18 Unsupported right side in field access expression 
+EXC Bugs_ConstantLargeSet EXC: ExpressError: /tmp/lc/corpus/Bugs_ConstantLargeSet.pas:9:19: error: Unsupported right side in field access expression   9 |   WriteLn([Boolean.False..Bo
 PASS Bugs_ConstantParamReference 
 PASS Bugs_CopyConstref 
 PASS Bugs_CopyOnWrite 
@@ -55,9 +55,9 @@ PASS Bugs_DelayedMethodOfObjectAddr
 PASS Bugs_DelayedOverloadMethodOfObject 
 PASS Bugs_DoubleArrayIndex 
 PASS Bugs_DoubleHalt 
-EXC Bugs_DupNameOverloadedMethod EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_DupNameOverloadedMethod.pas:42:2 Identifier `system` is not defined 
+EXC Bugs_DupNameOverloadedMethod EXC: ExpressError: /tmp/lc/corpus/Bugs_DupNameOverloadedMethod.pas:37:3: error: No overload of `!string123.wap` takes ()   37 |   wap; 
 PASS Bugs_DynArrNil 
-EXC Bugs_DynArrStackVar EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_DynArrStackVar.pas:17:18 Incorrect number of initializers for record ``: expected 3, got 1. 
+EXC Bugs_DynArrStackVar EXC: ExpressError: /tmp/lc/corpus/Bugs_DynArrStackVar.pas:17:19: error: Incorrect number of initializers for record ``: expected 3, got 1.   17 |   crash: TC
 SKIP Bugs_EnumDuplicateName
 PASS Bugs_EnumWithGap 
 PASS Bugs_EnumWithGapToString 
@@ -66,37 +66,37 @@ PASS Bugs_FinallyFollowUp
 WRONGOUT Bugs_FinallyHalt 
 PASS Bugs_InRangeBoolMismatch 
 PASS Bugs_IncRecord 
-EXC Bugs_InheritedAddrFold EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_InheritedAddrFold.pas:9:18 Left operand of unary operator has no resolved type 
+EXC Bugs_InheritedAddrFold EXC: ExpressError: /tmp/lc/corpus/Bugs_InheritedAddrFold.pas:9:19: error: Left operand of unary operator has no resolved type   9 |   Assert(PtrUInt(@inherit
 PASS Bugs_IntegerPromotion 
 PASS Bugs_LazyConstant 
-EXC Bugs_LoopSpill EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_LoopSpill.pas:19:2 Could not infer type for variable `!for6` 
+EXC Bugs_LoopSpill EXC: ExpressError: /tmp/lc/corpus/Bugs_LoopSpill.pas:19:3: error: Could not infer type for variable `!for4`   19 |   for t[0] := 1 to 5 do 
 PASS Bugs_LoopSubRange 
 PASS Bugs_LowHighEqualSize 
 PASS Bugs_MethodNodeFolding 
 PASS Bugs_MultiWith 
-EXC Bugs_ObjectConstDot EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ObjectConstDot.pas:22:11 Identifier `new` is not defined 
-EXC Bugs_OpAssignLocks EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_OpAssignLocks.pas:32:8 Cannot infer type of an empty initializer list "[]". 
-EXC Bugs_OverloadMethodOfObject EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_OverloadMethodOfObject.pas:32:2 Function not matched `test` for arguments: Int32 
+RUNERR Bugs_ObjectConstDot === Fatal RuntimeError ==================== Assertion failure 
+EXC Bugs_OpAssignLocks EXC: ExpressError: /tmp/lc/corpus/Bugs_OpAssignLocks.pas:32:3: error: No overload of `Test1` takes (?)   32 |   Test1([]); 
+EXC Bugs_OverloadMethodOfObject EXC: ExpressError: /tmp/lc/corpus/Bugs_OverloadMethodOfObject.pas:32:3: error: No overload of `record(a: Int32; b: Int32).test` takes (Int32)   32 |   test(a
 PASS Bugs_OverloadedArrayIndex 
-EXC Bugs_OverrideImportedScriptMeth EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_OverrideImportedScriptMeth.pas:3:23 Expected `tkCOLON` but found `tkSEMI(";")` 
+EXC Bugs_OverrideImportedScriptMeth EXC: SyntaxError: /tmp/lc/corpus/Bugs_OverrideImportedScriptMeth.pas:3:24: error: Expected `:` but found `;`   3 | procedure _Swap(var A,B; Size: SizeInt); o
 WRONGOUT Bugs_OverrideOverloadedMethod 
 PASS Bugs_PaddedRecordEquality 
-EXC Bugs_Property_AssignProperty EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_Property_AssignProperty.pas:8:15 Expected `tkIDENT` but found `tkKW_PRINT("Write")` 
-EXC Bugs_Property_AssignPropertyProperty EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_Property_AssignPropertyProperty.pas:13:4 Cannot assign `^record(a: Int32)` to `func()` 
-EXC Bugs_Property_IndexingArray EXC: SyntaxError: Error: /tmp/lc/corpus/Bugs_Property_IndexingArray.pas:18:11 Unrecognized fieldname `Test` 
-EXC Bugs_Property_PropertyIndex EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_Property_PropertyIndex.pas:16:9 Cannot access fields on non-record/class type `Int32` 
+EXC Bugs_Property_AssignProperty EXC: SyntaxError: /tmp/lc/corpus/Bugs_Property_AssignProperty.pas:8:16: error: Expected an identifier but found `Write`   8 | property Int32.Write(i: Int32);
+EXC Bugs_Property_AssignPropertyProperty EXC: ExpressError: /tmp/lc/corpus/Bugs_Property_AssignPropertyProperty.pas:13:5: error: Cannot assign `^func()` to `func()`   13 |   _ := @thing; 
+EXC Bugs_Property_IndexingArray EXC: SyntaxError: /tmp/lc/corpus/Bugs_Property_IndexingArray.pas:18:12: error: Unrecognized fieldname `Test`   18 |   Assert(p.Test[2] = [3,3]); 
+EXC Bugs_Property_PropertyIndex EXC: ExpressError: /tmp/lc/corpus/Bugs_Property_PropertyIndex.pas:17:10: error: Cannot access fields on non-record/class type `Int32`   17 |   Assert(i.Norma
 PASS Bugs_RecordCompare 
 PASS Bugs_RecordInitSwap 
 PASS Bugs_ResultOpenArrayCast 
-EXC Bugs_ResultOverrideConstRef EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ResultOverrideConstRef.pas:56:19 Argument 0 compiled to NullResVar in call to `TestSArr` 
+EXC Bugs_ResultOverrideConstRef EXC: ExpressError: __internal__:7:28: error: Function `__rangeitem_139772860581504` is not defined 
 PASS Bugs_SetOfChar 
 PASS Bugs_ShortEnum 
 PASS Bugs_StackSpill 
 PASS Bugs_StaticArrayAssign 
 PASS Bugs_StaticMethodSelf 
 PASS Bugs_StringCase 
-EXC Bugs_ToStringForDerivatives EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ToStringForDerivatives.pas:8:18 No earlier `ToString` with this signature for `inherited` to call 
-EXC Bugs_ToString_RecordPointer EXC: ExpressError: Error: /tmp/lc/corpus/Bugs_ToString_RecordPointer.pas:12:2 Function not matched `New` for arguments: ^record(toast: ^record(toast: ^)) 
+EXC Bugs_ToStringForDerivatives EXC: ExpressError: /tmp/lc/corpus/Bugs_ToStringForDerivatives.pas:8:19: error: No earlier `ToString` with this signature for `inherited` to call   8 |   Resu
+EXC Bugs_ToString_RecordPointer EXC: ExpressError: /tmp/lc/corpus/Bugs_ToString_RecordPointer.pas:12:3: error: Function `New` is not defined; did you mean `Now`?   12 |   New(myVar); 
 PASS Bugs_TryFallThrough 
 SKIP Bugs_VariantEq
 SKIP Bugs_VariantIf
@@ -111,40 +111,40 @@ PASS Construct_If
 PASS Construct_Repeat 
 PASS Construct_Try 
 PASS Construct_While 
-EXC Directive_AutoInvoke EXC: ExpressError: Error: /tmp/lc/corpus/Directive_AutoInvoke.pas:25:4 Cannot assign `Bool` to `func(): Bool` 
-EXC Directive_Macro EXC: Exception: Invalid symbol """ at line 15 
+EXC Directive_AutoInvoke EXC: ExpressError: /tmp/lc/corpus/Directive_AutoInvoke.pas:25:5: error: Cannot assign `Bool` to `func(): Bool`   25 |   f := Func1; 
+EXC Directive_Macro EXC: ExpressError: /tmp/lc/corpus/Directive_Macro.pas:4:10: error: Unmatched generic function: incorrect number of arguments.   4 |   Assert(Length({$macro i
 SKIP Directive_MemoryInit
 RUNERR Enum === Fatal RuntimeError ==================== Assertion failure 
-EXC Exception_Catch EXC: ExpressError: Error: /tmp/lc/corpus/Exception_Catch.pas:31:14 Unexpected token in expression: `tkRPARENTHESES(")")` 
-EXC Exception_Raise EXC: ExpressError: Error: /tmp/lc/corpus/Exception_Raise.pas:4:30 Unexpected token in expression: `tkSEMI(";")` 
+EXC Exception_Catch EXC: ExpressError: /tmp/lc/corpus/Exception_Catch.pas:31:15: error: Unexpected token in expression: `tkRPARENTHESES(")")`   31 |         raise(); 
+EXC Exception_Raise EXC: ExpressError: /tmp/lc/corpus/Exception_Raise.pas:4:31: error: Unexpected token in expression: `tkSEMI(";")`   4 |   CURRENT_FILE = {$MACRO FILE}; 
 SKIP ExplicitSelf
 RUNERR MethodOfType_Constant === Fatal RuntimeError ==================== Assertion failure 
 SKIP MethodOfType_Static
 PASS Method_DefaultParam 
 PASS Method_Forward 
 RUNERR Method_Inheritance === Fatal RuntimeError ==================== Assertion failure: 'a' 
-EXC Method_LooseMethodDeclaration EXC: ExpressError: Error: /tmp/lc/corpus/Method_LooseMethodDeclaration.pas:72:0 Unknown directive: methoddeclarationparentheses 
-EXC Method_Nest EXC: ExpressError: Error: /tmp/lc/corpus/Method_Nest.pas:49:12 Unmatched generic function: incorrect number of arguments. 
+EXC Method_LooseMethodDeclaration EXC: ExpressError: /tmp/lc/corpus/Method_LooseMethodDeclaration.pas:72:1: error: Unknown directive: methoddeclarationparentheses   72 | {$METHODDECLARATIONPA
+EXC Method_Nest EXC: ExpressError: /tmp/lc/corpus/Method_Nest.pas:49:13: error: Unmatched generic function: incorrect number of arguments.   49 |   innerNest(ToStr(a, ' ', b
 SKIP Method_Objectify
 PASS Method_OfType 
-EXC Method_Overload EXC: ExpressError: Error: /tmp/lc/corpus/Method_Overload.pas:35:14 Self expression has no type 
+EXC Method_Overload EXC: ExpressError: /tmp/lc/corpus/Method_Overload.pas:35:15: error: Self expression has no type   35 |   MyMethod((s := s.DoAppend(4)).DoAppend('5')); 
 WRONGOUT Method_Override 
 PASS Method_Parameters 
 PASS Method_Recursion 
 RUNERR Method_Return === Fatal RuntimeError ==================== Assertion failure: 'b <> nom' 
-EXC Object EXC: ExpressError: Error: /tmp/lc/corpus/Object.pas:28:34 Unrecognized field or property `__index__` on type `TMyComplexObject` 
+EXC Object EXC: ExpressError: /tmp/lc/corpus/Object.pas:28:35: error: Unrecognized field or property `__index__` on type `TMyComplexObject`   28 |   Assert(CompareMem(t
 PASS Operator_In 
 RUNERR Operator_InOvl === Fatal RuntimeError ==================== Assertion failure 
 PASS Operators_Array 
 PASS Operators_Binary 
 PASS Operators_Comparison 
 PASS Operators_Compound 
-EXC Operators_ConstPointer EXC: ExpressError: Error: /tmp/lc/corpus/Operators_ConstPointer.pas:25:6 Invalid type definition at `const` 
-EXC Operators_If EXC: ExpressError: Error: /tmp/lc/corpus/Operators_If.pas:12:14 Type `Variant` is not defined 
-EXC Operators_Method EXC: ExpressError: Error: /tmp/lc/corpus/Operators_Method.pas:16:9 Cant resolve function: IsScriptMethod -> func(Int64): String, 
+EXC Operators_ConstPointer EXC: ExpressError: /tmp/lc/corpus/Operators_ConstPointer.pas:25:7: error: Invalid type definition at `const`   25 |   y: ^const Int32; 
+EXC Operators_If EXC: ExpressError: /tmp/lc/corpus/Operators_If.pas:12:15: error: Type `Variant` is not defined   12 | var v: Variant; 
+EXC Operators_Method EXC: ExpressError: /tmp/lc/corpus/Operators_Method.pas:16:10: error: Function `IsScriptMethod` is not defined   16 |   Assert(IsScriptMethod(w), 'w not in sc
 PASS Operators_Overload 
-EXC Operators_Pointer EXC: ExpressError: Error: /tmp/lc/corpus/Operators_Pointer.pas:36:3 Cannot dereference non-pointer type `Int32` 
-EXC Operators_Record EXC: ExpressError: Error: /tmp/lc/corpus/Operators_Record.pas:22:9 Unexpected token in expression: `tkCOMMA(",")` 
+EXC Operators_Pointer EXC: ExpressError: /tmp/lc/corpus/Operators_Pointer.pas:36:4: error: Cannot dereference non-pointer type `Int32`   36 |   b[-1]^ := 1; 
+EXC Operators_Record EXC: ExpressError: /tmp/lc/corpus/Operators_Record.pas:22:10: error: Unexpected token in expression: `tkCOMMA(",")`   22 |   vr := [,, '4']; 
 PASS Operators_SetEnum 
 PASS Operators_SetRange 
 SKIP Operators_StrictPointer
@@ -154,19 +154,19 @@ PASS Parser_Comments
 PASS Parser_Expr 
 PASS Parser_IfDecl 
 PASS Parser_IfDef 
-EXC Parser_Include EXC: ExpressError: Error: /tmp/lc/corpus/Parser_Include.pas:5:40 Unexpected token in expression: `tkRPARENTHESES(")")` 
-EXC Parser_IncludeOnce EXC: ExpressError: Error: /tmp/lc/corpus/Parser_IncludeOnce.pas:1:0 Cannot find unit file: `../include.inc` 
-EXC Parser_Notation EXC: Exception: Invalid symbol "%" at line 8 
+EXC Parser_Include EXC: ExpressError: /tmp/lc/corpus/Parser_Include.pas:5:41: error: Unexpected token in expression: `tkRPARENTHESES(")")`   5 |   WriteLn('Hi from path: ', {$m
+EXC Parser_IncludeOnce EXC: ExpressError: /tmp/lc/corpus/Parser_IncludeOnce.pas:1:1: error: Cannot find unit file: `../include.inc`   1 | {$Include_Once ../include.inc} 
+EXC Parser_Notation EXC: SyntaxError: /tmp/lc/corpus/Parser_Notation.pas:8:10: error: Invalid symbol `%`   8 |   Assert(%11111111  = 255, 'Binary 255'); 
 PASS Parser_Presedence 
 PASS Parser_Scope 
 PASS Properties 
-EXC Record_Empty EXC: ExpressError: Error: /tmp/lc/corpus/Record_Empty.pas:9:38 A record can only extend a record 
+EXC Record_Empty EXC: ExpressError: /tmp/lc/corpus/Record_Empty.pas:9:39: error: A record can only extend a record   9 |   TEmptyInheritedRec = record(TMethod); 
 PASS Record_TypeConst 
 PASS Record_TypeInheritance 
-EXC ScopedEnumSet EXC: ExpressError: Error: /tmp/lc/corpus/ScopedEnumSet.pas:4:20 A set holds ordinals (integers, chars, booleans, enums) 
+EXC ScopedEnumSet EXC: ExpressError: /tmp/lc/corpus/ScopedEnumSet.pas:4:21: error: A set holds ordinals (integers, chars, booleans, enums)   4 |   TSet = set of enum(Item1,Ite
 SKIP StringHelpers
-EXC Syntax_DirectiveHints EXC: ExpressError: Error: /tmp/lc/corpus/Syntax_DirectiveHints.pas:6:16 Expected `tkEQ` but found `tkSEMI(";")` 
-EXC System_ArrayEquals EXC: ExpressError: Error: /tmp/lc/corpus/System_ArrayEquals.pas:91:12 Cannot assign `Int64` to `record(x: Int32; y: Int32)` 
+EXC Syntax_DirectiveHints EXC: SyntaxError: /tmp/lc/corpus/Syntax_DirectiveHints.pas:6:17: error: Expected `=` but found `;`   6 |   end deprecated; 
+EXC System_ArrayEquals EXC: ExpressError: /tmp/lc/corpus/System_ArrayEquals.pas:91:13: error: Cannot assign `Int64` to `record(x: Int32; y: Int32)`   91 |   atpa1 += [[1,2],[3,4]];
 PASS System_Assert 
 RUNERR System_Break === Fatal RuntimeError ==================== Assertion failure: 'Breaking double' 
 RUNERR System_Continue === Fatal RuntimeError ==================== Assertion failure: 'i < 20' 
@@ -176,37 +176,57 @@ PASS System_Exit
 SKIP System_Fallthrough
 SKIP System_Goto
 PASS System_Halt 
-EXC System_IncDecSuccPred EXC: ExpressError: Error: /tmp/lc/corpus/System_IncDecSuccPred.pas:7:9 Left operand type could not be resolved for operator `=` 
+EXC System_IncDecSuccPred EXC: ExpressError: /tmp/lc/corpus/System_IncDecSuccPred.pas:7:10: error: Left operand type could not be resolved for operator `=`   7 |   Assert(Inc(i) = 101
 RUNERR System_IndexOf === Fatal RuntimeError ==================== Assertion failure 
-EXC System_Insert EXC: ExpressError: Error: /tmp/lc/corpus/System_Insert.pas:28:9 Cannot assign `String` to `Int64` 
-EXC System_RangeChecks EXC: ExpressError: Error: /tmp/lc/corpus/System_RangeChecks.pas:84:2 Cannot pass `array of Int64` as `array of Int32` (argument 2) 
+EXC System_Insert EXC: ExpressError: /tmp/lc/corpus/System_Insert.pas:28:10: error: Cannot assign `String` to `Int64`   28 |   Insert(['7.5', 7], f, 1, 2); 
+EXC System_RangeChecks EXC: ExpressError: /tmp/lc/corpus/System_RangeChecks.pas:84:3: error: Cannot pass `array of Int64` as `array[1..5] of Int32` (argument 2)   84 |   TDisabledP
 PASS System_Remove 
 PASS System_Reverse 
 PASS System_Slice 
 SKIP System_Sort
 RUNERR System_SortWeighted === Fatal RuntimeError ==================== Assertion failure 
-EXC System_Swap EXC: ExpressError: Error: /tmp/lc/corpus/System_Swap.pas:5:19 Invalid type definition at `(` 
+EXC System_Swap EXC: ExpressError: /tmp/lc/corpus/System_Swap.pas:5:20: error: Invalid type definition at `(`   5 |   a1, a2: array of (Enum1, Enum2); 
 PASS System_Unique 
 SKIP System_Write
 PASS X_add_assign_append 
 PASS X_array_helpers 
 PASS X_bare_exit 
+PASS X_cast_store_static_addr 
 PASS X_char_to_string_decl 
 PASS X_conditionals 
 PASS X_dialect_isolation 
 PASS X_directives_anywhere 
+PASS X_exceptions 
+PASS X_external_ffi 
 PASS X_forward_pointer_types 
+PASS X_fpc_syntax 
+PASS X_generic_own_types 
 PASS X_halt_casts_proctypes 
+PASS X_in_literal_lowering 
 PASS X_in_ranges_and_bounds 
 PASS X_inline_var_toplevel 
+PASS X_jit_addresses 
+PASS X_jit_indexed 
+PASS X_jit_lowbound 
+PASS X_jit_overlaid 
+PASS X_jit_own_frame 
+PASS X_jit_registers 
+PASS X_jit_small_steps 
+PASS X_lape_mode 
 PASS X_list_context_and_call_index 
 PASS X_list_literal_params 
 PASS X_method_of_object 
 PASS X_multi_index 
+PASS X_object_free 
 PASS X_override_free_routines 
 PASS X_pas1_on_handler 
+PASS X_pointer_arith_specialize 
+PASS X_qualified_uses 
 PASS X_record_consts_static_methods 
 PASS X_record_init_reads_target 
+PASS X_selfhost_features 
 PASS X_sets 
 PASS X_static_arrays 
+PASS X_units 
+PASS X_visibility 
 PASS X_with_pointers_format 

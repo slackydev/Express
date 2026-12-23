@@ -31,6 +31,9 @@ const
   // structs is **one element**.
   STACK_ITEM_ALIGN = 8;
 
+  // the library name of what the host itself gives (see THostNatives)
+  HOST_LIBRARY = '!host';
+
 type
   EInstructionArg = (ia1, ia2, ia3, ia4, ia5, ia6);
 
@@ -104,6 +107,13 @@ type
   TXprVarList = specialize TArrayList<TXprVar>;
   TVarList    = specialize TArrayList<TNamedVar>;
   TStringToObject = specialize TDictionary<string, XType>;
+
+  // Source the host gives, by the name positions in it have
+  THostSource  = record Name, Text: string; end;
+  THostSources = array of THostSource;
+  // Native routines and variables of the host, by the name source asks for:
+  // `external '!host' name 'X'`, or in Express @native('!host::X')
+  THostNatives = specialize TDictionary<string, Pointer>;
   TNameSpelling = specialize TDictionary<string, string>;
   TXprTypeList = specialize TArrayList<XType>;
 
@@ -258,6 +268,8 @@ type
   public
     MainFileContents: string;
     MainFileName: string;
+    HostSources: THostSources;   // compiled before the program (TExpress.AddSource)
+    HostNatives: THostNatives;   // (TExpress.AddNative)
 
     // hints and warnings so far, and where they go as they come
     Diagnostics: TDiagnosticArray;
@@ -478,6 +490,7 @@ type
     procedure NoteUnitKey(UnitID: Int32; const Key: string);
     procedure NoteUses(UnitID: Int32);
     procedure StartProgram();
+    function HostNative(const Name: string; DocPos: TDocPos): Pointer;
     function UnitInSight(UnitID: Int32): Boolean;
     function InFunction(Number: Int32): Boolean;
     procedure NoteNested(Index: Int32);
@@ -1292,6 +1305,15 @@ begin
   FirstOwnVar  := Variables.Size;
   PreludeUnits := High(Units);
   PreludeDeclared := DeclaredCount;
+end;
+
+// The address of the host's X for '!host::X', nil for a name of another library
+function TCompilerContext.HostNative(const Name: string; DocPos: TDocPos): Pointer;
+begin
+  Result := nil;
+  if Pos(HOST_LIBRARY + '::', Name) <> 1 then Exit;
+  if not HostNatives.Get(Copy(Name, Length(HOST_LIBRARY) + 3, Length(Name)), Result) then
+    RaiseExceptionFmt('The host has no native `%s`', [Copy(Name, Length(HOST_LIBRARY) + 3, Length(Name))], DocPos);
 end;
 
 // Does nothing unless a unit is compiled to be written to a file, or for what
@@ -5045,7 +5067,10 @@ end;
 // ----------------------------------------------------------------------------
 //
 function TCompilerContext.GetSourceText(const Document: string): string;
+var i: Int32;
 begin
+  for i := 0 to High(HostSources) do
+    if HostSources[i].Name = Document then Exit(HostSources[i].Text);
   if (Document = '__main__') or (Document = '__system__') or
      ((MainFileName <> '') and (Document = MainFileName)) then
     Exit(Self.MainFileContents);
