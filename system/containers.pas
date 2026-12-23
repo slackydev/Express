@@ -117,7 +117,18 @@ type
 
 function _StringMapHash(const Str: String): UInt64;
 
+var
+  __ExceptionMessage: String; // set as an except block without `on` starts
+
+// Lape's: the text of the error that the last except block took
+function GetExceptionMessage: String;
+
 implementation
+
+function GetExceptionMessage: String;
+begin
+  Result := __ExceptionMessage;
+end;
 
 procedure TMap<_K, _V>.CheckIndex(Index: Int32);
 begin

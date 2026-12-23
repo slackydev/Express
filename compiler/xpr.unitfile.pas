@@ -75,7 +75,7 @@ uses
 
 const
   // Raise this when the format, or what the compiler puts in it, changes
-  UNIT_FILE_VERSION = 7;
+  UNIT_FILE_VERSION = 8;
   UNIT_FILE_MAGIC   = 'XPRUNIT';
   EXPORT_FILE_MAGIC = 'XPREXPORT';
   UNIT_FILE_EXT     = '.xpu';
@@ -676,6 +676,8 @@ var
   C: XType_Class;
   Entries: TVMList;
 begin
+  W.PutStr(T.DeclAs);
+  PutType(W, T.StrictOf);
   case KindOf(T) of
     tyRecord, tyLambda, tySet:
       begin
@@ -753,6 +755,8 @@ begin
 
     tyEnum:
       begin
+        W.PutStr(XType_Enum(T).Scope);
+        W.PutStr(XType_Enum(T).Invalid);
         W.Put(Length(XType_Enum(T).MemberNames));
         for i := 0 to High(XType_Enum(T).MemberNames) do
         begin
@@ -1774,6 +1778,8 @@ var
   Item: TVMItem;
   Name: string;
 begin
+  T.DeclAs   := R.GetStr();
+  T.StrictOf := GetType(R);
   case KindOf(T) of
     tyRecord, tyLambda, tySet:
       begin
@@ -1857,6 +1863,8 @@ begin
 
     tyEnum:
       begin
+        XType_Enum(T).Scope   := R.GetStr();
+        XType_Enum(T).Invalid := R.GetStr();
         n := R.GetCount();
         SetLength(XType_Enum(T).MemberNames, n);
         SetLength(XType_Enum(T).MemberValues, n);

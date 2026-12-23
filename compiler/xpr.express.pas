@@ -204,6 +204,33 @@ var
   xChar, xUChar: XType;
   xPointer: XType;
 
+type
+  // A value of the script's type `procedure of object`, as it lies in memory
+  PExpressMethod = ^TExpressMethod;
+  TExpressMethod = record
+    Entry: PtrInt;             // 0 for nil
+    Count: SizeInt;            // of Bound
+    Bound: array of Pointer;   // the variables that it was made with
+    Owner: Pointer;            // the object that has them, if it is one
+  end;
+
+  // Runs routines of a program that is running (or has run) on a stack of its
+  // own: for threads of the host, and for what the host calls while the
+  // program waits for it. One runner is for one thread at a time.
+  TExpressRunner = class
+  private
+    FOwner: TExpress;
+    FInterpreter: TInterpreter;
+  public
+    constructor Create(AOwner: TExpress);
+    destructor Destroy; override;
+    // Args are the addresses of the arguments, with that of the result in front
+    // if there is one. False when it raised or was stopped: OnRuntimeError was told.
+    function Call(const Method: TExpressMethod; const Args: array of Pointer): Boolean;
+    procedure Stop();          // from another thread
+    procedure SetOnRuntimeError(Event: TRuntimeErrorEvent);
+  end;
+
 implementation
 
 uses
@@ -920,6 +947,47 @@ begin
   else
     Result := nil;
   end;
+end;
+
+constructor TExpressRunner.Create(AOwner: TExpress);
+begin
+  inherited Create();
+  if Length(AOwner.FInterpreter.Data) = 0 then
+    raise EExpressError.Create('A runner needs a VM: use Run or SetupVM first.');
+  FOwner       := AOwner;
+  FInterpreter := TInterpreter.NewForThread(AOwner.FInterpreter, 0, AOwner.FEmitter.Bytecode.Code.Size);
+end;
+
+destructor TExpressRunner.Destroy;
+begin
+  if FInterpreter.CurrentException <> nil then
+    FInterpreter.ReleaseException(FInterpreter.CurrentException);
+  FInterpreter.FreeJitStack();
+  inherited Destroy();
+end;
+
+function TExpressRunner.Call(const Method: TExpressMethod; const Args: array of Pointer): Boolean;
+var
+  All: array of Pointer;
+  i: Int32;
+begin
+  All := nil;
+  SetLength(All, Length(Args) + Method.Count);
+  for i := 0 to High(Args) do
+    All[i] := Args[i];
+  for i := 0 to Method.Count - 1 do
+    All[Length(Args) + i] := Method.Bound[i];
+  Result := FInterpreter.CallFunction(FOwner.FEmitter.Bytecode, Method.Entry, All) = VM_HALTED;
+end;
+
+procedure TExpressRunner.Stop();
+begin
+  FInterpreter.RunCode := VM_SOFT_STOP;
+end;
+
+procedure TExpressRunner.SetOnRuntimeError(Event: TRuntimeErrorEvent);
+begin
+  FInterpreter.OnRuntimeError := Event;
 end;
 
 end.

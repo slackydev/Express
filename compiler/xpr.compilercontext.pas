@@ -60,6 +60,8 @@ type
     BaseType: EExpressBaseType;
     Name: string;
     TypeOfExpr: Pointer; {XTree_Node}
+    DeclAs: string;      // the first name an array or a record was declared as (TCompilerContext.NominalMethods)
+    StrictOf: XType;     // type TCanvas = type TBase: TBase, whose methods it has too
 
     constructor Create(ABaseType: EExpressBaseType=xtUnknown);
     destructor Destroy; override;
@@ -427,6 +429,7 @@ type
 
     //
     GenericMap:     TGenericMethods;
+    NominalMethods: Boolean;          // Lape: methods go by the name of an array or record type first
     NotIntrinsic:   TStringToIntDict; // names GenerateIntrinsics was asked for in vain (lowercase)
     GenericTypeMap: TGenericMethods;  // template storage for generic types/classes
     //
@@ -1972,6 +1975,7 @@ begin
   if UsesUnit then
   begin
     CacheKey := '#uses:' + UnitAlias;
+    if UnitAlias = '' then CacheKey += UnitPath; // two without a name are two units
     NoteUsedNS(UnitAlias);
   end else
     CacheKey := UnitPath+':'+CurrentNamespace+UnitAlias;
@@ -3021,6 +3025,8 @@ begin
     targetScope := Scope;
 
   NoteSpelling(Name);
+  if NominalMethods and (Typ <> nil) and (Typ.DeclAs = '') and ((Typ.StrictOf <> nil) or (Typ.BaseType in [xtArray, xtRecord])) then
+    Typ.DeclAs := XprCase(Name);
   if targetScope = GLOBAL_SCOPE then
   begin
     SetGlobalType(XprCase(Name), Typ, DeclaringUnit());
@@ -4608,7 +4614,25 @@ const
     Result := True;
   end;
 
-  function Resolve(const CandidateList: TXprVarList): TXprVar;
+  // Lape: the methods of TPolygon are not those of TPointArray, though both are
+  // an array of TPoint. How far the type that a method was declared for is from
+  // the self type: 0 its own name, 1 the type it is a `type` of, and so on. What
+  // was declared for no name in particular comes last, another name is -1.
+  function NameDistance(Declared: XType): Int32;
+  var T: XType;
+  begin
+    Result := 0;
+    T := SelfType;
+    while T <> nil do
+    begin
+      if T.DeclAs = Declared.DeclAs then Exit;
+      Inc(Result);
+      T := T.StrictOf;
+    end;
+    if Declared.DeclAs <> '' then Result := -1;
+  end;
+
+  function Resolve(const CandidateList: TXprVarList; ForThisName: Boolean = False): TXprVar;
   var
     i, j: Int32;
     BestScore, CurrentScore, TotalScore: Int32;
@@ -4660,6 +4684,7 @@ const
         FType := XType_Method(CandidateVar.VarType);
 
       if (SelfType <> nil) and not FType.TypeMethod then Continue;
+      if ForThisName and (Length(FType.Params) > 0) and (NameDistance(FType.Params[0]) < 0) then Continue;
       // a method needs its self: Foo(arr) is not arr.Foo()
       if (SelfType = nil) and FType.TypeMethod then Continue;
       if not HasTypeArgs(FType) then Continue;
@@ -4685,6 +4710,8 @@ const
         if not AllHaveDefaults then Continue;
       end;
       TotalScore := (CandidateVar.NestingLevel * SCOPE_PENALTY);
+      if ForThisName and (Length(FType.Params) > 0) then
+        Inc(TotalScore, NameDistance(FType.Params[0]));
 
       // Score the argument list
       for j := 0 to High(CandArgs) do
@@ -4781,6 +4808,31 @@ var
   CURRENT_SCOPE, i: Int32;
   First: XType;
   LName: string;
+  ByName: Boolean;
+
+  // Difference([[1, 2]]), with a Difference of the program's: not the method of
+  // arrays, whatever is wrong with the arguments
+  function HiddenByRoutine(G: XTree_Node): Boolean;
+  var
+    List: TXprVarList;
+    j: Int32;
+  begin
+    Result := False;
+    if (SelfType <> nil) or (XTree_GenericFunction(G).GenericFunction.SelfType = nil) then Exit;
+    List := Self.GetVarList(LName);
+    for j := 0 to List.High do
+      if (List.Data[j].VarType is XType_Method) and not XType_Method(List.Data[j].VarType).TypeMethod then
+        Exit(True);
+  end;
+
+  // Nothing for this name, and no intrinsic or generic: the methods of a type like it
+  function OfLikeType(): TXprVar;
+  begin
+    if ByName then
+      Result := Resolve(Self.GetVarList(Name, True, True, First, Length(Arguments) + 1))
+    else
+      Result := NullVar;
+  end;
 
   // The newest generic of the name that is in sight
   function GetGeneric(out G: XTree_Node): Boolean;
@@ -4832,7 +4884,8 @@ begin
   if (First = nil) and (Length(Arguments) > 0) and
      ((Length(ArgNames) = 0) or (ArgNames[0] = '')) then
     First := Arguments[0];
-  Result := Resolve(Self.GetVarList(Name, True, SelfType <> nil, First, Length(Arguments) + Ord(SelfType <> nil)));
+  ByName := NominalMethods and (SelfType <> nil) and not (SelfType is XType_Class);
+  Result := Resolve(Self.GetVarList(Name, True, SelfType <> nil, First, Length(Arguments) + Ord(SelfType <> nil)), ByName);
 
   // a specialization that fits by a conversion only: ask the generic itself
   if (Result <> NullVar) and (not ConcreteOnly) and ConvertsToTypeArg(Result.VarType) then
@@ -4848,11 +4901,11 @@ begin
 
     if intrinsic <> nil then
       Result := XTree_Function(intrinsic).MethodVar
-    else if GetGeneric(generics) and
+    else if GetGeneric(generics) and not HiddenByRoutine(generics) and
             not (SkipFreeGenerics and (XTree_GenericFunction(generics).GenericFunction.SelfType = nil)) then
     begin
       generics := XTree_GenericFunction(generics).OverloadForArgs(SelfType, Arguments);
-      if generics = nil then Exit(NullVar);
+      if generics = nil then Exit(OfLikeType());
       Func := XTree_GenericFunction(generics).CopyMethod(Arguments, SelfType, RetType, ExplicitTypeParams, DocPos);
 
       CURRENT_SCOPE :=  Func.FContext.Scope;
@@ -4880,6 +4933,8 @@ begin
       end;
     end;
   end;
+
+  if (Result = NullVar) and not ConcreteOnly then Result := OfLikeType();
 end;
 
 // TTree = record kids: array of TTree, or PNode = ^TNode where TNode has a
