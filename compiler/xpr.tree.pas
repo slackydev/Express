@@ -1461,6 +1461,24 @@ begin
         Exit(True);
 end;
 
+// Is Name a variable here, or a field of SelfType? Then Name[i] indexes that,
+// and is no property, nor a call of a routine of the name, like Mean and Max
+function NamesValue(ctx: TCompilerContext; const Name: string; SelfType: XType): Boolean;
+var V: TXprVar;
+begin
+  if SelfType = nil then
+  begin
+    V := ctx.TryGetVar(Name);
+    Result := (V.VarType <> nil) and not (V.VarType is XType_Method);
+  end
+  else if SelfType is XType_Record then
+    Result := XType_Record(SelfType).FieldOffset(Name) <> -1
+  else if SelfType is XType_Class then
+    Result := XType_Class(SelfType).FieldOffset(Name) <> -1
+  else
+    Result := False;
+end;
+
 // The value of a node that can be read in place (no copy), or NullResVar
 function StaticPlace(Node: XTree_Node): TXprVar;
 begin
@@ -5830,7 +5848,19 @@ begin
     G := G.PrevOverload;
     Inc(Guard);
   end;
-  Result := OverloadFor(Length(ArgTypes));
+  if ASelfType = nil then Exit(OverloadFor(Length(ArgTypes)));
+
+  // arr.Max(1, 2) is no call of the routine Max<T>(x, y)
+  Result := nil;
+  G := Self;
+  Guard := 0;
+  while (G <> nil) and (Guard < 64) do
+  begin
+    if ctx.UnitInSight(G.UnitID) and G.AcceptsArgCount(Length(ArgTypes)) and
+       (G.GenericFunction.SelfType <> nil) and SelfFits(G.GenericFunction) then Exit(G);
+    G := G.PrevOverload;
+    Inc(Guard);
+  end;
 end;
 
 function XTree_GenericFunction.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
@@ -9018,7 +9048,7 @@ begin
     IsArrayProp := True;
   end;
 
-  if IsArrayProp then
+  if IsArrayProp and not NamesValue(ctx, FunctionName, PropSelfType) then
   begin
     func := ctx.ResolveMethod(
       FunctionName,
@@ -13364,7 +13394,7 @@ begin
     end;
   end;
 
-  if IsProperty then
+  if IsProperty and not ((PropIndices <> nil) and NamesValue(ctx, FunctionName, PropSelfType)) then
   begin
     // Pack the resolved arguments (Indices + RHS Assignment value)
     SetLength(PropArgTypes, Length(PropIndices) + 1);
