@@ -67,6 +67,9 @@ type
     // the units this file uses (and its own name), in XprCase: `Unit.Name`
     // is that unit's Name
     FLape: Boolean;      // {$mode lape}
+    FExplicitSelf: Boolean; // {$explicitself on}, of Lape
+    FNoSelf: Boolean;    // in a method of a type under it: only Self.X is Self's
+    FClasses: TStringArray; // the classes of the program, not in Lape: that is not for them
     FScopedEnums: Boolean; // {$scopedenums on}
     FUsedUnits: array of string;
 
@@ -870,7 +873,7 @@ begin
   case Name of
     // Lape switches
     'autoinvoke', 'coperators', 'booleval', 'b',
-    'explicitself', 'memoryinit', 'autoobjectify', 'constaddress',
+    'memoryinit', 'autoobjectify', 'constaddress',
     'loose', 'loosesemicolon', 'loosesyntax', 'x', 'extendedsyntax',
     // FPC / Delphi switches with no meaning here
     'modeswitch', 'h', 'longstrings', 'notes', 'warnings',
@@ -892,6 +895,13 @@ begin
           FContext.FSettings.OneBasedStrings := True;
           FContext.NominalMethods := True;
         end;
+        Exit;
+      end;
+    // a method of a type reaches what Self has through Self alone: Max(a, b) is
+    // the routine, whatever methods the type has
+    'explicitself':
+      begin
+        FExplicitSelf := (Cmd[Length(Cmd)] <> '-') and (XprCase(Arg) <> 'off');
         Exit;
       end;
     'scopedenums':
@@ -1435,6 +1445,7 @@ begin
       if RootNodes[High(RootNodes)] is XTree_ProgramStart then
       begin
         InHost := False;
+        FClasses := nil;
         ParseProgramName();
       end;
       Continue;
@@ -2817,6 +2828,7 @@ begin
     Consume(tkRPARENTHESES);
   end;
   FClassParent := XprCase(ParentName);
+  FClasses += XprCase(ClsName);
 
   // Forward declaration: 'TFoo = class;'
   if Current.Token = tkSEMI then
@@ -3232,7 +3244,7 @@ var
 
 var
   FullMName, SavedMods, SavedSelf, SavedInherit, SavedInheritParent, SavedStaticSelf: string;
-  NestedInMethod, MayUntype: Boolean;
+  NestedInMethod, MayUntype, SavedNoSelf: Boolean;
   SelfWith: XTree_With;
   j, SavedVars, BodyStart: Int32;
   SavedInheritArgs: TStringArray;
@@ -3618,11 +3630,15 @@ begin
   SavedVars := Length(FVars);
   SavedSelf := FSelfType;
   SavedStaticSelf := FStaticSelf;
+  SavedNoSelf := FNoSelf;
   FSelfType := TypePrefix;
   FStaticSelf := '';
   // a routine nested in a method sees Self's fields too (Self is captured)
   NestedInMethod := (TypePrefix = '') and (StaticOf = '') and (SavedSelf <> '') and (SavedStaticSelf = '');
-  if NestedInMethod then FSelfType := SavedSelf;
+  if NestedInMethod then
+    FSelfType := SavedSelf
+  else
+    FNoSelf := FLape and FExplicitSelf and (TypePrefix <> '') and not InStrArr(XprCase(TypePrefix), FClasses);
   if StaticOf <> '' then
   begin
     FSelfType := StaticOf;
@@ -3669,7 +3685,7 @@ begin
       Break;
   end;
 
-  if (TypePrefix <> '') or NestedInMethod then
+  if ((TypePrefix <> '') or NestedInMethod) and not FNoSelf then
   begin
     SelfWith := XTree_With.Create(
                    [XTree_Identifier.Create('self', FContext, Doc)],
@@ -3686,6 +3702,7 @@ begin
     Dec(FRoutineDepth);
     SetLength(FVars, SavedVars);
     FSelfType := SavedSelf;
+    FNoSelf := SavedNoSelf;
     FInheritTarget := SavedInherit;
     FInheritArgs := SavedInheritArgs;
     FInheritSelf := SavedInheritSelf;
@@ -4746,7 +4763,7 @@ begin
     for i := High(FVars) downto 0 do
       if FVars[i].Name = Name then Exit(FVars[i].T);
     // a field of Self inside a method, or Self itself
-    if FSelfType <> '' then
+    if (FSelfType <> '') and ((Name = 'self') or not FNoSelf) then
     begin
       T := ResolveParseType(FContext.GetType(FSelfType));
       if T = nil then
@@ -5229,7 +5246,7 @@ begin
     // Dec(x[, n])  →  x := x - n
     if ((S = 'inc') or (S = 'dec')) and (Peek(1).Token = tkLPARENTHESES) and
        (Peek(2).Token <> tkRPARENTHESES) and
-       not ((FSelfType <> '') and (FStaticSelf = '') and IsTypeMethod(FSelfType, S)) then
+       not ((FSelfType <> '') and (FStaticSelf = '') and not FNoSelf and IsTypeMethod(FSelfType, S)) then
     begin
       IsInc := (S = 'inc');
       Next(); Consume(tkLPARENTHESES);
@@ -5461,13 +5478,13 @@ begin
           if (FSelfType <> '') and (TypeConstFor(FSelfType, S) <> '') then
             Exit(XTree_Identifier.Create(TypeConstFor(FSelfType, S), FContext, Doc));
           // a property of the same type, bare: Self's
-          if (FSelfType <> '') and (FStaticSelf = '') and (Current.Token <> tkLPARENTHESES) and
+          if (FSelfType <> '') and (FStaticSelf = '') and not FNoSelf and (Current.Token <> tkLPARENTHESES) and
              InStrList(XprCase(FSelfType + '.' + S), FTypeProps) then
             Exit(XTree_Field.Create(XTree_Identifier.Create('Self', FContext, Doc), Result, FContext, Doc));
           // a method of the same type, called bare: it shadows a free routine (Inc()).
           // Inside a with the subject may have one of that name too: there
           // the with stack decides when it compiles (the subject, then Self)
-          if (FSelfType <> '') and (FStaticSelf = '') and (Current.Token <> tkASGN) and
+          if (FSelfType <> '') and (FStaticSelf = '') and not FNoSelf and (Current.Token <> tkASGN) and
              IsTypeMethod(FSelfType, S) and (Length(FWithTypes) = 0) then
           begin
             // bare and without parentheses it may be a call (Current, Peek)

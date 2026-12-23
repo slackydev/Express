@@ -129,6 +129,7 @@ type
     FHooks: THooks;
     FMacros, FFuncs: TNamedFuncs;
     FOnHandleDirective: TExpressHandleDirective;
+    FExplicitSelf: Boolean;
     FOnFindFile: TExpressFindFile;
     FTokenizer: TExpressTokenizer;
     FFirstDecl: Int32; // while a directive is handled: how many declarations there were. Else -1
@@ -249,6 +250,10 @@ type
     // `override` as in Lape, get it instead when there is no event.
     property OnWrite: TOutputEvent read FOnWrite write FOnWrite;
     property OnHint: TExpressHintEvent read FOnHint write FOnHint;
+
+    // Lape's lcoExplicitSelf: in a method of a type only Self.X is Self's. A
+    // script changes it with {$explicitself on} and off
+    property ExplicitSelf: Boolean read FExplicitSelf write FExplicitSelf;
 
     property OnHandleDirective: TExpressHandleDirective read FOnHandleDirective write FOnHandleDirective;
     property OnFindFile: TExpressFindFile read FOnFindFile write FOnFindFile;
@@ -1244,6 +1249,7 @@ begin
     if FFirstDecl < 0 then // all of them
     begin
       Source.Add('{$mode lape}');
+      if FExplicitSelf then Source.Add('{$explicitself on}');
       Source.Add(BaseDeclarations);
     end;
     for i := First to High(FDecls) do
