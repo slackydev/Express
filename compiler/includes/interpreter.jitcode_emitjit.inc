@@ -201,7 +201,7 @@ type
     ckRaised,     // the host has raised
     ckCallRaised, // so has a callee
     ckOverflow,   // no stack left for a call
-    ckStop,       // the script was told to stop
+    ckStop,       // the script was told to stop, or to wait
     ckGrowArgs,   // a push needs room
     ckNoEntry,    // a call that found no JitEntries entry
     ckDynReturn,  // one that returned less than 0: raised, or was not made
@@ -1760,6 +1760,15 @@ var
               Continue;
             end;
           end;
+        ckStop:
+          begin
+            CallHelper(@JitStop, NewOp((CodeList+i)^));
+            Emitter.TEST_Reg_Reg(rax, rax);
+            JumpToNode(Emitter.Jcc_Rel32(js), node);
+            ReloadAll();
+            JumpBack(Colds[c].Resume);
+            Continue;
+          end;
         ckCallRaised:
           CallLocHelper(@JitCallRaised);
         ckNoEntry:
@@ -2836,7 +2845,8 @@ begin
             LoadCtxR11();
             CtxField([$41, $80, $BB], RunCode);             // cmp byte RunCode, 0
             Emitter.WriteBytes([VM_RUNNING]);
-            AddCold(ckStop, Emitter.Jcc_Rel32(jne));
+            k := AddCold(ckStop, Emitter.Jcc_Rel32(jne));
+            Colds[k].Resume := Emitter.CurrentPosition;
           end;
           {$ENDIF}
           loc := Emitter.JMP_Rel32;

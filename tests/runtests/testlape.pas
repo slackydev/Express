@@ -38,6 +38,12 @@ type
   PPointArray = ^TPointArray;
   PStringArray = ^TStringArray;
 
+  // a set within a record: both sides must have it in the same size
+  THostAlign = set of (haLeft, haCenter, haRight);
+  PHostAlign = ^THostAlign;
+  TTextStyle = packed record Align: THostAlign; Size: Byte; end;
+  PTextStyle = ^TTextStyle;
+
   THost = class(TObject)
     Title: string;
     procedure Hint(Sender: TObject; const Msg: string; const DocPos: TLapeDocPos);
@@ -45,6 +51,12 @@ type
 
   TStopper = class(TThread)
     Compiler: TLapeCompiler;
+    procedure Execute; override;
+  end;
+
+  TPauser = class(TThread)
+    Compiler: TLapeCompiler;
+    StoodStill, WentOn: Boolean;
     procedure Execute; override;
   end;
 
@@ -73,6 +85,25 @@ begin
   Output += 'hint at ' + IntToStr(DocPos.Line) + LineEnding;
 end;
 
+// Pauses the script, looks if it stands still, calls into it, and lets it go
+procedure TPauser.Execute;
+var Before: Int32;
+begin
+  Sleep(100);
+  Compiler.Pause();
+  Sleep(50);
+  Before := Speed;
+  Compiler.CallProc('_CallOnPause');
+  Sleep(50);
+  StoodStill := Compiler.isPaused() and (Speed = Before) and (Before > 0);
+  Compiler.Resume();
+  Sleep(50);
+  WentOn := Speed <> Before;
+  Compiler.Pause();
+  Sleep(20);
+  Compiler.Stop();
+end;
+
 procedure TStopper.Execute;
 begin
   Sleep(200);
@@ -90,6 +121,30 @@ end;
 procedure _WriteLn(const Params: PParamArray); cdecl;
 begin
   Output += LineEnding;
+end;
+
+procedure _PointAddTo(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Inc(PPoint(Params^[0])^.X, 100 * PPoint(Params^[1])^.X);
+  Inc(PPoint(Params^[0])^.Y, 100 * PPoint(Params^[1])^.Y);
+  PPoint(Result)^ := PPoint(Params^[0])^;
+end;
+
+procedure _Turn(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  with PTextStyle(Params^[0])^ do
+  begin
+    Align := Align + PHostAlign(Params^[1])^;
+    Inc(Size);
+  end;
+end;
+
+procedure _SumBytes(const Params: PParamArray; const Result: Pointer); cdecl;
+var i: Int32;
+begin
+  PInt32(Result)^ := 0;
+  for i := 0 to PInt32(Params^[1])^ - 1 do
+    Inc(PInt32(Result)^, PByte(Params^[0])[i]);
 end;
 
 procedure _PointAdd(const Params: PParamArray; const Result: Pointer); cdecl;
@@ -254,11 +309,16 @@ begin
     addGlobalType('record X, Y: Integer; end', 'TPoint');
     addGlobalType('array of TPoint', 'TPointArray');
     addGlobalType('(LEFT, RIGHT)', 'EMouseButton');
+    addGlobalType('set of enum(LEFT, CENTER, RIGHT)', 'EAlign');
+    addGlobalType('packed record Align: EAlign; Size: Byte; end', 'TTextStyle');
+    addGlobalFunc('procedure Turn(var Style: TTextStyle; Add: EAlign)', @_Turn);
+    addGlobalFunc('function SumBytes(constref Buffer; Count: Integer): Integer', @_SumBytes);
 
     addGlobalFunc('procedure _Write(S: String); override', @_Write);
     addGlobalFunc('procedure _WriteLn; override', @_WriteLn);
 
     addGlobalFunc('operator + (Left, Right: TPoint): TPoint', @_PointAdd);
+    addGlobalFunc('operator += (var Left: TPoint; Right: TPoint): TPoint', @_PointAddTo);
     addGlobalFunc('operator in(Left: String; Right: array of String): Boolean', @_StringInArray);
     addGlobalFunc('procedure TPoint.Offset(N: Integer = 5);', @_PointOffset);
     addProperty('TPoint', 'Len', 'Integer', @_PointLen_Read, @_PointLen_Write);
@@ -311,6 +371,11 @@ begin
       'function Describe(Img: TImage): String;',
       'begin',
       '  Result := "image of " + ToStr(Img.Area());',
+      'end;',
+      '',
+      'procedure _CallOnPause;',
+      'begin',
+      '  WriteLn(''paused'');',
       'end;',
       '',
       'procedure _CallOnTerminate;',
@@ -368,6 +433,7 @@ function RunLapeTests(): Int32;
 var
   Host: THost;
   Stopper: TStopper;
+  Pauser: TPauser;
   Got: string; // on its own where the host's state is read after the run: `+` has no fixed order
 begin
   Failed := 0;
@@ -486,6 +552,26 @@ begin
     Report('stop', RunOutput(['begin', '  WriteLn(''on''); while True do Speed := 1;', 'end.']), 'on|');
     Stopper.WaitFor();
     Stopper.Free();
+
+    Report('sets, += and untyped parameters', RunOutput([
+      'var p, q: TPoint; t: TTextStyle; a: array of Byte = [1, 2, 3, 4];',
+      'begin',
+      '  p := [1, 2]; q := [3, 4]; p += q; p += [1, 1]; WriteLn(p.X, '' '', p.Y);',
+      '  t.Align := [EAlign.LEFT]; t.Size := 7; Turn(t, [EAlign.RIGHT]);',
+      '  WriteLn(t.Align, '' '', t.Size, '' '', SizeOf(t));',
+      '  WriteLn(SumBytes(a[1], 3));',
+      '  try raise ''text''; except WriteLn(''caught''); end;',
+      'end.']),
+      '401 502|[LEFT, RIGHT] 8 5|9|caught|');
+
+    Speed := 0;
+    Pauser := TPauser.Create(True);
+    Pauser.Compiler := Compiler;
+    Pauser.Start();
+    Got := RunOutput(['begin', '  while True do Speed := (Speed + 1) and $FFFFFFF;', 'end.']);
+    Pauser.WaitFor();
+    Report('pause', Got + BoolToStr(Pauser.StoodStill, True) + ' ' + BoolToStr(Pauser.WentOn, True), 'paused|True True');
+    Pauser.Free();
 
     // in a declaration: Compile says which
     Compiler.addGlobalFunc('function Broken(A: ): Integer;', @_Ticks);

@@ -1726,21 +1726,53 @@ begin
 end;
 
 // ---------------------------------------------------------------------------
-// Sets. Element i (0..255) is bit (i and 63) of word s(i shr 6).
+// Sets. Element i is bit (i and 63) of word s(i shr 6), or bit i of the one word
+// of a small set (XType_Set.IsSmall). The words are UInt64 in every expression
+// below, so that a small set and a large one can meet in an operator.
 
-// one line per word, with {w} standing for the word's name
-function SetWordsSource(const Template: string): string;
+function SetWord(const Name: string; T: XType; i: Int32): string;
+begin
+  if not XType_Set(T).IsSmall then Result := Name + '.s' + IntToStr(i)
+  else if i = 0 then               Result := 'UInt64(' + Name + '.s0)'
+  else                             Result := 'UInt64(0)';
+end;
+
+// Target := Template for each word of it, with {a} and {b} for those of A and B
+function SetWordsSource(const Target, Template: string; T, A, B: XType): string;
+var i: Int32; Value: string;
+begin
+  Result := '';
+  for i := 0 to 3 do
+  begin
+    if XType_Set(T).IsSmall and (i > 0) then Break;
+    Value := StringReplace(Template, '{a}', SetWord('self', A, i), [rfReplaceAll]);
+    Value := StringReplace(Value,    '{b}', SetWord('o',    B, i), [rfReplaceAll]);
+    if XType_Set(T).IsSmall then Value := 'UInt32(' + Value + ')';
+    Result += Target + '.s' + IntToStr(i) + ' := ' + Value + LineEnding;
+  end;
+end;
+
+// Template for each pair of words, joined by Op
+function SetTestSource(const Template, Op: string; A, B: XType): string;
 var i: Int32;
 begin
   Result := '';
   for i := 0 to 3 do
-    Result += StringReplace(Template, '{w}', 's' + IntToStr(i), [rfReplaceAll]) + LineEnding;
+  begin
+    if XType_Set(A).IsSmall and XType_Set(B).IsSmall and (i > 0) then Break;
+    if i > 0 then Result += ' ' + Op + ' ';
+    Result += '(' + StringReplace(StringReplace(Template, '{a}', SetWord('self', A, i), [rfReplaceAll]),
+                                  '{b}', SetWord('o', B, i), [rfReplaceAll]) + ')';
+  end;
 end;
 
 // run a statement on the word that holds bit `i`, with its mask in `m`
-function SetBitSource(const Template: string): string;
+function SetBitSource(const Template: string; T: XType): string;
 var i: Int32;
 begin
+  if XType_Set(T).IsSmall then
+    Exit('var m: UInt32 := UInt32(1) shl UInt32(i)' + LineEnding +
+         StringReplace(Template, '{w}', 's0', [rfReplaceAll]) + LineEnding);
   Result :=
     'var m: UInt64 := UInt64(1) shl UInt64(i and 63)' + LineEnding +
     'var w := i shr 6'                                + LineEnding;
@@ -1750,16 +1782,15 @@ begin
 end;
 
 function TTypeIntrinsics.GenerateSetOp(const Name: string; SelfType: XType; Args: array of XType): XTree_Function;
-const
-  NOTO = ' xor UInt64(-1)';
 var
   SetT: XType_Set;
-  Src, ElemName, ElemOf, LoHi, n: string;
+  Src, ElemName, ElemOf, LoHi, Outside, NotM, n: string;
   ArgNames: TStringArray;
   ArgTypes: XTypeArray;
   ArgPass: TPassArgsBy;
   RetType: XType;
   Body: XTree_ExprList;
+  w: Int32;
 begin
   Result := nil;
   if not (SelfType is XType_Set) then Exit;
@@ -1780,6 +1811,10 @@ begin
     end;
   LoHi := 'for(var i := ' + IntToStr(SetT.Lo) + '; i <= ' + IntToStr(SetT.Hi) + '; i += 1) do' + LineEnding;
 
+  Outside := 'if((i < 0) or (i > ' + IntToStr(SetT.MaxElem) + ')) then return';
+  if SetT.IsSmall then NotM := '(m xor UInt32(4294967295))'
+  else                 NotM := '(m xor UInt64(-1))';
+
   ArgNames := []; ArgTypes := []; ArgPass := [];
   RetType := nil;
 
@@ -1795,25 +1830,25 @@ begin
     ArgNames := ['e']; ArgTypes := [Args[0]]; ArgPass := [pbCopy];
     Src := 'var i := Int64(e)' + LineEnding;
     if n = 'include' then
-      Src += 'if((i < 0) or (i > 255)) then return' + LineEnding +
-             SetBitSource('self.{w} := self.{w} or m')
+      Src += Outside + LineEnding +
+             SetBitSource('self.{w} := self.{w} or m', SelfType)
     else if n = 'exclude' then
-      Src += 'if((i < 0) or (i > 255)) then return' + LineEnding +
-             SetBitSource('self.{w} := self.{w} and (m' + NOTO + ')')
+      Src += Outside + LineEnding +
+             SetBitSource('self.{w} := self.{w} and ' + NotM, SelfType)
     else if (n = '__setwith__') or (n = '__setwithout__') then
     begin
       RetType := SelfType;
       Src += 'Result := self' + LineEnding +
-             'if((i < 0) or (i > 255)) then return Result' + LineEnding;
-      if n = '__setwith__' then Src += SetBitSource('Result.{w} := Result.{w} or m')
-      else                      Src += SetBitSource('Result.{w} := Result.{w} and (m' + NOTO + ')');
+             Outside + ' Result' + LineEnding;
+      if n = '__setwith__' then Src += SetBitSource('Result.{w} := Result.{w} or m', SelfType)
+      else                      Src += SetBitSource('Result.{w} := Result.{w} and ' + NotM, SelfType);
       Src += 'return Result' + LineEnding;
     end
     else
     begin
       RetType := FContext.GetType(xtBool);
-      Src += 'if((i < 0) or (i > 255)) then return False' + LineEnding +
-             SetBitSource('return (self.{w} and m) != 0') +
+      Src += Outside + ' False' + LineEnding +
+             SetBitSource('return (self.{w} and m) != 0', SelfType) +
              'return False' + LineEnding;
     end;
   end
@@ -1829,38 +1864,51 @@ begin
   begin
     if (Length(Args) <> 1) or not (Args[0].BaseType in XprIntTypes) then Exit;
     ArgNames := ['i']; ArgTypes := [Args[0]]; ArgPass := [pbCopy];
-    Src := 'if((i < 0) or (i > 255)) then return' + LineEnding +
-           SetBitSource('self.{w} := self.{w} or m');
+    Src := Outside + LineEnding +
+           SetBitSource('self.{w} := self.{w} or m', SelfType);
   end
-  else if (n = '__setunion__') or (n = '__setdiff__') or (n = '__setinter__') or (n = '__setsubset__') then
+  else if (n = '__setunion__') or (n = '__setdiff__') or (n = '__setinter__') then
   begin
-    if (Length(Args) <> 1) or not SelfType.CanAssign(Args[0]) then Exit;
+    if (Length(Args) <> 1) or not (SelfType.CanAssign(Args[0]) or SetT.Converts(Args[0])) then Exit;
     ArgNames := ['o']; ArgTypes := [Args[0]]; ArgPass := [pbCopy];
-    if n = '__setsubset__' then
-    begin
-      // self <= o: nothing in self is outside o
-      RetType := FContext.GetType(xtBool);
-      Src := 'return ((self.s0 and (o.s0' + NOTO + ')) = 0) and ((self.s1 and (o.s1' + NOTO + ')) = 0) and ' +
-                    '((self.s2 and (o.s2' + NOTO + ')) = 0) and ((self.s3 and (o.s3' + NOTO + ')) = 0)' + LineEnding;
-    end else
-    begin
-      RetType := SelfType;
-      if n = '__setunion__' then      Src := SetWordsSource('Result.{w} := self.{w} or o.{w}')
-      else if n = '__setinter__' then Src := SetWordsSource('Result.{w} := self.{w} and o.{w}')
-      else                            Src := SetWordsSource('Result.{w} := self.{w} and (o.{w}' + NOTO + ')');
-      Src += 'return Result' + LineEnding;
-    end;
+    // of the larger size, as XType_Set.ResType has it
+    RetType := SelfType;
+    if SetT.IsSmall then RetType := Args[0];
+    if n = '__setunion__' then      Src := '{a} or {b}'
+    else if n = '__setinter__' then Src := '{a} and {b}'
+    else                            Src := '{a} and ({b} xor UInt64(-1))';
+    Src := SetWordsSource('Result', Src, RetType, SelfType, Args[0]) +
+           'return Result' + LineEnding;
+  end
+  else if (n = '__setsubset__') or (n = '__setequal__') or (n = '__setdiffer__') then
+  begin
+    if (Length(Args) <> 1) or not (SelfType.CanAssign(Args[0]) or SetT.Converts(Args[0])) then Exit;
+    ArgNames := ['o']; ArgTypes := [Args[0]]; ArgPass := [pbCopy];
+    RetType := FContext.GetType(xtBool);
+    // self <= o: nothing in self is outside o
+    if n = '__setsubset__' then     Src := SetTestSource('({a} and ({b} xor UInt64(-1))) = 0', 'and', SelfType, Args[0])
+    else if n = '__setequal__' then Src := SetTestSource('{a} = {b}', 'and', SelfType, Args[0])
+    else                            Src := SetTestSource('{a} != {b}', 'or', SelfType, Args[0]);
+    Src := 'return ' + Src + LineEnding;
+  end
+  else if n = '__setfrom__' then
+  begin
+    // self := o, from the other size. What a small set has no bit for is lost.
+    if (Length(Args) <> 1) or not SetT.Converts(Args[0]) then Exit;
+    ArgNames := ['o']; ArgTypes := [Args[0]]; ArgPass := [pbCopy];
+    Src := SetWordsSource('self', '{b}', SelfType, SelfType, Args[0]);
   end
   else if n = 'len' then
   begin
     if Length(Args) <> 0 then Exit;
     RetType := FContext.GetType(xtInt);
-    Src := 'var c := 0' + LineEnding + 'var x: UInt64' + LineEnding +
-           SetWordsSource('x := self.{w}' + LineEnding +
-                          'while(x != 0) do' + LineEnding +
-                          '  x := x and (x - 1)' + LineEnding +
-                          '  c += 1') +
-           'return c' + LineEnding;
+    Src := 'var c := 0' + LineEnding + 'var x: UInt64' + LineEnding;
+    for w := 0 to SetT.FieldTypes.High do
+      Src += 'x := ' + SetWord('self', SelfType, w) + LineEnding +
+             'while(x != 0) do' + LineEnding +
+             '  x := x and (x - 1)' + LineEnding +
+             '  c += 1' + LineEnding;
+    Src += 'return c' + LineEnding;
   end
   else if n = 'toarray' then
   begin

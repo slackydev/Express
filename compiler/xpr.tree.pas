@@ -772,6 +772,7 @@ type
   (* exeptions *)
   XTree_Raise = class(XTree_Node)
     ExceptionObject: XTree_Node;
+    AllowText: Boolean; // {$mode lape}: raise 'text' raises an Exception with it
     constructor Create(AExceptionObject: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
     function DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
@@ -990,6 +991,19 @@ type
 
     constructor Create(ALeft, ARight: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     function IsAppend(): Boolean;
+    function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function Copy(): XTree_Node; override;
+  end;
+
+  // {$mode lape}: Left op= Right through an `operator op=` of the program's,
+  // which has the variable to change. Without one that fits it is
+  // Left := Left op Right, as elsewhere.
+  XTree_OpAssign = class(XTree_Node)
+    OP: EOperator; // the binary one
+    Left, Right: XTree_Node;
+    FPlain: XTree_Node;
+    constructor Create(AOP: EOperator; ALeft, ARight: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
     function DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
     function Copy(): XTree_Node; override;
@@ -3032,21 +3046,6 @@ end;
 
 function XTree_VarDecl.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 
-  function EnumSetType(E: XType_Enum): XType;
-  var
-    k: Int32;
-    Lo, Hi: Int64;
-  begin
-    Lo := High(Int64); Hi := Low(Int64);
-    for k := 0 to High(E.MemberValues) do
-    begin
-      if E.MemberValues[k] < Lo then Lo := E.MemberValues[k];
-      if E.MemberValues[k] > Hi then Hi := E.MemberValues[k];
-    end;
-    Result := XType_Set.Create(E, ctx.GetType(xtUInt64), Lo, Hi);
-    ctx.AddManagedType(Result);
-  end;
-
   function FirstItemType(): XType;
   begin
     try
@@ -3078,7 +3077,7 @@ begin
   if (Self.VarType = nil) and Self.IsConst and FSettings.PascalInts and
      (Self.Expr is XTree_InitializerList) and (Length(XTree_InitializerList(Self.Expr).Items) > 0) and
      (FirstItemType() is XType_Enum) then
-    Self.VarType := EnumSetType(XType_Enum(FirstItemType()));
+    Self.VarType := ctx.NewSetType(FirstItemType(), 0, 0, FDocPos);
 
   // immediate resolve!
   if Self.VarType <> nil then
@@ -3572,6 +3571,31 @@ begin
   Self.Expression := AExpr;
 end;
 
+// 'a' where a set of chars wants an element: the char, not a string (Express)
+function AsSetElem(Node: XTree_Node; SetT: XType): XTree_Node;
+begin
+  Result := Node;
+  if (Node is XTree_String) and (Length(XTree_String(Node).StrValue) = 1) and (SetT is XType_Set) and
+     (XType_Set(SetT).ElemType.BaseType in XprCharTypes) then
+    Result := XTree_Char.Create(XTree_String(Node).StrValue, Node.FContext, Node.FDocPos);
+end;
+
+// LV := RV, for sets of the same elements that are stored in another size
+function TryConvertSet(Node: XTree_Node; const LV, RV: TXprVar): Boolean;
+begin
+  Result := (LV.VarType is XType_Set) and XType_Set(LV.VarType).Converts(RV.VarType);
+  if not Result then Exit;
+  with XTree_Invoke.Create(XTree_Identifier.Create('__setfrom__', Node.FContext, Node.FDocPos),
+                           [XTree_VarStub.Create(RV, Node.FContext, Node.FDocPos)], Node.FContext, Node.FDocPos) do
+  try
+    FSettings := Node.FSettings;
+    SelfExpr  := XTree_VarStub.Create(LV, Node.FContext, Node.FDocPos);
+    Compile(NullResVar, []);
+  finally
+    Free;
+  end;
+end;
+
 function XTree_TypeCast.ResType(): XType;
 var
   AnonRec: XType_record;
@@ -3645,6 +3669,7 @@ var
     overload: TXprVar;
     stub0, stub1: XTree_VarStub;
   begin
+    if TryConvertSet(Self, LV, RV) then Exit(True);
     Result := False;
     overload := ctx.ResolveMethod(OperatorFuncName(op_Asgn), [LV.VarType, RV.VarType], nil, nil, [], FDocPos);
 
@@ -6712,8 +6737,8 @@ begin
   // -- Enum member access: EColor.Red -----------------------------------------
   if (Self.Left is XTree_Identifier) and (Self.Right is XTree_Identifier) then
   begin
-    EnumType := ctx.GetType(XTree_Identifier(Self.Left).Name);
-    if EnumType is XType_Enum then
+    EnumType := ctx.EnumOf(XTree_Identifier(Self.Left).Name);
+    if EnumType <> nil then
     begin
       FResType := EnumType;
       Exit(inherited);
@@ -6779,8 +6804,8 @@ begin
   // -- Enum member access: EColor.Red -> named constant -----------
   if (Self.Left is XTree_Identifier) and (Self.Right is XTree_Identifier) then
   begin
-    EnumType := ctx.GetType(XTree_Identifier(Self.Left).Name);
-    if EnumType is XType_Enum then
+    EnumType := ctx.EnumOf(XTree_Identifier(Self.Left).Name);
+    if EnumType <> nil then
     begin
       Field := Self.Right as XTree_Identifier;
       if not XType_Enum(EnumType).MemberValue(Field.Name, MemberVal) then
@@ -6908,7 +6933,7 @@ var
 begin
   // If it wasn't a namespace lookup, proceed with the record L-Value logic.
   if (Self.Left is XTree_Identifier) and (Self.Right is XTree_Identifier) then
-    if ctx.GetType(XTree_Identifier(Self.Left).Name) is XType_Enum then
+    if ctx.EnumOf(XTree_Identifier(Self.Left).Name) <> nil then
       Exit(NullResVar);
 
   if Self.Right is XTree_Identifier then
@@ -7090,6 +7115,7 @@ var
     for k := 0 to High(Elems) do
     begin
       if Elems[k] = nil then Continue;
+      if (P is XType_Set) and (AsSetElem(Elems[k], P) <> Elems[k]) then Continue;
       if IsList(Elems[k]) then
       begin
         if not Fits(Elems[k], Item) then Exit;
@@ -7803,6 +7829,7 @@ var
     stub0, stub1: XTree_VarStub;
   begin
     LV := ctx.GetTempVar(Expected);
+    if TryConvertSet(Self, LV, RV) then Exit(LV);
 
     // Undefined restype
     overload := ctx.ResolveMethod(
@@ -7965,7 +7992,7 @@ var
 
       // Check if we need to dynamic cast through a less preferred operator overload path
       // For powerful operator overloading
-      if not expectedType.CanAssign(finalArg.VarType) then
+      if not (expectedType.CanAssign(finalArg.VarType) or ctx.IsUntyped(expectedType)) then
       begin
         finalArg := ResolveArgumentWithOperatorOverload(finalArg, expectedType);
       end;
@@ -9940,6 +9967,13 @@ begin
   if ExType = nil then
     ctx.RaiseException('Cannot raise an expression that has no value. Raised objects should inherit from Exception.', FDocPos);
 
+  if AllowText and ((ExType is XType_String) or (ExType is XType_Char)) then
+  begin
+    ExceptionObject := XTree_ClassCreate.Create('Exception', [ExceptionObject], ctx, FDocPos);
+    ExceptionObject.FSettings := Self.FSettings;
+    ExType := ExceptionObject.ResType();
+  end;
+
   if not (ExType is XType_Class) then
     ctx.RaiseExceptionFmt('Cannot raise a non-class type `%s`. Raised objects should inherit from Exception.',
       [ExType.ToString()], FDocPos);
@@ -11191,8 +11225,13 @@ begin
     case op of
       op_Addr:
         begin
-          FResType := XType_Pointer.Create(leftType);
-          ctx.AddManagedType(FResType);
+          if ctx.IsUntyped(leftType) then
+            FResType := ctx.GetType(xtPointer)
+          else
+          begin
+            FResType := XType_Pointer.Create(leftType);
+            ctx.AddManagedType(FResType);
+          end;
         end;
 
       op_DEREF:
@@ -11525,6 +11564,8 @@ begin
     RedefineConstant(Left, Right);
     RedefineConstant(Right, Left);
 
+    if Right.ResType() is XType_Set then Left  := AsSetElem(Left,  Right.ResType());
+    if Left.ResType()  is XType_Set then Right := AsSetElem(Right, Left.ResType());
     leftType  := Left.ResType();
     rightType := Right.ResType();
 
@@ -11581,6 +11622,9 @@ begin
         op_MUL: ViaSetOp := '__setinter__';
         op_LTE: ViaSetOp := '__setsubset__';
         op_GTE: begin ViaSetOp := '__setsubset__'; ViaSetOpOnRight := True; end;
+        // of one size they are compared as records are
+        op_EQ:  if XType_Set(leftType).Converts(rightType) then ViaSetOp := '__setequal__';
+        op_NEQ: if XType_Set(leftType).Converts(rightType) then ViaSetOp := '__setdiffer__';
       end;
     end;
 
@@ -12222,6 +12266,7 @@ var
     overload: TXprVar;
     stub0, stub1: XTree_VarStub;
   begin
+    if TryConvertSet(Self, LV, RV) then Exit(True);
     Result := False;
     overload := ctx.ResolveMethod(OperatorFuncName(op_Asgn), [LV.VarType, RV.VarType], nil, nil, [], FDocPos);
 
@@ -14142,6 +14187,7 @@ begin
     Result := XTree_Raise.Create(Self.ExceptionObject.Copy, FContext, FDocPos)
   else
     Result := XTree_Raise.Create(nil, FContext, FDocPos);
+  XTree_Raise(Result).AllowText := Self.AllowText;
   Result.FSettings := Self.FSettings;
 end;
 
@@ -14450,6 +14496,64 @@ begin
   Result.FSettings := Self.FSettings;
 end;
 
+{ XTree_OpAssign }
+constructor XTree_OpAssign.Create(AOP: EOperator; ALeft, ARight: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos);
+begin
+  inherited Create(ACTX, DocPos);
+  OP    := AOP;
+  Left  := ALeft;
+  Right := ARight;
+end;
+
+function XTree_OpAssign.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+var
+  Name: string;
+  Method: TXprVar;
+  LT: XType;
+begin
+  Name := AssignOperatorFuncName(OP);
+  if ctx.GetVarList(Name).Size > 0 then
+  begin
+    LT := Left.ResType();
+    // p += [1, 2], for p a record
+    if (Right is XTree_InitializerList) and (LT is XType_Record) then
+      Right.SetResTypeHint(LT);
+    Method := ctx.ResolveMethod(Name, [LT, Right.ResType()], nil, nil, [], FDocPos);
+    if Method <> NullResVar then
+    begin
+      with XTree_Invoke.Create(XTree_VarStub.Create(Method, ctx, FDocPos), [Left, Right], ctx, FDocPos) do
+      begin
+        FSettings := Self.FSettings;
+        Compile(NullResVar, Flags);
+      end;
+      Exit(NullResVar);
+    end;
+  end;
+
+  if FPlain = nil then
+  begin
+    if OP = op_ADD then
+      FPlain := XTree_AddAssign.Create(Left, Right, ctx, FDocPos)
+    else
+      FPlain := XTree_Assign.Create(op_Asgn, Left, XTree_BinaryOp.Create(OP, Left, Right, ctx, FDocPos), ctx, FDocPos);
+    FPlain.FSettings := Self.FSettings;
+  end;
+  Result := FPlain.Compile(Dest, Flags);
+end;
+
+function XTree_OpAssign.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+begin
+  Left.DelayedCompile(Dest, Flags);
+  Right.DelayedCompile(Dest, Flags);
+  Result := NullResVar;
+end;
+
+function XTree_OpAssign.Copy(): XTree_Node;
+begin
+  Result := XTree_OpAssign.Create(OP, Left.Copy(), Right.Copy(), FContext, FDocPos);
+  Result.FSettings := Self.FSettings;
+end;
+
 { XTree_InRanges }
 constructor XTree_InRanges.Create(ALeft: XTree_Node; ALo, AHi: XNodeArray; ACTX: TCompilerContext; DocPos: TDocPos);
 begin
@@ -14596,8 +14700,6 @@ end;
 function XTree_RangeList.ResType(): XType;
 var
   Elem: XType;
-  L, H: Int64;
-  i: Int32;
 begin
   if FResTypeHint is XType_Set then Exit(FResTypeHint);
   if (FResTypeHint is XType_Array) and not (FResTypeHint is XType_String) then Exit(FResTypeHint);
@@ -14609,21 +14711,7 @@ begin
   if (Elem = nil) or not ((Elem.BaseType in XprOrdinalTypes) or (Elem.BaseType = xtBool)) then
     ctx.RaiseExceptionFmt('A set holds ordinals, not `%s`', [Elem.ToString()], FDocPos);
 
-  L := 0; H := 255;
-  if Elem is XType_Enum then
-  begin
-    L := High(Int64); H := Low(Int64);
-    for i := 0 to High(XType_Enum(Elem).MemberValues) do
-    begin
-      if XType_Enum(Elem).MemberValues[i] < L then L := XType_Enum(Elem).MemberValues[i];
-      if XType_Enum(Elem).MemberValues[i] > H then H := XType_Enum(Elem).MemberValues[i];
-    end;
-  end
-  else if Elem.BaseType = xtBool then
-    H := 1;
-
-  FResType := XType_Set.Create(Elem, ctx.GetType(xtUInt64), L, H);
-  ctx.AddManagedType(FResType);
+  FResType := ctx.NewSetType(Elem, 0, 255, FDocPos);
   Result := FResType;
 end;
 
@@ -14679,6 +14767,7 @@ begin
 
   for i := 0 to High(Lo) do
   begin
+    Lo[i] := AsSetElem(Lo[i], T);
     if (i <= High(Hi)) and (Hi[i] <> nil) then
       Call := XTree_Invoke.Create(XTree_Identifier.Create('IncludeRange', ctx, FDocPos), [Lo[i], Hi[i]], ctx, FDocPos)
     else
@@ -15177,6 +15266,12 @@ var
     begin
       Scan(XTree_AddAssign(Node).Left);
       Scan(XTree_AddAssign(Node).Right);
+      Exit;
+    end;
+    if Node is XTree_OpAssign then
+    begin
+      Scan(XTree_OpAssign(Node).Left);
+      Scan(XTree_OpAssign(Node).Right);
       Exit;
     end;
     if Node is XTree_InRanges then

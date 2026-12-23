@@ -20,7 +20,7 @@
   
 - ~Properties [read/write] and index for classes and maybe records.~
   
-- ~Enums are implemented sets dont exist.~
+- ~Enums and sets (`set of EColor`).~
 
 - ~Foreign function interface (FFI), consider stealing the one in Lape.~
 
@@ -39,3 +39,6 @@
 - ~Lambda needs capture refinement, we should only capture references where variables are actually used.~
 
 - ~Local methods paramter capture should only parameter-refer actually used variables~
+
+- `Read` and `ReadLn` in Pascal: input from the console into variables, as the counterpart
+  of `Write` and `WriteLn`. A host needs a hook for it, like `OnOutput` for what is written.

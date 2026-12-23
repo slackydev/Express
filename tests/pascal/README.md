@@ -25,6 +25,7 @@ changing the Express language. This folder measures that against Lape's own test
   `operator :=` conversions, WriteStr, `{$zerobasedstrings off}`, `System.Name`; X_selfhost_features)
   brought it to 103/190.
   `new T(...)`, multi-line `"..."` strings and `{$mode lape}` (strings count from 1; X_lape_mode) left the count unchanged.
+  So did sets of an enum written in place, sets of 4 bytes, `operator +=`, `raise 'text'`, untyped var parameters and methods named `Write` (X_lape_gaps, X_set_sizes).
   Lape prints a record as {X = 1}; lape_rewrite.py turns such expectations into Express's (1).
   Output is compared after trimming trailing whitespace, as Lape's own runner (lptest.pas) does.
 

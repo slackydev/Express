@@ -971,6 +971,12 @@ begin
           Result := XType_Enum.Create(EnumNames, EnumValues);
           FContext.AddManagedType(Result);
         end
+        // set of EColor, set of Char, set of enum(Red, Green)
+        else if (XprCase(Current.Value) = 'set') and (Peek(1).Token = tkKW_OF) then
+        begin
+          Next(); Next();
+          Result := FContext.NewSetType(ParseAddType('', False), 0, 255, DocPos);
+        end
         // ── contextual keyword: typeof ────────────────────────────────────────
         else if (XprCase(Current.Value) = 'typeof') and
                 (Peek(1).Token = tkLPARENTHESES) then

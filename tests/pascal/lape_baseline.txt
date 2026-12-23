@@ -81,14 +81,14 @@ PASS Bugs_OverloadedArrayIndex
 EXC Bugs_OverrideImportedScriptMeth EXC: SyntaxError: /tmp/lc/corpus/Bugs_OverrideImportedScriptMeth.pas:3:24: error: Expected `:` but found `;`   3 | procedure _Swap(var A,B; Size: SizeInt); o
 WRONGOUT Bugs_OverrideOverloadedMethod 
 PASS Bugs_PaddedRecordEquality 
-EXC Bugs_Property_AssignProperty EXC: SyntaxError: /tmp/lc/corpus/Bugs_Property_AssignProperty.pas:8:16: error: Expected an identifier but found `Write`   8 | property Int32.Write(i: Int32);
+EXC Bugs_Property_AssignProperty EXC: ExpressError: /tmp/lc/corpus/Bugs_Property_AssignProperty.pas:38:3: error: Cannot access fields on type `Int32`   38 |   i.write := i.read; 
 EXC Bugs_Property_AssignPropertyProperty EXC: ExpressError: /tmp/lc/corpus/Bugs_Property_AssignPropertyProperty.pas:13:5: error: Cannot assign `^func()` to `func()`   13 |   _ := @thing; 
 EXC Bugs_Property_IndexingArray EXC: SyntaxError: /tmp/lc/corpus/Bugs_Property_IndexingArray.pas:18:12: error: Unrecognized fieldname `Test`   18 |   Assert(p.Test[2] = [3,3]); 
 EXC Bugs_Property_PropertyIndex EXC: ExpressError: /tmp/lc/corpus/Bugs_Property_PropertyIndex.pas:17:10: error: Cannot access fields on non-record/class type `Int32`   17 |   Assert(i.Norma
 PASS Bugs_RecordCompare 
 PASS Bugs_RecordInitSwap 
 PASS Bugs_ResultOpenArrayCast 
-EXC Bugs_ResultOverrideConstRef EXC: ExpressError: __internal__:7:28: error: Function `__rangeitem_139772860581504` is not defined 
+EXC Bugs_ResultOverrideConstRef EXC: ExpressError: __internal__:7:28: error: Function `__rangeitem_140412854429312` is not defined 
 PASS Bugs_SetOfChar 
 PASS Bugs_ShortEnum 
 PASS Bugs_StackSpill 
@@ -163,7 +163,7 @@ PASS Properties
 EXC Record_Empty EXC: ExpressError: /tmp/lc/corpus/Record_Empty.pas:9:39: error: A record can only extend a record   9 |   TEmptyInheritedRec = record(TMethod); 
 PASS Record_TypeConst 
 PASS Record_TypeInheritance 
-EXC ScopedEnumSet EXC: ExpressError: /tmp/lc/corpus/ScopedEnumSet.pas:4:21: error: A set holds ordinals (integers, chars, booleans, enums)   4 |   TSet = set of enum(Item1,Ite
+RUNERR ScopedEnumSet === Fatal RuntimeError ==================== Assertion failure 
 SKIP StringHelpers
 EXC Syntax_DirectiveHints EXC: SyntaxError: /tmp/lc/corpus/Syntax_DirectiveHints.pas:6:17: error: Expected `=` but found `;`   6 |   end deprecated; 
 EXC System_ArrayEquals EXC: ExpressError: /tmp/lc/corpus/System_ArrayEquals.pas:91:13: error: Cannot assign `Int64` to `record(x: Int32; y: Int32)`   91 |   atpa1 += [[1,2],[3,4]];
@@ -212,6 +212,7 @@ PASS X_jit_overlaid
 PASS X_jit_own_frame 
 PASS X_jit_registers 
 PASS X_jit_small_steps 
+PASS X_lape_gaps 
 PASS X_lape_mode 
 PASS X_list_context_and_call_index 
 PASS X_list_literal_params 
@@ -225,6 +226,7 @@ PASS X_qualified_uses
 PASS X_record_consts_static_methods 
 PASS X_record_init_reads_target 
 PASS X_selfhost_features 
+PASS X_set_sizes 
 PASS X_sets 
 PASS X_static_arrays 
 PASS X_units 

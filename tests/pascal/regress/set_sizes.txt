@@ -1,0 +1,8 @@
+[CENTER, RIGHT] 7 4 8 32 4
+[LEFT, CENTER]FalseTrue[CENTER][LEFT]False2
+[ONE, THREE]True
+[Q]False
+[1, 2, 3, 9, 31, 32, 200] [1, 2, 3, 9, 31, 32, 200] [1, 2, 3, 9] True False False True 4 [31, 32, 200][]
+[1, 2, 3, 9] True True False
+FalseFalse
+1 2 3 9 

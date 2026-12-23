@@ -146,9 +146,17 @@ type
     function CompileTime: Double;
     procedure Run(FromPosition: PtrUInt = 0);
 
-    // From another thread: the program stops as soon as it can, running its
-    // finally blocks, and Run returns. No error is reported.
+    // From another thread: the program stops as soon as it can, releasing what it
+    // holds, and Run returns. Its finally blocks do not run, no error is reported.
     procedure Stop();
+
+    // Also from another thread. The script waits from its next jump back on (a
+    // loop's next round), so not inside a native, a Sleep say, or in a loop
+    // that {$jit max} compiled and that calls nothing. Call works meanwhile.
+    // Threads the script has started go on.
+    procedure Pause();
+    procedure Resume();
+    function  IsPaused(): Boolean;
 
     // Where output and unhandled errors go, from the next Run or SetupVM on
     // (see xpr.errors). Without one: to stdout.
@@ -745,6 +753,22 @@ end;
 procedure TExpress.Stop();
 begin
   FInterpreter.RunCode := VM_SOFT_STOP;
+  FInterpreter.PauseRequested := False;
+end;
+
+procedure TExpress.Pause();
+begin
+  FInterpreter.Pause();
+end;
+
+procedure TExpress.Resume();
+begin
+  FInterpreter.Resume();
+end;
+
+function TExpress.IsPaused(): Boolean;
+begin
+  Result := FInterpreter.PauseRequested;
 end;
 
 procedure TExpress.SetupVM();
@@ -842,12 +866,25 @@ end;
 function TExpress.Call(FunctionName: string; Args: array of Pointer): Boolean;
 var
   Method: PtrInt;
+  Aside: TInterpreter;
 begin
   Result := False;
   if Length(FInterpreter.Data) = 0 then
     raise EExpressError.Create('Call needs a VM: use Run or SetupVM first.');
   Method := Self.GetMethod(FunctionName);
-  if Method <> -1 then
+  if Method = -1 then Exit;
+
+  // the script is in the middle of something: a stack of its own for the call
+  if FInterpreter.PauseRequested then
+  begin
+    Aside := TInterpreter.NewForThread(FInterpreter, Method, FEmitter.Bytecode.Code.Size);
+    try
+      Result := Aside.CallFunction(Self.FEmitter.Bytecode, Method, Args) = VM_HALTED;
+      if Aside.CurrentException <> nil then Aside.ReleaseException(Aside.CurrentException);
+    finally
+      Aside.FreeJitStack();
+    end;
+  end else
     // False when the function raised (or was stopped): the result
     // arguments are then not meaningful
     Result := Self.FInterpreter.CallFunction(Self.FEmitter.Bytecode, Method, Args) = VM_HALTED;

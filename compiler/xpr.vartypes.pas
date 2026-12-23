@@ -95,9 +95,6 @@ type
     function Alignment(): SizeInt; override;
   end;
 
-  // A set of ordinals 0..255 (Pascal `set of T`): a 256-bit value held in four
-  // UInt64 words s0..s3, so it is stored, copied and compared like a record.
-  // Its operations are type intrinsics (see TTypeIntrinsics.GenerateSetOp).
   { array[Lo..Hi] of T: a fixed-size value, stored inline wherever it is
     declared (a frame, a record, globals, another static array). Storage is
     always 0-based; Lo only shifts a direct index a[i] and gives Low/High.
@@ -126,11 +123,20 @@ type
     function DynType(ctx: TCompilerContext): XType;
   end;
 
+  // A set of ordinals 0..255 (`set of T`), a bit for each. It has the size it
+  // has in FPC and Lape: one UInt32 word s0 when no element is above 31, else
+  // four UInt64 words s0..s3. So it is stored, copied and compared like a record.
+  // Its operations are type intrinsics (see TTypeIntrinsics.GenerateSetOp).
+  // Made by TCompilerContext.NewSetType.
   XType_Set = class(XType_Record)
     ElemType: XType;
     Lo, Hi: Int64;   // the element range, for iterating and printing
 
-    constructor Create(AElemType, AWordType: XType; ALo, AHi: Int64); reintroduce; virtual;
+    constructor Create(AElemType, AWordType: XType; AWords: Int32; ALo, AHi: Int64); reintroduce; virtual;
+    function IsSmall: Boolean; // one word
+    function MaxElem: Int32;   // the highest element there is a bit for
+    // a set of the same elements, stored in another size
+    function Converts(Other: XType): Boolean;
     function CanAssign(Other: XType): Boolean; override;
     function ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType; override;
     function ElemAccepts(Other: XType): Boolean;
@@ -657,17 +663,36 @@ begin
   Result := Result + '}';
 end;
 
-constructor XType_Set.Create(AElemType, AWordType: XType; ALo, AHi: Int64);
-var N: XStringList; T: XTypeList;
+constructor XType_Set.Create(AElemType, AWordType: XType; AWords: Int32; ALo, AHi: Int64);
+var N: XStringList; T: XTypeList; i: Int32;
 begin
-  N.Init(['s0', 's1', 's2', 's3']);
-  T.Init([AWordType, AWordType, AWordType, AWordType]);
+  N.Init([]);
+  T.Init([]);
+  for i := 0 to AWords - 1 do
+  begin
+    N.Add('s' + IntToStr(i));
+    T.Add(AWordType);
+  end;
   inherited Create(N, T);
   Self.ElemType := AElemType;
-  if ALo < 0 then ALo := 0;
-  if AHi > 255 then AHi := 255;
   Self.Lo := ALo;
   Self.Hi := AHi;
+end;
+
+function XType_Set.IsSmall: Boolean;
+begin
+  Result := FieldTypes.Size = 1;
+end;
+
+function XType_Set.MaxElem: Int32;
+begin
+  if IsSmall then Result := 31 else Result := 255;
+end;
+
+function XType_Set.Converts(Other: XType): Boolean;
+begin
+  Result := (Other is XType_Set) and ElemAccepts(XType_Set(Other).ElemType) and
+            (IsSmall <> XType_Set(Other).IsSmall);
 end;
 
 // An element of the set can be one of Other: same ordinal family
@@ -685,7 +710,8 @@ end;
 
 function XType_Set.CanAssign(Other: XType): Boolean;
 begin
-  Result := (Other is XType_Set) and ElemAccepts(XType_Set(Other).ElemType);
+  Result := (Other is XType_Set) and ElemAccepts(XType_Set(Other).ElemType) and
+            (IsSmall = XType_Set(Other).IsSmall);
 end;
 
 function XType_Set.ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType;
@@ -695,7 +721,10 @@ begin
   begin
     if not ElemAccepts(XType_Set(Other).ElemType) then Exit;
     case OP of
-      op_ADD, op_SUB, op_MUL:           Result := Self;
+      op_ADD, op_SUB, op_MUL:
+        // the larger of the two
+        if IsSmall and not XType_Set(Other).IsSmall then Result := Other
+        else                                             Result := Self;
       op_EQ, op_NEQ, op_LTE, op_GTE:   Result := ctx.GetType(xtBool);
     end;
   end
@@ -712,12 +741,14 @@ end;
 function XType_Set.Equals(Other: XType): Boolean;
 begin
   Result := (Other is XType_Set) and ElemAccepts(XType_Set(Other).ElemType) and
-            XType_Set(Other).ElemAccepts(ElemType);
+            XType_Set(Other).ElemAccepts(ElemType) and (IsSmall = XType_Set(Other).IsSmall);
 end;
 
 function XType_Set.Hash(): string;
 begin
-  Result := 'set{' + ElemType.Hash() + '}';
+  Result := 'set{' + ElemType.Hash();
+  if not IsSmall then Result += ':256';
+  Result += '}';
 end;
 
 function XType_Record.Alignment(): SizeInt;

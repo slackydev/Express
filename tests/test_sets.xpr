@@ -1,0 +1,61 @@
+// `set of T`: a set of the members of an enum, or of small ordinals
+type EColor = enum(Red, Green, Blue)
+type Colors = set of EColor
+type Style = set of enum(Bold, Italic)
+type Letters = set of Char
+
+var c: Colors := [EColor.Red]
+c += EColor.Blue
+assert((EColor.Red in c) and (EColor.Blue in c) and not (EColor.Green in c), 'set 1: in')
+assert(c.Len() = 2, 'set 2: Len')
+c -= EColor.Red
+assert(c = [EColor.Blue], 'set 3: =')
+assert(c <= [EColor.Red, EColor.Blue], 'set 4: <=')
+c.Include(EColor.Green)
+c.Exclude(EColor.Blue)
+assert(c.ToStr() = '[Green]', 'set 5: Include, Exclude, ToStr')
+
+// the members of an enum written in place are the set's
+var s: Style := [Style.Bold]
+assert((Style.Bold in s) and not (Style.Italic in s), 'set 6: enum in place')
+
+var l: Letters := ['a', 'b']
+assert(('a' in l) and not ('c' in l), 'set 7: chars')
+
+var e: Colors := []
+assert(e.Len() = 0, 'set 8: empty')
+
+// a list where a set is expected is one
+func has(x: Colors; k: EColor): Bool
+  return k in x
+func red(): Colors
+  return [EColor.Red]
+assert(has([EColor.Red], EColor.Red) and not has(c, EColor.Red), 'set 9: argument')
+assert((red() + c).ToStr() = '[Red, Green]', 'set 10: +')
+assert((red() * c).Len() = 0, 'set 11: *')
+
+// anywhere else it stays an array
+var arr := [EColor.Red]
+arr += EColor.Red
+assert(arr.Len() = 2, 'set 12: array')
+
+var walked := ''
+for(var x in Colors([EColor.Blue, EColor.Red])) do
+  walked += x.ToStr()
+assert(walked = 'RedBlue', 'set 13: for in')
+
+// before its enum
+type later = set of ELater
+type ELater = enum(AA, BB)
+var q: later := [ELater.BB]
+assert((ELater.BB in q) and not (ELater.AA in q), 'set 14: enum declared later')
+
+type TBox<T> = class
+  var v: set of T
+  func add(k: T)
+    self.v += k
+var bx := new TBox<EColor>()
+bx.add(EColor.Green)
+assert(EColor.Green in bx.v, 'set 15: in a generic')
+
+print 'test_sets OK'

@@ -33,6 +33,7 @@ const
 
   // the library name of what the host itself gives (see THostNatives)
   HOST_LIBRARY = '!host';
+  UNTYPED_NAME = '!untyped'; // see TCompilerContext.UntypedVar
 
 type
   EInstructionArg = (ia1, ia2, ia3, ia4, ia5, ia6);
@@ -583,6 +584,16 @@ type
     // memory management
     procedure AddManagedType(Typ: XType);
     function NewLambdaType(Method: XType): XType;
+    // `set of Elem`. Lo and Hi count for integers and chars, an enum has its
+    // own. An Elem that is not declared yet is filled in by ResolveToFinalType.
+    function NewSetType(Elem: XType; Lo, Hi: Int64; DocPos: TDocPos): XType;
+    // The type of a parameter without one (`var Buffer`, in {$mode lape}): any
+    // variable's address is passed. A record without fields, so that nothing
+    // but @Buffer can be done with it.
+    function UntypedVar(): XType;
+    function IsUntyped(T: XType): Boolean;
+    // The enum whose members `Name.Member` gives: Name is it, or a set of it
+    function EnumOf(const Name: string): XType;
     procedure AddManagedNode(Node: XTree_Node);
     procedure RemoveManagedNode(Node: XTree_Node);
 
@@ -711,6 +722,8 @@ const
   GLOBAL_SCOPE = 0;
 
 function OperatorFuncName(OP: EOperator): string;
+// `operator +=` and its like, for the binary operator: Pascal's {$mode lape}
+function AssignOperatorFuncName(OP: EOperator): string;
 
 function Bind(const Name: string; Ptr: Pointer): TNativeBinding;
 function BindOverload(const Name: string; Ptr: Pointer; const Params: array of XType): TNativeBinding;
@@ -816,6 +829,12 @@ function DecodeVarIndex(Encoded: Int64): TEncodedVar; inline;
 begin
   Result.Depth := Int32(Encoded shr 32);
   Result.Index := Int32(Encoded and $FFFFFFFF);
+end;
+
+function AssignOperatorFuncName(OP: EOperator): string;
+begin
+  Result := OperatorFuncName(OP);
+  if Result <> '' then Result := '__ASGN' + Copy(Result, 2, Length(Result));
 end;
 
 function OperatorFuncName(OP: EOperator): string;
@@ -2674,7 +2693,7 @@ begin
   if (First <> nil) and (M.Passing[0] = pbRef) then
   begin
     P := M.Params[0];
-    if First = P then Exit(True);
+    if (First = P) or IsUntyped(P) then Exit(True);
     // a class or an array is never one of another kind
     if (First.BaseType <> P.BaseType) and
        ((First.BaseType in [xtClass, xtArray]) or (P.BaseType in [xtClass, xtArray])) then Exit;
@@ -3000,6 +3019,62 @@ end;
 // The type of a closure (Pascal's `of object`): the function, the number of
 // hidden arguments, and a pointer to each. Owner keeps alive what those point
 // to, where that is not a variable: the box of a bound method (object.xpr).
+function TCompilerContext.NewSetType(Elem: XType; Lo, Hi: Int64; DocPos: TDocPos): XType;
+var i: Int32;
+begin
+  if (Elem = nil) or not (Elem.BaseType in XprOrdinalTypes + [xtBool, xtUnknown]) then
+    RaiseException('A set holds ordinals (integers, chars, booleans, enums)', DocPos);
+
+  if Elem is XType_Enum then
+  begin
+    Lo := High(Int64); Hi := Low(Int64);
+    for i := 0 to High(XType_Enum(Elem).MemberValues) do
+    begin
+      if XType_Enum(Elem).MemberValues[i] < Lo then Lo := XType_Enum(Elem).MemberValues[i];
+      if XType_Enum(Elem).MemberValues[i] > Hi then Hi := XType_Enum(Elem).MemberValues[i];
+    end;
+  end
+  else if Elem.BaseType = xtBool then
+  begin
+    Lo := 0; Hi := 1;
+  end;
+  if Lo < 0   then Lo := 0;
+  if Hi > 255 then Hi := 255;
+
+  if Hi <= 31 then Result := XType_Set.Create(Elem, GetType(xtUInt32), 1, Lo, Hi)
+  else             Result := XType_Set.Create(Elem, GetType(xtUInt64), 4, Lo, Hi);
+  AddManagedType(Result);
+end;
+
+function TCompilerContext.UntypedVar(): XType;
+var
+  N: XStringList;
+  T: XTypeList;
+begin
+  Result := GetType(UNTYPED_NAME);
+  if Result <> nil then Exit;
+  N.Init([]);
+  T.Init([]);
+  Result := XType_Record.Create(N, T);
+  AddManagedType(Result);
+  AddType(UNTYPED_NAME, Result, False);
+  Result.Name := UNTYPED_NAME;
+end;
+
+function TCompilerContext.IsUntyped(T: XType): Boolean;
+begin
+  Result := (T is XType_Record) and (XType_Record(T).FieldTypes.Size = 0) and (T.Name = UNTYPED_NAME);
+end;
+
+function TCompilerContext.EnumOf(const Name: string): XType;
+var T: XType;
+begin
+  Result := nil;
+  T := GetType(Name);
+  if T is XType_Set then T := XType_Set(T).ElemType;
+  if T is XType_Enum then Result := T;
+end;
+
 function TCompilerContext.NewLambdaType(Method: XType): XType;
 var
   Names: XStringList;
@@ -4276,6 +4351,10 @@ begin
   if (ToType is XType_Pointer) then
     Exit(-1);
 
+  // a set of the same elements in another size
+  if (ToType is XType_Set) and XType_Set(ToType).Converts(FromType) then
+    Exit(10);
+
   // --- Integer widening ---
   if (FromType.BaseType in XprIntTypes) and (ToType.BaseType in XprIntTypes) and
      (FromType.Size < ToType.Size) then
@@ -4425,6 +4504,8 @@ const
     Result := -1;
     if ArgType.Equals(ParamType) then
       Exit(0);
+    if IsUntyped(ParamType) then
+      Exit(200);
 
     if (ArgType is XType_Class) and (ParamType is XType_Class) then
     begin
@@ -4608,7 +4689,8 @@ const
           CurrentScore := IsCompatible(CandArgs[j], FType.Params[j]);
           // the function could put another class in a child class's variable:
           // only self, which is not written to, may be of a child class
-          if (CurrentScore > 0) and not (FType.TypeMethod and (j = 0)) then CurrentScore := -1;
+          if (CurrentScore > 0) and not (FType.TypeMethod and (j = 0)) and
+             not IsUntyped(FType.Params[j]) then CurrentScore := -1;
           if (CurrentScore = -1) then
           begin
             TotalScore := -1;
@@ -4901,6 +4983,14 @@ begin
       PseudoType := XType_StaticArray.Create(inner, XType_StaticArray(PseudoType).Lo, XType_StaticArray(PseudoType).Count);
       Self.AddManagedType(PseudoType);
     end;
+    Exit;
+  end;
+  if PseudoType is XType_Set then
+  begin
+    inner := XType_Set(PseudoType).ElemType;
+    Self.ResolveToFinalType(inner);
+    if inner <> XType_Set(PseudoType).ElemType then
+      PseudoType := NewSetType(inner, XType_Set(PseudoType).Lo, XType_Set(PseudoType).Hi, NoDocPos);
     Exit;
   end;
   case PseudoType.BaseType of
@@ -5936,6 +6026,8 @@ var
 
     if T.BaseType = xtPointer then
       Result := Walk(XType_Pointer(T).ItemType)
+    else if T is XType_Set then
+      Result := Walk(XType_Set(T).ElemType)
     else if T is XType_Record then
     begin
       for i := 0 to XType_Record(T).FieldTypes.High do
@@ -6021,6 +6113,14 @@ begin
 
   // (PNode = ^TNode, and TNode holds a PNode: the walk would not end)
   if not NamesTypeParam(T, Params) then Exit(T);
+
+  if T is XType_Set then
+  begin
+    inner := SubstTypeParams(XType_Set(T).ElemType, Params, Concretes);
+    if inner <> XType_Set(T).ElemType then
+      Exit(NewSetType(inner, XType_Set(T).Lo, XType_Set(T).Hi, NoDocPos));
+    Exit(T);
+  end;
 
   if (T.BaseType = xtPointer) and (XType_Pointer(T).ItemType <> nil) then
   begin
