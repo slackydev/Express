@@ -1042,6 +1042,7 @@ type
     ViaSetOp: string;         // a set operator: the set's intrinsic that does it
     ViaSetOpOnRight: Boolean; // the set is the right operand (a >= b is b <= a)
     FScaledPtr: Boolean;      // Pascal p + n: the step is being compiled scaled
+    RealDiv: Boolean;         // Pascal `/`: of two integers it is a Double, `div` is not
 
     constructor Create(Operation:EOperator; ALeft, ARight: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     function ToString(offset:string=''): string; override;
@@ -11976,6 +11977,19 @@ var
     List.TypedAs := T;
   end;
 
+  // Pascal: 3 / 2 is 1.5. An `operator /` for the two types goes first
+  procedure WidenRealDiv();
+  var
+    L, R: XType;
+  begin
+    L := Left.ResType();
+    R := Right.ResType();
+    if (L = nil) or (R = nil) then Exit;
+    if not (L.BaseType in XprIntTypes) or not (R.BaseType in XprIntTypes) then Exit;
+    if ((L is XType_Enum) or (R is XType_Enum)) and (TryBinaryOverload(OP, L, R) <> nil) then Exit;
+    Left := XTree_TypeCast.Create(ctx.GetType(xtDouble), Left, ctx, Left.FDocPos);
+  end;
+
 begin
   if Self.Left = nil then
     ctx.RaiseException('Left operand of binary operator cannot be nil', FDocPos);
@@ -11991,6 +12005,7 @@ begin
       TypeEmptyList(Right, Left);
     end;
     if OP = op_ADD then TypeAddedList();
+    if RealDiv then WidenRealDiv();
     NodeTypeHint(Left, Right);
     RedefineConstant(Left, Right);
     RedefineConstant(Right, Left);
@@ -15344,6 +15359,7 @@ end;
 function XTree_BinaryOp.Copy(): XTree_Node;
 begin
   Result := XTree_BinaryOp.Create(Self.OP, Self.Left.Copy, Self.Right.Copy, FContext, FDocPos);
+  XTree_BinaryOp(Result).RealDiv := Self.RealDiv;
   Result.FSettings := Self.FSettings;
 end;
 
