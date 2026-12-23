@@ -17,7 +17,9 @@ unit xpr.Lape;
   ---
 
   Express for a host that is written for Lape (Simba): the calls it makes to a
-  TLapeCompiler, under the names they have there, on top of a TExpress.
+  TLapeCompiler, under the names they have there, on top of a TExpress. What is
+  Lape's TLapeX is TExpressX here, lpException is xpException, and ltInt32 is
+  xtInt32, so a program can have both compilers and take either.
 
   Every declaration is kept as the Pascal source it is given as. Compile puts
   them in front of the script (TExpress.AddSource), so an error in one is raised
@@ -41,32 +43,29 @@ uses
   xpr.Types,
   xpr.Tokenizer,
   xpr.Errors,
-  xpr.Express;
+  xpr.CompilerContext,
+  xpr.PascalTokenizer,
+  xpr.Express,
+  xpr.libffi;
 
 type
-  lpString = string;
-
-  ELapeBaseType = (
-    ltUInt8, ltInt8, ltUInt16, ltInt16, ltUInt32, ltInt32, ltUInt64, ltInt64,
-    ltSingle, ltDouble, ltBoolean, ltAnsiChar, ltAnsiString, ltPointer
-  );
-
-  TLapeDocPos = record
+  TExpressDocPos = record
     Line, Col: Int32;    // from 1
     FileName: string;
   end;
 
   // From Compile and Run
-  lpException = class(Exception)
+  xpException = class(Exception)
   public
-    DocPos: TLapeDocPos;
+    DocPos: TExpressDocPos;
     Detail: string;      // the message without position and source line
     StackTrace: string;  // of an error of the script: the calls it came through
     Hint: string;
+    constructor Create(const Msg: string; const ADocPos: TExpressDocPos); overload;
   end;
 
   // What addGlobalVar returns, to say more about the variable
-  TLapeGlobalVar = class(TObject)
+  TExpressGlobalVar = class(TObject)
   private
     FName, FType, FValue: string;
     FConstant: Boolean;
@@ -75,21 +74,48 @@ type
     property isConstant: Boolean read FConstant write FConstant;
   end;
 
-  TLapeHintEvent = procedure(Sender: TObject; const Msg: string; const DocPos: TLapeDocPos) of object;
+  TExpressHintEvent = procedure(Sender: TObject; const Msg: string; const DocPos: TExpressDocPos) of object;
 
-  TLapeCompiler = class(TObject)
+  TExpressCompiler = class;
+
+  // {$MACRO Name(Argument)}, where Value is source, and Name(Argument) in an
+  // {$IF}, where it is True or False. False: that is an error of the script
+  TExpressPreprocessorFunc = function(Sender: TExpressCompiler; Name, Argument: string; out Value: string): Boolean of object;
+  // True when the host took care of it. What it adds to the compiler meanwhile
+  // is declared where the directive stands. InPeek and InIgnore are Lape's:
+  // it is called once, and not for what a conditional leaves out
+  TExpressHandleDirective = function(Sender: TExpressCompiler; Directive, Argument: string; InPeek, InIgnore: Boolean): Boolean of object;
+  // Leaves the name alone when it knows no such file
+  TExpressFindFile = procedure(Sender: TExpressCompiler; var FileName: string) of object;
+
+  // While one of these is called: the file being read, and where in it
+  TExpressTokenizer = record
+    FileName: string;
+    DocPos: TExpressDocPos;
+  end;
+
+  TExpressCompiler = class(TObject)
   protected type
     THeader = record
       Kind, TypeName, Name, Params, ResType: string;  // Params: without the parentheses
+      Consts: string;           // a 1 for each parameter that is const, else 0
       ParamNames: TStringArray;
     end;
     // One declaration: its text, unless it is a variable or an object, whose
     // text depends on what is added later
     TDecl = record
       Text: string;
-      Variable: TLapeGlobalVar;
+      Variable: TExpressGlobalVar;
       ObjectName, Parent, Members: string;
     end;
+    THooks = class(TPascalHost)
+      Compiler: TExpressCompiler;
+      function FindFile(const Name, FromFile: string): string; override;
+      function Macro(const Name, Arg: string; const DocPos: TDocPos; out Value: string): Boolean; override;
+      function Func(const Name, Arg: string; const DocPos: TDocPos; out Value: string): Boolean; override;
+      function Directive(const Name, Arg: string; const DocPos: TDocPos; out TextName, Text: string): Boolean; override;
+    end;
+    TNamedFuncs = array of record Name: string; Func: TExpressPreprocessorFunc; end;
   protected
     FExpress: TExpress;
     FScript, FFileName: string;
@@ -97,9 +123,15 @@ type
     FDelayed: array of record Name, Text: string; end;
     FNatives: array of Pointer;
     FCount: Int32;
+    FHooks: THooks;
+    FMacros, FFuncs: TNamedFuncs;
+    FOnHandleDirective: TExpressHandleDirective;
+    FOnFindFile: TExpressFindFile;
+    FTokenizer: TExpressTokenizer;
+    FFirstDecl: Int32; // while a directive is handled: how many declarations there were. Else -1
     FWrite, FWriteLn: Pointer;
     FOnWrite: TOutputEvent;
-    FOnHint: TLapeHintEvent;
+    FOnHint: TExpressHintEvent;
     FHasError: LongInt;
     FErrorMsg, FErrorTrace: string;
     FErrorPos: TDocPos;
@@ -107,63 +139,75 @@ type
     function  ParseHeader(const Header: string): THeader;
     function  FindObject(const Name: string): Int32;
     procedure AddText(const Text: string);
-    function  AddVariable(const AName, AType, AValue: string): TLapeGlobalVar;
+    function  AddVariable(const AName, AType, AValue: string): TExpressGlobalVar;
     function  NativeName(Addr: Pointer): string;
     function  NextName(const Prefix: string): string;
     procedure AddConstructor(Obj: Int32; const H: THeader; Func: Pointer);
     procedure AddDestructor(Obj: Int32; Func: Pointer);
-    function  Declarations(): string;
+    function  Declarations(First: Int32): string;
+    procedure DropDecls(Count: Int32);
+    procedure SetPosition(const DocPos: TDocPos);
+    procedure RaiseDetail(E: Exception);
+    function  CallNamed(const List: TNamedFuncs; const Name, Arg: string; const DocPos: TDocPos; out Value: string): Boolean;
     procedure HandleOutput(const Text: string; NewLine: Boolean);
     procedure HandleError(const Msg: string; const DocPos: TDocPos; const Trace: string);
     procedure HandleHint(const Diag: TDiagnostic);
     procedure RaiseScriptError();
   public
-    constructor Create(const Script: lpString = ''; const FileName: lpString = '__main__'); virtual;
+    constructor Create(const Script: string = ''; const FileName: string = '__main__'); virtual;
     destructor Destroy; override;
 
-    procedure addBaseDefine(const AName: lpString); virtual;
+    procedure addBaseDefine(const AName: string); virtual;
     // code compiled where it stands between the other declarations
-    procedure addGlobalCode(const ACode: lpString); virtual;
-    procedure addDelayedCode(ACode: lpString; AFileName: lpString = ''; AfterCompilation: Boolean = True; IsGlobal: Boolean = True); overload; virtual;
-    procedure addDelayedCode(ACode: TStringArray; AFileName: lpString = ''); overload; virtual;
+    procedure addGlobalCode(const ACode: string); virtual;
+    procedure addDelayedCode(ACode: string; AFileName: string = ''; AfterCompilation: Boolean = True; IsGlobal: Boolean = True); overload; virtual;
+    procedure addDelayedCode(ACode: TStringArray; AFileName: string = ''); overload; virtual;
+    // While a directive is handled: source to read next, as a plugin has it
+    procedure pushCode(const ACode: string); virtual;
 
-    procedure addGlobalType(Str, AName: lpString); overload; virtual;
-    procedure addGlobalType(Str: TStringArray; AName: lpString); overload; virtual;
-    procedure addGlobalType(Typ: ELapeBaseType; AName: lpString); overload; virtual;
+    procedure addPreprocessorMacro(Name: string; Func: TExpressPreprocessorFunc); virtual;
+    procedure addPreprocessorFunc(Name: string; Func: TExpressPreprocessorFunc); virtual;
+
+    procedure addGlobalType(Str, AName: string); overload; virtual;
+    procedure addGlobalType(Str: TStringArray; AName: string); overload; virtual;
+    procedure addGlobalType(Typ: EExpressBaseType; AName: string); overload; virtual;
     // AName is a Parent, but not the other way around. A host's class instance
     // that the script holds as a pointer
-    procedure addClass(AName: lpString; Parent: lpString = 'Pointer'); virtual;
-    procedure addClassConstructor(Obj, Params: lpString; Func: Pointer; IsOverload: Boolean = False); virtual;
+    procedure addClass(AName: string; Parent: string = 'Pointer'); virtual;
+    procedure addClassConstructor(Obj, Params: string; Func: Pointer; IsOverload: Boolean = False); virtual;
 
-    procedure addGlobalFunc(Header: lpString; Value: Pointer); overload; virtual;
-    procedure addGlobalFunc(Header: lpString; Body: TStringArray); overload; virtual;
+    procedure addGlobalFunc(Header: string; Value: Pointer); overload; virtual;
+    // A plain function of the host's or a plugin's, called through libffi:
+    // FFI_DEFAULT_ABI is cdecl
+    procedure addGlobalFunc(Header: string; Value: Pointer; ABI: TFFIABI); overload; virtual;
+    procedure addGlobalFunc(Header: string; Body: TStringArray); overload; virtual;
     // ASelf is Params^[0], itself, as in Lape
-    procedure addGlobalMethod(Header: lpString; AMethod, ASelf: Pointer); overload; virtual;
-    procedure addGlobalMethod(Header: lpString; Value: TMethod); overload; virtual;
-    procedure addProperty(Obj, AName, Typ: lpString; ReadFunc: Pointer; WriteFunc: Pointer = nil); virtual;
-    procedure addPropertyIndexed(Obj, AName, Params, Typ: lpString; ReadFunc: Pointer; WriteFunc: Pointer = nil); virtual;
+    procedure addGlobalMethod(Header: string; AMethod, ASelf: Pointer); overload; virtual;
+    procedure addGlobalMethod(Header: string; Value: TMethod); overload; virtual;
+    procedure addProperty(Obj, AName, Typ: string; ReadFunc: Pointer; WriteFunc: Pointer = nil); virtual;
+    procedure addPropertyIndexed(Obj, AName, Params, Typ: string; ReadFunc: Pointer; WriteFunc: Pointer = nil); virtual;
 
     // Typ, Value (nil: the script's own memory), Name
-    function addGlobalVar(Typ: lpString; Value: Pointer; AName: lpString): TLapeGlobalVar; overload; virtual;
-    function addGlobalVar(Typ: ELapeBaseType; Value: Pointer; AName: lpString): TLapeGlobalVar; overload; virtual;
+    function addGlobalVar(Typ: string; Value: Pointer; AName: string): TExpressGlobalVar; overload; virtual;
+    function addGlobalVar(Typ: EExpressBaseType; Value: Pointer; AName: string): TExpressGlobalVar; overload; virtual;
     // Value: source for it, or '[]' for an object there is none of yet
-    function addGlobalVar(Typ, Value, AName: lpString): TLapeGlobalVar; overload; virtual;
-    function addGlobalVar(Value: Int32; AName: lpString): TLapeGlobalVar; overload; virtual;
-    function addGlobalVar(Value: UInt32; AName: lpString): TLapeGlobalVar; overload; virtual;
-    function addGlobalVar(Value: Int64; AName: lpString): TLapeGlobalVar; overload; virtual;
-    function addGlobalVar(Value: UInt64; AName: lpString): TLapeGlobalVar; overload; virtual;
-    function addGlobalVar(Value: Single; AName: lpString): TLapeGlobalVar; overload; virtual;
-    function addGlobalVar(Value: Double; AName: lpString): TLapeGlobalVar; overload; virtual;
-    function addGlobalVar(Value: Boolean; AName: lpString): TLapeGlobalVar; overload; virtual;
-    function addGlobalVar(Value: lpString; AName: lpString): TLapeGlobalVar; overload; virtual;
-    function addGlobalVar(Value: Pointer; AName: lpString): TLapeGlobalVar; overload; virtual;
+    function addGlobalVar(Typ, Value, AName: string): TExpressGlobalVar; overload; virtual;
+    function addGlobalVar(Value: Int32; AName: string): TExpressGlobalVar; overload; virtual;
+    function addGlobalVar(Value: UInt32; AName: string): TExpressGlobalVar; overload; virtual;
+    function addGlobalVar(Value: Int64; AName: string): TExpressGlobalVar; overload; virtual;
+    function addGlobalVar(Value: UInt64; AName: string): TExpressGlobalVar; overload; virtual;
+    function addGlobalVar(Value: Single; AName: string): TExpressGlobalVar; overload; virtual;
+    function addGlobalVar(Value: Double; AName: string): TExpressGlobalVar; overload; virtual;
+    function addGlobalVar(Value: Boolean; AName: string): TExpressGlobalVar; overload; virtual;
+    function addGlobalVar(Value: string; AName: string): TExpressGlobalVar; overload; virtual;
+    function addGlobalVar(Value: Pointer; AName: string): TExpressGlobalVar; overload; virtual;
 
-    // Both raise a lpException
+    // Both raise a xpException
     function  Compile(): Boolean; virtual;
     procedure Run(); virtual;
     // Runs a procedure of the script without parameters, once it has run or while
     // it is paused
-    procedure CallProc(ProcName: lpString); virtual;
+    procedure CallProc(ProcName: string); virtual;
     // From another thread. Run returns, no error
     procedure Stop(); virtual;
     // From another thread too, see TExpress.Pause. CallProc works meanwhile.
@@ -174,7 +218,7 @@ type
     // A new object of a type that was added as `object`, for a native to
     // return: PPointer(Result)^ := Compiler.NewObject('TImage', Instance).
     // Instance goes into its first field.
-    function NewObject(const AName: lpString; Instance: Pointer): Pointer; virtual;
+    function NewObject(const AName: string; Instance: Pointer): Pointer; virtual;
 
     property Express: TExpress read FExpress;
     property Script: string read FScript write FScript;
@@ -183,26 +227,34 @@ type
     // The script's output. The host's own `_Write` and `_WriteLn`, added with
     // `override` as in Lape, get it instead when there is no event.
     property OnWrite: TOutputEvent read FOnWrite write FOnWrite;
-    property OnHint: TLapeHintEvent read FOnHint write FOnHint;
+    property OnHint: TExpressHintEvent read FOnHint write FOnHint;
+
+    property OnHandleDirective: TExpressHandleDirective read FOnHandleDirective write FOnHandleDirective;
+    property OnFindFile: TExpressFindFile read FOnFindFile write FOnFindFile;
+    property Tokenizer: TExpressTokenizer read FTokenizer;
+    property DocPos: TExpressDocPos read FTokenizer.DocPos;
   end;
 
 const
-  LapeDelayedFlags: lpString = '';
+  ExpressDelayedFlags: string = '';
 
 implementation
 
 uses
+  Math,
   xpr.Interpreter;
 
 type
-  TLapeNative = procedure(const Params: PParamArray; const Result: Pointer); cdecl;
+  TExpressNative = procedure(const Params: PParamArray; const Result: Pointer); cdecl;
 
 const
   DECLARATIONS_NAME = '!lape';
 
-  BaseTypeNames: array[ELapeBaseType] of string = (
-    'UInt8', 'Int8', 'UInt16', 'Int16', 'UInt32', 'Int32', 'UInt64', 'Int64',
-    'Single', 'Double', 'Boolean', 'AnsiChar', 'AnsiString', 'Pointer'
+  // '': none that a host names so
+  BaseTypeNames: array[EExpressBaseType] of string = (
+    '', 'Boolean', 'AnsiChar', 'UnicodeChar',
+    'Int8', 'Int16', 'Int32', 'Int64', 'UInt8', 'UInt16', 'UInt32', 'UInt64',
+    'Single', 'Double', 'AnsiString', 'UnicodeString', 'Pointer', '', '', '', '', ''
   );
 
   // Types that Lape itself has
@@ -217,7 +269,7 @@ const
 // A native that gets a Self the script does not know: Params are the native,
 // the Self, and what the script passed
 procedure CallMethod(const Params: PParamArray; const Result: Pointer); cdecl;
-var Func: TLapeNative;
+var Func: TExpressNative;
 begin
   Pointer(Func) := PPointer(Params^[0])^;
   Params^[1] := PPointer(Params^[1])^;
@@ -227,10 +279,17 @@ end;
 // A Construct function: its result is the new object, which is there already.
 // Params are the object, the native, and what the script passed
 procedure CallConstruct(const Params: PParamArray; const Result: Pointer); cdecl;
-var Func: TLapeNative;
+var Func: TExpressNative;
 begin
   Pointer(Func) := PPointer(Params^[1])^;
   Func(PParamArray(@Params^[2]), Params^[0]);
+end;
+
+constructor xpException.Create(const Msg: string; const ADocPos: TExpressDocPos);
+begin
+  inherited Create(Format('%s:%d:%d: error: %s', [ADocPos.FileName, ADocPos.Line, ADocPos.Col, Msg]));
+  Detail := Msg;
+  DocPos := ADocPos;
 end;
 
 function PointerText(P: Pointer): string;
@@ -279,7 +338,7 @@ begin
   if Pos('.', Result) + Pos('E', Result) = 0 then Result := Result + '.0';
 end;
 
-function ToLapePos(const P: TDocPos): TLapeDocPos;
+function ToLapePos(const P: TDocPos): TExpressDocPos;
 begin
   Result.Line     := P.Line;
   Result.Col      := P.Column + 1;
@@ -317,10 +376,10 @@ begin
   end;
 end;
 
-function TLapeCompiler.ParseHeader(const Header: string): THeader;
+function TExpressCompiler.ParseHeader(const Header: string): THeader;
 var
   P, Q, i: Int32;
-  Part: string;
+  Part, Const_: string;
 
   procedure SkipSpace();
   begin
@@ -341,6 +400,7 @@ begin
   Result.TypeName   := '';
   Result.Params     := '';
   Result.ResType    := '';
+  Result.Consts     := '';
   Result.ParamNames := nil;
 
   P := 1;
@@ -376,6 +436,8 @@ begin
     P    := Q + 1;
     Part := Trim(StringReplace(Copy(Part, 1, ScanTo(Part, 1, [':', '=']) - 1), LineEnding, ' ', [rfReplaceAll]));
     i    := Pos(' ', Part);
+    Const_ := '0';
+    if LowerCase(Copy(Part, 1, i - 1)) = 'const' then Const_ := '1';
     if (i > 0) then
       case LowerCase(Copy(Part, 1, i - 1)) of
         'var', 'const', 'constref', 'out', 'ref': Part := Copy(Part, i + 1, Length(Part));
@@ -386,6 +448,7 @@ begin
       if i = 0 then i := Length(Part) + 1;
       SetLength(Result.ParamNames, Length(Result.ParamNames) + 1);
       Result.ParamNames[High(Result.ParamNames)] := Trim(Copy(Part, 1, i - 1));
+      Result.Consts := Result.Consts + Const_;
       Part := Copy(Part, i + 1, Length(Part));
     end;
   end;
@@ -413,66 +476,86 @@ end;
 //  Declarations
 // -----------------------------------------------------------------------------
 
-constructor TLapeCompiler.Create(const Script: lpString; const FileName: lpString);
+constructor TExpressCompiler.Create(const Script: string; const FileName: string);
 begin
   inherited Create();
   FScript   := Script;
   FFileName := FileName;
   FExpress  := TExpress.Create();
+  FHooks    := THooks.Create();
+  FHooks.Compiler := Self;
+  FExpress.PascalHost := FHooks;
+  FFirstDecl := -1;
 end;
 
-destructor TLapeCompiler.Destroy;
-var i: Int32;
+destructor TExpressCompiler.Destroy;
 begin
   FExpress.Free();
-  for i := 0 to High(FDecls) do
-    FDecls[i].Variable.Free();
+  FHooks.Free();
+  DropDecls(0);
   inherited Destroy();
 end;
 
-procedure TLapeCompiler.AddText(const Text: string);
+// All from the one at Count on
+procedure TExpressCompiler.DropDecls(Count: Int32);
+var i: Int32;
+begin
+  for i := Count to High(FDecls) do
+    FDecls[i].Variable.Free();
+  SetLength(FDecls, Count);
+end;
+
+procedure TExpressCompiler.AddText(const Text: string);
 begin
   SetLength(FDecls, Length(FDecls) + 1);
   FDecls[High(FDecls)].Text := Text;
 end;
 
-function TLapeCompiler.FindObject(const Name: string): Int32;
+function TExpressCompiler.FindObject(const Name: string): Int32;
 begin
-  for Result := High(FDecls) downto 0 do
+  // those of before a directive are declared already
+  for Result := High(FDecls) downto Max(FFirstDecl, 0) do
     if (FDecls[Result].ObjectName <> '') and SameText(FDecls[Result].ObjectName, Name) then Exit;
   Result := -1;
 end;
 
-function TLapeCompiler.NextName(const Prefix: string): string;
+function TExpressCompiler.NextName(const Prefix: string): string;
 begin
   Inc(FCount);
   Result := '_Lape' + Prefix + IntToStr(FCount);
 end;
 
-function TLapeCompiler.NativeName(Addr: Pointer): string;
+function TExpressCompiler.NativeName(Addr: Pointer): string;
 begin
   SetLength(FNatives, Length(FNatives) + 1);
   FNatives[High(FNatives)] := Addr;
+  if FFirstDecl >= 0 then
+    FExpress.AddNative(IntToStr(High(FNatives)), Addr);
   Result := ' external ''!host'' name ''' + IntToStr(High(FNatives)) + ''';';
 end;
 
-procedure TLapeCompiler.addBaseDefine(const AName: lpString);
+procedure TExpressCompiler.addBaseDefine(const AName: string);
 begin
   AddText('{$DEFINE ' + AName + '}');
 end;
 
-procedure TLapeCompiler.addGlobalCode(const ACode: lpString);
+procedure TExpressCompiler.addGlobalCode(const ACode: string);
 begin
   AddText(ACode);
 end;
 
 // Behind every other declaration, and before the script. (AfterCompilation and
 // IsGlobal say when Lape runs its statements; here they run in order.)
-procedure TLapeCompiler.addDelayedCode(ACode: lpString; AFileName: lpString; AfterCompilation: Boolean; IsGlobal: Boolean);
+procedure TExpressCompiler.addDelayedCode(ACode: string; AFileName: string; AfterCompilation: Boolean; IsGlobal: Boolean);
 var
   i, n: Int32;
   Name: string;
 begin
+  if FFirstDecl >= 0 then
+  begin
+    AddText(ACode);
+    Exit;
+  end;
   if AFileName = '' then AFileName := '!addDelayedCode';
   // positions name it: one of its own
   Name := AFileName;
@@ -501,12 +584,19 @@ begin
     Result += A[i] + LineEnding;
 end;
 
-procedure TLapeCompiler.addDelayedCode(ACode: TStringArray; AFileName: lpString);
+procedure TExpressCompiler.addDelayedCode(ACode: TStringArray; AFileName: string);
 begin
   addDelayedCode(Lines(ACode), AFileName);
 end;
 
-procedure TLapeCompiler.addGlobalType(Str, AName: lpString);
+procedure TExpressCompiler.pushCode(const ACode: string);
+begin
+  if FFirstDecl < 0 then
+    raise xpException.Create('pushCode is for the time a directive is handled: use addGlobalCode or addDelayedCode');
+  AddText(ACode);
+end;
+
+procedure TExpressCompiler.addGlobalType(Str, AName: string);
 var
   S, Inner: string;
   i: Int32;
@@ -523,7 +613,7 @@ begin
   i := Length(Inner);
   while (i > 0) and (LowerCase(Copy(Inner, i, 3)) <> 'end') do Dec(i);
   if i = 0 then
-    raise lpException.CreateFmt('Object `%s` has no end: `%s`', [AName, Str]);
+    raise xpException.CreateFmt('Object `%s` has no end: `%s`', [AName, Str]);
   Inner := Trim(Copy(Inner, 1, i - 1));
 
   SetLength(FDecls, Length(FDecls) + 1);
@@ -540,28 +630,28 @@ begin
   end;
 end;
 
-procedure TLapeCompiler.addGlobalType(Str: TStringArray; AName: lpString);
+procedure TExpressCompiler.addGlobalType(Str: TStringArray; AName: string);
 begin
   addGlobalType(Lines(Str), AName);
 end;
 
-procedure TLapeCompiler.addGlobalType(Typ: ELapeBaseType; AName: lpString);
+procedure TExpressCompiler.addGlobalType(Typ: EExpressBaseType; AName: string);
 begin
   addGlobalType(BaseTypeNames[Typ], AName);
 end;
 
-procedure TLapeCompiler.addClass(AName: lpString; Parent: lpString);
+procedure TExpressCompiler.addClass(AName: string; Parent: string);
 begin
   addGlobalType('type ' + Parent, AName);
 end;
 
-procedure TLapeCompiler.addClassConstructor(Obj, Params: lpString; Func: Pointer; IsOverload: Boolean);
+procedure TExpressCompiler.addClassConstructor(Obj, Params: string; Func: Pointer; IsOverload: Boolean);
 begin
   addGlobalFunc('function ' + Obj + '.Create' + Params + ': ' + Obj + '; static; overload;', Func);
 end;
 
 // function T.Construct(..): T: a constructor of the class T
-procedure TLapeCompiler.AddConstructor(Obj: Int32; const H: THeader; Func: Pointer);
+procedure TExpressCompiler.AddConstructor(Obj: Int32; const H: THeader; Func: Pointer);
 var Native, T: string;
 begin
   T := FDecls[Obj].ObjectName;
@@ -574,7 +664,7 @@ begin
 end;
 
 // procedure T.Destroy
-procedure TLapeCompiler.AddDestructor(Obj: Int32; Func: Pointer);
+procedure TExpressCompiler.AddDestructor(Obj: Int32; Func: Pointer);
 var Native, T: string;
 begin
   T := FDecls[Obj].ObjectName;
@@ -585,7 +675,7 @@ begin
   AddText('destructor ' + T + '.Destroy; begin ' + Native + '(Self); end;');
 end;
 
-procedure TLapeCompiler.addGlobalFunc(Header: lpString; Value: Pointer);
+procedure TExpressCompiler.addGlobalFunc(Header: string; Value: Pointer);
 var
   H: THeader;
   Obj: Int32;
@@ -611,12 +701,21 @@ begin
   AddText(WithSemicolon(Header) + NativeName(Value));
 end;
 
-procedure TLapeCompiler.addGlobalFunc(Header: lpString; Body: TStringArray);
+procedure TExpressCompiler.addGlobalFunc(Header: string; Value: Pointer; ABI: TFFIABI);
+var Native: string;
+begin
+  Native := NativeName(Value); // ` external '!host' name 'N';`
+  Native := StringReplace(Native, HOST_LIBRARY, HOST_FFI_LIBRARY, []);
+  Insert(':' + IntToStr(Ord(ABI)) + ':' + ParseHeader(Header).Consts, Native, Length(Native) - 1);
+  AddText(WithSemicolon(Header) + Native);
+end;
+
+procedure TExpressCompiler.addGlobalFunc(Header: string; Body: TStringArray);
 begin
   AddText(WithSemicolon(Header) + LineEnding + WithSemicolon(Lines(Body)));
 end;
 
-procedure TLapeCompiler.addGlobalMethod(Header: lpString; AMethod, ASelf: Pointer);
+procedure TExpressCompiler.addGlobalMethod(Header: string; AMethod, ASelf: Pointer);
 var
   H: THeader;
   Native, Call: string;
@@ -633,12 +732,12 @@ begin
   AddText(WithSemicolon(Header) + ' begin ' + Call + '; end;');
 end;
 
-procedure TLapeCompiler.addGlobalMethod(Header: lpString; Value: TMethod);
+procedure TExpressCompiler.addGlobalMethod(Header: string; Value: TMethod);
 begin
   addGlobalMethod(Header, Value.Code, Value.Data);
 end;
 
-procedure TLapeCompiler.addProperty(Obj, AName, Typ: lpString; ReadFunc, WriteFunc: Pointer);
+procedure TExpressCompiler.addProperty(Obj, AName, Typ: string; ReadFunc, WriteFunc: Pointer);
 begin
   if ReadFunc <> nil then
     addGlobalFunc('property ' + Obj + '.' + AName + ': ' + Typ + ';', ReadFunc);
@@ -646,7 +745,7 @@ begin
     addGlobalFunc('property ' + Obj + '.' + AName + '(Value: ' + Typ + ');', WriteFunc);
 end;
 
-procedure TLapeCompiler.addPropertyIndexed(Obj, AName, Params, Typ: lpString; ReadFunc, WriteFunc: Pointer);
+procedure TExpressCompiler.addPropertyIndexed(Obj, AName, Params, Typ: string; ReadFunc, WriteFunc: Pointer);
 begin
   if ReadFunc <> nil then
     addGlobalFunc('property ' + Obj + '.' + AName + '(' + Params + '): ' + Typ + ';', ReadFunc);
@@ -658,9 +757,9 @@ end;
 //  Variables
 // -----------------------------------------------------------------------------
 
-function TLapeCompiler.AddVariable(const AName, AType, AValue: string): TLapeGlobalVar;
+function TExpressCompiler.AddVariable(const AName, AType, AValue: string): TExpressGlobalVar;
 begin
-  Result := TLapeGlobalVar.Create();
+  Result := TExpressGlobalVar.Create();
   Result.FName  := AName;
   Result.FType  := AType;
   Result.FValue := AValue;
@@ -668,7 +767,7 @@ begin
   FDecls[High(FDecls)].Variable := Result;
 end;
 
-function TLapeCompiler.addGlobalVar(Typ: lpString; Value: Pointer; AName: lpString): TLapeGlobalVar;
+function TExpressCompiler.addGlobalVar(Typ: string; Value: Pointer; AName: string): TExpressGlobalVar;
 begin
   if Value = nil then
     Result := AddVariable(AName, Typ, '')
@@ -676,61 +775,61 @@ begin
     Result := AddVariable(AName, Typ, NativeName(Value));
 end;
 
-function TLapeCompiler.addGlobalVar(Typ: ELapeBaseType; Value: Pointer; AName: lpString): TLapeGlobalVar;
+function TExpressCompiler.addGlobalVar(Typ: EExpressBaseType; Value: Pointer; AName: string): TExpressGlobalVar;
 begin
   Result := addGlobalVar(BaseTypeNames[Typ], Value, AName);
 end;
 
-function TLapeCompiler.addGlobalVar(Typ, Value, AName: lpString): TLapeGlobalVar;
+function TExpressCompiler.addGlobalVar(Typ, Value, AName: string): TExpressGlobalVar;
 begin
   if (FindObject(Typ) >= 0) and (Trim(Value) = '[]') then Value := '';
   if Trim(Value) <> '' then Value := ' = ' + Value + ';';
   Result := AddVariable(AName, Typ, Value);
 end;
 
-function TLapeCompiler.addGlobalVar(Value: Int32; AName: lpString): TLapeGlobalVar;
+function TExpressCompiler.addGlobalVar(Value: Int32; AName: string): TExpressGlobalVar;
 begin
   Result := AddVariable(AName, 'Int32', ' = ' + IntToStr(Value) + ';');
 end;
 
-function TLapeCompiler.addGlobalVar(Value: UInt32; AName: lpString): TLapeGlobalVar;
+function TExpressCompiler.addGlobalVar(Value: UInt32; AName: string): TExpressGlobalVar;
 begin
   Result := AddVariable(AName, 'UInt32', ' = ' + IntToStr(Value) + ';');
 end;
 
-function TLapeCompiler.addGlobalVar(Value: Int64; AName: lpString): TLapeGlobalVar;
+function TExpressCompiler.addGlobalVar(Value: Int64; AName: string): TExpressGlobalVar;
 begin
   Result := AddVariable(AName, 'Int64', ' = ' + IntToStr(Value) + ';');
 end;
 
-function TLapeCompiler.addGlobalVar(Value: UInt64; AName: lpString): TLapeGlobalVar;
+function TExpressCompiler.addGlobalVar(Value: UInt64; AName: string): TExpressGlobalVar;
 begin
   // through its bits: a literal goes to High(Int64)
   Result := AddVariable(AName, 'UInt64', ' = UInt64(' + IntToStr(Int64(Value)) + ');');
 end;
 
-function TLapeCompiler.addGlobalVar(Value: Single; AName: lpString): TLapeGlobalVar;
+function TExpressCompiler.addGlobalVar(Value: Single; AName: string): TExpressGlobalVar;
 begin
   Result := AddVariable(AName, 'Single', ' = ' + FloatText(Value) + ';');
 end;
 
-function TLapeCompiler.addGlobalVar(Value: Double; AName: lpString): TLapeGlobalVar;
+function TExpressCompiler.addGlobalVar(Value: Double; AName: string): TExpressGlobalVar;
 begin
   Result := AddVariable(AName, 'Double', ' = ' + FloatText(Value) + ';');
 end;
 
-function TLapeCompiler.addGlobalVar(Value: Boolean; AName: lpString): TLapeGlobalVar;
+function TExpressCompiler.addGlobalVar(Value: Boolean; AName: string): TExpressGlobalVar;
 const Names: array[Boolean] of string = ('False', 'True');
 begin
   Result := AddVariable(AName, 'Boolean', ' = ' + Names[Value] + ';');
 end;
 
-function TLapeCompiler.addGlobalVar(Value: lpString; AName: lpString): TLapeGlobalVar;
+function TExpressCompiler.addGlobalVar(Value: string; AName: string): TExpressGlobalVar;
 begin
   Result := AddVariable(AName, 'string', ' = ' + StringText(Value) + ';');
 end;
 
-function TLapeCompiler.addGlobalVar(Value: Pointer; AName: lpString): TLapeGlobalVar;
+function TExpressCompiler.addGlobalVar(Value: Pointer; AName: string): TExpressGlobalVar;
 begin
   Result := AddVariable(AName, 'Pointer', ' = ' + PointerText(Value) + ';');
 end;
@@ -739,16 +838,19 @@ end;
 //  Compiling and running
 // -----------------------------------------------------------------------------
 
-function TLapeCompiler.Declarations(): string;
+function TExpressCompiler.Declarations(First: Int32): string;
 var
   i: Int32;
   Source: TStringList;
 begin
   Source := TStringList.Create();
   try
-    Source.Add('{$mode lape}');
-    Source.Add(BaseDeclarations);
-    for i := 0 to High(FDecls) do
+    if FFirstDecl < 0 then // all of them
+    begin
+      Source.Add('{$mode lape}');
+      Source.Add(BaseDeclarations);
+    end;
+    for i := First to High(FDecls) do
       with FDecls[i] do
         if ObjectName <> '' then
           Source.Add('type ' + ObjectName + ' = class' + Parent + ' public ' + Members + ' end;')
@@ -768,7 +870,118 @@ begin
   end;
 end;
 
-procedure TLapeCompiler.HandleOutput(const Text: string; NewLine: Boolean);
+procedure TExpressCompiler.SetPosition(const DocPos: TDocPos);
+begin
+  FTokenizer.FileName := DocPos.Document;
+  FTokenizer.DocPos   := ToLapePos(DocPos);
+end;
+
+procedure AddNamed(var List: TExpressCompiler.TNamedFuncs; const Name: string; Func: TExpressPreprocessorFunc);
+begin
+  SetLength(List, Length(List) + 1);
+  List[High(List)].Name := Name;
+  List[High(List)].Func := Func;
+end;
+
+procedure TExpressCompiler.addPreprocessorMacro(Name: string; Func: TExpressPreprocessorFunc);
+begin
+  AddNamed(FMacros, Name, Func);
+end;
+
+procedure TExpressCompiler.addPreprocessorFunc(Name: string; Func: TExpressPreprocessorFunc);
+begin
+  AddNamed(FFuncs, Name, Func);
+end;
+
+// Again, without the position: it is given at the directive
+procedure TExpressCompiler.RaiseDetail(E: Exception);
+begin
+  if (E is xpException) and (xpException(E).Detail <> '') then
+    raise xpException.Create(xpException(E).Detail);
+  raise xpException.Create(E.Message);
+end;
+
+function TExpressCompiler.CallNamed(const List: TNamedFuncs; const Name, Arg: string; const DocPos: TDocPos; out Value: string): Boolean;
+var i: Int32;
+begin
+  Value  := '';
+  Result := False;
+  for i := 0 to High(List) do
+    if SameText(List[i].Name, Name) then
+    begin
+      SetPosition(DocPos);
+      try
+        Result := List[i].Func(Self, UpperCase(Name), Arg, Value);
+      except
+        on E: Exception do RaiseDetail(E);
+      end;
+      if not Result then
+        raise xpException.Create('Cannot evaluate `' + Name + '(' + Arg + ')`');
+      Exit(True);
+    end;
+end;
+
+function TExpressCompiler.THooks.FindFile(const Name, FromFile: string): string;
+begin
+  Result := '';
+  if not Assigned(Compiler.FOnFindFile) then Exit;
+  Compiler.FTokenizer.FileName := FromFile;
+  Result := Name;
+  Compiler.FOnFindFile(Compiler, Result);
+  if Result = Name then Result := '';
+end;
+
+function TExpressCompiler.THooks.Macro(const Name, Arg: string; const DocPos: TDocPos; out Value: string): Boolean;
+begin
+  Result := Compiler.CallNamed(Compiler.FMacros, Name, Arg, DocPos, Value);
+end;
+
+function TExpressCompiler.THooks.Func(const Name, Arg: string; const DocPos: TDocPos; out Value: string): Boolean;
+begin
+  Result := Compiler.CallNamed(Compiler.FFuncs, Name, Arg, DocPos, Value);
+end;
+
+function TExpressCompiler.THooks.Directive(const Name, Arg: string; const DocPos: TDocPos; out TextName, Text: string): Boolean;
+var
+  C: TExpressCompiler;
+  Sources: ^THostSources;
+  Before, i: Int32;
+begin
+  TextName := '';
+  Text     := '';
+  Result   := False;
+  C        := Compiler;
+  if not Assigned(C.FOnHandleDirective) or (DocPos.Document = DECLARATIONS_NAME) then Exit;
+  C.SetPosition(DocPos);
+  Before       := C.FFirstDecl;
+  C.FFirstDecl := Length(C.FDecls);
+  try
+    try
+      Result := C.FOnHandleDirective(C, Name, Arg, False, False);
+    except
+      on E: Exception do C.RaiseDetail(E);
+    end;
+    if Length(C.FDecls) = C.FFirstDecl then Exit;
+    if Result then
+      Text := C.Declarations(C.FFirstDecl)
+    else
+      C.DropDecls(C.FFirstDecl);
+  finally
+    C.FFirstDecl := Before;
+  end;
+  if not Result then Exit;
+
+  // a source of its own, for errors in it
+  Sources  := @C.FExpress.Context.HostSources;
+  TextName := Trim(Name + ' ' + Arg);
+  for i := 0 to High(Sources^) do
+    if Sources^[i].Name = TextName then TextName := TextName + ' ';
+  SetLength(Sources^, Length(Sources^) + 1);
+  Sources^[High(Sources^)].Name := TextName;
+  Sources^[High(Sources^)].Text := Text;
+end;
+
+procedure TExpressCompiler.HandleOutput(const Text: string; NewLine: Boolean);
 var
   S: string;
   Args: array[0..0] of Pointer;
@@ -781,10 +994,10 @@ begin
     begin
       S := Text;
       Args[0] := @S;
-      TLapeNative(FWrite)(PParamArray(@Args[0]), nil);
+      TExpressNative(FWrite)(PParamArray(@Args[0]), nil);
     end;
     if NewLine and (FWriteLn <> nil) then
-      TLapeNative(FWriteLn)(PParamArray(@Args[0]), nil);
+      TExpressNative(FWriteLn)(PParamArray(@Args[0]), nil);
   end
   else if NewLine then
     System.WriteLn(Text)
@@ -793,7 +1006,7 @@ begin
 end;
 
 // The first one is what Run raises. Threads of the script get here too.
-procedure TLapeCompiler.HandleError(const Msg: string; const DocPos: TDocPos; const Trace: string);
+procedure TExpressCompiler.HandleError(const Msg: string; const DocPos: TDocPos; const Trace: string);
 begin
   if InterLockedExchange(FHasError, 1) <> 0 then Exit;
   FErrorMsg   := Msg;
@@ -801,32 +1014,32 @@ begin
   FErrorTrace := Trace;
 end;
 
-procedure TLapeCompiler.HandleHint(const Diag: TDiagnostic);
+procedure TExpressCompiler.HandleHint(const Diag: TDiagnostic);
 begin
   FOnHint(Self, Diag.ToString(), ToLapePos(Diag.DocPos));
 end;
 
-procedure TLapeCompiler.RaiseScriptError();
-var E: lpException;
+procedure TExpressCompiler.RaiseScriptError();
+var E: xpException;
 begin
   if FHasError = 0 then Exit;
   FHasError := 0;
-  E := lpException.Create(DocPosStr(FErrorPos) + ': runtime error: ' + FErrorMsg);
+  E := xpException.Create(DocPosStr(FErrorPos) + ': runtime error: ' + FErrorMsg);
   E.Detail     := FErrorMsg;
   E.DocPos     := ToLapePos(FErrorPos);
   E.StackTrace := FErrorTrace;
   raise E;
 end;
 
-function TLapeCompiler.Compile(): Boolean;
+function TExpressCompiler.Compile(): Boolean;
 var
-  i: Int32;
-  Error: lpException;
+  i, Decls, Natives: Int32;
+  Error: xpException;
 begin
   FExpress.ClearSources();
   for i := 0 to High(FNatives) do
     FExpress.AddNative(IntToStr(i), FNatives[i]);
-  FExpress.AddSource(DECLARATIONS_NAME, Declarations());
+  FExpress.AddSource(DECLARATIONS_NAME, Declarations(0));
   for i := 0 to High(FDelayed) do
     FExpress.AddSource(FDelayed[i].Name, FDelayed[i].Text);
 
@@ -835,57 +1048,66 @@ begin
   if Assigned(FOnHint) then
     FExpress.Context.OnDiagnostic := @Self.HandleHint;
 
+  Decls   := Length(FDecls);
+  Natives := Length(FNatives);
+  FTokenizer.FileName := FFileName;
   try
-    FExpress.Compile(FScript, FFileName, xlPascal);
-  except
-    on E: ExpressError do
-    begin
-      Error := lpException.Create(E.Message);
-      Error.Detail := E.Detail;
-      Error.DocPos := ToLapePos(E.DocPos);
-      raise Error;
+    try
+      FExpress.Compile(FScript, FFileName, xlPascal);
+    except
+      on E: ExpressError do
+      begin
+        Error := xpException.Create(E.Message);
+        Error.Detail := E.Detail;
+        Error.DocPos := ToLapePos(E.DocPos);
+        raise Error;
+      end;
     end;
+  finally
+    // what directives added was for this program
+    DropDecls(Decls);
+    SetLength(FNatives, Natives);
   end;
   Result := True;
 end;
 
-procedure TLapeCompiler.Run();
+procedure TExpressCompiler.Run();
 begin
   FHasError := 0;
   FExpress.Run();
   RaiseScriptError();
 end;
 
-procedure TLapeCompiler.CallProc(ProcName: lpString);
+procedure TExpressCompiler.CallProc(ProcName: string);
 begin
   if FExpress.GetMethod(ProcName) = -1 then
-    raise lpException.CreateFmt('CallProc: the script has no procedure `%s`', [ProcName]);
+    raise xpException.CreateFmt('CallProc: the script has no procedure `%s`', [ProcName]);
   FHasError := 0;
   FExpress.Call(ProcName, []);
   RaiseScriptError();
 end;
 
-procedure TLapeCompiler.Stop();
+procedure TExpressCompiler.Stop();
 begin
   FExpress.Stop();
 end;
 
-procedure TLapeCompiler.Pause();
+procedure TExpressCompiler.Pause();
 begin
   FExpress.Pause();
 end;
 
-procedure TLapeCompiler.Resume();
+procedure TExpressCompiler.Resume();
 begin
   FExpress.Resume();
 end;
 
-function TLapeCompiler.isPaused(): Boolean;
+function TExpressCompiler.isPaused(): Boolean;
 begin
   Result := FExpress.IsPaused();
 end;
 
-function TLapeCompiler.NewObject(const AName: lpString; Instance: Pointer): Pointer;
+function TExpressCompiler.NewObject(const AName: string; Instance: Pointer): Pointer;
 begin
   Result := FExpress.NewObject(AName);
   PPointer(Result)^ := Instance;

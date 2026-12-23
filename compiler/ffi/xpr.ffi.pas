@@ -53,7 +53,7 @@ uses
   xpr.Bytecode,
   xpr.Interpreter,
   xpr.Vartypes,
-  ffi;
+  xpr.libffi;
 
 // -- Context -------------------------------------------------------------------
 
@@ -85,6 +85,9 @@ type
     // the caller's result slot) and a void C-level return, rather than returning via
     // a register.  XprCallImport prepends that pointer automatically.
     FPCResult:       Boolean;
+    // ffi_call writes a whole register for an integer result shorter than one:
+    // its size then, else 0
+    ShortResult:     Int32;
     // IsRef[i] - true when Express param i is pbRef.
     // The CIF entry is ffi_type_pointer; XprCallImport supplies an extra indirection
     // layer so ffi_call passes &(address-of-original) rather than (address-of-original).
@@ -203,6 +206,19 @@ function XprBuildImportCIF(
         FuncType: XType_Method;
         ABI:      TFFIABI): Boolean;
 
+// A routine of a host's or its plugins', written in Pascal or C: with records
+// by value, and const ones as FPC passes them. Consts has a 1 for each
+// parameter that is const (Self not counted), else 0. Structs, when not nil,
+// has to live as long as Import; free it with FreeMem. False when it cannot be
+// called: a record by value with fields that are not aligned, on x64 Linux.
+function XprBuildHostImport(
+  out   Import:   TXprNativeImport;
+        Func:     Pointer;
+        FuncType: XType_Method;
+        ABI:      TFFIABI;
+  const Consts:   string;
+  out   Structs:  Pointer): Boolean;
+
 {$IFNDEF xpr_NoFFIJIT}
 function TryLinkJITBody(Data: PXprClosureData; var BC: TBytecode): Boolean;
 procedure JitDirectBinder(var Cif: TFFICif; Ret: Pointer; Args: PPointerArray; UserData: Pointer); cdecl;
@@ -214,7 +230,7 @@ procedure ScanPrologue(Data: PXprClosureData; var BC: TBytecode);
 implementation
 
 uses
-  Math, xpr.Tokenizer, xpr.Utils,
+  Math, xpr.Tokenizer, xpr.Utils, xpr.CompilerContext,
   JIT_x64_ffi;
 
 // -- Context -------------------------------------------------------------------
@@ -310,6 +326,29 @@ end;
 
 // -- Import -------------------------------------------------------------------
 
+// Its types are set
+function PrepareImport(var Import: TXprNativeImport; FuncType: XType_Method; ABI: TFFIABI): Boolean;
+var
+  ArgPtrs: PFFITypeArray;
+begin
+  Import.ShortResult := 0;
+  if Import.HasReturn and not Import.FPCResult and (FuncType.ReturnType.Size() < SizeOf(PtrInt)) and
+     not (FuncType.ReturnType.BaseType in [xtSingle, xtDouble]) and
+     ((FuncType.ReturnType.BaseType <> xtRecord) or (FuncType.ReturnType is XType_Set)) then
+    Import.ShortResult := FuncType.ReturnType.Size();
+
+  if Import.ArgCount > 0 then
+    ArgPtrs := PFFITypeArray(@Import.ArgTypes[0])
+  else
+    ArgPtrs := nil;
+
+  Result := ffi_prep_cif(
+    Import.Cif, ABI,
+    Import.ArgCount,
+    Import.RetType,
+    ArgPtrs) = FFI_OK;
+end;
+
 function XprBuildImport(
   out   Import:   TXprNativeImport;
         Func:     Pointer;
@@ -317,7 +356,6 @@ function XprBuildImport(
         ABI:      TFFIABI): Boolean;
 var
   i, paramStart, cifI: Int32;
-  ArgPtrs:             PFFITypeArray;
 begin
   FillChar(Import, SizeOf(Import), 0);
   Import.Func            := Func;
@@ -387,16 +425,222 @@ begin
   else
     Import.RetType := @ffi_type_void;
 
-  if Import.ArgCount > 0 then
-    ArgPtrs := PFFITypeArray(@Import.ArgTypes[0])
-  else
-    ArgPtrs := nil;
+  Result := PrepareImport(Import, FuncType, ABI);
+end;
 
-  Result := ffi_prep_cif(
-    Import.Cif, ABI,
-    Import.ArgCount,
-    Import.RetType,
-    ArgPtrs) = FFI_OK;
+type
+  // A record by value: its type, and the types of what is in it
+  PFFIStruct = ^TFFIStruct;
+  TFFIStruct = record
+    Typ:   TFFIType;
+    Elems: array[0..32] of PFFIType; // nil ends it
+  end;
+
+// What is in a record, as C has it. More than fits: such a record goes over
+// memory, where only its size counts. False if it is not laid out as in C.
+function StructElements(T: XType; Offset: PtrInt; var S: TFFIStruct; var Count: Int32): Boolean;
+var
+  i: Int32;
+  R: XType_Record;
+  A: XType_StaticArray;
+begin
+  Result := True;
+  if T is XType_StaticArray then
+  begin
+    A := T as XType_StaticArray;
+    for i := 0 to A.Count - 1 do
+      if (Count > High(S.Elems)) or not StructElements(A.ItemType, Offset + i * A.ItemType.Size(), S, Count) then
+        Exit(Count > High(S.Elems));
+  end
+  else if T is XType_Record then
+  begin
+    R := T as XType_Record;
+    if Length(R.FieldArm) > 0 then Exit(False);
+    for i := 0 to R.FieldTypes.High do
+      if (Count > High(S.Elems)) or not StructElements(R.FieldTypes.Data[i], Offset + R.FieldOffsetAt(i), S, Count) then
+        Exit(Count > High(S.Elems));
+  end
+  else
+  begin
+    Result := (Offset mod T.Size()) = 0;
+    if Count < High(S.Elems) then
+      S.Elems[Count] := XprTypeToFFIType(T.BaseType);
+    Inc(Count);
+  end;
+end;
+
+function Aligned(T: XType; Offset: PtrInt): Boolean;
+var i: Int32;
+begin
+  Result := True;
+  if T is XType_StaticArray then
+    Exit(Aligned(XType_StaticArray(T).ItemType, Offset))
+  else if T is XType_Record then
+  begin
+    for i := 0 to XType_Record(T).FieldTypes.High do
+      if not Aligned(XType_Record(T).FieldTypes.Data[i], Offset + XType_Record(T).FieldOffsetAt(i)) then
+        Exit(False);
+  end else
+    Result := (Offset mod T.Size()) = 0;
+end;
+
+// False if it cannot be passed
+function MakeStruct(T: XType; out S: TFFIStruct): Boolean;
+var
+  i, Count: Int32;
+begin
+  Result := True;
+  FillChar(S, SizeOf(S), 0);
+  Count := 0;
+  S.Typ.size      := T.Size();
+  S.Typ.alignment := 1;
+  S.Typ._type     := Ord(FFI_CTYPE_STRUCT);
+  S.Typ.elements  := PFFITypeArray(@S.Elems[0]);
+  if StructElements(T, 0, S, Count) then
+  begin
+    for i := 0 to Min(Count, High(S.Elems)) - 1 do
+      S.Typ.alignment := Max(S.Typ.alignment, S.Elems[i]^.alignment);
+    if (T.Size() mod S.Typ.alignment) = 0 then Exit;
+  end;
+  {$IF DEFINED(CPUX86_64) AND NOT DEFINED(WINDOWS)}
+  // one with a field that is not aligned goes over memory, which libffi cannot
+  // be told. (What is left here has a variant part, or is packed at its end.)
+  if not Aligned(T, 0) then Exit(False);
+  {$ENDIF}
+  // bytes: elsewhere only the size counts
+  S.Typ.alignment := 1;
+  for i := 0 to High(S.Elems) do
+    if i < Min(T.Size(), High(S.Elems)) then
+      S.Elems[i] := @ffi_type_uint8
+    else
+      S.Elems[i] := nil;
+end;
+
+function XprBuildHostImport(
+  out   Import:   TXprNativeImport;
+        Func:     Pointer;
+        FuncType: XType_Method;
+        ABI:      TFFIABI;
+  const Consts:   string;
+  out   Structs:  Pointer): Boolean;
+var
+  i, cifI, paramStart, firstConst, Used: Int32;
+  T: XType;
+  Item: PFFIStruct;
+  Fits: Boolean;
+
+  function IsRecord(T: XType): Boolean;
+  begin
+    Result := (T.BaseType = xtRecord) and not (T is XType_StaticArray) and not (T is XType_Set);
+  end;
+
+  function InRegister(Size: SizeInt): Boolean;
+  begin
+    Result := (Size = 1) or (Size = 2) or (Size = 4) or (Size = 8);
+  end;
+
+  // As FPC does it, by which Lape goes too
+  function ByPointer(T: XType; IsConst: Boolean): Boolean;
+  begin
+    if T.BaseType <> xtRecord then Exit(False);
+    {$IFDEF CPUI386}
+    if ABI in [FFI_SYSV, FFI_MS_CDECL] then Exit(T is XType_StaticArray);
+    {$ENDIF}
+    if T is XType_StaticArray then Exit(True);
+    if T is XType_Set then Exit(not XType_Set(T).IsSmall());
+    {$IFDEF CPUI386}
+    if (ABI in [FFI_REGISTER, FFI_PASCAL, FFI_FASTCALL]) and (T.Size() > SizeOf(Pointer)) then Exit(True);
+    {$ENDIF}
+    {$IF DEFINED(CPUX86_64) AND DEFINED(WINDOWS)}
+    Result := IsConst or not InRegister(T.Size());
+    {$ELSE}
+    Result := IsConst and (T.Size() > SizeOf(Pointer)) {$IFNDEF CPUI386}and (T.Size() <> 2 * SizeOf(Pointer)){$ENDIF};
+    {$ENDIF}
+  end;
+
+  // to FPC
+  function IsManaged(T: XType): Boolean;
+  var i: Int32;
+  begin
+    if T is XType_StaticArray then Exit(IsManaged(XType_StaticArray(T).ItemType));
+    if T is XType_Record then
+      for i := 0 to XType_Record(T).FieldTypes.High do
+        if IsManaged(XType_Record(T).FieldTypes.Data[i]) then Exit(True);
+    Result := T.BaseType in [xtAnsiString, xtUnicodeString, xtArray];
+  end;
+
+  // The result goes to an address that is passed first
+  function HiddenResult(T: XType): Boolean;
+  begin
+    if IsManaged(T) or (T is XType_StaticArray) then Exit(True);
+    if T is XType_Set then Exit(not XType_Set(T).IsSmall());
+    if T.BaseType <> xtRecord then Exit(False);
+    {$IFDEF CPUI386}
+    Result := not InRegister(T.Size()) or
+              ((ABI in [FFI_PASCAL, FFI_REGISTER, FFI_STDCALL]) and (T.Size() = 8)) or
+              ((ABI = FFI_PASCAL) and (T.Size() <= SizeOf(Pointer)));
+    {$ELSE}
+      {$IFDEF CPUX86_64}
+      Result := {$IFDEF WINDOWS}not InRegister(T.Size()){$ELSE}T.Size() > 16{$ENDIF};
+      {$ELSE}
+      Result := False; // libffi knows
+      {$ENDIF}
+    {$ENDIF}
+  end;
+
+  function ValueType(T: XType): PFFIType;
+  begin
+    if T is XType_Set then
+      Exit(XprTypeToFFIType(XType_Set(T).FieldTypes.Data[0].BaseType));
+    if not IsRecord(T) then
+      Exit(XprTypeToFFIType(T.BaseType));
+    if Structs = nil then
+      Structs := AllocMem((Import.ExpressArgCount + 1) * SizeOf(TFFIStruct));
+    Item := PFFIStruct(PByte(Structs) + Used * SizeOf(TFFIStruct));
+    Inc(Used);
+    if not MakeStruct(T, Item^) then Fits := False;
+    Result := @Item^.Typ;
+  end;
+
+begin
+  FillChar(Import, SizeOf(Import), 0);
+  Structs := nil;
+  Used    := 0;
+  Fits    := True;
+  if not FFILoaded() then Exit(False);
+  Import.Func            := Func;
+  Import.ExpressArgCount := FuncType.RealParamcount;
+  Import.HasReturn       := (FuncType.ReturnType <> nil) and (FuncType.ReturnType.BaseType <> xtUnknown);
+  Import.FPCResult       := Import.HasReturn and HiddenResult(FuncType.ReturnType);
+
+  cifI := 0;
+  if Import.FPCResult then
+  begin
+    Import.ArgTypes[0] := @ffi_type_pointer;
+    cifI := 1;
+  end;
+
+  paramStart := Length(FuncType.Params) - Import.ExpressArgCount;
+  firstConst := Import.ExpressArgCount - Length(Consts); // after Self
+  for i := 0 to Import.ExpressArgCount - 1 do
+  begin
+    T := FuncType.Params[paramStart + i];
+    Import.IsRef[i] := (i < firstConst) or (FuncType.Passing[paramStart + i] = pbRef) or
+                       ByPointer(T, (i >= firstConst) and (Consts[i - firstConst + 1] = '1'));
+    if Import.IsRef[i] then
+      Import.ArgTypes[cifI] := @ffi_type_pointer
+    else
+      Import.ArgTypes[cifI] := ValueType(T);
+    Inc(cifI);
+  end;
+  Import.ArgCount := cifI;
+
+  if Import.HasReturn and not Import.FPCResult then
+    Import.RetType := ValueType(FuncType.ReturnType)
+  else
+    Import.RetType := @ffi_type_void;
+
+  Result := Fits and PrepareImport(Import, FuncType, ABI);
 end;
 
 function XprBuildImportCIF(
@@ -445,6 +689,7 @@ var
   RefStore:      array[0..63] of Pointer;
   RetPtr:        Pointer;
   HiddenArg:     Pointer;
+  Wide:          PtrInt;   // see ShortResult
 begin
   // base = index of first Express arg in ArgStack
   base := Interp.ArgStack.Count - Import.ExpressArgCount;
@@ -488,7 +733,12 @@ begin
 
   Dec(Interp.ArgStack.Count, Import.ExpressArgCount + Ord(Import.HasReturn));
 
-  if Import.FPCResult then
+  if Import.ShortResult > 0 then
+  begin
+    ffi_call(Import.Cif, Import.Func, @Wide, PPointerArray(@ArgPtrs[0]));
+    Move(Wide, RetPtr^, Import.ShortResult);
+  end
+  else if Import.FPCResult then
     // Void C-level return; result delivered via hidden first arg
     ffi_call(Import.Cif, Import.Func, nil, PPointerArray(@ArgPtrs[0]))
   else if Import.ArgCount > 0 then

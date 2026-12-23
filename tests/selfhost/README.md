@@ -98,6 +98,6 @@ Source changes made so far, where a rewrite was simpler than the feature:
 * `xpr.types.pas`: `TExternalProc`/`TExternalFunc` have no `cdecl` under
   `EXPRESS`: compiled by Express the natives are Express routines, and a
   `cdecl` routine type is a C routine there, called through the FFI (that is
-  how `ffi.pas` calls libffi).
+  how `xpr.libffi.pas` calls libffi).
 * `xpr.tree.pas` (CompileAST): `FreeLast` is a dynamic array indexed by
   `Ord(kind)`: a static array of records holding objects is not supported.

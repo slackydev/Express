@@ -1,0 +1,2 @@
+{$IFDEF HOOKS} const LIB = 'lib'; {$ENDIF}
+{$i inner/more.simba}

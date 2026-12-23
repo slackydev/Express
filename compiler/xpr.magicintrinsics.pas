@@ -81,7 +81,7 @@ uses
   xpr.typeintrinsics,
   xpr.Intermediate,
   xpr.ffi,
-  ffi;
+  xpr.libffi;
 
 var
   // the classes default() is expanding the fields of, innermost last

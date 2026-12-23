@@ -29,13 +29,33 @@ uses
 
 const
   PROGRAM_START = '!program';
+  RAISE_ERROR   = '!error';     // {$!error text}: an error, unless it is skipped
 
 // SearchPaths: more folders for {$I file}, after PascalIncludePaths (the
 // unit search paths of the context that compiles the file)
 function TokenizePascal(filename, script: string; const SearchPaths: TStringArray = nil; IncludedFiles: PStringArray = nil): TTokenizer;
+type
+  // What a host adds to the directives (TExpress.PascalHost). Called as the
+  // source is read, in its order, and not for what a conditional leaves out. In
+  // the branches of an {$IF} or {$IFDECL} that depends on declarations it is
+  // called for all of them: only the parser knows which is taken. An exception
+  // of theirs is an error of the program at the directive.
+  TPascalHost = class(TObject)
+  public
+    // The file that {$I Name} in FromFile names, '' to have it searched for
+    function FindFile(const Name, FromFile: string): string; virtual;
+    // {$MACRO Name(Arg)}: the source that takes its place. False: not the host's
+    function Macro(const Name, Arg: string; const DocPos: TDocPos; out Value: string): Boolean; virtual;
+    // Name(Arg) within an {$IF}: what stands for it there, as True or False
+    function Func(const Name, Arg: string; const DocPos: TDocPos; out Value: string): Boolean; virtual;
+    // Any other directive. True: it was the host's, and Text, when there is
+    // any, is read in its place as a file of the name TextName
+    function Directive(const Name, Arg: string; const DocPos: TDocPos; out TextName, Text: string): Boolean; virtual;
+  end;
+
 // A program with the host's source in front: one stream, each token with its own
 // file and position. A PROGRAM_START directive comes between the two.
-function TokenizePascalHost(const Host: THostSources; filename, script: string; const SearchPaths: TStringArray): TTokenizer;
+function TokenizePascalHost(const Host: THostSources; filename, script: string; const SearchPaths: TStringArray; Hooks: TPascalHost = nil): TTokenizer;
 // the defines every Pascal file starts with: EXPRESS, LAPE and the platform's
 function PascalPlatformDefines(): TStringArray;
 
@@ -48,6 +68,30 @@ implementation
 
 var
   PascalKeywordMap: TKeywordMap;
+
+function TPascalHost.FindFile(const Name, FromFile: string): string;
+begin
+  Result := '';
+end;
+
+function TPascalHost.Macro(const Name, Arg: string; const DocPos: TDocPos; out Value: string): Boolean;
+begin
+  Value  := '';
+  Result := False;
+end;
+
+function TPascalHost.Func(const Name, Arg: string; const DocPos: TDocPos; out Value: string): Boolean;
+begin
+  Value  := '';
+  Result := False;
+end;
+
+function TPascalHost.Directive(const Name, Arg: string; const DocPos: TDocPos; out TextName, Text: string): Boolean;
+begin
+  TextName := '';
+  Text     := '';
+  Result   := False;
+end;
 
 procedure InitPascalKeywords;
 begin
@@ -137,9 +181,17 @@ type
 const
   MAX_INCLUDE_DEPTH = 32;
 
-function TokenizePascalWith(filename, script: string; var Defines: TStringArray;
-  var Macros: TMacroDefs; var Included: TStringArray; Depth: Int32;
-  const SearchPaths: TStringArray): TTokenizer; forward;
+type
+  // What the files of one program share while they are read
+  TPascalSource = record
+    Defines, Included, SearchPaths: TStringArray;
+    Macros: TMacroDefs;
+    Host: TPascalHost;
+    // how many {$IF} and {$IFDECL} that the parser decides are open
+    Undecided: Int32;
+  end;
+
+function TokenizePascalWith(filename, script: string; var Source: TPascalSource; Depth: Int32): TTokenizer; forward;
 
 // The file {$I Name} names: next to the including file, then as given, then
 // in PascalIncludePaths, then in SearchPaths; '' when there is none. Without an extension .inc,
@@ -186,18 +238,22 @@ begin
   {$IFDEF DARWIN}   Result := Result + ['DARWIN', 'MACOS']; {$ENDIF}       // MACOS
 end;
 
-procedure InitialMacros(out Macros: TMacroDefs);
+procedure InitSource(out Source: TPascalSource; const SearchPaths: TStringArray; Host: TPascalHost);
 begin
-  Macros := nil;
-  SetLength(Macros, 1);
-  Macros[0].Name  := 'SIMBACOMMIT';
-  Macros[0].Value := '''f79e177''';
+  Source.Defines     := PascalPlatformDefines();
+  Source.Included    := nil;
+  Source.SearchPaths := SearchPaths;
+  Source.Host        := Host;
+  Source.Undecided   := 0;
+  Source.Macros      := nil;
+  SetLength(Source.Macros, 1);
+  Source.Macros[0].Name  := 'SIMBACOMMIT';
+  Source.Macros[0].Value := '''f79e177''';
 end;
 
-function TokenizePascalHost(const Host: THostSources; filename, script: string; const SearchPaths: TStringArray): TTokenizer;
+function TokenizePascalHost(const Host: THostSources; filename, script: string; const SearchPaths: TStringArray; Hooks: TPascalHost): TTokenizer;
 var
-  Defines, Included: TStringArray;
-  Macros: TMacroDefs;
+  Source: TPascalSource;
   All: TTokenArray;
   Part: TTokenizer;
   i, Count: Int32;
@@ -213,17 +269,15 @@ var
   end;
 
 begin
-  Defines  := PascalPlatformDefines();
-  Included := nil;
-  InitialMacros(Macros);
+  InitSource(Source, SearchPaths, Hooks);
   All   := nil;
   Count := 0;
   for i := 0 to High(Host) do
   begin
-    Part := TokenizePascalWith(Host[i].Name, Host[i].Text, Defines, Macros, Included, 0, SearchPaths);
+    Part := TokenizePascalWith(Host[i].Name, Host[i].Text, Source, 0);
     Take(Part.Tokens, Part.FArrHigh - 1);
   end;
-  Result := TokenizePascalWith(filename, script, Defines, Macros, Included, 0, SearchPaths);
+  Result := TokenizePascalWith(filename, script, Source, 0);
   SetLength(All, Count + 1 + Result.FArrHigh);
   All[Count].Token  := tkDIRECTIVE;
   All[Count].Value  := PROGRAM_START;
@@ -236,14 +290,11 @@ end;
 
 function TokenizePascal(filename, script: string; const SearchPaths: TStringArray = nil; IncludedFiles: PStringArray = nil): TTokenizer;
 var
-  Defines, Included: TStringArray;
-  Macros: TMacroDefs;
+  Source: TPascalSource;
 begin
-  Defines  := PascalPlatformDefines();
-  Included := nil;
-  InitialMacros(Macros);
-  Result := TokenizePascalWith(filename, script, Defines, Macros, Included, 0, SearchPaths);
-  if IncludedFiles <> nil then IncludedFiles^ := Included;
+  InitSource(Source, SearchPaths, nil);
+  Result := TokenizePascalWith(filename, script, Source, 0);
+  if IncludedFiles <> nil then IncludedFiles^ := Source.Included;
 end;
 
 { Evaluates a {$IF} made of defined(X), not, and, or, parentheses, true and
@@ -344,26 +395,23 @@ begin
   Result := Ok and (P > Length(Expr));
 end;
 
-function TokenizePascalWith(filename, script: string; var Defines: TStringArray;
-  var Macros: TMacroDefs; var Included: TStringArray; Depth: Int32;
-  const SearchPaths: TStringArray): TTokenizer;
+function TokenizePascalWith(filename, script: string; var Source: TPascalSource; Depth: Int32): TTokenizer;
 var
   c: Char;
   litStr: string;
   startPos, startLine, P, P2: Int32;
-  tokPos: TDocPos;
-  identStr, dir, arg: string;
+  tokPos, DirPos: TDocPos;
+  identStr, dir, dirName, arg: string;
   tok: ETokenKind;
   IfdefDepth, SkipDepth: Int32;
   // levels opened by {$IF}/{$IFDECL}: the parser decides them, so their
   // {$ELSE}/{$ENDIF} are passed on as directive tokens
   Deferred: array of Boolean;
   MacName, MacVal: string;
+  IncPath, HostText: string;
   MacroExpansions: Int32;
-  IncPath: string;
   Taken: array of Boolean;
   Cond: Boolean;
-  Sub: TTokenizer;
   Seen: Boolean;
   SL: TStringList;
 
@@ -371,36 +419,163 @@ var
   var i: Int32;
   begin
     Result := False;
-    for i := 0 to High(Defines) do
-      if XprCase(Defines[i]) = XprCase(Name) then Exit(True);
+    for i := 0 to High(Source.Defines) do
+      if XprCase(Source.Defines[i]) = XprCase(Name) then Exit(True);
   end;
 
   function EvalDefinedExpr(const Expr: string; out Value: Boolean): Boolean;
   begin
-    Result := EvalDefinedExprWith(Expr, Defines, Value);
+    Result := EvalDefinedExprWith(Expr, Source.Defines, Value);
   end;
 
   procedure DefineMacro(const AName, AValue: string);
   var i: Int32;
   begin
-    for i := 0 to High(Macros) do
-      if XprCase(Macros[i].Name) = XprCase(AName) then
+    for i := 0 to High(Source.Macros) do
+      if XprCase(Source.Macros[i].Name) = XprCase(AName) then
       begin
-        Macros[i].Value := AValue;
+        Source.Macros[i].Value := AValue;
         Exit;
       end;
-    SetLength(Macros, Length(Macros) + 1);
-    Macros[High(Macros)].Name := AName;
-    Macros[High(Macros)].Value := AValue;
+    SetLength(Source.Macros, Length(Source.Macros) + 1);
+    Source.Macros[High(Source.Macros)].Name := AName;
+    Source.Macros[High(Source.Macros)].Value := AValue;
   end;
 
-  function GetMacro(const AName: string): string;
+  // The text of {$DEFINE Name := text}
+  function DefinedText(const Name: string): string;
   var i: Int32;
   begin
     Result := '';
-    for i := 0 to High(Macros) do
-      if XprCase(Macros[i].Name) = XprCase(AName) then
-        Exit(Macros[i].Value);
+    for i := 0 to High(Source.Macros) do
+      if XprCase(Source.Macros[i].Name) = XprCase(Name) then
+        Exit(Source.Macros[i].Value);
+  end;
+
+  // The parser raises it when it gets there: that may be a branch it skips. If
+  // not, the host is not asked for more
+  procedure Fail(const Msg: string);
+  begin
+    Result.Append(tkDIRECTIVE, RAISE_ERROR + ' ' + Msg);
+    if Source.Undecided = 0 then Source.Host := nil;
+  end;
+
+  // Name(Arg) -> Name, Arg. False without parentheses
+  function SplitCall(const S: string; out Name, CallArg: string): Boolean;
+  var P, Q: Int32;
+  begin
+    P := Pos('(', S);
+    Q := P;
+    while (Q <= Length(S)) and (Q > 0) and (S[Q] <> ')') do Inc(Q);
+    Result  := (P > 0) and (Q <= Length(S));
+    Name    := S;
+    CallArg := '';
+    if not Result then Exit;
+    Name    := Trim(Copy(S, 1, P - 1));
+    CallArg := Copy(S, P + 1, Q - P - 1);
+  end;
+
+  // {$MACRO Name} and {$MACRO Name(Arg)}: the source it stands for
+  function GetMacro(const S: string): string;
+  var
+    Name, CallArg: string;
+  begin
+    SplitCall(S, Name, CallArg);
+    Result := '';
+    if Source.Host <> nil then
+    try
+      // on one line: the lines after it keep their numbers
+      if Source.Host.Macro(Name, CallArg, DirPos, Result) then
+        Exit(StringReplace(StringReplace(Result, #13, ' ', [rfReplaceAll]), #10, ' ', [rfReplaceAll]));
+    except
+      on E: Exception do
+      begin
+        Fail(E.Message);
+        Exit('');
+      end;
+    end;
+    Result := DefinedText(Name);
+    if (Result <> '') or IsDefined(Name) then Exit;
+    case XprCase(Name) of
+      'on', 'off', '+', '-', '': ; // FPC's switch
+    else
+      Fail('Unknown macro `' + Name + '`');
+    end;
+  end;
+
+  // The host's functions in an {$IF}, with what they give in their place
+  function CallFuncs(const Expr: string): string;
+  var
+    From, P: Int32;
+    Name, CallArg, Value: string;
+  begin
+    Result := Expr;
+    if Source.Host = nil then Exit;
+    From := 1;
+    try
+      while From <= Length(Result) do
+      begin
+        if not (Result[From] in ['a'..'z', 'A'..'Z', '_']) then
+        begin
+          Inc(From);
+          Continue;
+        end;
+        P := From;
+        while (P <= Length(Result)) and (Result[P] in ['a'..'z', 'A'..'Z', '0'..'9', '_']) do Inc(P);
+        if (P <= Length(Result)) and (Result[P] = '(') and
+           SplitCall(Copy(Result, From, Length(Result)), Name, CallArg) and
+           Source.Host.Func(Name, CallArg, DirPos, Value) then
+        begin
+          Delete(Result, From, P + Length(CallArg) + 2 - From);
+          System.Insert(Value, Result, From);
+          P := From + Length(Value);
+        end;
+        From := P;
+      end;
+    except
+      on E: Exception do
+      begin
+        Fail(E.Message);
+        Result := 'False';
+      end;
+    end;
+  end;
+
+  // The tokens of another text, where the directive stands
+  procedure TakeText(const Name, Text: string);
+  var
+    Sub: TTokenizer;
+    i: Int32;
+  begin
+    Sub := TokenizePascalWith(Name, Text, Source, Depth + 1);
+    for i := 0 to Sub.FArrHigh - 2 do // all but the closing tkUNKNOWN
+    begin
+      if Result.FArrHigh >= Length(Result.Tokens) then
+        SetLength(Result.Tokens, 2 * Length(Result.Tokens) + 1);
+      Result.Tokens[Result.FArrHigh] := Sub.Tokens[i];
+      Inc(Result.FArrHigh);
+    end;
+  end;
+
+  // Was it one of the host's?
+  function HostDirective(): Boolean;
+  begin
+    Result := False;
+    if Source.Host = nil then Exit;
+    case dir of
+      'define', 'undef', 'macro', 'i', 'include', 'include_once': Exit;
+    end;
+    try
+      Result := Source.Host.Directive(dirName, arg, DirPos, IncPath, HostText);
+    except
+      on E: Exception do
+      begin
+        Fail(E.Message);
+        Exit(True);
+      end;
+    end;
+    if Result and (HostText <> '') then
+      TakeText(IncPath, HostText);
   end;
 
 begin
@@ -448,16 +623,23 @@ begin
         identStr := Copy(Result.Data, startPos, Result.Pos - startPos);
         if Result.Data[Result.Pos] = '}' then Inc(Result.Pos);
 
-        dir := Trim(identStr);
-        P := Pos(' ', dir);
+        DirPos  := Result.DocPos;
+        dirName := Trim(identStr);
+        P := Pos(' ', dirName);
         if P > 0 then
         begin
-          arg := Trim(Copy(dir, P + 1, Length(dir)));
-          dir := XprCase(Trim(Copy(dir, 1, P - 1)));
+          arg     := Trim(Copy(dirName, P + 1, Length(dirName)));
+          dirName := Trim(Copy(dirName, 1, P - 1));
         end else
-        begin
-          dir := XprCase(dir);
           arg := '';
+        dir := XprCase(dirName);
+
+        if ((dir = 'if') and (SkipDepth = 0)) or
+           ((dir = 'elseif') and (IfdefDepth > 0) and ((SkipDepth = 0) or
+            ((SkipDepth = IfdefDepth) and not Deferred[IfdefDepth] and not Taken[IfdefDepth]))) then
+        begin
+          arg      := CallFuncs(arg);
+          identStr := dirName + ' ' + arg;
         end;
 
         // {$IF} of defined(), not, and, or alone: decided here, like {$IFDEF},
@@ -490,6 +672,7 @@ begin
           Inc(IfdefDepth);
           SetLength(Deferred, IfdefDepth + 1);
           Deferred[IfdefDepth] := True;
+          Inc(Source.Undecided);
           if SkipDepth = 0 then Result.Append(tkDIRECTIVE, identStr);
           Continue;
         end
@@ -500,6 +683,7 @@ begin
           if (dir = 'endif') or (dir = 'ifend') then
           begin
             Deferred[IfdefDepth] := False;
+            Dec(Source.Undecided);
             Dec(IfdefDepth);
           end;
           Continue;
@@ -549,11 +733,11 @@ begin
               MacName := Trim(Copy(arg, 1, P2 - 1));
               MacVal  := Trim(Copy(arg, P2 + 2, Length(arg)));
               DefineMacro(MacName, MacVal);
-              if not IsDefined(MacName) then Defines := Defines + [MacName];
+              if not IsDefined(MacName) then Source.Defines := Source.Defines + [MacName];
             end
             else
             begin
-              if not IsDefined(arg) then Defines := Defines + [arg];
+              if not IsDefined(arg) then Source.Defines := Source.Defines + [arg];
             end;
             Result.Append(tkDIRECTIVE, identStr);
           end;
@@ -563,18 +747,18 @@ begin
         begin
           if SkipDepth = 0 then
           begin
-            for P := 0 to High(Defines) do
-              if XprCase(Defines[P]) = XprCase(arg) then
+            for P := 0 to High(Source.Defines) do
+              if XprCase(Source.Defines[P]) = XprCase(arg) then
               begin
-                Defines[P] := Defines[High(Defines)];
-                SetLength(Defines, Length(Defines) - 1);
+                Source.Defines[P] := Source.Defines[High(Source.Defines)];
+                SetLength(Source.Defines, Length(Source.Defines) - 1);
                 Break;
               end;
-            for P := 0 to High(Macros) do
-              if XprCase(Macros[P].Name) = XprCase(arg) then
+            for P := 0 to High(Source.Macros) do
+              if XprCase(Source.Macros[P].Name) = XprCase(arg) then
               begin
-                Macros[P] := Macros[High(Macros)];
-                SetLength(Macros, Length(Macros) - 1);
+                Source.Macros[P] := Source.Macros[High(Source.Macros)];
+                SetLength(Source.Macros, Length(Source.Macros) - 1);
                 Break;
               end;
             Result.Append(tkDIRECTIVE, identStr);
@@ -603,30 +787,35 @@ begin
         begin
           if (Length(arg) >= 2) and (arg[1] in ['''', '"']) and (arg[Length(arg)] = arg[1]) then
             arg := Copy(arg, 2, Length(arg) - 2);
-          IncPath := ResolveInclude(arg, filename, SearchPaths);
+          IncPath := '';
+          if Source.Host <> nil then
+          begin
+            IncPath := Source.Host.FindFile(arg, filename);
+            if (IncPath <> '') and FileExists(IncPath) then
+            begin
+              IncPath  := ExpandFileName(IncPath);
+              identStr := dirName + ' ' + IncPath;
+            end else
+              IncPath := '';
+          end;
+          if IncPath = '' then
+            IncPath := ResolveInclude(arg, filename, Source.SearchPaths);
           // an Express file stays a directive: it is imported in its own language
           if LowerCase(ExtractFileExt(IncPath)) = '.xpr' then IncPath := '';
           if IncPath <> '' then
           begin
             Seen := False;
-            for P := 0 to High(Included) do
-              if Included[P] = IncPath then Seen := True;
-            if not Seen then Included := Included + [IncPath];
+            for P := 0 to High(Source.Included) do
+              if Source.Included[P] = IncPath then Seen := True;
+            if not Seen then Source.Included := Source.Included + [IncPath];
             if (dir <> 'include_once') or not Seen then
             begin
               SL := TStringList.Create();
               try
                 SL.LoadFromFile(IncPath);
-                Sub := TokenizePascalWith(IncPath, SL.Text, Defines, Macros, Included, Depth + 1, SearchPaths);
+                TakeText(IncPath, SL.Text);
               finally
                 SL.Free();
-              end;
-              for P := 0 to Sub.FArrHigh - 2 do // all but the closing tkUNKNOWN
-              begin
-                if Result.FArrHigh >= Length(Result.Tokens) then
-                  SetLength(Result.Tokens, 2 * Length(Result.Tokens) + 1);
-                Result.Tokens[Result.FArrHigh] := Sub.Tokens[P];
-                Inc(Result.FArrHigh);
               end;
             end;
             Continue;
@@ -634,7 +823,7 @@ begin
         end;
 
         // Regular compiler directives (e.g. {$rangechecks on})
-        if SkipDepth = 0 then
+        if (SkipDepth = 0) and not HostDirective() then
           Result.Append(tkDIRECTIVE, identStr);
         Continue;
       end
@@ -809,9 +998,9 @@ begin
           identStr := Copy(Result.Data, startPos, Result.Pos - startPos);
 
           // {$DEFINE NAME := text} ({$macro on}): the text in place of the name
-          if (Length(Macros) > 0) and (MacroExpansions < 100000) then
+          if (Length(Source.Macros) > 0) and (MacroExpansions < 100000) then
           begin
-            MacVal := GetMacro(identStr);
+            MacVal := DefinedText(identStr);
             if MacVal <> '' then
             begin
               Inc(MacroExpansions);

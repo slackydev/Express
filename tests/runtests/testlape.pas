@@ -14,6 +14,8 @@ implementation
 
 uses
   SysUtils, Classes,
+  {$IFDEF UNIX}dynlibs,{$ENDIF}
+  xpr.libffi,
   xpr.Types,
   xpr.Lape;
 
@@ -44,18 +46,32 @@ type
   TTextStyle = packed record Align: THostAlign; Size: Byte; end;
   PTextStyle = ^TTextStyle;
 
+  // Simba's TSimbaScriptPlugin in short. The library is plugin/testplugin.lpr
+  TPlugin = class(TObject)
+    Handle: TLibHandle;
+    destructor Destroy; override;
+    constructor Create(const FileName: string);
+    procedure Import(Compiler: TExpressCompiler);
+  end;
+
   THost = class(TObject)
     Title: string;
-    procedure Hint(Sender: TObject; const Msg: string; const DocPos: TLapeDocPos);
+    Loaded: Int32;     // the {$loadlib}s
+    Plugin: TPlugin;
+    function  HandleDirective(Sender: TExpressCompiler; Directive, Argument: string; InPeek, InIgnore: Boolean): Boolean;
+    procedure FindFile(Sender: TExpressCompiler; var FileName: string);
+    function  Macro(Sender: TExpressCompiler; Name, Argument: string; out Value: string): Boolean;
+    function  Func(Sender: TExpressCompiler; Name, Argument: string; out Value: string): Boolean;
+    procedure Hint(Sender: TObject; const Msg: string; const DocPos: TExpressDocPos);
   end;
 
   TStopper = class(TThread)
-    Compiler: TLapeCompiler;
+    Compiler: TExpressCompiler;
     procedure Execute; override;
   end;
 
   TPauser = class(TThread)
-    Compiler: TLapeCompiler;
+    Compiler: TExpressCompiler;
     StoodStill, WentOn: Boolean;
     procedure Execute; override;
   end;
@@ -64,7 +80,7 @@ var
   Output: string;         // what the script wrote
   Images: Int32;          // how many are alive
   Speed: Int32 = 10;      // a variable of the host's
-  Compiler: TLapeCompiler;
+  Compiler: TExpressCompiler;
   Failed: Int32;
 
 constructor THostImage.Create(AWidth, AHeight: Int32);
@@ -80,9 +96,124 @@ begin
   inherited Destroy();
 end;
 
-procedure THost.Hint(Sender: TObject; const Msg: string; const DocPos: TLapeDocPos);
+procedure THost.Hint(Sender: TObject; const Msg: string; const DocPos: TExpressDocPos);
 begin
   Output += 'hint at ' + IntToStr(DocPos.Line) + LineEnding;
+end;
+
+constructor TPlugin.Create(const FileName: string);
+begin
+  Handle := LoadLibrary(FileName);
+  if Handle = NilHandle then
+    raise Exception.Create('Plugin "' + FileName + '" not found');
+end;
+
+destructor TPlugin.Destroy;
+begin
+  FreeLibrary(Handle);
+  inherited Destroy();
+end;
+
+procedure TPlugin.Import(Compiler: TExpressCompiler);
+type
+  TCount  = function: Int32; cdecl;
+  TInfo   = function(Index: Int32; var Address: Pointer; var Header: PChar): Int32; cdecl;
+  TType   = function(Index: Int32; var Name, Str: PChar): Int32; cdecl;
+  TCode   = procedure(var Code: PChar); cdecl;
+  TMemory = procedure(MemoryManager: TMemoryManager); cdecl;
+var
+  A, B: PChar;
+  Addr: Pointer;
+  Header: string;
+  i: Int32;
+  Memory: TMemoryManager;
+begin
+  GetMemoryManager(Memory);
+  TMemory(GetProcAddress(Handle, 'SetPluginMemManager'))(Memory);
+
+  A := StrAlloc(4096);
+  B := StrAlloc(4096);
+  for i := 0 to TCount(GetProcAddress(Handle, 'GetTypeCount'))() - 1 do
+  begin
+    TType(GetProcAddress(Handle, 'GetTypeInfo'))(i, A, B);
+    Compiler.addGlobalType(B, A);
+  end;
+  for i := 0 to TCount(GetProcAddress(Handle, 'GetFunctionCount'))() - 1 do
+  begin
+    TInfo(GetProcAddress(Handle, 'GetFunctionInfo'))(i, Addr, A);
+    Header := A;
+    if Header.EndsWith('native;') then
+      Compiler.addGlobalFunc(Copy(Header, 1, Length(Header) - 7), Addr)
+    else
+      Compiler.addGlobalFunc(Header, Addr, FFI_DEFAULT_ABI);
+  end;
+  TCode(GetProcAddress(Handle, 'GetCode'))(A);
+  Compiler.pushCode(A);
+  StrDispose(A);
+  StrDispose(B);
+end;
+
+function Within(const A, B: Int32): Int32; cdecl;
+begin
+  Result := A * 1000 + B;
+end;
+
+procedure _Seven(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  PInt32(Result)^ := 7;
+end;
+
+// {$loadlib name}, and {$give name} for one without a library
+function THost.HandleDirective(Sender: TExpressCompiler; Directive, Argument: string; InPeek, InIgnore: Boolean): Boolean;
+begin
+  Result := True;
+  case UpperCase(Directive) of
+    'LOADLIB':
+      begin
+        Inc(Loaded);
+        Plugin := TPlugin.Create('plugin' + DirectorySeparator + Argument + '.plugin');
+        Plugin.Import(Sender);
+      end;
+    'GIVE':
+      begin
+        if Argument = '' then
+          raise Exception.Create('give what?');
+        Sender.addGlobalType('record N: Int32; end', 'T' + Argument);
+        Sender.addGlobalFunc('function ' + Argument + '(const A, B: Int32): Int32;', @Within, FFI_DEFAULT_ABI);
+        Sender.addGlobalFunc('function Seven' + Argument + ': Int32;', @_Seven);
+        Sender.addGlobalVar(5, Argument + 'Five').isConstant := True;
+        Sender.addBaseDefine('HAS' + Argument);
+        Sender.pushCode('function ' + Argument + 'More(R: T' + Argument + '): Int32; begin Result := R.N + ' + Argument + 'Five; end;');
+      end;
+    'PACKED':
+      begin
+        Sender.addGlobalType('packed record A: Byte; B: Int32; end', 'TOdd');
+        Sender.addGlobalFunc('procedure Odd(A: TOdd);', @Within, FFI_DEFAULT_ABI);
+      end;
+    'BADCODE': Sender.pushCode('function Bad: Int32;'#10'begin'#10'  Result := Nope;'#10'end;');
+  else
+    Result := False;
+  end;
+end;
+
+procedure THost.FindFile(Sender: TExpressCompiler; var FileName: string);
+begin
+  if FileName = 'library' then FileName := 'hooks/lib.simba';
+end;
+
+function THost.Macro(Sender: TExpressCompiler; Name, Argument: string; out Value: string): Boolean;
+begin
+  Result := Argument <> 'bad';
+  if Name = 'SHOW' then
+    Value := 'procedure Show; begin WriteLn(''' + Argument + ', ' + ExtractFileName(Sender.Tokenizer.FileName) + ' ' + IntToStr(Sender.DocPos.Line) + '''); end;'
+  else
+    Value := '''' + Argument + '''';
+end;
+
+function THost.Func(Sender: TExpressCompiler; Name, Argument: string; out Value: string): Boolean;
+begin
+  Value  := BoolToStr(Argument = 'yes', 'True', 'False');
+  Result := Argument <> 'bad';
 end;
 
 // Pauses the script, looks if it stands still, calls into it, and lets it go
@@ -352,7 +483,7 @@ begin
     addGlobalFunc('procedure TLock.Enter;', @_Lock_Enter);
     addProperty('TLock', 'Count', 'Integer', @_Lock_Count);
 
-    addGlobalVar(ltInt32, @Speed, 'Speed');
+    addGlobalVar(xtInt32, @Speed, 'Speed');
     addGlobalVar(3.25, 'SCALE').isConstant := True;
     addGlobalVar('it''s'#10'here', 'MOTTO').isConstant := True;
     addGlobalVar('/', 'PATH_SEP').isConstant := True;
@@ -419,7 +550,7 @@ begin
     Compiler.Compile();
     Compiler.Run();
   except
-    on E: lpException do
+    on E: xpException do
     begin
       Output += Format('%s [%s %d:%d]', [E.Detail, E.DocPos.FileName, E.DocPos.Line, E.DocPos.Col]) + LineEnding;
       if E.StackTrace <> '' then
@@ -427,6 +558,90 @@ begin
     end;
   end;
   Result := InLine(Output);
+end;
+
+procedure TestHooks(Host: THost);
+begin
+  Compiler.OnHandleDirective := @Host.HandleDirective;
+  Compiler.OnFindFile := @Host.FindFile;
+  Compiler.addPreprocessorMacro('Show', @Host.Macro);
+  Compiler.addPreprocessorMacro('FindLib', @Host.Macro);
+  Compiler.addPreprocessorFunc('LoadedLib', @Host.Func);
+
+  Report('macros and functions of the host', RunOutput([
+    '{$define V := 5}',
+    '{$MACRO SHOW(a, b)}',
+    'begin',
+    '  Show; WriteLn({$macro findlib(some lib)}, {$macro V});',
+    '  {$if LOADEDLIB(yes)}WriteLn(1);{$else}WriteLn(2);{$endif}',
+    '  {$if LoadedLib(no) or not defined(V)}WriteLn(3);{$elseif loadedlib(yes)}WriteLn(4);{$else}WriteLn(5);{$endif}',
+    '  {$if declared(Show) and LoadedLib(yes)}WriteLn(6);{$endif}',
+    '  {$ifdecl Nope}{$macro findlib(bad)}{$macro nope}{$error no}{$give}{$endif}',
+    'end.']),
+    'a, b, script.simba 2|some lib5|1|4|6|');
+
+  Report('a macro there is none of', RunOutput(['begin', '  WriteLn({$macro nope});', 'end.']),
+    'Unknown macro `nope` [script.simba 2:11]|');
+  Report('a macro that fails', RunOutput(['begin', '  WriteLn({$macro findlib(bad)});', 'end.']),
+    'Cannot evaluate `findlib(bad)` [script.simba 2:11]|');
+  Report('a function that fails', RunOutput(['{$if loadedlib(bad)}{$endif}', 'begin', 'end.']),
+    'Cannot evaluate `loadedlib(bad)` [script.simba 1:1]|');
+  Report('error and hint', RunOutput(['{$hints on}{$hint look here}', 'begin', '  {$ifdecl Show}{$else}{$error no Show}{$endif}', 'end.']),
+    'hint at 1|no Show [script.simba 3:24]|');
+
+  Report('a directive of the host', RunOutput([
+    '{$ifndef HASAlpha}{$give Alpha}{$endif} {$give Beta}',
+    '{$ifdef NOTHING}{$give}{$endif}',
+    'program Test;',
+    'var r: TAlpha;',
+    '{$ifndef HASAlpha}{$give Alpha}{$endif}',
+    'const n = {$ifdecl BetaMore}1{$else}0{$endif};',
+    '{$give Gamma}',
+    'begin',
+    '  r.N := 10;',
+    '  WriteLn(Alpha(1, 2), '' '', SevenBeta(), '' '', AlphaMore(r), '' '', n, '' '', GammaFive, '' '', {$ifdef HASGAMMA}1{$endif});',
+    'end.']),
+    '1002 7 15 1 5 1|');
+  Report('only for the program with it', RunOutput(['begin', '  WriteLn(Alpha(1, 2));', 'end.']),
+    'Function `Alpha` is not defined [script.simba 2:11]|');
+  Report('a directive that fails', RunOutput(['', '  {$give}', 'begin', 'end.']),
+    'give what? [script.simba 2:3]|');
+  Report('error in what a directive adds', RunOutput(['{$badcode x}', 'begin', 'end.']),
+    'Identifier `Nope` is not defined [badcode x 3:13]|');
+
+  if not FileExists('plugin/testplugin.plugin') then
+  begin
+    WriteLn('SKIP lape host: plugin (lazbuild plugin/testplugin.lpi builds it)');
+    Exit;
+  end;
+  Host.Loaded := 0;
+  Report('plugin', RunOutput([
+    'program Test;',
+    '{$define HOOKS}',
+    '{$include_once library}',
+    '{$include_once library}',
+    'var',
+    '  p: TPluginPoint; s: TPluginSpot; m: TPluginMix; q: TPluginQuad; t: TPluginTiny;',
+    '  a: TPluginPoints; sum: Int64; n: Int8; guard: Int32;',
+    'begin',
+    '  Show; WriteLn(LIB, '' '', PLUGIN_NAME, '' '', PluginTwice(21), '' '', PluginAdd(-5, 3));',
+    '  guard := 99; n := PluginNegate(100); WriteLn(n, '' '', guard, '' '', PluginIsBig(2.5, 2), '' '', PluginIsBig(1, 2), '' '', PluginHalf(5));',
+    '  p := [1, 2]; p := PluginSwap(p); WriteLn(p.X, '' '', p.Y); p := PluginSwapConst(p); WriteLn(p.X, '' '', p.Y, '' '', p.Sum);',
+    '  s := [1.5, 2.5]; s := PluginMove(s, 1); WriteLn(s.X, '' '', s.Y);',
+    '  m.A := 7.5; m.B := 3; m := PluginMix(m, 1); WriteLn(m.A, '' '', m.B);',
+    '  q.A := [1, 2]; q.D := [7, 8]; q := PluginTurn(q); WriteLn(q.A.X, '' '', q.B.Y, '' '', q.D.X);',
+    '  t.A := 200; t.B := 9; t.C := 7; t := PluginTiny(t); WriteLn(t.A, '' '', t.B, '' '', t.C);',
+    '  WriteLn(PluginGreet(''you''), '' '', Length(PluginGreet('''')));',
+    '  PluginLine(a, 4, sum); WriteLn(Length(a), '' '', sum, '' '', PluginReversed(a)[0].Y, '' '', PluginNative(a, 3));',
+    '  SetLength(a, 9); a := PluginReversed(a); WriteLn(a[8].X, '' '', a[7].Y);',
+    'end.']),
+    'from more, more.simba 2|lib test 42 -2|-100 99 True False 2.5|2 1|1 2 3|2.5 1.5|3 8|7 2 0|9 7 200|hello you 6|4 12 6 7|0 2|');
+  {$IF DEFINED(CPUX64) AND DEFINED(UNIX)}
+  Report('a record that libffi cannot pass', RunOutput(['{$packed x}', 'var r: TOdd;', 'begin', '  Odd(r);', 'end.']),
+    'Cannot call `Odd`: it takes or returns a packed record by value [packed x 2:1]|');
+  {$ENDIF}
+  Report('plugins loaded', IntToStr(Host.Loaded), '1');
+  FreeAndNil(Host.Plugin);
 end;
 
 function RunLapeTests(): Int32;
@@ -439,7 +654,7 @@ begin
   Failed := 0;
   Host := THost.Create();
   Host.Title := 'none';
-  Compiler := TLapeCompiler.Create('', 'script.simba');
+  Compiler := TExpressCompiler.Create('', 'script.simba');
   Compiler.Express.Context.LibrarySearchPaths.Add('../../');
   Import(Host);
   try
@@ -581,6 +796,8 @@ begin
     Pauser.WaitFor();
     Report('pause', Got + BoolToStr(Pauser.StoodStill, True) + ' ' + BoolToStr(Pauser.WentOn, True), 'paused|True True');
     Pauser.Free();
+
+    TestHooks(Host);
 
     // in a declaration: Compile says which
     Compiler.addGlobalFunc('function Broken(A: ): Integer;', @_Ticks);

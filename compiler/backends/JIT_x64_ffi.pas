@@ -38,7 +38,7 @@ unit JIT_x64_ffi;
 interface
 
 uses
-  SysUtils, Math, xpr.Types, xpr.Bytecode, xpr.Interpreter, xpr.ffi, ffi, JIT_x64;
+  SysUtils, Math, xpr.Types, xpr.Bytecode, xpr.Interpreter, xpr.ffi, xpr.libffi, JIT_x64;
 
 function XprCreateJITClosure(
   var   MainInterp:   TInterpreter;
