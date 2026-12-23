@@ -51,6 +51,7 @@ begin
   RunScript('../run_tests.xpr');
   // by itself: it is compiled differently in a program with the JIT off somewhere
   RunScript('../test_jit_whole.xpr');
+  RunScript('../test_ordchr.xpr');
 
   WriteLn('---- Express compiled by Express ------------------------------');
   if RunSelfHostTests() > 0 then

@@ -8193,6 +8193,21 @@ begin
   if (func.VarType is XType_Lambda) and (XType(FuncType) is XType_Lambda) then
     FuncType := XType_Lambda(XType(FuncType)).FieldType('method') as XType_Method;
 
+  // Ord(c), Chr(i): a cast, no call
+  if (SelfExpr = nil) and (Length(Args) = 1) and (Func.MemPos = mpHeap) and XprIsCast(Pointer(Func.Addr)) and
+     (Args[0] <> nil) and (Args[0].ResType() <> nil) and
+     (Args[0].ResType().BaseType = FuncType.Params[0].BaseType) then
+  begin
+    with XTree_TypeCast.Create(FuncType.ReturnType, Args[0], ctx, FDocPos) do
+    try
+      FSettings := ctx.CurrentSetting(Self.FSettings);
+      Result := Compile(Dest, Flags);
+    finally
+      Free();
+    end;
+    Exit;
+  end;
+
   // res, stackptr, args
   if (FuncType.ReturnType <> nil) then
   begin

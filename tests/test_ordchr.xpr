@@ -1,0 +1,72 @@
+{$jit max}
+func oc_check(actual, expected: String; lbl: String)
+  if actual != expected then
+    print 'FAIL: ' + lbl + ': ' + actual + ' instead of ' + expected
+    raise Exception('test_ordchr failed: ' + lbl)
+  print 'passed: ' + lbl
+
+// Ord and Chr are compiled as casts: the same values as the routines gave
+func oc_all(): String
+  var bad: Int
+  for var i: Int := 0; i < 256; i += 1 do
+    var c: Char := Chr(i)
+    if Ord(c) != i then bad += 1
+    if Ord(Chr(i + 256)) != i then bad += 1
+  Result := bad.ToStr() + ' ' + Ord(Chr(-1)).ToStr() + ' ' + Ord(Chr(300)).ToStr()
+
+func oc_string(s: String): String
+  var sum: Int
+  for var i: Int := 0; i < s.Len(); i += 1 do
+    sum := sum * 3 + Ord(s[i])
+    s[i] := Chr(Ord(s[i]) + 1)
+  Result := s + ' ' + sum.ToStr()
+
+func oc_kept(c: Char): Int
+  var n: Int := Ord(c)
+  c := Chr(122)
+  Result := n * 1000 + Ord(c)
+
+// a character is its code, 0 to 255: never negative
+func oc_order(): String
+  var below, above, bad: Int
+  var d: Char := Chr(100)
+  for var i: Int := 0; i < 256; i += 1 do
+    var c: Char := Chr(i)
+    var u: UnicodeChar := UnicodeChar(i * 257)
+    if c < d then below += 1
+    if c >= d then above += 1
+    if Int(c) != i then bad += 1
+    if Int(u) != i * 257 then bad += 1
+  Result := below.ToStr() + ' ' + above.ToStr() + ' ' + bad.ToStr()
+
+@opt('jit:off')
+func oc_order_interpreted(): String
+  var below, above, bad: Int
+  var d: Char := Chr(100)
+  for var i: Int := 0; i < 256; i += 1 do
+    var c: Char := Chr(i)
+    var u: UnicodeChar := UnicodeChar(i * 257)
+    if c < d then below += 1
+    if c >= d then above += 1
+    if Int(c) != i then bad += 1
+    if Int(u) != i * 257 then bad += 1
+  Result := below.ToStr() + ' ' + above.ToStr() + ' ' + bad.ToStr()
+
+type TOcRec = record
+  x: Int
+
+func Ord(r: TOcRec): Int
+  Result := r.x
+
+func oc_own(): String
+  var r: TOcRec
+  r.x := 7
+  Result := Ord(r).ToStr()
+
+oc_check(oc_all(),                  '0 255 44', 'every character there and back')
+oc_check(oc_string('abc'),          'bcd 1266', 'the characters of a string')
+oc_check(oc_kept(Chr(97)).ToStr(),      '97122',    'the value is a copy')
+oc_check(Ord(Chr(65)).ToStr() + Chr(66), '65B',     'constants')
+oc_check(oc_own(),                  '7',        'a script function of that name wins')
+oc_check(oc_order(),                '100 156 0', 'characters above 127')
+oc_check(oc_order_interpreted(),    '100 156 0', 'the same, interpreted')
