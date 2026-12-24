@@ -53,18 +53,20 @@ begin Result := k + z + r.a + 2*r.b + 3*r.c + 4*r.d + 5*r.e + 6*r.f; end;
 function SumN56(k: Int32; r: TN56; z: Double): Double; cdecl;
 begin Result := k + z + r.h + 2*r.v[0].a + 3*r.v[1].b + 4*r.v[2].c; end;
 
-// FPC for Win32 fails (internal error 200109227) on a direct assignment to a
-// float in a record that it returns in registers
-procedure SetSingle(var x: Single; k: Int32); begin x := k; end;
-procedure SetDouble(var x: Double; k: Int32); begin x := k; end;
-
 function MakeB1(k: Int32): TB1; cdecl;   begin Result.a := k; end;
+{$IFDEF WIN32}
+// FPC cannot compile a cdecl function that returns 3 bytes here (internal error
+// 200109227). What C makes of one, and of 6 bytes: it is given the address.
+function MakeB3(var r: TB3; k: Int32): Pointer; cdecl; begin r.a := k; r.b := k+1; r.c := k+2; Result := @r; end;
+function MakeW6(var r: TW6; k: Int32): Pointer; cdecl; begin r.a := k; r.b := k+1; r.c := k+2; Result := @r; end;
+{$ELSE}
 function MakeB3(k: Int32): TB3; cdecl;   begin Result.a := k; Result.b := k+1; Result.c := k+2; end;
-function MakeI4(k: Int32): TI4; cdecl;   begin Result.a := k; end;
 function MakeW6(k: Int32): TW6; cdecl;   begin Result.a := k; Result.b := k+1; Result.c := k+2; end;
+{$ENDIF}
+function MakeI4(k: Int32): TI4; cdecl;   begin Result.a := k; end;
 function MakeI8(k: Int32): TI8; cdecl;   begin Result.a := k; Result.b := k+1; end;
-function MakeF8(k: Int32): TF8; cdecl;   begin SetSingle(Result.a, k); SetSingle(Result.b, k+1); end;
-function MakeD8(k: Int32): TD8; cdecl;   begin SetDouble(Result.a, k); end;
+function MakeF8(k: Int32): TF8; cdecl;   begin Result.a := k; Result.b := k+1; end;
+function MakeD8(k: Int32): TD8; cdecl;   begin Result.a := k; end;
 function MakeI12(k: Int32): TI12; cdecl; begin Result.a := k; Result.b := k+1; Result.c := k+2; end;
 function MakeF12(k: Int32): TF12; cdecl; begin Result.v[0] := k; Result.v[1] := k+1; Result.v[2] := k+2; end;
 function MakeI16(k: Int32): TI16; cdecl; begin Result.a := k; Result.b := k+1; end;
