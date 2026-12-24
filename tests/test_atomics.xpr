@@ -1,0 +1,250 @@
+// Atomic operations: what each gives and leaves, on every size of value, and
+// that nothing is lost when threads share one
+{$assertions on}
+
+import 'system/threading.xpr' as *
+
+type TColor = enum(Red, Green, Blue)
+type PInt = ^Int32
+
+// -- one thread: results ------------------------------------------------------
+@jit('max')
+func Values<T: numeric>(a, b: T)
+  var x: T
+  AtomicStore(x, a)
+  Assert(x = a)
+  Assert(AtomicLoad(x) = a)
+  Assert(AtomicExchange(x, b) = a)
+  Assert(x = b)
+  Assert(not AtomicCAS(x, a, a))
+  Assert(x = b)
+  Assert(AtomicCAS(x, b, a))
+  Assert(x = a)
+
+// what the neighbours hold is left alone
+type TBytes = record
+  a, b, c, d: UInt8
+  e, f: Int16
+  g: Bool
+
+func Small()
+  var r: TBytes
+  r.a := 1; r.b := 2; r.c := 3; r.d := 4; r.e := -5; r.f := 6; r.g := True
+  Assert(AtomicExchange(r.b, 200) = 2)
+  Assert(AtomicExchange(r.d, 250) = 4)
+  Assert(AtomicAdd(r.d, 10) = 4)       // wraps
+  Assert(AtomicCAS(r.e, -5, -300))
+  Assert(AtomicAdd(r.f, -7) = -1)
+  Assert(AtomicExchange(r.g, False))
+  Assert((r.a = 1) and (r.b = 200) and (r.c = 3) and (r.d = 4) and (r.e = -300) and (r.f = -1) and (not r.g))
+
+// the fields of a class are not aligned
+type TPacked = class
+  var a: UInt8
+  var b: Int16
+  var c: Int64
+  var d: Int16
+  var e: Int32
+
+func Misaligned()
+  var o := new TPacked()
+  o.a := 7
+  AtomicStore(o.b, -2)
+  AtomicStore(o.c, $1122334455667788)
+  AtomicStore(o.d, 3)
+  AtomicStore(o.e, 4)
+  Assert(AtomicLoad(o.b) = -2)
+  Assert(AtomicLoad(o.c) = $1122334455667788)
+  Assert(AtomicAdd(o.d, 5) = 8)
+  Assert(AtomicLoad(o.e) = 4)
+  Assert(o.a = 7)
+
+func Arithmetic()
+  var i: Int32 := 10
+  var u: UInt32 := 1
+  var q: Int64 := 5
+  var w: UInt64 := 5
+  var d: Double := 1.5
+  Assert(AtomicAdd(i, 5) = 15)
+  Assert(AtomicSub(i, 20) = -5)
+  Assert(AtomicMax(i, 3) = 3)
+  Assert(AtomicMax(i, 2) = 3)
+  Assert(AtomicMin(i, 9) = 3)
+  Assert(AtomicMin(i, -9) = -9)
+  Assert(i = -9)
+  Assert(AtomicSub(u, 2) = $FFFFFFFF)
+  Assert(AtomicAdd(u, 3) = 2)
+  Assert(AtomicAdd(q, $100000000) = $100000005)
+  Assert(AtomicAnd(q, $100000001) = $100000001)
+  Assert(AtomicOr(q, 6) = $100000007)
+  Assert(AtomicXor(q, 7) = $100000000)
+  Assert(q = $100000000)
+  Assert(AtomicAdd(w, 1) = 6)
+  Assert(AtomicAdd(d, 0.25) = 1.75)
+  Assert(AtomicMax(d, 4.0) = 4.0)
+
+func Pointers()
+  var x: Int32 := 42
+  var p: PInt := nil
+  Assert(AtomicCAS(p, nil, Addr(x)))
+  Assert(AtomicLoad(p)^ = 42)
+  Assert(AtomicExchange(p, nil)^ = 42)
+  Assert(p = nil)
+  var raw: Pointer := nil
+  AtomicStore(raw, Pointer(16))
+  Assert(InterlockedIncrement(raw) = Pointer(17))
+  Assert(InterlockedCompareExchange(raw, nil, Pointer(17)) = Pointer(17))
+  Assert(raw = nil)
+
+func FreePascals()
+  var i: Int32 := 5
+  var u: UInt32 := 0
+  var q: Int64 := 5
+  var w: UInt64 := 0
+  Assert(InterlockedIncrement(i) = 6)
+  Assert(InterlockedDecrement(i) = 5)
+  Assert(InterlockedExchange(i, 9) = 5)
+  Assert(InterlockedExchangeAdd(i, 2) = 9)
+  Assert(InterlockedCompareExchange(i, 1, 0) = 11)
+  Assert(i = 11)
+  Assert(InterlockedCompareExchange(i, 1, 11) = 11)
+  Assert(i = 1)
+  Assert(InterlockedDecrement(u) = $FFFFFFFF)
+  Assert(InterlockedIncrement64(q) = 6)
+  Assert(InterlockedDecrement64(q) = 5)
+  Assert(InterlockedExchange64(q, 9) = 5)
+  Assert(InterlockedExchangeAdd64(q, 2) = 9)
+  Assert(InterlockedCompareExchange64(q, $700000000, 11) = 11)
+  Assert(q = $700000000)
+  Assert(InterlockedIncrement64(w) = 1)
+
+Values<Int8>(-1, 7)
+Values<UInt8>(200, 7)
+Values<Int16>(-1, 700)
+Values<Int32>(-1, 70000)
+Values<UInt32>($FFFFFFFF, 7)
+Values<Int64>(-1, $700000000)
+Values<Single>(1.5, -2.5)
+Values<Double>(1.5, -2.5)
+Values<Bool>(True, False)
+Values<Char>(Chr(97), Chr(98))
+Values<TColor>(TColor.Blue, TColor.Green)
+Small()
+Misaligned()
+Arithmetic()
+Pointers()
+FreePascals()
+
+// -- threads --------------------------------------------------------------------
+const THREADS := 4
+const ROUNDS  := 20000
+
+type TShared = record
+  Hits: Int32
+  Hits64: Int64
+  Bytes: array[0..3] of UInt8
+  Floats: Double
+  Highest: Int32
+  Lowest: Int32
+  Bits: UInt32
+  Turns: Int32        // guarded by Lock, not atomic itself
+  Lock: Bool
+
+var Shared: TShared
+var Hits: Int32
+var Tight := new TPacked()
+var Total := new TAtomic<Int64>(0)
+
+@jit('max')
+func AddMax()
+  ref ROUNDS, Shared, Hits
+  for (var i := 0; i < ROUNDS; i += 1) do
+    AtomicAdd(Shared.Hits, 1)
+    InterlockedIncrement(Hits)
+
+@jit('off')
+func AddOff(id: Int)
+  ref ROUNDS, Shared, Hits, Total, Tight
+  for (var i := 0; i < ROUNDS; i += 1) do
+    AtomicAdd(Shared.Hits, 1)
+    InterlockedIncrement(Hits)
+    AtomicAdd(Shared.Hits64, $100000000)
+    AtomicAdd(Shared.Bytes[id], 1)     // each thread its own byte of one word
+    AtomicAdd(Shared.Floats, 0.5)
+    AtomicMax(Shared.Highest, id * ROUNDS + i)
+    AtomicMin(Shared.Lowest, -(id * ROUNDS + i))
+    Total.Add(1)
+    AtomicAdd(Tight.b, 1)
+    AtomicAdd(Tight.c, $100000001)
+    AtomicAdd(Tight.e, 1)
+  AtomicOr(Shared.Bits, UInt32(1 shl id))
+
+func Locked()
+  ref ROUNDS, Shared
+  for (var i := 0; i < ROUNDS div 10; i += 1) do
+    while not AtomicCAS(Shared.Lock, False, True) do
+      Sleep(0)
+    Shared.Turns += 1
+    AtomicStore(Shared.Lock, False)
+
+func Work(id: Int)
+  AddOff(id)
+  AddMax()
+  Locked()
+
+func Run(f: func(Int))
+  ref THREADS
+  var handles: array of Int
+  for (var i := 0; i < THREADS; i += 1) do
+    handles.Append(ThreadSpawn(f, i))
+  for (var i := 0; i < THREADS; i += 1) do
+    ThreadJoin(handles[i])
+
+Run(Work)
+Assert(Shared.Hits = 2 * THREADS * ROUNDS)
+Assert(Hits = 2 * THREADS * ROUNDS)
+Assert(Shared.Hits64 = Int64(THREADS * ROUNDS) * $100000000)
+for (var i := 0; i < THREADS; i += 1) do
+  Assert(Shared.Bytes[i] = (ROUNDS and 255))
+Assert(Shared.Floats = THREADS * ROUNDS * 0.5)
+Assert(Shared.Highest = THREADS * ROUNDS - 1)
+Assert(Shared.Lowest = 1 - THREADS * ROUNDS)
+Assert(Shared.Bits = (1 shl THREADS) - 1)
+Assert(Shared.Turns = THREADS * (ROUNDS div 10))
+Assert(Tight.b = Int16((THREADS * ROUNDS) and $FFFF))
+Assert(Tight.c = Int64(THREADS * ROUNDS) * $100000001)
+Assert(Tight.e = THREADS * ROUNDS)
+Assert((Tight.a = 0) and (Tight.d = 0))
+Assert(Total.Load() = THREADS * ROUNDS)
+
+// one thread waits for what another says, in compiled code
+var Ready: Bool
+var Answer: Int
+var Seen := 0
+
+@jit('max')
+func WaitForIt(id: Int)
+  ref Ready, Answer, Seen
+  while not AtomicLoad(Ready) do Seen += 1
+  Seen := Answer
+
+var waiter := ThreadSpawn(WaitForIt, 0)
+Sleep(20)
+Answer := 42
+AtomicStore(Ready, True)
+ThreadJoin(waiter)
+Assert(Seen = 42)
+
+// TAtomic
+var state := new TAtomic<TColor>(TColor.Red)
+Assert(state.CAS(TColor.Red, TColor.Blue))
+Assert(not state.CAS(TColor.Red, TColor.Green))
+Assert(state.Exchange(TColor.Green) = TColor.Blue)
+state.Store(TColor.Red)
+Assert(state.Load() = TColor.Red)
+var ratio := new TAtomic<Double>(1.0)
+Assert(ratio.Sub(0.25) = 0.75)
+var flag := new TAtomic<Bool>(True)
+Assert(flag.Exchange(False) and not flag.Load())
+
+print 'atomics ok'

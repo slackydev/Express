@@ -1,0 +1,112 @@
+// Atomic operations on a variable that several threads use, in every script.
+//
+//   AtomicLoad(x)             what x holds
+//   AtomicStore(x, v)         x := v
+//   AtomicExchange(x, v)      x := v, and gives what x held
+//   AtomicCAS(x, old, v)      x := v if x holds old, and says whether it did
+//   AtomicAdd(x, n)           these change x, and give its new value
+//   AtomicSub(x, n)
+//   AtomicMin(x, n)
+//   AtomicMax(x, n)
+//   AtomicAnd(x, n)
+//   AtomicOr(x, n)
+//   AtomicXor(x, n)
+//
+// They take numbers, Bool, Char, enums and pointers. Not strings, arrays or
+// objects: those are counted, and a value and its count are two things to
+// change. A lock (TCriticalSection) is for these.
+//
+// AtomicCAS compares the bits, so for floats 0.0 is not -0.0.
+//
+// AtomicAdd for Int32, UInt32, Int64 and UInt64 is native, as is FPC's
+// Interlocked* (xpr.inc.import.atomic.inc). The rest is here.
+
+@inline
+func AtomicLoad<T: numeric>(ref x: T): T
+  system::__atomic_load(system::Addr(x), system::Addr(Result), system::SizeOf(T))
+
+@inline
+func AtomicLoad<T: pointer>(ref x: T): T
+  system::__atomic_load(system::Addr(x), system::Addr(Result), system::SizeOf(T))
+
+@inline
+func AtomicExchange<T: numeric>(ref x: T; value: T): T
+  system::__atomic_exchange(system::Addr(x), system::Addr(value), system::Addr(Result), system::SizeOf(T))
+
+@inline
+func AtomicExchange<T: pointer>(ref x: T; value: T): T
+  system::__atomic_exchange(system::Addr(x), system::Addr(value), system::Addr(Result), system::SizeOf(T))
+
+@inline
+func AtomicStore<T: numeric>(ref x: T; value: T)
+  var old: T
+  system::__atomic_exchange(system::Addr(x), system::Addr(value), system::Addr(old), system::SizeOf(T))
+
+@inline
+func AtomicStore<T: pointer>(ref x: T; value: T)
+  var old: T
+  system::__atomic_exchange(system::Addr(x), system::Addr(value), system::Addr(old), system::SizeOf(T))
+
+@inline
+func AtomicCAS<T: numeric>(ref x: T; expected, value: T): Bool
+  Result := system::__atomic_cas(system::Addr(x), system::Addr(expected), system::Addr(value), system::SizeOf(T))
+
+@inline
+func AtomicCAS<T: pointer>(ref x: T; expected, value: T): Bool
+  Result := system::__atomic_cas(system::Addr(x), system::Addr(expected), system::Addr(value), system::SizeOf(T))
+
+@inline
+func AtomicAdd<T: numeric>(ref x: T; n: T): T
+  var old: T
+  repeat
+    old := system::AtomicLoad(x)
+    Result := T(old + n)
+  until system::AtomicCAS(x, old, Result)
+
+@inline
+func AtomicSub<T: numeric>(ref x: T; n: T): T
+  var old: T
+  repeat
+    old := system::AtomicLoad(x)
+    Result := T(old - n)
+  until system::AtomicCAS(x, old, Result)
+
+@inline
+func AtomicMin<T: numeric>(ref x: T; n: T): T
+  repeat
+    Result := system::AtomicLoad(x)
+    if Result <= n then return Result
+  until system::AtomicCAS(x, Result, n)
+  Result := n
+
+@inline
+func AtomicMax<T: numeric>(ref x: T; n: T): T
+  repeat
+    Result := system::AtomicLoad(x)
+    if Result >= n then return Result
+  until system::AtomicCAS(x, Result, n)
+  Result := n
+
+@inline
+func AtomicAnd<T: numeric>(ref x: T; n: T): T
+  var old: T
+  repeat
+    old := system::AtomicLoad(x)
+    Result := T(old and n)
+  until system::AtomicCAS(x, old, Result)
+
+@inline
+func AtomicOr<T: numeric>(ref x: T; n: T): T
+  var old: T
+  repeat
+    old := system::AtomicLoad(x)
+    Result := T(old or n)
+  until system::AtomicCAS(x, old, Result)
+
+@inline
+func AtomicXor<T: numeric>(ref x: T; n: T): T
+  var old: T
+  repeat
+    old := system::AtomicLoad(x)
+    Result := T(old xor n)
+  until system::AtomicCAS(x, old, Result)
