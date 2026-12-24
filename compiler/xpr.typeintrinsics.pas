@@ -861,7 +861,7 @@ begin
           ExprList([
             ReturnStmt(
               BinOp(op_Add,
-                    BinOp(op_Add,StringLiteral(EnumT.Invalid + '('),Call('IntToStr', [SelfId()])),
+                    BinOp(op_Add,StringLiteral(EnumT.Invalid + '('),Call('__IntToStr', [SelfId()])),
                     StringLiteral(')')
               ))]),
           FContext, FDocPos
@@ -874,13 +874,13 @@ begin
         Exit;
       end
       else if SelfType.BaseType = xtUInt64 then
-        ReturnNode := Call('UIntToStr', [SelfId()])
+        ReturnNode := Call('__UIntToStr', [SelfId()])
       else
-        ReturnNode := Call('IntToStr', [SelfId()]);
+        ReturnNode := Call('__IntToStr', [SelfId()]);
     end;
 
     xtSingle, xtDouble:
-      ReturnNode := Call('FloatToStr', [SelfId()]);
+      ReturnNode := Call('__FloatToStr', [SelfId()]);
 
     xtBool:
       ReturnNode := XTree_IfExpr.Create(
@@ -888,7 +888,7 @@ begin
         FContext, FDocPos);
 
     xtPointer:
-      ReturnNode := Call('PtrToStr', [SelfId()]);
+      ReturnNode := Call('__PtrToStr', [SelfId()]);
 
     xtArray:
     begin
@@ -2187,7 +2187,7 @@ begin
   if SelfType = nil then Exit(nil);
   if not (SelfType.BaseType in [xtAnsiString, xtUnicodeString]) then Exit(nil);
   N := Length(Args);
-  if N = 0 then Exit(nil);
+  if (N = 0) and not FContext.FSettings.PascalInts then Exit(nil);
 
   StringType := FContext.GetType(xtAnsiString);
 
@@ -2207,6 +2207,7 @@ begin
     'var h := self.Len() - 1'                               + LineEnding +
     'var argIdx := 0'                                    + LineEnding +
     'var spec := ' + Q+Q                                 + LineEnding +
+    'var n := 0'                                         + LineEnding +
     'while i <= h do'                                    + LineEnding +
     '  if self[i] = #37 then'                            + LineEnding +  // '%'
     '    i += 1'                                         + LineEnding +
@@ -2218,8 +2219,14 @@ begin
     '      i += 1'                                       + LineEnding +
     '    else'                                           + LineEnding +
     '      spec := ' + Q+'%'+Q                           + LineEnding +
+    '      n := 0'                                       + LineEnding +
     '      while (i <= h) and (self[i] < #65) do'        + LineEnding +  // < 'A'
-    '        spec += self[i]'                            + LineEnding +
+    '        if self[i] = #58 then'                      + LineEnding +  // '%1:s', argument 1
+    '          argIdx := n'                              + LineEnding +
+    '          spec := ' + Q+'%'+Q                       + LineEnding +
+    '        else'                                       + LineEnding +
+    '          n := n * 10 + Int(self[i]) - 48'          + LineEnding +
+    '          spec += self[i]'                          + LineEnding +
     '        i += 1'                                     + LineEnding +
     '      if i > h then'                                + LineEnding +
     '        res += spec'                                + LineEnding +
@@ -2231,11 +2238,12 @@ begin
   for i := 0 to N - 1 do
   begin
     case Args[i].BaseType of
-      xtInt8..xtUInt64:   FuncCall := 'FormatInt(spec, Int(arg'    + IntToStr(i) + '))';
-      xtSingle, xtDouble: FuncCall := 'FormatFloat(spec, Double(arg' + IntToStr(i) + '))';
-      xtString: FuncCall := 'FormatString(spec, arg' + IntToStr(i) + ')';
+      xtInt8..xtUInt64:   FuncCall := '__FormatInt(spec, Int(arg'    + IntToStr(i) + '))';
+      xtSingle, xtDouble: FuncCall := '__FormatFloat(spec, Double(arg' + IntToStr(i) + '))';
+      xtString: FuncCall := '__FormatString(spec, arg' + IntToStr(i) + ')';
+      xtAnsiChar: FuncCall := '__FormatString(spec, ' + Q+Q + ' + arg' + IntToStr(i) + ')'; // ToStr quotes it
     else
-      FuncCall := 'FormatString(spec, arg' + IntToStr(i) + '.ToStr())';
+      FuncCall := '__FormatString(spec, arg' + IntToStr(i) + '.ToStr())';
     end;
 
     if i = 0 then

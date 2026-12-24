@@ -198,6 +198,9 @@ type
     // a header without a body (Pascal `forward`, a unit interface header):
     // the routine with its body replaces it in name lookups
     IsForward: Boolean;
+    // a text.Format(..) made for just these argument types, `%d` of the next
+    // call is not for the one that has a Double there
+    ExactArgs: Boolean;
 
     constructor Create(AName: string; AParams: XTypeArray; APassBy: TPassArgsBy; ARetType: XType; ATypeMethod: Boolean); reintroduce; virtual;
     function GetClassID(): Int32;

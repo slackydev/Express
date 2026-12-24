@@ -259,6 +259,7 @@ odd_stats.Append(3.0)
 odd_stats.Append(5.0)
 
 Validate('%.1f'.Format(odd_stats.Median()), '3.0', 'Median: odd length')
+Validate('%d'.Format(7), '7', 'Format: a whole number after a Double')
 
 // ============================================================
 // String arrays

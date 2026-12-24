@@ -315,6 +315,15 @@ begin
   ctx.AddExternalFunc(@_FormatInt,   'FormatInt',     [tString, tInt], [pbCopy, pbCopy], tString);
   ctx.AddExternalFunc(@_FormatFloat, 'FormatFloat',   [tString, tFloat], [pbCopy, pbCopy], tString);
   ctx.AddExternalFunc(@_FormatStr,   'FormatString',  [tString, tString], [pbCopy, pbCopy], tString);
+  // what x.ToStr and text.Format(..) call: a host or a script may have a
+  // FormatFloat or an IntToStr of its own
+  ctx.AddExternalFunc(@_IntToStr,    '__IntToStr',     [tInt],   [pbCopy], tString);
+  ctx.AddExternalFunc(@_UIntToStr,   '__UIntToStr',    [ctx.GetType(xtUInt64)], [pbCopy], tString);
+  ctx.AddExternalFunc(@_FloatToStr,  '__FloatToStr',   [tFloat], [pbCopy], tString);
+  ctx.AddExternalFunc(@_PtrToStr,    '__PtrToStr',     [tPointer], [pbCopy], tString);
+  ctx.AddExternalFunc(@_FormatInt,   '__FormatInt',    [tString, tInt], [pbCopy, pbCopy], tString);
+  ctx.AddExternalFunc(@_FormatFloat, '__FormatFloat',  [tString, tFloat], [pbCopy, pbCopy], tString);
+  ctx.AddExternalFunc(@_FormatStr,   '__FormatString', [tString, tString], [pbCopy, pbCopy], tString);
 
 
 

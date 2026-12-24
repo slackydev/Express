@@ -1,0 +1,10 @@
+| Composite Score         MFlops:  123.457
+123.46 2.25
+3 5
+c|   x|text
+5 x
+   42|42   |FF|0007|%
+b a7   007     2.25|
+5 and 2.3
+nothing
+100% {A = 1, B = 0.5}

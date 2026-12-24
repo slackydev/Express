@@ -7529,6 +7529,11 @@ begin
     if not (Method is XTree_Identifier) then Exit(False);
     Name := XprCase(XTree_Identifier(Method).Name);
 
+    // Lape: '%d'.Format([5]), the values are in a list
+    if (Name = 'format') and FSettings.PascalInts and (SelfExpr <> nil) and (Length(Args) = 1) and
+       (Args[0] is XTree_InitializerList) and (SelfExpr.ResType() is XType_String) then
+      Args := XTree_InitializerList(Args[0]).Items;
+
     // TFoo.CreateFmt(..) for a named constructor of class TFoo: a new TFoo
     if (SelfExpr is XTree_Identifier) and (Name <> 'create') and
        (ctx.TryGetVar(XTree_Identifier(SelfExpr).Name).VarType = nil) and

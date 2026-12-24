@@ -5300,8 +5300,7 @@ begin
       Next(); Consume(tkLPARENTHESES);
       Args := ParseExpressionList();
       Consume(tkRPARENTHESES);
-      if (Length(Args) = 2) and (Args[1] is XTree_InitializerList) and
-         (Length(XTree_InitializerList(Args[1]).Items) > 0) then
+      if (Length(Args) = 2) and (Args[1] is XTree_InitializerList) then
       begin
         Result := XTree_Invoke.Create(XTree_Identifier.Create('Format', FContext, Doc),
                     XTree_InitializerList(Args[1]).Items, FContext, Doc);
