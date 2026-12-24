@@ -826,12 +826,13 @@ end;
 procedure TestImports();
 const
   LIBC = {$IFDEF WINDOWS}'msvcrt.dll'{$ELSE}'libc.so.6'{$ENDIF};
-  MAIN: array[0..4] of string = (
+  MAIN: array[0..5] of string = (
     'import ''native.xpr'' as *',
+    'var d := Divided(17, 5)', // it returns a record
     'func Less(x: Int32): Int32; cdecl => x - 1',
     'var a := CAbs(-3) * 1000 + Swapped(-4) * 100 + Twice(-2) * 10',
     'Swapped := Less',
-    'var Result := a + addr(CAbs)(-1) - Swapped(-5) - ViaUnit(-6)'
+    'var Result := a + addr(CAbs)(-1) - Swapped(-5) - ViaUnit(-6) + d.quot * 10000 + d.rem * 100000'
   );
 begin
   Clear(CacheDir);
@@ -840,11 +841,15 @@ begin
     'func CAbs(x: Int32): Int32; cdecl',
     '@native(''' + LIBC + '::abs'')',
     'func Swapped(x: Int32): Int32; cdecl',
+    'type TDiv = record',
+    '  quot, rem: Int32',
+    '@native(''' + LIBC + '::div'')',
+    'func Divided(a, b: Int32): TDiv; cdecl',
     'func Twice(x: Int32): Int32 => CAbs(CAbs(x) * -2)',
     'func ViaUnit(x: Int32): Int32 => Swapped(x)'
   ]);
-  Run('imported functions',              MAIN, '3454', 1, 1);
-  Run('imported functions, from a file', MAIN, '3454', 0, 1);
+  Run('imported functions',              MAIN, '233454', 1, 1);
+  Run('imported functions, from a file', MAIN, '233454', 0, 1);
 end;
 
 function RunUnitCacheTests(): Int32;

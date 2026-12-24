@@ -2308,6 +2308,7 @@ var
     Lib, Sym: string;
     Typ: XType;
     OK: Boolean;
+    Structs: Pointer;
   begin
     Lib := List.GetStr();
     Sym := List.GetStr();
@@ -2317,9 +2318,11 @@ var
       ctx.RaiseException('FFI module is not loaded!');
     Import := AllocMem(SizeOf(TXprNativeImport));
     if Sym = '' then
-      OK := XprBuildImportCIF(Import^, XType_Method(Typ), StrToABI(XType_Method(Typ).CallingConvention))
+      OK := XprBuildImportCIF(Import^, XType_Method(Typ), StrToABI(XType_Method(Typ).CallingConvention), Structs)
     else
-      OK := XprResolveImport(Import^, Lib, Sym, XType_Method(Typ), StrToABI(XType_Method(Typ).CallingConvention));
+      OK := XprResolveImport(Import^, Lib, Sym, XType_Method(Typ), StrToABI(XType_Method(Typ).CallingConvention), Structs);
+    if Structs <> nil then
+      ctx.Intermediate.AddNativeImport(Structs); // freed with the others
     if not OK then
     begin
       FreeMem(Import);

@@ -5539,18 +5539,19 @@ var
     if libName = HOST_FFI_LIBRARY then
     begin
       Addr     := ctx.HostImport(symName, FDocPos, ABI, Consts);
-      Structs  := nil;
       Resolved := XprBuildHostImport(Import^, Addr, XType_Method(Self.MethodVar.VarType), TFFIABI(ABI), Consts, Structs);
-      if Structs <> nil then
-        ctx.Intermediate.AddNativeImport(Structs); // freed with the others
     end else
       Resolved := XprResolveImport(Import^, libName, symName,
                                    XType_Method(Self.MethodVar.VarType),
-                                   StrToABI(XType_Method(Self.MethodVar.VarType).CallingConvention));
+                                   StrToABI(XType_Method(Self.MethodVar.VarType).CallingConvention),
+                                   Structs);
+    if Structs <> nil then
+      ctx.Intermediate.AddNativeImport(Structs); // freed with the others
     if not Resolved then
     begin
+      Addr := Import^.Func; // it was found
       FreeMem(Import);
-      if libName = HOST_FFI_LIBRARY then
+      if Addr <> nil then
         ctx.RaiseExceptionFmt('Cannot call `%s`: it takes or returns a packed record by value', [Self.Name], FDocPos);
       ctx.RaiseExceptionFmt('Could not load "%s" from "%s"',
                             [symName, libName], FDocPos);
@@ -8558,6 +8559,7 @@ var
   err_str: string;
   i: Int32;
   Import: PXprNativeImport;
+  Structs: Pointer;
   paramOffset, expectedArgs: Int32;
 begin
   if StaticRewrite() then
@@ -8746,11 +8748,14 @@ begin
     Self.Emit(GetInstr(icPUSH, [Func]), FDocPos);
 
     Import := AllocMem(SizeOf(TXprNativeImport));
-    if not XprBuildImportCIF(Import^, FuncType, StrToABI(FuncType.CallingConvention)) then
+    if not XprBuildImportCIF(Import^, FuncType, StrToABI(FuncType.CallingConvention), Structs) then
     begin
       FreeMem(Import);
-      ctx.RaiseException('Failed to build FFI CIF for dynamic call', FDocPos);
+      if Structs <> nil then FreeMem(Structs);
+      ctx.RaiseException('Cannot call it: it takes or returns a packed record by value', FDocPos);
     end;
+    if Structs <> nil then
+      ctx.Intermediate.AddNativeImport(Structs); // freed with the others
     ctx.Intermediate.AddNativeImport(Import);
     ctx.NoteNativeImport(Import, '', '', FuncType);
 
