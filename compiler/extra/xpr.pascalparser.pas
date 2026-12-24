@@ -5845,6 +5845,7 @@ begin
       begin
         Left := XTree_BinaryOp.Create(AsOperator(op.Token), Left, Right, FContext, Doc);
         XTree_BinaryOp(Left).RealDiv := FLape and (op.Token = tkDIV) and (op.Value = '/');
+        XTree_BinaryOp(Left).WideInts := FLape;
       end;
     end;
   end;

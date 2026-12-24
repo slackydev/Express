@@ -679,6 +679,7 @@ type
     // (not an index the compiler makes itself, such as in string compare)
     SourceIndex: Boolean;
     procedure AdjustOneBased();
+    procedure NarrowIndices();
 
     constructor Create(AExpr, AIndex: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     constructor Create(AExpr: XTree_Node; const AIndices:array of XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
@@ -1044,6 +1045,7 @@ type
     ViaSetOpOnRight: Boolean; // the set is the right operand (a >= b is b <= a)
     FScaledPtr: Boolean;      // Pascal p + n: the step is being compiled scaled
     RealDiv: Boolean;         // Lape's `/`: of two integers it is a Double, `div` is not
+    WideInts: Boolean;        // Lape's + - * of integers: computed in 64 bits
 
     constructor Create(Operation:EOperator; ALeft, ARight: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     function ToString(offset:string=''): string; override;
@@ -1051,6 +1053,7 @@ type
     function RedefineConstant(A,B: XTree_Node): Boolean;
     procedure NodeTypeHint(A,B: XTree_Node);
     function IsTextTimes(): Boolean;
+    function WideType(LeftType, RightType: XType): XType;
     procedure HintMixedSignedness(LeftType, RightType: XType);
     procedure HintConstantCompare(LeftType, RightType: XType);
     function ResType(): XType; override;
@@ -1573,6 +1576,27 @@ begin
     xtUInt32: Result := UInt32(V);
     else      Result := V;
   end;
+end;
+
+// Where only the low 32 bits of Value are kept (i := i + 1, with i an Int32),
+// Lape's 64 bit + - * give what 32 bit ones do, which take no conversions.
+procedure NarrowInts(Value: XTree_Node);
+var
+  Op: XTree_BinaryOp;
+begin
+  if not (Value is XTree_BinaryOp) or (Value is XTree_Assign) then Exit;
+  Op := XTree_BinaryOp(Value);
+  if not (Op.OP in [op_ADD, op_SUB, op_MUL]) then Exit;
+  if (Op.ResType() = nil) or not (Op.ResType().BaseType in XprIntTypes) then Exit;
+  if Op.WideInts then
+  begin
+    Op.WideInts := False;
+    Op.FResType := nil;
+  end;
+  NarrowInts(Op.Left);
+  NarrowInts(Op.Right);
+  // the operands may be smaller now than when this was typed
+  Op.FResType := nil;
 end;
 
 // `var b: UInt8 := 300` keeps 44: say so where the constant is written
@@ -9273,6 +9297,15 @@ begin
   Indices[0].FSettings := Self.FSettings;
 end;
 
+// No index of an array has more than 32 bits, where it is computed from such
+procedure XTree_Index.NarrowIndices();
+var i: Int32;
+begin
+  if not (Expr.ResType() is XType_Array) and not (Expr.ResType() is XType_StaticArray) then Exit;
+  for i := 0 to High(Indices) do
+    NarrowInts(Indices[i]);
+end;
+
 function XTree_Index.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
   ArrVar, IndexVar, AddressVar: TXprVar;
@@ -9322,6 +9355,8 @@ begin
       Exit;
     end;
   end;
+
+  NarrowIndices();
 
   // -- a[i, j] on arrays is a[i][j]; only the first index was read here
   if Length(Indices) > 1 then
@@ -9461,6 +9496,7 @@ begin
     try Self.ResType(); except end;
   if Self.FIsProperty then Exit(NullResVar);
   AdjustOneBased();
+  NarrowIndices();
   // a static array anywhere in a[i, j, ..]: one level at a time
   if Length(Indices) > 1 then
   begin
@@ -10931,6 +10967,7 @@ var
   condition:    XTree_Node;
   increment:    XTree_Node;
   stepNode:     XTree_Node;
+  CounterType:  XType;
   forLoop:      XTree_For;
   cmpOp, stepOp: EOperator;
 begin
@@ -10951,6 +10988,12 @@ begin
   uniqueSuffix := '_' + IntToStr(ctx.CodeTotal());
   loopVarName  := XTree_Identifier(LoopVar).Name;
   endVarName   := '!forto_end' + uniqueSuffix;
+
+  // for i := 0 to N - 1: a counter of 32 bits needs no end of 64
+  if DeclareIdent then CounterType := SafeResType(StartExpr)
+  else                 CounterType := SafeResType(LoopVar);
+  if (CounterType <> nil) and (CounterType.BaseType in XprIntTypes) and (CounterType.Size <= 4) then
+    NarrowInts(EndExpr);
 
   // Cache the upper bound once: var !forto_end_N := EndExpr
   endVarDecl := XTree_VarDecl.Create(endVarName, EndExpr, nil, False, ctx, FDocPos);
@@ -11952,6 +11995,23 @@ begin
             not (Right.ResType().BaseType in XprCharTypes);
 end;
 
+// Lape computes + - * of integers in 64 bits, so that N * M * 2.0 is right
+// when N * M is more than an Int32 holds. nil: LeftType OP RightType is not
+// such an operation, or it has 64 bits already.
+function XTree_BinaryOp.WideType(LeftType, RightType: XType): XType;
+begin
+  Result := nil;
+  if not WideInts or not (OP in [op_ADD, op_SUB, op_MUL]) then Exit;
+  if (LeftType = nil) or (RightType = nil) or (LeftType is XType_Enum) or (RightType is XType_Enum) then Exit;
+  if not (LeftType.BaseType in XprIntTypes) or not (RightType.BaseType in XprIntTypes) then Exit;
+  if (LeftType.Size > 4) or (RightType.Size > 4) then Exit;
+  // the one product that an Int64 may be too small for
+  if (OP = op_MUL) and (LeftType.BaseType = xtUInt32) and (RightType.BaseType = xtUInt32) then
+    Result := ctx.GetType(xtUInt64)
+  else
+    Result := ctx.GetType(xtInt64);
+end;
+
 function XTree_BinaryOp.ResType(): XType;
 var
   leftType, rightType: XType;
@@ -12078,6 +12138,8 @@ begin
        (BaseIntType(leftType.BaseType) in XprIntTypes) and (BaseIntType(rightType.BaseType) in XprIntTypes) and
        not (leftType is XType_Enum) and not (rightType is XType_Enum) then
       FResType := ctx.GetType(xtInt32);
+    if (FResType <> nil) and (FResType.BaseType in XprIntTypes) and (WideType(leftType, rightType) <> nil) then
+      FResType := WideType(leftType, rightType);
 
     // x in arr  ->  arr.Contains(x)
     InViaContains := False;
@@ -12635,6 +12697,13 @@ begin
        (BaseIntType(Left.ResType().BaseType) in XprIntTypes) and (BaseIntType(Right.ResType().BaseType) in XprIntTypes) and
        not (Left.ResType() is XType_Enum) and not (Right.ResType() is XType_Enum) then
       CommonTypeVar := ctx.GetType(xtInt32);
+    if WideType(Left.ResType(), Right.ResType()) <> nil then
+    begin
+      CommonTypeVar := WideType(Left.ResType(), Right.ResType());
+      // a literal is made a wide one, rather than converted when it runs
+      if Left  is XTree_Const then XTree_Const(Left).SetExpectedType(CommonTypeVar.BaseType);
+      if Right is XTree_Const then XTree_Const(Right).SetExpectedType(CommonTypeVar.BaseType);
+    end;
 
     // Compile left operand and cast if needed
     LeftVar := Left.Compile(NullResVar, Flags);
@@ -13388,7 +13457,11 @@ begin
     XTree_Const(Right).SetExpectedType(Left.ResType.BaseType);
 
   if not (Left is XTree_Destructure) then
+  begin
+    if (Left.ResType() <> nil) and (Left.ResType().BaseType in XprIntTypes) and (Left.ResType().Size <= 4) then
+      NarrowInts(Right);
     WarnConstantRange(Self, Left.ResType(), Right);
+  end;
 
   // `x := x`
   if (OP = op_Asgn) and (Left is XTree_Identifier) and (Right is XTree_Identifier) and
@@ -15394,6 +15467,7 @@ function XTree_BinaryOp.Copy(): XTree_Node;
 begin
   Result := XTree_BinaryOp.Create(Self.OP, Self.Left.Copy, Self.Right.Copy, FContext, FDocPos);
   XTree_BinaryOp(Result).RealDiv := Self.RealDiv;
+  XTree_BinaryOp(Result).WideInts := Self.WideInts;
   Result.FSettings := Self.FSettings;
 end;
 
