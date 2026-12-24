@@ -6,34 +6,77 @@
 // What scripts get as Interlocked* and Atomic*. All of them order the memory
 // around them, as the strongest setting of other languages does.
 //
-// 64 bits at once needs a 64-bit CPU here: FPC has no 64-bit Interlocked*
-// elsewhere. Without it all 64-bit operations share one lock, so they are
-// atomic to each other, but not to a plain read or write.
+// Two things are done under one lock that all of them share:
+// * 64-bit values on a 32-bit CPU, where FPC has no 64-bit Interlocked*
+// * values at an address that is no multiple of their size, on other CPUs than
+//   x86, which fault on it. The fields of a class lie side by side, so they can be
+// An address always takes the same way, so these are atomic to each other, but
+// not to a plain read or write.
 
-{$IF defined(CPU64) and not defined(xpr_LockAtomic64)}
+{$IF (defined(CPUX86_64) or defined(CPUI386)) and not defined(xpr_LockAtomics)}
+  {$DEFINE xpr_AtomicX86}
+{$ENDIF}
+{$IF defined(CPU64) and not defined(xpr_LockAtomics)}
   {$DEFINE xpr_NativeAtomic64}
 {$ENDIF}
 
-{$IFNDEF xpr_NativeAtomic64}
 var
   // never done away with: a thread may still run when the program ends
-  Atomic64Lock: TRTLCriticalSection;
-{$ENDIF}
+  AtomicLock: TRTLCriticalSection;
 
 // FPC's Interlocked* order nothing on ARM. On x86 they do, and plain loads need no help.
 procedure AtomicFence(); inline;
 begin
-  {$IF not (defined(CPUX86_64) or defined(CPUI386) or defined(EXPRESS))}
+  {$IF not (defined(xpr_AtomicX86) or defined(EXPRESS))}
   ReadWriteBarrier();
+  {$ENDIF}
+end;
+
+function AtomicMisaligned(P: Pointer; Size: SizeInt): Boolean; inline;
+begin
+  Result := (PtrUInt(P) and PtrUInt(Size - 1)) <> 0;
+end;
+
+function AtomicNeedsLock(P: Pointer; Size: SizeInt): Boolean; inline;
+begin
+  {$IFDEF xpr_AtomicX86}
+  Result := False;
+  {$ELSE}
+  Result := AtomicMisaligned(P, Size);
   {$ENDIF}
 end;
 
 // What is at P becomes NewValue if it is Old. The result is what was there
 function AtomicCAS32(P: PInt32; NewValue, Old: Int32): Int32;
 begin
-  AtomicFence();
-  Result := InterlockedCompareExchange(P^, NewValue, Old);
-  AtomicFence();
+  if not AtomicNeedsLock(P, 4) then
+  begin
+    AtomicFence();
+    Result := InterlockedCompareExchange(P^, NewValue, Old);
+    AtomicFence();
+    Exit;
+  end;
+  EnterCriticalSection(AtomicLock);
+  Result := P^;
+  if Result = Old then P^ := NewValue;
+  LeaveCriticalSection(AtomicLock);
+end;
+
+function AtomicCAS64(P: PInt64; NewValue, Old: Int64): Int64;
+begin
+  {$IFDEF xpr_NativeAtomic64}
+  if not AtomicNeedsLock(P, 8) then
+  begin
+    AtomicFence();
+    Result := InterlockedCompareExchange64(P^, NewValue, Old);
+    AtomicFence();
+    Exit;
+  end;
+  {$ENDIF}
+  EnterCriticalSection(AtomicLock);
+  Result := P^;
+  if Result = Old then P^ := NewValue;
+  LeaveCriticalSection(AtomicLock);
 end;
 
 // FPC has none for 1 or 2 bytes: done on the 4 bytes that they are in
@@ -43,8 +86,17 @@ var
   First, Shift: Int32;
   Current, Mask, Changed: UInt32;
 begin
+  if AtomicNeedsLock(P, Size) then
+  begin
+    EnterCriticalSection(AtomicLock);
+    Result := PUInt16(P)^;
+    if Result = Old then PUInt16(P)^ := UInt16(NewValue);
+    LeaveCriticalSection(AtomicLock);
+    Exit;
+  end;
+
   First := Int32(PtrUInt(P) and 3);
-  if First + Size > 4 then First := 1; // see AtomicMisaligned
+  if First + Size > 4 then First := 1; // across two words: x86 takes any address
   Whole := PInt32(PtrUInt(P) - PtrUInt(First));
   Shift := First * 8;
   {$IFDEF ENDIAN_BIG}
@@ -66,69 +118,69 @@ begin
   if Size = 1 then Result := PByte(P)^ else Result := PUInt16(P)^;
 end;
 
-// The fields of a class lie side by side, so P may not be a multiple of the
-// size. x86 still changes such a value in one step, but does not always read
-// it in one.
-function AtomicMisaligned(P: Pointer; Size: SizeInt): Boolean; inline;
+// These give what was there before
+function AtomicExchange32(P: PInt32; Value: Int32): Int32;
 begin
-  Result := (PtrUInt(P) and PtrUInt(Size - 1)) <> 0;
-end;
-
-function AtomicCAS64(P: PInt64; NewValue, Old: Int64): Int64;
-begin
-  {$IFDEF xpr_NativeAtomic64}
-  AtomicFence();
-  Result := InterlockedCompareExchange64(P^, NewValue, Old);
-  AtomicFence();
-  {$ELSE}
-  EnterCriticalSection(Atomic64Lock);
+  if not AtomicNeedsLock(P, 4) then
+  begin
+    AtomicFence();
+    Result := InterlockedExchange(P^, Value);
+    AtomicFence();
+    Exit;
+  end;
+  EnterCriticalSection(AtomicLock);
   Result := P^;
-  if Result = Old then P^ := NewValue;
-  LeaveCriticalSection(Atomic64Lock);
-  {$ENDIF}
+  P^ := Value;
+  LeaveCriticalSection(AtomicLock);
 end;
 
-// These two give what was there before
 function AtomicExchange64(P: PInt64; Value: Int64): Int64;
 begin
   {$IFDEF xpr_NativeAtomic64}
-  AtomicFence();
-  Result := InterlockedExchange64(P^, Value);
-  AtomicFence();
-  {$ELSE}
-  EnterCriticalSection(Atomic64Lock);
+  if not AtomicNeedsLock(P, 8) then
+  begin
+    AtomicFence();
+    Result := InterlockedExchange64(P^, Value);
+    AtomicFence();
+    Exit;
+  end;
+  {$ENDIF}
+  EnterCriticalSection(AtomicLock);
   Result := P^;
   P^ := Value;
-  LeaveCriticalSection(Atomic64Lock);
-  {$ENDIF}
+  LeaveCriticalSection(AtomicLock);
+end;
+
+function AtomicExchangeAdd32(P: PInt32; Value: Int32): Int32;
+begin
+  if not AtomicNeedsLock(P, 4) then
+  begin
+    AtomicFence();
+    Result := InterlockedExchangeAdd(P^, Value);
+    AtomicFence();
+    Exit;
+  end;
+  EnterCriticalSection(AtomicLock);
+  Result := P^;
+  P^ := Result + Value;
+  LeaveCriticalSection(AtomicLock);
 end;
 
 function AtomicExchangeAdd64(P: PInt64; Value: Int64): Int64;
 begin
   {$IFDEF xpr_NativeAtomic64}
-  AtomicFence();
-  Result := InterlockedExchangeAdd64(P^, Value);
-  AtomicFence();
-  {$ELSE}
-  EnterCriticalSection(Atomic64Lock);
+  if not AtomicNeedsLock(P, 8) then
+  begin
+    AtomicFence();
+    Result := InterlockedExchangeAdd64(P^, Value);
+    AtomicFence();
+    Exit;
+  end;
+  {$ENDIF}
+  EnterCriticalSection(AtomicLock);
   Result := P^;
   P^ := Result + Value;
-  LeaveCriticalSection(Atomic64Lock);
-  {$ENDIF}
-end;
-
-function AtomicExchangeAdd32(P: PInt32; Value: Int32): Int32;
-begin
-  AtomicFence();
-  Result := InterlockedExchangeAdd(P^, Value);
-  AtomicFence();
-end;
-
-function AtomicExchange32(P: PInt32; Value: Int32): Int32;
-begin
-  AtomicFence();
-  Result := InterlockedExchange(P^, Value);
-  AtomicFence();
+  LeaveCriticalSection(AtomicLock);
 end;
 
 // -----------------------------------
@@ -210,7 +262,8 @@ begin
   Size := PSizeInt(Params^[2])^;
   if AtomicMisaligned(p, Size) {$IFNDEF xpr_NativeAtomic64}or (Size = 8){$ENDIF} then
   begin
-    case Size of // a CAS that puts back what it finds
+    // x86 may read such a value in two steps. A CAS that puts back what it finds does not
+    case Size of
       2: PUInt16(res)^ := UInt16(AtomicCASSmall(p, 2, 0, 0));
       4: PInt32(res)^  := AtomicCAS32(PInt32(p), 0, 0);
       8: PInt64(res)^  := AtomicCAS64(PInt64(p), 0, 0);

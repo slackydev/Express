@@ -34,9 +34,9 @@
 // that was missed fails at once instead of now and then. Slow, for testing.
 {.$DEFINE xpr_PoisonFrames}
 
-// 64-bit atomics of scripts take a lock, as they do on a 32-bit CPU, to test
-// that on a 64-bit one.
-{.$DEFINE xpr_LockAtomic64}
+// Atomics of scripts take a lock where a 32-bit CPU or ARM needs one, to test
+// that on x86-64. See xpr.inc.import.atomic.inc.
+{.$DEFINE xpr_LockAtomics}
 
 
 // -----------------------------------------------------------------------------

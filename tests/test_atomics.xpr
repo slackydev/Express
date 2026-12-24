@@ -152,6 +152,7 @@ type TShared = record
 
 var Shared: TShared
 var Hits: Int32
+var Tight := new TPacked()
 var Total := new TAtomic<Int64>(0)
 
 @jit('max')
@@ -163,7 +164,7 @@ func AddMax()
 
 @jit('off')
 func AddOff(id: Int)
-  ref ROUNDS, Shared, Hits, Total
+  ref ROUNDS, Shared, Hits, Total, Tight
   for (var i := 0; i < ROUNDS; i += 1) do
     AtomicAdd(Shared.Hits, 1)
     InterlockedIncrement(Hits)
@@ -173,6 +174,9 @@ func AddOff(id: Int)
     AtomicMax(Shared.Highest, id * ROUNDS + i)
     AtomicMin(Shared.Lowest, -(id * ROUNDS + i))
     Total.Add(1)
+    AtomicAdd(Tight.b, 1)
+    AtomicAdd(Tight.c, $100000001)
+    AtomicAdd(Tight.e, 1)
   AtomicOr(Shared.Bits, UInt32(1 shl id))
 
 func Locked()
@@ -207,6 +211,10 @@ Assert(Shared.Highest = THREADS * ROUNDS - 1)
 Assert(Shared.Lowest = 1 - THREADS * ROUNDS)
 Assert(Shared.Bits = (1 shl THREADS) - 1)
 Assert(Shared.Turns = THREADS * (ROUNDS div 10))
+Assert(Tight.b = Int16((THREADS * ROUNDS) and $FFFF))
+Assert(Tight.c = Int64(THREADS * ROUNDS) * $100000001)
+Assert(Tight.e = THREADS * ROUNDS)
+Assert((Tight.a = 0) and (Tight.d = 0))
 Assert(Total.Load() = THREADS * ROUNDS)
 
 // one thread waits for what another says, in compiled code

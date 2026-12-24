@@ -565,8 +565,7 @@ begin
   ctx.MainFileContents:=oldFileContents;
 end;
 
-{$IFNDEF xpr_NativeAtomic64}
 initialization
-  InitCriticalSection(Atomic64Lock);
-{$ENDIF}
+  InitCriticalSection(AtomicLock);
+
 end.
