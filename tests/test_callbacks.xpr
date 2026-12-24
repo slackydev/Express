@@ -15,8 +15,8 @@ type THandlers = record
 var lib := LoadLib('libc.so.6')
 if lib = 0 then lib := LoadLib('msvcrt.dll')
 assert(lib != 0, 'no C library')
-var sort: TSort   := Pointer(GetProc(lib, 'qsort'))
-var sortp: TSortP := Pointer(GetProc(lib, 'qsort'))
+var sort: TSort   := Pointer(PtrInt(GetProc(lib, 'qsort')))
+var sortp: TSortP := Pointer(PtrInt(GetProc(lib, 'qsort')))
 
 var calls := 0
 func Up(a, b: PInt32): Int32; cdecl
