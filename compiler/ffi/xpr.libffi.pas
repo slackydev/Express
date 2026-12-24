@@ -376,6 +376,10 @@ function ABIToStr(ABI: TFFIABI): string;
   Returns FFI_UNKNOWN_ABI when the string is not recognised. }
 function StrToABI(const Name: string): TFFIABI;
 
+{ The convention's name in lower case without 'ffi_', or '' when Name is not
+  one that is known on any platform (StrToABI takes those as the default). }
+function ConventionName(const Name: string): string;
+
 { Attempt to load libffi from LibPath + LibName.
   If LibPath is empty the OS library search path is used.
   Returns True on success. }
@@ -568,6 +572,18 @@ begin
     {$IFDEF TARGET_ARM64}
     FFI_SYSV:        Result := 'sysv';
     {$ENDIF}
+  else
+    Result := '';
+  end;
+end;
+
+function ConventionName(const Name: string): string;
+begin
+  Result := LowerCase(Name);
+  if Copy(Result, 1, 4) = 'ffi_' then Delete(Result, 1, 4);
+  case Result of
+    'cdecl', 'stdcall', 'sysv', 'thiscall', 'fastcall', 'pascal', 'register',
+    'ms_cdecl', 'mscdecl', 'win64', 'unix64', 'vfp', 'default': ;
   else
     Result := '';
   end;

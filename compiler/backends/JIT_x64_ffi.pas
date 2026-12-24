@@ -305,6 +305,15 @@ begin
   {$ENDIF}
 
 
+  // Result starts as zero, not as what the last call returned
+  if TypeInfo^.HasReturn then
+  begin
+    Offset := Data^.FrameSize;
+    Emitter.WriteBytes([$48, $C7, $80]);      // mov qword [rax + Offset], 0
+    Emitter.WriteBytes(@Offset, 4);
+    Emitter.WriteBytes([$00, $00, $00, $00]);
+  end;
+
   // --- Call the JIT Body -----------------------------------------------------
   {$IFDEF WINDOWS}
   Emitter.MOV_Reg_Reg(rcx, rax);

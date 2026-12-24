@@ -1259,6 +1259,10 @@ begin
   Left  := Pointer(MEMBASE_0);  // pointer TO closure record
   Right := PXprCallbackTypeInfo(pc^.Args[1].Data.Addr);
 
+  // a function with a calling convention: Left points to its code address
+  if PXprCallbackTypeInfo(Right)^.Shared then
+    Exit(XprSharedCallback(PPtrInt(Left)^, Right));
+
   // Pass the Lambda record 'Left' directly!
   Right := XprCreateClosureFromTypeInfo(Left, Right);
 

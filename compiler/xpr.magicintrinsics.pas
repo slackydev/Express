@@ -370,7 +370,6 @@ var
   LambdaType:    XType_Method;
   TypeInfo:      PXprCallbackTypeInfo;
   ResultVar, wrapper, codeIdx, funcArg, methodField: TXprVar;
-  i, paramStart: Int32;
   CC: TFFIABI;
   TSA: TStringArray;
 begin
@@ -404,6 +403,10 @@ begin
       'CreateCallback expects a lambda or method, got `%s`',
       [CandidateType.ToString()], FDocPos);
 
+  // none given: the one the function was declared with
+  if (Length(Args) = 1) and (ConventionName(LambdaType.CallingConvention) <> '') then
+    CC := StrToABI(LambdaType.CallingConvention);
+
   // Compile the lambda expression to get the runtime variable
   LambdaVar := Args[0].Compile(NullResVar, Flags).IfRefDeref(ctx);
 
@@ -422,30 +425,8 @@ begin
   end;
 
 
-  // Build the type descriptor at compile time. XXX same lifetime as the bytecode
-  TypeInfo := AllocMem(SizeOf(TXprCallbackTypeInfo));
-  TypeInfo^.ArgCount  := LambdaType.RealParamcount;
-  TypeInfo^.HasReturn := (LambdaType.ReturnType <> nil) and
-                         (LambdaType.ReturnType.BaseType <> xtUnknown);
-  TypeInfo^.ABI       := CC;
-
-  // Skip self param for type methods — same logic as XprBuildImport
-  paramStart := Length(LambdaType.Params) - TypeInfo^.ArgCount;
-  for i := 0 to TypeInfo^.ArgCount - 1 do
-  begin
-    TypeInfo^.ArgTypes[i] := LambdaType.Params[paramStart + i].BaseType;
-    TypeInfo^.ArgSizes[i] := XprTypeSize[TypeInfo^.ArgTypes[i]];
-  end;
-
-  if TypeInfo^.HasReturn then
-  begin
-    TypeInfo^.RetType := LambdaType.ReturnType.BaseType;
-    TypeInfo^.RetSize := XprTypeSize[TypeInfo^.RetType];
-  end;
-
-  // Transfer ownership to the intermediate code so the descriptor
-  // lives as long as the bytecode
-  ctx.Intermediate.AddNativeImport(TypeInfo);
+  // Build the type descriptor at compile time
+  TypeInfo := ctx.NewCallbackInfo(LambdaType, Ord(CC));
 
   ResultVar := ctx.GetTempVar(ctx.GetType(xtPointer));
 

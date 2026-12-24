@@ -89,6 +89,7 @@ type
     FEnumMemberTypes: array of XType;
     FNoArgFuncs:  array of string;       // routines without parameters: a bare name calls them
     FRoutineNames: TStringArray;         // every free routine so far: @Name is the routine itself
+    FHeaderKeys, FHeaderConvs: TStringArray; // headers with a calling convention: name(types), convention
     FNoAutoCall:  Boolean;               // parsing the operand of @
     FRecordCtors: TStringArray;          // 'rec.name' of every record constructor
     FClassStatics: TStringArray;         // 'class.name' of every class function / procedure
@@ -1122,7 +1123,7 @@ begin
       begin Next(); NextIf(tkSEMI); Result := S; end;
     'inline', 'jit', 'jitlow',
     'virtual', 'dynamic', 'abstract', 'reintroduce',
-    'stdcall', 'cdecl', 'pascal', 'register', 'safecall',
+    'stdcall', 'cdecl', 'winapi', 'pascal', 'register', 'safecall',
     'static', 'deprecated', 'experimental', 'platform':
       begin Next(); NextIf(tkSEMI); Result := S; end;
     'forward':
@@ -3157,8 +3158,8 @@ var
   ParamType:   XType;
   Annotations: XTree_ExprList;
   AnnotNode:   XTree_Annotation;
-  IsForward, isOperator, isProperty, AsgnOp, IsExtLib: Boolean;
-  CallConv: string;
+  IsForward, isOperator, isProperty, AsgnOp, IsExtLib, NoCallbacks: Boolean;
+  CallConv, HeaderKey: string;
   ModName:     string;
   TypeParams:  TStringArray;
   Doc:         TDocPos;
@@ -3275,6 +3276,7 @@ var
   SplitMods: TStringArray;
   S: string;
 begin
+  NoCallbacks := FContext.FSettings.NoCallbacks;
   Doc := DocPos;
   IsDestructor := (not IsConstructor) and
                   (XprCase(Current.Value) = 'destructor');
@@ -3472,6 +3474,8 @@ begin
     if (ModName = 'cdecl') or (ModName = 'stdcall') or (ModName = 'pascal') or
        (ModName = 'register') or (ModName = 'safecall') then
       CallConv := ModName
+    else if ModName = 'winapi' then
+      CallConv := 'stdcall'
     else
     if (ModName = 'inline') or (ModName = 'jit') or (ModName = 'jitlow') then
     begin
@@ -3496,6 +3500,34 @@ begin
   if AsgnOp then AddAnnot('autocast', nil);
 
   if ForceForward then IsForward := True;
+
+  // The convention of a routine with a body: native code calls it by its
+  // address (EmitNativePointer). The others are as good as FPC's own `register`.
+  // `cdecl` may stand in the header only: in the interface, a class, a `forward`.
+  if not IsExtLib then
+  begin
+    if NoCallbacks or ((CallConv <> 'cdecl') and (CallConv <> 'stdcall')) then CallConv := '';
+    HeaderKey := XprCase(TypePrefix + '.' + FuncName) + '(';
+    for i := 0 to High(ArgsTypes) do
+      if ArgsTypes[i] <> nil then HeaderKey += XprCase(ArgsTypes[i].ToString()) + ';';
+    if IsForward and (CallConv <> '') then
+    begin
+      FHeaderKeys  += HeaderKey;
+      FHeaderConvs += CallConv;
+    end
+    else if CallConv = '' then
+      for i := 0 to High(FHeaderKeys) do
+        if FHeaderKeys[i] = HeaderKey then CallConv := FHeaderConvs[i];
+    if (CallConv = '') and (not NoCallbacks) and (TypePrefix <> '') and (ClsName = '') then
+      for i := 0 to High(FMethodStubs) do
+        if FMethodStubs[i].Name = XprCase(TypePrefix + '.' + FuncName) then
+        begin
+          if Pos('cdecl;', FMethodStubs[i].Modifiers) > 0 then
+            CallConv := 'cdecl'
+          else if (Pos('stdcall;', FMethodStubs[i].Modifiers) > 0) or (Pos('winapi;', FMethodStubs[i].Modifiers) > 0) then
+            CallConv := 'stdcall';
+        end;
+  end;
 
   // `class function X: T; static;` declared in a record body: the stub said static
   StubStatic := False;
@@ -3631,6 +3663,8 @@ begin
     SetLength((Result as XTree_Function).TypeConstraints, Length((Result as XTree_Function).TypeParams));
     (Result as XTree_Function).Annotations   := Annotations;
     (Result as XTree_Function).IsForwardDecl := True;
+    (Result as XTree_Function).CallingConvention := CallConv;
+    (Result as XTree_Function).FSettings.NoCallbacks := NoCallbacks;
     FGenericParamNames := SavedGenParams;
     if HasDefaults then (Result as XTree_Function).ArgDefaults := ArgsDefaults;
     if TypePrefix <> '' then BindToType(Result as XTree_Function);
@@ -3734,6 +3768,8 @@ begin
   (Result as XTree_Function).TypeParams    := TypeParams;
   SetLength((Result as XTree_Function).TypeConstraints, Length((Result as XTree_Function).TypeParams));
   (Result as XTree_Function).Annotations := Annotations;
+  (Result as XTree_Function).CallingConvention := CallConv;
+  (Result as XTree_Function).FSettings.NoCallbacks := NoCallbacks; // not of a directive after the body
   (Result as XTree_Function).isProperty  := isProperty;
   if HasDefaults then (Result as XTree_Function).ArgDefaults := ArgsDefaults;
 
@@ -5635,6 +5671,11 @@ begin
         if (LValue is XTree_Identifier) and (StaticTypeOf(LValue) = nil) and
            IsRoutineName(XprCase(XTree_Identifier(LValue).Name)) then
           Exit(LValue);
+        // @TRec.Routine: a static one, not a call of it
+        if (LValue is XTree_Invoke) and (Length(XTree_Invoke(LValue).Args) = 0) and
+           (XTree_Invoke(LValue).Method is XTree_Identifier) and (Peek(-1).Token <> tkRPARENTHESES) and
+           (Copy(XTree_Identifier(XTree_Invoke(LValue).Method).Name, 1, 1) = '!') then
+          Exit(XTree_Invoke(LValue).Method);
         Result := XTree_UnaryOp.Create(op_Addr, LValue, FContext, Doc);
         // another unit's routine, or a procedure variable: decided when compiled
         XTree_UnaryOp(Result).RoutineIsAddr := True;

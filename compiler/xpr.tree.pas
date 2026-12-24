@@ -3926,6 +3926,12 @@ begin
 
   if IsReinterpretation then
   begin
+    // Pointer(@Cmp), PtrUInt(@Cmp) of a function with a calling convention
+    if (SourceVar.VarType is XType_Method) and (Self.ResType().BaseType in XprIntTypes) then
+      SourceVar := ctx.EmitNativePointer(SourceVar, ctx.GetType(xtPointer), Expression.FDocPos)
+    else
+      SourceVar := ctx.EmitNativePointer(SourceVar, Self.ResType(), Expression.FDocPos);
+
     // reinterpretation cast
     Result := SourceVar;
     Result.VarType := Self.ResType();
@@ -5374,7 +5380,8 @@ begin
   if method.ClassMethod and not (SelfType is XType_Class) then
     ctx.RaiseException('`virtual` and `override` only apply to methods of a class', FDocPos);
   method.RealParamcount := numRealParameters;
-  method.CallingConvention := Self.CallingConvention;
+  if not Self.FSettings.NoCallbacks or Self.Values.Contains('native') then
+    method.CallingConvention := Self.CallingConvention;
   method.AccessStyle    := EMethodType.mtMethod;
   method.IsAutocast     := Self.Values.Contains('autocast');
   method.IsCtor         := Self.isConstructor;
@@ -8386,7 +8393,10 @@ var
         finalArg := wrapper;
       end
       else if FuncType.Passing[paramIndex] = pbCopy then
-        finalArg := ctx.EmitUpcastIfNeeded(initialArg, expectedType, True);
+      begin
+        finalArg := ctx.EmitNativePointer(initialArg, expectedType, resolvedArgs[i].FDocPos);
+        finalArg := ctx.EmitUpcastIfNeeded(finalArg, expectedType, True);
+      end;
 
       // Check if we need to dynamic cast through a less preferred operator overload path
       // For powerful operator overloading
@@ -12040,6 +12050,22 @@ var
     Left := XTree_TypeCast.Create(ctx.GetType(xtDouble), Left, ctx, Left.FDocPos);
   end;
 
+  // Handler = @Cmp compares native pointers: Cmp as the pointer that it was
+  // when it was assigned to Handler. A check for nil needs none.
+  function AsNativePointer(Node, Other: XTree_Node): XTree_Node;
+  var
+    T, OtherT: XType;
+  begin
+    Result := Node;
+    T      := Node.ResType();
+    OtherT := Other.ResType();
+    if (T = nil) or (OtherT = nil) or (T.BaseType <> xtMethod) or not (T is XType_Method) or
+       (Other is XTree_Const) then Exit;
+    if (OtherT.BaseType = xtExternalMethod) or
+       ((OtherT.BaseType = xtPointer) and (XType_Method(T).CallingConvention <> '')) then
+      Result := XTree_TypeCast.Create(OtherT, Node, ctx, Node.FDocPos);
+  end;
+
 begin
   if Self.Left = nil then
     ctx.RaiseException('Left operand of binary operator cannot be nil', FDocPos);
@@ -12053,6 +12079,8 @@ begin
     begin
       TypeEmptyList(Left, Right);
       TypeEmptyList(Right, Left);
+      Left  := AsNativePointer(Left, Right);
+      Right := AsNativePointer(Right, Left);
     end;
     if OP = op_ADD then TypeAddedList();
     if RealDiv then WidenRealDiv();
@@ -13684,6 +13712,9 @@ begin
     Exit;
   end;
 
+  // a function with a calling convention becomes a native pointer
+  RightVar := ctx.EmitNativePointer(RightVar, LeftVar.VarType, Right.FDocPos);
+
   // Char to string is allowed by CanAssign but needs a real conversion;
   // a plain MOV would store the character as if it were a string pointer.
   if (LeftVar.VarType is XType_String) and (RightVar.VarType is XType_Char) then
@@ -14598,6 +14629,7 @@ begin
   NewNode.ArgDefaults    := CopyNodeArray(Self.ArgDefaults);
   NewNode.isProperty     := Self.isProperty;
   NewNode.isConstructor  := Self.isConstructor;
+  NewNode.CallingConvention := Self.CallingConvention;
   NewNode.IsForwardDecl  := Self.IsForwardDecl;
   NewNode.IsImplementation := Self.IsImplementation;
 

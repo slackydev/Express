@@ -75,7 +75,7 @@ uses
 
 const
   // Raise this when the format, or what the compiler puts in it, changes
-  UNIT_FILE_VERSION = 11;
+  UNIT_FILE_VERSION = 12;
   UNIT_FILE_MAGIC   = 'XPRUNIT';
   EXPORT_FILE_MAGIC = 'XPREXPORT';
   UNIT_FILE_EXT     = '.xpu';
@@ -530,7 +530,8 @@ var Flags: Int32;
 begin
   Flags := Ord(S.RangeChecks) or (Ord(S.CanInline) shl 1) or (Ord(S.InlineMarked) shl 2) or
            (Ord(S.Assertions) shl 3) or (Ord(S.NoHints) shl 4) or (Ord(S.NoWarnings) shl 5) or
-           (Ord(S.OneBasedStrings) shl 6) or (Ord(S.PascalInts) shl 7);
+           (Ord(S.OneBasedStrings) shl 6) or (Ord(S.PascalInts) shl 7) or
+           (Ord(S.NoCallbacks) shl 8);
   W.Put(Flags);
   W.Put(S.JIT);
   W.Put(S.Optimizations);
@@ -551,6 +552,7 @@ begin
   Result.NoWarnings      := (Flags and 32) <> 0;
   Result.OneBasedStrings := (Flags and 64) <> 0;
   Result.PascalInts      := (Flags and 128) <> 0;
+  Result.NoCallbacks     := (Flags and 256) <> 0;
   Result.JIT           := Int8(R.Get());
   Result.Optimizations := Int32(R.Get());
   Result.LoopDepth     := Int32(R.Get());
@@ -1118,7 +1120,7 @@ end;
 procedure TUnitWriter.PutGenericSettings(var W: TByteWriter; const S: TCompilerSettings);
 begin
   W.PutByte(Ord(S.RangeChecks) or (Ord(S.Assertions) shl 1) or (Ord(S.OneBasedStrings) shl 2) or
-            (Ord(S.PascalInts) shl 3));
+            (Ord(S.PascalInts) shl 3) or (Ord(S.NoCallbacks) shl 4));
   PutSettings(GenericSettings, S);
 end;
 
@@ -1314,6 +1316,7 @@ var
     Out_.PutBool(Info^.HasReturn);
     Out_.PutByte(Ord(Info^.RetType));
     Out_.PutByte(Ord(Info^.ABI));
+    Out_.PutBool(Info^.Shared);
   end;
 
   // -1 - the import that brought the section
@@ -2345,6 +2348,7 @@ var
     Info^.RetType   := EExpressBaseType(List.GetByte());
     if Info^.HasReturn then Info^.RetSize := XprTypeSize[Info^.RetType];
     Info^.ABI       := TFFIABI(List.GetByte());
+    Info^.Shared    := List.GetBool();
     Result := Info;
   end;
 

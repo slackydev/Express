@@ -1,0 +1,4 @@
+EXC: ExpressError: tests/diagnostics/callback_not_express.xpr:6:17: error: `THandler` is a native routine, and cannot be used as a `TFunc: func(Int64): Int64`: that type has no calling convention
+  6 | var f: TFunc := h
+    |                 ^
+--- stderr

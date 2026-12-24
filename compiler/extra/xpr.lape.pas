@@ -839,10 +839,12 @@ type
     procedure Invoke(Ret: Pointer; Args: PPointerArray);
   end;
 
+{$IFDEF EXPRESS}{$callbacks on}{$ENDIF} // C calls it
 procedure InvokeEvent(var Cif: TFFICif; Ret: Pointer; Args: PPointerArray; Event: Pointer); cdecl;
 begin
   TNativeEvent(Event).Invoke(Ret, Args);
 end;
+{$IFDEF EXPRESS}{$callbacks off}{$ENDIF}
 
 constructor TNativeEvent.Create(ACompiler: TExpressCompiler; const AMethod: TExpressMethod; const Event: TExpressCompiler.TEventType);
 var

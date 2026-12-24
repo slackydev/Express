@@ -22,6 +22,10 @@ unit xpr.ffi;
     Export  - give a script lambda to native code as a callback pointer
 
   Callback design:
+    Two ways to one: create_callback, freed by the script, and a function with
+    a calling convention where a native pointer is wanted. That one has a single
+    callback (XprSharedCallback), which is freed with the script.
+
     Each closure gets a dedicated TInterpreter (via NewForThread) plus a
     pre-built FFI CIF. ScanPrologue reads the bytecode prologue once at
     creation time and records the exact frame slot for each argument,
@@ -148,6 +152,8 @@ type
     // Serializes runs on the closure's interpreter (recursive: a callback
     // may re-enter itself through native code on the same thread).
     Lock:        TRTLCriticalSection;
+    Shared:      Boolean;  // see XprSharedCallback
+    ABI:         TFFIABI;
   end;
 
   TXprCallbackTypeInfo = packed record
@@ -158,6 +164,7 @@ type
     ArgSizes:  array[0..63] of Int32;
     ArgTypes:  array[0..63] of EExpressBaseType;
     ABI:       TFFIABI;
+    Shared:    Boolean;  // the one callback of a function, see XprSharedCallback
   end;
   PXprCallbackTypeInfo = ^TXprCallbackTypeInfo;
 
@@ -189,11 +196,20 @@ procedure XprFreeClosure(var Closure: PXprClosureData);
 procedure XprRegisterClosure(Closure: PXprClosureData);
 procedure XprUnregisterAndFreeClosure(FuncPtr: Pointer);
 
+// The native pointer to the function at FuncEntry, which has a calling
+// convention: made the first time, the same one after that. nil for nil.
+function XprSharedCallback(FuncEntry: PtrInt; TypeInfo: PXprCallbackTypeInfo): Pointer;
+
+// Frees those of a script, given by its bytecode
+procedure XprFreeSharedCallbacks(BC: Pointer);
+
+{$IFDEF EXPRESS}{$callbacks on}{$ENDIF} // C calls it
 procedure ExpressCallbackBinder(
   var Cif:      TFFICif;
       Ret:      Pointer;
       Args:     PPointerArray;
       UserData: Pointer); cdecl;
+{$IFDEF EXPRESS}{$callbacks off}{$ENDIF}
 
 function XprBuildImport(
   out   Import:   TXprNativeImport;
@@ -271,26 +287,101 @@ end;
 var
   GClosures:     array of PXprClosureData;
   GClosureCount: Int32 = 0;
+  GClosureLock:  TRTLCriticalSection; // script threads make and free them too
 
 procedure XprRegisterClosure(Closure: PXprClosureData);
 begin
-  if GClosureCount >= Length(GClosures) then
-    SetLength(GClosures, Max(8, Length(GClosures) * 2));
-  GClosures[GClosureCount] := Closure;
-  Inc(GClosureCount);
+  EnterCriticalSection(GClosureLock);
+  try
+    if GClosureCount >= Length(GClosures) then
+      SetLength(GClosures, Max(8, Length(GClosures) * 2));
+    GClosures[GClosureCount] := Closure;
+    Inc(GClosureCount);
+  finally
+    LeaveCriticalSection(GClosureLock);
+  end;
+end;
+
+// Call with GClosureLock held
+procedure FreeRegisteredClosure(Index: Int32);
+begin
+  XprFreeClosure(GClosures[Index]);
+  GClosures[Index] := GClosures[GClosureCount - 1];
+  Dec(GClosureCount);
 end;
 
 procedure XprUnregisterAndFreeClosure(FuncPtr: Pointer);
 var i: Int32;
 begin
-  for i := 0 to GClosureCount - 1 do
-    if GClosures[i]^.FFIFuncPtr = FuncPtr then
+  EnterCriticalSection(GClosureLock);
+  try
+    for i := 0 to GClosureCount - 1 do
+      if GClosures[i]^.FFIFuncPtr = FuncPtr then
+      begin
+        // a shared one may be in use elsewhere: it goes with the script
+        if not GClosures[i]^.Shared then FreeRegisteredClosure(i);
+        Exit;
+      end;
+  finally
+    LeaveCriticalSection(GClosureLock);
+  end;
+end;
+
+procedure XprFreeSharedCallbacks(BC: Pointer);
+var i: Int32;
+begin
+  EnterCriticalSection(GClosureLock);
+  try
+    for i := GClosureCount - 1 downto 0 do
+      if GClosures[i]^.Shared and (Pointer(GClosures[i]^.BC) = BC) then
+        FreeRegisteredClosure(i);
+  finally
+    LeaveCriticalSection(GClosureLock);
+  end;
+end;
+
+function XprSharedCallback(FuncEntry: PtrInt; TypeInfo: PXprCallbackTypeInfo): Pointer;
+var
+  i: Int32;
+  Data: PXprClosureData;
+  // as a closure record: the entry, and no captures
+  Lambda: record
+    Entry: PtrInt;
+    Count: SizeInt;
+    Refs:  Pointer;
+  end;
+begin
+  if FuncEntry = 0 then Exit(nil);
+  if not FFILoaded() then
+    raise Exception.Create('FFI module is not loaded!');
+
+  // an imported function (NOOP, NEWFRAME, FFICALL): its own address
+  if (FuncEntry + 2 <= GCurrentBC^.Code.High) and (GCurrentBC^.Code.Data[FuncEntry + 2].Code = bcFFICALL) then
+    Exit(PXprNativeImport(GCurrentBC^.Code.Data[FuncEntry + 2].Args[0].Data.Addr)^.Func);
+
+  EnterCriticalSection(GClosureLock);
+  try
+    for i := 0 to GClosureCount - 1 do
     begin
-      XprFreeClosure(GClosures[i]);
-      GClosures[i] := GClosures[GClosureCount - 1];
-      Dec(GClosureCount);
-      Exit;
+      Data := GClosures[i];
+      if Data^.Shared and (Data^.FuncEntry = FuncEntry) and (Data^.ABI = TypeInfo^.ABI) and
+         (Pointer(Data^.BC) = Pointer(GCurrentBC)) then
+        Exit(Data^.FFIFuncPtr);
     end;
+
+    Lambda.Entry := FuncEntry;
+    Lambda.Count := 0;
+    Lambda.Refs  := nil;
+    Data := XprCreateClosureFromTypeInfo(@Lambda, TypeInfo);
+    if Data = nil then
+      raise Exception.Create('Could not make a native callback for a function');
+    Data^.Shared := True;
+    Data^.ABI    := TypeInfo^.ABI;
+    XprRegisterClosure(Data);
+    Result := Data^.FFIFuncPtr;
+  finally
+    LeaveCriticalSection(GClosureLock);
+  end;
 end;
 
 // -- Type mapping --------------------------------------------------------------
@@ -677,7 +768,8 @@ begin
   Result := XprBuildImport(Import, Func, FuncType, ABI);
 end;
 
-procedure XprCallImport(var Interp: TInterpreter; var Import: TXprNativeImport);
+// Calls Func as Import describes it. Import may be in use by other threads.
+procedure CallNative(var Interp: TInterpreter; var Import: TXprNativeImport; Func: Pointer);
 var
   i, base, cifI: Int32;
   // +1 for possible FPCResult hidden arg, +64 for declared args
@@ -735,16 +827,23 @@ begin
 
   if Import.ShortResult > 0 then
   begin
-    ffi_call(Import.Cif, Import.Func, @Wide, PPointerArray(@ArgPtrs[0]));
+    ffi_call(Import.Cif, Func, @Wide, PPointerArray(@ArgPtrs[0]));
     Move(Wide, RetPtr^, Import.ShortResult);
   end
   else if Import.FPCResult then
     // Void C-level return; result delivered via hidden first arg
-    ffi_call(Import.Cif, Import.Func, nil, PPointerArray(@ArgPtrs[0]))
+    ffi_call(Import.Cif, Func, nil, PPointerArray(@ArgPtrs[0]))
   else if Import.ArgCount > 0 then
-    ffi_call(Import.Cif, Import.Func, RetPtr, PPointerArray(@ArgPtrs[0]))
+    ffi_call(Import.Cif, Func, RetPtr, PPointerArray(@ArgPtrs[0]))
   else
-    ffi_call(Import.Cif, Import.Func, RetPtr, nil);
+    ffi_call(Import.Cif, Func, RetPtr, nil);
+end;
+
+procedure XprCallImport(
+  var Interp: TInterpreter;
+  var Import: TXprNativeImport);
+begin
+  CallNative(Interp, Import, Import.Func);
 end;
 
 procedure XprCallDynamicImport(
@@ -758,9 +857,7 @@ begin
   FuncPtr := PPointer(Interp.ArgStack.Data[Interp.ArgStack.Count - 1])^;
   Dec(Interp.ArgStack.Count, 1);
 
-  Import.Func := FuncPtr;
-  XprCallImport(Interp, Import);
-  Import.Func := nil;   // leave shared struct clean
+  CallNative(Interp, Import, FuncPtr);
 end;
 
 // -- Prologue scanner ----------------------------------------------------------
@@ -874,7 +971,11 @@ begin
       Move(Args^[i]^, (Frame + Data^.ArgOffsets[i])^, Data^.ArgSizes[i]);
 
   if Data^.HasReturn then
+  begin
+    // Result starts as zero, as a call from Express has it
+    FillByte(Ret^, Data^.RetSize, 0);
     PPointer(Frame + Data^.RetOffset)^ := Ret;
+  end;
 
   for i := 0 to Data^.CaptureCount - 1 do
     PPointer(Frame + Data^.CaptureOffsets[i])^ := Data^.CaptureRefs[i];
@@ -951,6 +1052,7 @@ begin
   end;
 end;
 
+{$IFDEF EXPRESS}{$callbacks on}{$ENDIF} // C calls it
 procedure ExpressCallbackBinder(
   var Cif:      TFFICif;
       Ret:      Pointer;
@@ -986,6 +1088,7 @@ begin
     LeaveCriticalSection(Data^.Lock);
   end;
 end;
+{$IFDEF EXPRESS}{$callbacks off}{$ENDIF}
 
 // -- Closure creation ----------------------------------------------------------
 
@@ -1049,7 +1152,10 @@ begin
   instr := @GCurrentBC^.Code.Data[FuncEntry + 1]; // land on bcNEWFRAME
   // a body that calls other JIT bodies natively places their frames after
   // its own, on the VM stack: it needs a frame there, not the trampoline's
-  if (instr^.Code = bcNEWFRAME) and (instr^.Args[1].Pos = mpImm) and
+  // a shared callback may be called by several threads at once, and the
+  // trampoline has one frame for all calls
+  if (not TypeInfo^.Shared) and
+     (instr^.Code = bcNEWFRAME) and (instr^.Args[1].Pos = mpImm) and
      (instr^.Args[3].Pos <> mpImm) then
   begin
     // only route to JIT-FFI if the ABI is simple primitives/pointers
@@ -1422,6 +1528,9 @@ begin
   Closure := nil;
 end;
 
+initialization
+  InitCriticalSection(GClosureLock);
+
 finalization
   while GClosureCount > 0 do
   begin
@@ -1429,4 +1538,5 @@ finalization
     XprFreeClosure(GClosures[GClosureCount]);
   end;
   GClosures := nil;
+  DoneCriticalSection(GClosureLock);
 end.

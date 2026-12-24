@@ -240,6 +240,7 @@ uses
   xpr.Import.System,
   xpr.Utils,
   xpr.Cycles,
+  xpr.FFI,
   xpr.Tree;
 
 // --- TExpressBinder Implementation ---
@@ -449,9 +450,11 @@ end;
 
 // Drop what the previous run left behind before a new interpreter replaces
 // it. The JIT blocks stay: the bytecode's bcJIT ops still point at them, and
-// a re-run of the same script uses them.
+// a re-run of the same script uses them. The native pointers to functions with
+// a calling convention go: they run on that interpreter's globals.
 procedure TExpress.ReleaseRunState;
 begin
+  XprFreeSharedCallbacks(@FEmitter.Bytecode);
   if FInterpreter.CurrentException <> nil then
   begin
     FInterpreter.ReleaseException(FInterpreter.CurrentException);
@@ -462,6 +465,8 @@ end;
 procedure TExpress.ClearCompilation;
 var i: Int32;
 begin
+  XprFreeSharedCallbacks(@FEmitter.Bytecode);
+
   // the old bytecode goes away here, so its JIT blocks go with it
   if Length(FInterpreter.Data) <> 0 then
     FInterpreter.Free(FEmitter.Bytecode);

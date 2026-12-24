@@ -1,0 +1,6 @@
+// a function that uses variables of the one around it has no single address
+func Outer()
+  var n := 3
+  func Add(x: Int): Int; cdecl => x + n
+  var p: Pointer := Add
+Outer()

@@ -1,6 +1,11 @@
 (* basedefines *)
 {$mode objfpc}{$H+}
 {$zerobasedstrings off} // s[1] is the first char, also where Express compiles this source
+{$IFDEF EXPRESS}
+  // The native functions of the system library are `cdecl` for FPC, but here
+  // they are called as Express functions, by their address in the bytecode
+  {$callbacks off}
+{$ENDIF}
 {$modeswitch advancedrecords}
 {$macro on}
 {$inline on}

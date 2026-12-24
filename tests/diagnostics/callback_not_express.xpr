@@ -1,0 +1,6 @@
+// a native pointer is no Express function
+type THandler = func(Int): Int; cdecl
+type TFunc = func(Int): Int
+func Twice(x: Int): Int; cdecl => x * 2
+var h: THandler := Twice
+var f: TFunc := h

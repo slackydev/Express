@@ -1,0 +1,144 @@
+// A function with a calling convention is a native pointer where one is wanted:
+// passed, assigned or cast to a Pointer or to a routine type with a convention.
+// Calls of it from Express stay ordinary calls.
+{$assertions on}
+
+type PInt32 = ^Int32
+type TCmp   = func(PInt32, PInt32): Int32; cdecl
+type TSort  = func(Pointer, Int, Int, TCmp); cdecl    // (size_t is an Int)
+type TSortP = func(Pointer, Int, Int, Pointer); cdecl
+type TFold  = func(Int32): Int; cdecl
+type THandlers = record
+  cmp: TCmp
+  raw: Pointer
+
+var lib := LoadLib('libc.so.6')
+if lib = 0 then lib := LoadLib('msvcrt.dll')
+assert(lib != 0, 'no C library')
+var sort: TSort   := Pointer(GetProc(lib, 'qsort'))
+var sortp: TSortP := Pointer(GetProc(lib, 'qsort'))
+
+var calls := 0
+func Up(a, b: PInt32): Int32; cdecl
+  ref calls
+  calls += 1
+  return a^ - b^
+
+func Down(a, b: PInt32): Int32; cdecl => b^ - a^
+func DownRef(ref a, b: Int32): Int32; cdecl => b - a
+func Std(a: Int32): Int32; stdcall => a * 2
+func Mixed(a: Int8; b: Double; c: Single; d: Int64; e: Bool): Double; cdecl
+  if e then return a + b + c + d
+  return 0
+
+var sum: Int := 0
+func AddUp(x: Int32); cdecl
+  ref sum
+  sum += x
+
+func Numbers(): array of Int32
+  return [5, 3, 9, 1, 7, -4]
+
+func TestPassed()
+  ref sort, sortp, calls
+  var a := Numbers()
+  calls := 0
+  sort(addr(a[0]), a.Len(), 4, Up)
+  assert(a.ToStr() = '[-4, 1, 3, 5, 7, 9]', 'routine type')
+  assert(calls > 0)
+  sortp(addr(a[0]), a.Len(), 4, Down)
+  assert(a.ToStr() = '[9, 7, 5, 3, 1, -4]', 'Pointer')
+  sortp(addr(a[0]), a.Len(), 4, Up)
+  sortp(addr(a[0]), a.Len(), 4, DownRef)
+  assert(a.ToStr() = '[9, 7, 5, 3, 1, -4]', 'ref parameters')
+
+  // create_callback works as before, and its pointer goes to the same places
+  var cb := create_callback(Up)
+  sort(addr(a[0]), a.Len(), 4, cb)
+  free_callback(cb)
+  assert(a.ToStr() = '[-4, 1, 3, 5, 7, 9]', 'create_callback')
+
+func TestOnePointer()
+  var p: Pointer := Up
+  var c: TCmp := Up
+  assert(p != nil)
+  assert(p = Pointer(Up), 'the same each time')
+  assert(p = Up)
+  assert(c = Up)
+  assert(Up != nil)
+  assert(p != Pointer(Down))
+  free_callback(p)        // not the script's to free
+  var x: Int32 := 3
+  var y: Int32 := 8
+  assert(c(addr(x), addr(y)) = -5, 'called through the pointer')
+  assert(Up(addr(x), addr(y)) = -5, 'called directly')
+
+  var h: THandlers
+  h.cmp := Down
+  h.raw := Down
+  assert(h.cmp(addr(x), addr(y)) = 5)
+  assert(h.raw = Pointer(h.cmp))
+  var list: array of TCmp := [Up, Down]
+  assert(list[0](addr(x), addr(y)) + list[1](addr(x), addr(y)) = 0)
+
+  // a function value of Express's own, and the same one as a pointer
+  var f := Down
+  p := f
+  assert(p = Pointer(Down))
+  assert(f(addr(x), addr(y)) = 5)
+
+type TMixed = func(Int8, Double, Single, Int64, Bool): Double; cdecl
+type TAdd   = func(Int32); cdecl
+type TStd   = func(Int32): Int32; stdcall
+func TestTypes()
+  var m: TMixed := Mixed
+  assert(m(-3, 0.5, 0.25, 1000, True) = 997.75)
+  assert(m(-3, 0.5, 0.25, 1000, False) = 0)
+  ref sum
+  var add: TAdd := AddUp
+  add(40)
+  add(2)
+  assert(sum = 42, 'no result')
+  var s: TStd := Std
+  assert(s(-21) = -42)
+
+// a callback that calls itself through native code
+func Fib(n: Int32): Int; cdecl
+  if n < 2 then return n
+  var me: TFold := Fib
+  return me(n - 1) + me(n - 2)
+
+func TestReentry()
+  var f: TFold := Fib
+  assert(f(15) = 610)
+
+// one pointer, called by several threads at once
+func Triangle(n: Int32): Int; cdecl
+  for(var i := 1; i <= n; i += 1) do Result += i
+
+var right: Int32 := 0
+func Worker(id: Int)
+  ref right
+  var f: TFold := Triangle
+  for(var i := 1; i <= 3000; i += 1) do
+    var n := i % 50
+    if f(n) = n * (n + 1) div 2 then AtomicAdd(right, 1)
+
+func TestThreads()
+  ref right
+  var hs: array of Int
+  for(var k := 1; k <= 4; k += 1) do hs.Append(ThreadSpawn(Worker, k))
+  for(var i := 0; i < hs.Len(); i += 1) do ThreadJoin(hs[i])
+  assert(right = 4 * 3000, 'threads')
+
+TestPassed()
+TestOnePointer()
+TestTypes()
+TestReentry()
+TestThreads()
+
+var a := Numbers()
+sort(addr(a[0]), a.Len(), 4, Up)   // from the program itself, not a function
+assert(a.ToStr() = '[-4, 1, 3, 5, 7, 9]')
+FreeLib(lib)
+print 'test_callbacks OK'

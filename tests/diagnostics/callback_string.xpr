@@ -1,0 +1,4 @@
+// native code has no String to pass
+func Show(s: String); cdecl
+  print s
+var p: Pointer := Show

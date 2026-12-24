@@ -292,6 +292,22 @@ free_callback(cb) // manually managed instance for now
 print 'EnumWindows found {$count} windows'
 ```
 
+A function with a calling convention needs no `create_callback`: its name is a native pointer wherever a `Pointer`, or a function type with a convention, is wanted. In Pascal that is `@Cmp`.
+
+```pascal
+type PInt32 = ^Int32
+
+@native('msvcrt.dll::qsort')
+func qsort(base: Pointer; count, size: Int; cmp: func(PInt32, PInt32): Int32; cdecl); cdecl
+
+func Cmp(a, b: PInt32): Int32; cdecl => a^ - b^
+
+var list: array of Int32 = [5, 3, 9]
+qsort(addr(list[0]), list.Len(), SizeOf(Int32), Cmp)
+```
+
+Each such function has one pointer, made at its first use and freed with the script. Calling `Cmp` from the script is an ordinary call. A function without a convention, or with another one than the type has, is a compile error there, but not where a plain `Pointer` is wanted: that takes any address. A function that uses variables of the one around it still needs `create_callback`.
+
 
 ### Records and destructuring
 
