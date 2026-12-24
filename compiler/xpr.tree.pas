@@ -3183,6 +3183,11 @@ begin
     Self.VarType := Self.Expr.ResType();
     if Self.VarType = nil then
       ctx.RaiseExceptionFmt('Could not infer type for variable `%s`', [Self.Variables.Data[0].Name], FDocPos);
+
+    // Pascal's var P := @Cmp, of a routine with a calling convention: a native
+    // pointer, as FPC's @Cmp is (Express writes addr(Cmp) for that)
+    if FSettings.PascalInts and (ctx.NativePointerType(Self.VarType) <> nil) then
+      Self.VarType := ctx.NativePointerType(Self.VarType);
   end;
 
   // Track the exact variable indices we allocate
@@ -3420,7 +3425,7 @@ var
   begin
     case T.BaseType of
       xtSingle, xtDouble: Result := XTree_Float.Create('0.0', ctx, FDocPos);
-      xtPointer, xtArray, xtAnsiString, xtUnicodeString, xtMethod, xtClass:
+      xtPointer, xtArray, xtAnsiString, xtUnicodeString, xtMethod, xtExternalMethod, xtClass:
         Result := XTree_Pointer.Create('nil', ctx, FDocPos);
       xtRecord:
         begin

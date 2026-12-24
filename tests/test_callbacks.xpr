@@ -87,6 +87,44 @@ func TestOnePointer()
   assert(p = Pointer(Down))
   assert(f(addr(x), addr(y)) = 5)
 
+// addr(F) is the native pointer itself, and a call through it a native call
+func Inc1(n: Int32): Int; cdecl => n + 1
+func Plain(n: Int): Int => n * 3
+func MakeInc(): TFold
+  return addr(Inc1)
+
+func TestAddr()
+  ref sort
+  var temp := addr(Inc1)
+  assert(temp(4) = 5)
+  assert(addr(Inc1)(5) = 6)
+  assert(temp = addr(Inc1))
+  assert(Pointer(temp) = Pointer(Inc1))
+  var t: TFold := temp
+  assert(t(6) = 7)
+  var made := MakeInc()
+  assert(made = temp, 'a result')
+  var none: TFold
+  assert(none = nil)
+
+  var a := Numbers()
+  var cmp := addr(Up)
+  sort(addr(a[0]), a.Len(), 4, cmp)
+  assert(a.ToStr() = '[-4, 1, 3, 5, 7, 9]')
+  sort(addr(a[0]), a.Len(), 4, addr(Down))
+  assert(a.ToStr() = '[9, 7, 5, 3, 1, -4]')
+
+  var cb := create_callback(addr(Inc1))
+  assert(TFold(cb)(7) = 8)
+  free_callback(cb)
+
+  // of a function without a convention, or of a variable: where it is stored
+  var p := addr(Plain)
+  assert(p^(4) = 12)
+  var f := Inc1
+  var pf := addr(f)
+  assert(pf^(8) = 9)
+
 type TMixed = func(Int8, Double, Single, Int64, Bool): Double; cdecl
 type TAdd   = func(Int32); cdecl
 type TStd   = func(Int32): Int32; stdcall
@@ -133,6 +171,7 @@ func TestThreads()
 
 TestPassed()
 TestOnePointer()
+TestAddr()
 TestTypes()
 TestReentry()
 TestThreads()

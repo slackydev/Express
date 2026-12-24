@@ -51,6 +51,7 @@ type
   (* Represents the addr(x) intrinsic *)
   XTree_Addr = class(XTree_Invoke)
     FBound: XTree_Node; // addr(obj.Method): the XTree_BoundMethod it stands for
+    FNative: XType;     // addr(Cmp) of a routine with a calling convention: its native type
     function ResType(): XType; override;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags=[]): TXprVar; override;
   end;
@@ -145,7 +146,7 @@ begin
     xtSingle, xtDouble:
       DefaultValueNode := XTree_Float.Create('0.0', ctx, FDocPos);
 
-    xtPointer, xtArray, xtAnsiString, xtUnicodeString, xtMethod:
+    xtPointer, xtArray, xtAnsiString, xtUnicodeString, xtMethod, xtExternalMethod:
       DefaultValueNode := XTree_Pointer.Create('nil', ctx, FDocPos);
 
     xtRecord:
@@ -237,6 +238,19 @@ end;
 
 
 function XTree_Addr.ResType(): XType;
+
+  // Cmp, Unit::Cmp or TRec.Cmp itself, not a variable that holds the routine
+  function IsRoutineName(Node: XTree_Node; T: XType): Boolean;
+  var
+    Parts: TStringArray;
+  begin
+    if Node is XTree_Field then Node := XTree_Field(Node).Right;
+    if not (Node is XTree_Identifier) or not (T is XType_Method) or (XType_Method(T).Name = '') then
+      Exit(False);
+    Parts  := XprCase(XTree_Identifier(Node).Name).Split(['::']);
+    Result := XprCase(XType_Method(T).Name) = Parts[High(Parts)];
+  end;
+
 begin
   if FResType = nil then
   begin
@@ -247,6 +261,14 @@ begin
     if FBound <> nil then
     begin
       FResType := FBound.ResType();
+      Exit(FResType);
+    end;
+    FNative := nil;
+    if IsRoutineName(Args[0], Args[0].ResType()) then
+      FNative := ctx.NativePointerType(Args[0].ResType());
+    if FNative <> nil then
+    begin
+      FResType := FNative;
       Exit(FResType);
     end;
     FResType := XType_Pointer.Create(Args[0].ResType());
@@ -265,6 +287,8 @@ begin
   ResType();
   if FBound <> nil then
     Exit(FBound.Compile(Dest, Flags));
+  if FNative <> nil then
+    Exit(ctx.EmitNativePointer(Args[0].Compile(NullResVar, Flags), FNative, FDocPos));
 
   LeftVar := Args[0].CompileLValue(NullResVar);
 
@@ -348,6 +372,8 @@ begin
 
   if(not(MethodVar.VarType is XType_Lambda)) and (not(MethodVar.VarType is XType_Method)) then
     ctx.RaiseException('ThreadSpawn expect a lambda or a function argument', FDocPos);
+  if MethodVar.VarType.BaseType = xtExternalMethod then
+    ctx.RaiseException('ThreadSpawn expects an Express function, and this is a native pointer', FDocPos);
 
   HandleVar := Dest;
   if HandleVar = NullResVar then
@@ -365,6 +391,7 @@ end;
 
 function XTree_CreateCallback.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
+  Source:        XTree_Node;
   LambdaVar:     TXprVar;
   CandidateType: XType;
   LambdaType:    XType_Method;
@@ -389,7 +416,15 @@ begin
   end;
 
   // Resolve the method type at compile time from the expression's static type
-  CandidateType := Args[0].ResType();
+  // (of addr(Cmp), which is a native pointer already: of Cmp itself)
+  Source := Args[0];
+  CandidateType := Source.ResType();
+  if (Source is XTree_Invoke) and (XTree_Invoke(Source).Method is XTree_Identifier) and
+     (XprCase(XTree_Identifier(XTree_Invoke(Source).Method).Name) = 'addr') and
+     (Length(XTree_Invoke(Source).Args) = 1) and (CandidateType <> nil) and
+     (CandidateType.BaseType = xtExternalMethod) then
+    Source := XTree_Invoke(Source).Args[0];
+  CandidateType := Source.ResType();
   if CandidateType = nil then
     ctx.RaiseException('create_callback: cannot determine lambda type', FDocPos);
 
@@ -403,12 +438,15 @@ begin
       'CreateCallback expects a lambda or method, got `%s`',
       [CandidateType.ToString()], FDocPos);
 
+  if LambdaType.BaseType = xtExternalMethod then
+    ctx.RaiseException('create_callback expects an Express function, and this is a native pointer already', FDocPos);
+
   // none given: the one the function was declared with
   if (Length(Args) = 1) and (ConventionName(LambdaType.CallingConvention) <> '') then
     CC := StrToABI(LambdaType.CallingConvention);
 
   // Compile the lambda expression to get the runtime variable
-  LambdaVar := Args[0].Compile(NullResVar, Flags).IfRefDeref(ctx);
+  LambdaVar := Source.Compile(NullResVar, Flags).IfRefDeref(ctx);
 
   if CandidateType is XType_Method then
   begin

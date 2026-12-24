@@ -676,6 +676,7 @@ type
     procedure EmitStaticRefs(Arr: TXprVar; Inc: Boolean);
     function NewCallbackInfo(Sig: XType; ABI: Int32): Pointer{PXprCallbackTypeInfo};
     function EmitNativePointer(Func: TXprVar; TargetType: XType; DocPos: TDocPos): TXprVar;
+    function NativePointerType(Routine: XType): XType;
     function EmitUpcastIfNeeded(VarToCast: TXprVar; TargetType: XType; DerefIfUpcast:Boolean): TXprVar;
     procedure VarToDefault(TargetVar: TXprVar);
     procedure EmitRangeCheck(ArrVar, IndexVar, ExceptionVar: TXprVar; DocPos: TDocPos);
@@ -4423,6 +4424,30 @@ begin
   if Func.IsGlobal and IsInsideFunction() then Func.MemPos := mpGlobal;
   Result := GetTempVar(TargetType);
   Self.Emit(GetInstr(icCREATE_CALLBACK, [Func, Immediate(PtrInt(Info)), Result]), DocPos, FSettings);
+end;
+
+// The type of a pointer to the routine that native code can call, which is what
+// addr(Cmp) gives; nil when the routine has no calling convention.
+function TCompilerContext.NativePointerType(Routine: XType): XType;
+var
+  Method: XType_Method;
+  n: Int32;
+begin
+  Result := nil;
+  if not (Routine is XType_Method) or (Routine is XType_Lambda) then Exit;
+  if Routine.BaseType = xtExternalMethod then Exit(Routine);
+
+  Method := XType_Method(Routine);
+  if (Method.BaseType <> xtMethod) or Method.ClassMethod or
+     (ConventionName(Method.CallingConvention) = '') then Exit;
+
+  // hidden parameters are left out: EmitNativePointer refuses such a routine
+  n := Method.RealParamcount;
+  Result := XType_Method.Create('', System.Copy(Method.Params, 0, n), System.Copy(Method.Passing, 0, n),
+                                Method.ReturnType, False);
+  XType_Method(Result).CallingConvention := Method.CallingConvention;
+  Result.BaseType := xtExternalMethod;
+  AddManagedType(Result);
 end;
 
 function TCompilerContext.EmitUpcastIfNeeded(VarToCast: TXprVar; TargetType: XType; DerefIfUpcast: Boolean): TXprVar;

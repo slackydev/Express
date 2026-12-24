@@ -57,6 +57,11 @@ begin
   Result := F(x);
 end;
 
+function Chosen(): TCmp;
+begin
+  Result := @Up;
+end;
+
 var
   T: TTools;
   Calc: TCalc;
@@ -79,4 +84,12 @@ begin
   WriteLn(T.Cmp(@x, @y), ' ', Up(@x, @y));
   AbsPtr := @c_abs; // an imported routine: its own address
   WriteLn(AbsPtr(-7));
+
+  var Temp := @Up; // the native pointer itself: a call of it goes through FFI
+  WriteLn(Temp(@x, @y), ' ', Pointer(Temp) = Pointer(@Up));
+  qsort(@List[0], Length(List), SizeOf(Int32), Temp);
+  WriteLn(List);
+  var Down := @TTools.Down;
+  WriteLn(Down(@x, @y));
+  WriteLn(Chosen()(@y, @x));
 end.
