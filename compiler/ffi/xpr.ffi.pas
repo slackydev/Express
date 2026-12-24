@@ -63,9 +63,11 @@ uses
 
 procedure XprSetCurrentContext(var Interp: TInterpreter; var BC: TBytecode);
 procedure XprGetCurrentContext(out Interp: Pointer; out BC: Pointer);
-procedure XprRestoreCurrentContext(Interp, BC: Pointer);
-// Sets them and gives those there were
-procedure XprSwapCurrentContext(var Interp, BC: Pointer);
+// Sets them and gives those there were. Running: whether the interpreter runs,
+// on this thread. The last one stays set when it is done.
+procedure XprSwapCurrentContext(var Interp, BC: Pointer; var Running: Boolean);
+// What the swap gave
+procedure XprRestoreCurrentContext(Interp, BC: Pointer; Running: Boolean);
 procedure XprClearCurrentContext();
 
 // -- Type mapping --------------------------------------------------------------
@@ -274,6 +276,7 @@ threadvar
   GCurrent: record // one threadvar: to find it takes a call
     Interp: ^TInterpreter;
     BC:     ^TBytecode;
+    Running: Boolean;
   end;
 
 procedure XprSetCurrentContext(var Interp: TInterpreter; var BC: TBytecode);
@@ -288,30 +291,39 @@ begin
   BC     := GCurrent.BC;
 end;
 
-procedure XprRestoreCurrentContext(Interp, BC: Pointer);
+procedure XprRestoreCurrentContext(Interp, BC: Pointer; Running: Boolean);
+var P: ^Pointer;
 begin
-  GCurrent.Interp := Interp;
-  GCurrent.BC          := BC;
+  P := Pointer(@GCurrent);
+  PBoolean(@P[2])^ := Running;
+  if Interp = nil then Exit;
+  P[0] := Interp;
+  P[1] := BC;
 end;
 
-procedure XprSwapCurrentContext(var Interp, BC: Pointer);
+procedure XprSwapCurrentContext(var Interp, BC: Pointer; var Running: Boolean);
 var
   P: ^Pointer;
   OldInterp, OldBC: Pointer;
+  OldRunning: Boolean;
 begin
   P := Pointer(@GCurrent);
   OldInterp := P[0];
   OldBC     := P[1];
   P[0] := Interp;
   P[1] := BC;
-  Interp := OldInterp;
-  BC     := OldBC;
+  OldRunning := PBoolean(@P[2])^;
+  PBoolean(@P[2])^ := Running;
+  Interp  := OldInterp;
+  BC      := OldBC;
+  Running := OldRunning;
 end;
 
 procedure XprClearCurrentContext();
 begin
   GCurrent.Interp := nil;
   GCurrent.BC          := nil;
+  GCurrent.Running := False;
 end;
 
 // -- Closure registry ----------------------------------------------------------
@@ -975,16 +987,25 @@ begin
   if Copies <> nil then FreeMem(Copies);
 end;
 
+// To the interpreter, which raises the CallbackError in its place
+procedure RaiseCallbackError();
+begin
+  raise Exception.Create('An error in a callback');
+end;
+
 procedure XprCallImport(
   var Interp: TInterpreter;
   var Import: TXprNativeImport);
 begin
+  Interp.InNativeCall := True;
   {$IFNDEF xpr_NoNativeCall}
   if Import.Planned then
     CallPlanned(Interp, Import, Import.Func)
   else
   {$ENDIF}
     CallNative(Interp, Import, Import.Func);
+  Interp.InNativeCall := False;
+  if Interp.CallbackError <> nil then RaiseCallbackError();
 end;
 
 procedure XprCallDynamicImport(
@@ -998,12 +1019,15 @@ begin
   FuncPtr := PPointer(Interp.ArgStack.Data[Interp.ArgStack.Count - 1])^;
   Dec(Interp.ArgStack.Count, 1);
 
+  Interp.InNativeCall := True;
   {$IFNDEF xpr_NoNativeCall}
   if Import.Planned then
     CallPlanned(Interp, Import, FuncPtr)
   else
   {$ENDIF}
     CallNative(Interp, Import, FuncPtr);
+  Interp.InNativeCall := False;
+  if Interp.CallbackError <> nil then RaiseCallbackError();
 end;
 
 // -- Prologue scanner ----------------------------------------------------------
@@ -1128,8 +1152,10 @@ begin
 end;
 
 // Runs the callback body on the closure's interpreter from StartPC with
-// BasePtr = Frame, under RunSafe: script exceptions are handled or reported
-// there and native errors never unwind through the libffi frames. The
+// BasePtr = Frame, under RunSafe: exceptions never unwind through the native
+// frames. One that the callback does not handle makes its result zero, and is
+// raised where the script called the native function, once that has returned.
+// It is reported when no script did, such as on a thread of C's own. The
 // interpreter's registers and stacks are saved and restored, so a callback
 // that re-enters itself (callback -> native -> same callback) resumes the
 // outer run intact. Call with Data^.Lock held: it is left here, as one more
@@ -1148,6 +1174,8 @@ var
   SavedStart, SavedPC: PtrUInt;
   SavedIsThread: Boolean;
   SavedRunCode: Int32;
+  SavedUnhandled: Boolean;
+  SavedException: Pointer;
   SavedTry: Pointer; // not a dynamic array, which costs every call a try block
 begin
   Interp := Data^.Interp;
@@ -1162,6 +1190,8 @@ begin
   SavedPC       := Interp^.ProgramCounter;
   SavedIsThread := Interp^.IsThread;
   SavedRunCode  := Interp^.RunCode;
+  SavedUnhandled := Interp^.UnhandledError;
+  SavedException := Interp^.CurrentException;
   // the call starts with an empty try stack; an outer run's frames are
   // kept aside so this run's pushes don't overwrite them
   SavedTry := nil;
@@ -1185,6 +1215,11 @@ begin
     Interp^.SoftStopPending := False;
     Interp^.RunCode         := VM_RUNNING;
     Interp^.RunSafe(Data^.BC^, True);
+    if Interp^.UnhandledError and Data^.HasReturn and
+       not (Data^.RetType in [xtAnsiString, xtUnicodeString, xtArray, xtClass]) then
+      FillByte(PPointer(Frame + Data^.RetOffset)^^, Data^.RetSize, 0);
+    if Interp^.CurrentException <> nil then
+      Interp^.ReleaseException(Interp^.CurrentException);
   finally
     if SavedTry <> nil then
     begin
@@ -1202,8 +1237,42 @@ begin
     Interp^.ProgramCounter    := SavedPC;
     Interp^.IsThread          := SavedIsThread;
     Interp^.RunCode           := SavedRunCode;
+    Interp^.UnhandledError    := SavedUnhandled;
+    Interp^.CurrentException  := SavedException;
     LeaveCriticalSection(Data^.Lock);
   end;
+end;
+
+// There is no room left to run the callback. Call with Data^.Lock held.
+procedure CallbackOverflow(Data: PXprClosureData);
+const
+  MSG = 'Stack overflow: too many calls of a callback inside one another';
+var
+  Interp: ^TInterpreter;
+  SavedException, SavedTraceOf: Pointer;
+  SavedTraceCount: Int32;
+begin
+  Interp := Data^.Interp;
+  if not (GCurrent.Running and (Pointer(GCurrent.BC) = Pointer(Data^.BC)) and GCurrent.Interp^.InNativeCall) then
+  begin
+    if Assigned(Interp^.OnRuntimeError) then
+      Interp^.OnRuntimeError(MSG, NoDocPos, '')
+    else
+      WriteLn('Fatal: ', MSG);
+    Exit;
+  end;
+
+  // the runs below this one may be handling an exception
+  SavedException  := Interp^.CurrentException;
+  SavedTraceOf    := Interp^.ErrorTraceOf;
+  SavedTraceCount := Interp^.ErrorTraceCount;
+  Interp^.CurrentException := nil;
+  Interp^.ErrorTraceCount  := 0;
+  Interp^.RaiseFromTemplate(Interp^.NativeTemplates[nekStackOverflow], MSG);
+  GCurrent.Interp^.KeepCallbackError(Interp^);
+  Interp^.CurrentException := SavedException;
+  Interp^.ErrorTraceOf     := SavedTraceOf;
+  Interp^.ErrorTraceCount  := SavedTraceCount;
 end;
 
 {$IFDEF EXPRESS}{$callbacks on}{$ENDIF} // C calls it
@@ -1227,13 +1296,9 @@ begin
   if PtrUInt(Frame - @Interp^.Data[0]) + PtrUInt(Data^.FrameSize) + 2*SizeOf(Pointer)
      > PtrUInt(Length(Interp^.Data)) then
   begin
-    LeaveCriticalSection(Data^.Lock);
     if Data^.HasReturn then FillByte(Ret^, Data^.RetSize, 0);
-    // no script can run here and no exception may unwind through libffi
-    if Assigned(Interp^.OnRuntimeError) then
-      Interp^.OnRuntimeError('callback stack overflow (recursion too deep)', NoDocPos, '')
-    else
-      WriteLn('Fatal: callback stack overflow (recursion too deep)');
+    CallbackOverflow(Data);
+    LeaveCriticalSection(Data^.Lock);
     Exit;
   end;
   FillCallbackFrame(Data, Frame, Ret, Args);
@@ -1384,6 +1449,7 @@ begin
     Data^.Interp := AllocMem(SizeOf(TInterpreter));
     Data^.Interp^ := TInterpreter.NewForThread(
       GCurrent.Interp^, FuncEntry, GCurrent.BC^.Code.Size);
+    Data^.Interp^.IsCallback := True;
     Data^.BC        := GCurrent.BC;
     Data^.FuncEntry := FuncEntry;
     Data^.ArgCount  := TypeInfo^.ArgCount;
@@ -1477,6 +1543,7 @@ begin
   try
     Data^.Interp := AllocMem(SizeOf(TInterpreter));
     Data^.Interp^ := TInterpreter.NewForThread(MainInterp, FuncEntry, BC.Code.Size);
+    Data^.Interp^.IsCallback := True;
     Data^.BC        := @BC;
     Data^.FuncEntry := FuncEntry;
     Data^.ArgCount  := FuncType.RealParamcount;

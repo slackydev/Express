@@ -57,6 +57,9 @@ import 'tests/test_atomics.xpr'
 print 'Running test_callbacks:'
 import 'tests/test_callbacks.xpr'
 
+print 'Running test_callback_errors:'
+import 'tests/test_callback_errors.xpr'
+
 print 'Running test_exceptions:'
 import 'tests/test_exceptions.xpr'
 
