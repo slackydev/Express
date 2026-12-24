@@ -4622,6 +4622,17 @@ const
       if Result then Result := FType.TypeArgs[j].Equals(ExplicitTypeParams[j]);
   end;
 
+  function TakesExactly(FType: XType_Method): Boolean;
+  var
+    j, off: Int32;
+  begin
+    off := Ord(SelfType <> nil);
+    Result := Length(FType.Params) = Length(Arguments) + off;
+    for j := 0 to High(Arguments) do
+      if Result then
+        Result := (Arguments[j] <> nil) and FType.Params[j + off].Equals(Arguments[j]);
+  end;
+
   // Does a specialization take these arguments by converting a number to the
   // type of a type parameter? Same(300) after Same(Int8(1)) would cut 300.
   function ConvertsToTypeArg(Func: XType): Boolean;
@@ -4760,6 +4771,7 @@ const
       // a method needs its self: Foo(arr) is not arr.Foo()
       if (SelfType = nil) and FType.TypeMethod then Continue;
       if not HasTypeArgs(FType) then Continue;
+      if FType.ExactArgs and not TakesExactly(FType) then Continue;
       // Primary check: exact match, or fewer args if trailing params have defaults
       if Length(EffectiveArgs) > FType.RealParamcount then Continue;
       if HasNames then
@@ -4972,7 +4984,10 @@ begin
       intrinsic := Self.GenerateIntrinsics(name, arguments, selftype);
 
     if intrinsic <> nil then
-      Result := XTree_Function(intrinsic).MethodVar
+    begin
+      Result := XTree_Function(intrinsic).MethodVar;
+      if LName = 'format' then XType_Method(Result.VarType).ExactArgs := True;
+    end
     else if GetGeneric(generics) and not HiddenByRoutine(generics) and
             not (SkipFreeGenerics and (XTree_GenericFunction(generics).GenericFunction.SelfType = nil)) then
     begin
