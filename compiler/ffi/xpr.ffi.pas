@@ -106,8 +106,9 @@ type
     // The CIF entry is ffi_type_pointer; XprCallImport supplies an extra indirection
     // layer so ffi_call passes &(address-of-original) rather than (address-of-original).
     IsRef:           array[0..63] of Boolean;
-    // The size of one that C is given the address of as its own copy (records
-    // by value on x64 Windows), else 0. CopySize is theirs together.
+    // The size of one that C is given the address of as its own copy, else 0: a
+    // record by value on x64 Windows and on ARM64, where libffi makes no copy.
+    // CopySize is theirs together.
     CopySizes:       array[0..63] of Int32;
     CopySize:        Int32;
     // How to call it without libffi, see PlanNativeCall
@@ -635,6 +636,12 @@ begin
       S.Elems[i] := nil;
 end;
 
+procedure CopyFor(var Import: TXprNativeImport; Arg, Size: Int32);
+begin
+  Import.CopySizes[Arg] := Size;
+  Inc(Import.CopySize, (Size + 15) and not 15);
+end;
+
 function XprBuildHostImport(
   out   Import:   TXprNativeImport;
         Func:     Pointer;
@@ -749,7 +756,12 @@ begin
     if Import.IsRef[i] then
       Import.ArgTypes[cifI] := @ffi_type_pointer
     else
+    begin
       Import.ArgTypes[cifI] := ValueType(T);
+      {$IF NOT (DEFINED(CPUX86_64) OR DEFINED(CPUI386))}
+      if IsRecord(T) then CopyFor(Import, i, T.Size());
+      {$ENDIF}
+    end;
     Inc(cifI);
   end;
   Import.ArgCount := cifI;
@@ -783,10 +795,7 @@ begin
     T := FuncType.Params[First + i];
     if Import.IsRef[i] and (FuncType.Passing[First + i] <> pbRef) and
        not (T is XType_StaticArray) and not (T is XType_Set) then
-    begin
-      Import.CopySizes[i] := T.Size();
-      Inc(Import.CopySize, (T.Size() + 15) and not 15);
-    end;
+      CopyFor(Import, i, T.Size());
   end;
   if Import.CopySize > 0 then Import.Planned := False;
 end;
@@ -927,25 +936,23 @@ begin
 
   for i := 0 to Import.ExpressArgCount - 1 do
   begin
-    if Import.IsRef[i] then
+    // ArgStack.Data[base+i] is the address of the value (pushed by either bcPUSH
+    // on a value var or bcPUSHREF on a ref var)
+    RefStore[i] := Interp.ArgStack.Data[base + i];
+    if Import.CopySizes[i] > 0 then
     begin
-      // The ArgStack slot already holds the address-of-original (pushed by
-      // either bcPUSH on a value var or bcPUSHREF on a ref var - both result
-      // in "address of the actual value" sitting in ArgStack.Data[base+i]).
+      Move(PByte(RefStore[i])^, Copy^, Import.CopySizes[i]);
+      RefStore[i] := Copy;
+      Inc(Copy, (Import.CopySizes[i] + 15) and not 15);
+    end;
+
+    if Import.IsRef[i] then
       // For a pointer-typed CIF entry ffi_call reads *avalue[i], so we need
       // avalue[i] = &(address-of-original).  RefStore provides that level.
-      RefStore[i]  := Interp.ArgStack.Data[base + i];
-      if Import.CopySizes[i] > 0 then
-      begin
-        Move(PByte(RefStore[i])^, Copy^, Import.CopySizes[i]);
-        RefStore[i] := Copy;
-        Inc(Copy, (Import.CopySizes[i] + 15) and not 15);
-      end;
-      ArgPtrs[cifI] := @RefStore[i];
-    end else
-      // Value param: ArgStack.Data[base+i] = address of value slot.
-      // ffi reads *avalue[i] = the value itself.  Already correct.
-      ArgPtrs[cifI] := Interp.ArgStack.Data[base + i];
+      ArgPtrs[cifI] := @RefStore[i]
+    else
+      // Value param: ffi reads *avalue[i] = the value itself.
+      ArgPtrs[cifI] := RefStore[i];
 
     Inc(cifI);
   end;
