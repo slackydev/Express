@@ -140,6 +140,56 @@ func TestTypes()
   var s: TStd := Std
   assert(s(-21) = -42)
 
+// Native calls with arguments in registers of both kinds and on the stack:
+// through its pointer, each function gets what it gets when called directly
+func Ints(a, b, c, d, e, f, g, h, i, j: Int32): Int64; cdecl
+  Result := a + 2*b + 3*c + 4*d + 5*e + 6*f + 7*g + 8*h + 9*i + 10*j
+
+func Floats(a, b, c, d, e, f, g, h, i, j: Double): Double; cdecl
+  Result := a + 2*b + 3*c + 4*d + 5*e + 6*f + 7*g + 8*h + 9*i + 10*j
+
+func Both(a: Int8; b: Single; c: UInt8; d: Double; e: Int16; f: Single; g: UInt16; h: Double;
+          i: Int32; j: UInt32; k: Int64; l: Bool; m: Int8; n: Single; ref o: Int32): Double; cdecl
+  Result := a + 2*b + 3*c + 4*d + 5*e + 6*f + 7*g + 8*h + 9*i + 10.0*j + 11*k + 13*m + 14*n
+  if l then Result += 0.5
+  o += 1
+
+func Many(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, v, w, x, y, z: Int32): Int; cdecl
+  Result := a + b*2 + c*3 + n*5 + u*7 + v*11 + w*13 + x*17 + y*19 + z*23
+
+func RetI8(x: Int32): Int8; cdecl     => Int8(x)
+func RetU8(x: Int32): UInt8; cdecl    => UInt8(x)
+func RetI16(x: Int32): Int16; cdecl   => Int16(x)
+func RetU16(x: Int32): UInt16; cdecl  => UInt16(x)
+func RetU32(x: Int32): UInt32; cdecl  => UInt32(x)
+func RetF32(x: Int32): Single; cdecl  => x * 0.5
+func RetBool(x: Int32): Bool; cdecl   => x > 0
+
+func TestArguments()
+  var fi := addr(Ints)
+  assert(fi(1, -2, 3, -4, 5, -6, 7, -8, 9, -10) = Ints(1, -2, 3, -4, 5, -6, 7, -8, 9, -10))
+  var ff := addr(Floats)
+  assert(ff(1.5, -2, 3, -4, 5, -6, 7, -8, 9, -10.25) = Floats(1.5, -2, 3, -4, 5, -6, 7, -8, 9, -10.25))
+
+  var fb := addr(Both)
+  var n: Int32 := 0
+  var a := Both(-5, 0.5, 250, 1.25, -300, -2.5, 65000, 1e10, -70000, 4000000000, -5000000000, True, -7, 0.75, n)
+  var b := fb  (-5, 0.5, 250, 1.25, -300, -2.5, 65000, 1e10, -70000, 4000000000, -5000000000, True, -7, 0.75, n)
+  assert(a = b, 'mixed')
+  assert(n = 2, 'ref')
+
+  var fm := addr(Many)
+  assert(fm  (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,-26) =
+         Many(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,-26))
+
+  assert(addr(RetI8)(-5) = -5)
+  assert(addr(RetU8)(250) = 250)
+  assert(addr(RetI16)(-300) = -300)
+  assert(addr(RetU16)(65000) = 65000)
+  assert(addr(RetU32)(-1) = 4294967295)
+  assert(addr(RetF32)(3) = 1.5)
+  assert(addr(RetBool)(1) and not addr(RetBool)(0))
+
 // a callback that calls itself through native code
 func Fib(n: Int32): Int; cdecl
   if n < 2 then return n
@@ -173,6 +223,7 @@ TestPassed()
 TestOnePointer()
 TestAddr()
 TestTypes()
+TestArguments()
 TestReentry()
 TestThreads()
 

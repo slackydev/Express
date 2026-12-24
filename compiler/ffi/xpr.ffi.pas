@@ -57,13 +57,16 @@ uses
   xpr.Bytecode,
   xpr.Interpreter,
   xpr.Vartypes,
-  xpr.libffi;
+  xpr.libffi,
+  xpr.nativecall;
 
 // -- Context -------------------------------------------------------------------
 
 procedure XprSetCurrentContext(var Interp: TInterpreter; var BC: TBytecode);
 procedure XprGetCurrentContext(out Interp: Pointer; out BC: Pointer);
 procedure XprRestoreCurrentContext(Interp, BC: Pointer);
+// Sets them and gives those there were
+procedure XprSwapCurrentContext(var Interp, BC: Pointer);
 procedure XprClearCurrentContext();
 
 // -- Type mapping --------------------------------------------------------------
@@ -73,6 +76,14 @@ function XprTypeToFFIType(T: EExpressBaseType): PFFIType;
 // -- Import --------------------------------------------------------------------
 
 type
+  // How an argument gets into its slot: as the address on the ArgStack, or
+  // from there and widened to the whole slot
+  EArgLoad = (alAddress, al64, alInt32, alUInt32, alInt16, alUInt16, alInt8, alUInt8);
+  TNativeArg = record
+    Load: EArgLoad;
+    Slot: Byte;
+  end;
+
   TXprNativeImport = record
     Func:            Pointer;
     Cif:             TFFICif;
@@ -96,6 +107,13 @@ type
     // The CIF entry is ffi_type_pointer; XprCallImport supplies an extra indirection
     // layer so ffi_call passes &(address-of-original) rather than (address-of-original).
     IsRef:           array[0..63] of Boolean;
+    // How to call it without libffi, see PlanNativeCall
+    Planned:         Boolean;
+    StackSlots:      Int32;
+    FloatSlots:      Int32;
+    RetSize:         Int32;   // 0: none, or it goes to the address in slot 0
+    RetFloat:        Boolean;
+    Args:            array[0..MAX_NATIVE_SLOTS - 1] of TNativeArg;
   end;
   PXprNativeImport = ^TXprNativeImport;
 
@@ -255,31 +273,47 @@ uses
 // never sees (or races on) another thread's interpreter, and a finished
 // thread's freed interpreter is never used. Threadvars start out nil.
 threadvar
-  GCurrentInterpreter: ^TInterpreter;
-  GCurrentBC:          ^TBytecode;
+  GCurrent: record // one threadvar: to find it takes a call
+    Interp: ^TInterpreter;
+    BC:     ^TBytecode;
+  end;
 
 procedure XprSetCurrentContext(var Interp: TInterpreter; var BC: TBytecode);
 begin
-  GCurrentInterpreter := @Interp;
-  GCurrentBC          := @BC;
+  GCurrent.Interp := @Interp;
+  GCurrent.BC          := @BC;
 end;
 
 procedure XprGetCurrentContext(out Interp: Pointer; out BC: Pointer);
 begin
-  Interp := GCurrentInterpreter;
-  BC     := GCurrentBC;
+  Interp := GCurrent.Interp;
+  BC     := GCurrent.BC;
 end;
 
 procedure XprRestoreCurrentContext(Interp, BC: Pointer);
 begin
-  GCurrentInterpreter := Interp;
-  GCurrentBC          := BC;
+  GCurrent.Interp := Interp;
+  GCurrent.BC          := BC;
+end;
+
+procedure XprSwapCurrentContext(var Interp, BC: Pointer);
+var
+  P: ^Pointer;
+  OldInterp, OldBC: Pointer;
+begin
+  P := Pointer(@GCurrent);
+  OldInterp := P[0];
+  OldBC     := P[1];
+  P[0] := Interp;
+  P[1] := BC;
+  Interp := OldInterp;
+  BC     := OldBC;
 end;
 
 procedure XprClearCurrentContext();
 begin
-  GCurrentInterpreter := nil;
-  GCurrentBC          := nil;
+  GCurrent.Interp := nil;
+  GCurrent.BC          := nil;
 end;
 
 // -- Closure registry ----------------------------------------------------------
@@ -356,8 +390,8 @@ begin
     raise Exception.Create('FFI module is not loaded!');
 
   // an imported function (NOOP, NEWFRAME, FFICALL): its own address
-  if (FuncEntry + 2 <= GCurrentBC^.Code.High) and (GCurrentBC^.Code.Data[FuncEntry + 2].Code = bcFFICALL) then
-    Exit(PXprNativeImport(GCurrentBC^.Code.Data[FuncEntry + 2].Args[0].Data.Addr)^.Func);
+  if (FuncEntry + 2 <= GCurrent.BC^.Code.High) and (GCurrent.BC^.Code.Data[FuncEntry + 2].Code = bcFFICALL) then
+    Exit(PXprNativeImport(GCurrent.BC^.Code.Data[FuncEntry + 2].Args[0].Data.Addr)^.Func);
 
   EnterCriticalSection(GClosureLock);
   try
@@ -365,7 +399,7 @@ begin
     begin
       Data := GClosures[i];
       if Data^.Shared and (Data^.FuncEntry = FuncEntry) and (Data^.ABI = TypeInfo^.ABI) and
-         (Pointer(Data^.BC) = Pointer(GCurrentBC)) then
+         (Pointer(Data^.BC) = Pointer(GCurrent.BC)) then
         Exit(Data^.FFIFuncPtr);
     end;
 
@@ -417,6 +451,80 @@ end;
 
 // -- Import -------------------------------------------------------------------
 
+// Works out how to call it without libffi. Planned stays False when that cannot
+// be done: for a record by value or on another processor.
+procedure PlanNativeCall(var Import: TXprNativeImport; FuncType: XType_Method; ABI: TFFIABI);
+{$IFNDEF xpr_NoNativeCall}
+var
+  i, Ints, Floats, First: Int32;
+  T: PFFIType;
+  IsFloat: Boolean;
+begin
+  Import.Planned := False;
+  First := Ord(Import.FPCResult);
+  if (Import.ArgCount > MAX_NATIVE_SLOTS) or (ABI <> FFI_DEFAULT_ABI) then Exit;
+
+  Ints   := First;
+  Floats := 0;
+  Import.StackSlots := 0;
+  for i := First to Import.ArgCount - 1 do
+  begin
+    T := Import.ArgTypes[i];
+    with Import.Args[i - First] do
+    begin
+      IsFloat := (T = @ffi_type_float) or (T = @ffi_type_double);
+      if Import.IsRef[i - First] then Load := alAddress
+      else if (T = @ffi_type_pointer) or (T = @ffi_type_sint64) or (T = @ffi_type_uint64) or (T = @ffi_type_double) then Load := al64
+      else if (T = @ffi_type_uint32) or (T = @ffi_type_float) then Load := alUInt32
+      else if T = @ffi_type_sint32 then Load := alInt32
+      else if T = @ffi_type_sint16 then Load := alInt16
+      else if T = @ffi_type_uint16 then Load := alUInt16
+      else if T = @ffi_type_sint8  then Load := alInt8
+      else if T = @ffi_type_uint8  then Load := alUInt8
+      else Exit;
+
+      {$IFDEF WINDOWS}
+      Slot := i;
+      Import.StackSlots := Max(0, i + 1 - WIN64_SLOTS);
+      {$ELSE}
+      if IsFloat and (Floats < SYSV_FLOAT_SLOTS) then
+      begin
+        Slot := SYSV_INT_SLOTS + Floats;
+        Inc(Floats);
+      end
+      else if not IsFloat and (Ints < SYSV_INT_SLOTS) then
+      begin
+        Slot := Ints;
+        Inc(Ints);
+      end else
+      begin
+        Slot := SYSV_INT_SLOTS + SYSV_FLOAT_SLOTS + Import.StackSlots;
+        Inc(Import.StackSlots);
+      end;
+      {$ENDIF}
+    end;
+  end;
+  Import.FloatSlots := Floats;
+  if Import.StackSlots > MAX_STACK_SLOTS then Exit;
+
+  Import.RetSize  := 0;
+  Import.RetFloat := False;
+  if Import.HasReturn and not Import.FPCResult then
+  begin
+    T := Import.RetType;
+    if (T^._type = Ord(FFI_CTYPE_STRUCT)) or (T = @ffi_type_void) then Exit;
+    Import.RetFloat := (T = @ffi_type_float) or (T = @ffi_type_double);
+    Import.RetSize  := T^.size;
+    if Import.ShortResult > 0 then Import.RetSize := Import.ShortResult;
+  end;
+  Import.Planned := True;
+end;
+{$ELSE}
+begin
+  Import.Planned := False;
+end;
+{$ENDIF}
+
 // Its types are set
 function PrepareImport(var Import: TXprNativeImport; FuncType: XType_Method; ABI: TFFIABI): Boolean;
 var
@@ -438,6 +546,8 @@ begin
     Import.ArgCount,
     Import.RetType,
     ArgPtrs) = FFI_OK;
+
+  PlanNativeCall(Import, FuncType, ABI);
 end;
 
 function XprBuildImport(
@@ -768,6 +878,60 @@ begin
   Result := XprBuildImport(Import, Func, FuncType, ABI);
 end;
 
+{$IFNDEF xpr_NoNativeCall}
+// CallNative for an Import that is Planned. The callee may be back in here, on the
+// same interpreter: nothing of it is kept in Import, and the ArgStack is
+// popped before the call.
+procedure CallPlanned(var Interp: TInterpreter; var Import: TXprNativeImport; Func: Pointer);
+var
+  i, base: PtrInt;
+  Slots:   TNativeSlots;
+  Res:     TNativeResult;
+  RetPtr, Src: Pointer;
+  Stack:   PPointerArray;
+begin
+  base   := Interp.ArgStack.Count - Import.ExpressArgCount;
+  Stack  := @Interp.ArgStack.Data[0];
+  RetPtr := nil;
+  if Import.HasReturn then RetPtr := Stack^[base - 1];
+  if Import.FPCResult then Slots[0] := PtrInt(RetPtr);
+
+  for i := 0 to Import.ExpressArgCount - 1 do
+    with Import.Args[i] do
+    begin
+      Src := Stack^[base + i];
+      case Load of
+        alAddress: Slots[Slot] := PtrInt(Src);
+        al64:      Slots[Slot] := PInt64(Src)^;
+        alInt32:   Slots[Slot] := PInt32(Src)^;
+        alUInt32:  Slots[Slot] := PUInt32(Src)^;
+        alInt16:   Slots[Slot] := PInt16(Src)^;
+        alUInt16:  Slots[Slot] := PUInt16(Src)^;
+        alInt8:    Slots[Slot] := PInt8(Src)^;
+        alUInt8:   Slots[Slot] := PUInt8(Src)^;
+      end;
+    end;
+
+  Interp.ArgStack.Count := base - Ord(Import.HasReturn);
+
+  {$IFDEF WINDOWS}
+  CallWin64(Func, @Slots, Import.StackSlots, @Res);
+  {$ELSE}
+  CallSysV(Func, @Slots, Import.StackSlots, Import.FloatSlots, @Res);
+  {$ENDIF}
+
+  Src := @Res.Int;
+  if Import.RetFloat then Src := @Res.Float;
+  case Import.RetSize of
+    0: ;
+    1: PInt8(RetPtr)^  := PInt8(Src)^;
+    2: PInt16(RetPtr)^ := PInt16(Src)^;
+    4: PInt32(RetPtr)^ := PInt32(Src)^;
+    8: PInt64(RetPtr)^ := PInt64(Src)^;
+  end;
+end;
+{$ENDIF}
+
 // Calls Func as Import describes it. Import may be in use by other threads.
 procedure CallNative(var Interp: TInterpreter; var Import: TXprNativeImport; Func: Pointer);
 var
@@ -843,7 +1007,12 @@ procedure XprCallImport(
   var Interp: TInterpreter;
   var Import: TXprNativeImport);
 begin
-  CallNative(Interp, Import, Import.Func);
+  {$IFNDEF xpr_NoNativeCall}
+  if Import.Planned then
+    CallPlanned(Interp, Import, Import.Func)
+  else
+  {$ENDIF}
+    CallNative(Interp, Import, Import.Func);
 end;
 
 procedure XprCallDynamicImport(
@@ -857,7 +1026,12 @@ begin
   FuncPtr := PPointer(Interp.ArgStack.Data[Interp.ArgStack.Count - 1])^;
   Dec(Interp.ArgStack.Count, 1);
 
-  CallNative(Interp, Import, FuncPtr);
+  {$IFNDEF xpr_NoNativeCall}
+  if Import.Planned then
+    CallPlanned(Interp, Import, FuncPtr)
+  else
+  {$ENDIF}
+    CallNative(Interp, Import, FuncPtr);
 end;
 
 // -- Prologue scanner ----------------------------------------------------------
@@ -986,7 +1160,8 @@ end;
 // there and native errors never unwind through the libffi frames. The
 // interpreter's registers and stacks are saved and restored, so a callback
 // that re-enters itself (callback -> native -> same callback) resumes the
-// outer run intact. Call with Data^.Lock held.
+// outer run intact. Call with Data^.Lock held: it is left here, as one more
+// try block would be a good part of what a callback costs.
 //   FrameInStack: Frame lies at the interpreter's stack top (the frame then
 //                 takes stack room); otherwise it is the JIT path's buffer.
 //   TryHandler:   >= 0 pushes the body's own IncTry frame first (resuming
@@ -1001,7 +1176,7 @@ var
   SavedStart, SavedPC: PtrUInt;
   SavedIsThread: Boolean;
   SavedRunCode: Int32;
-  SavedTry: array of TCallFrame;
+  SavedTry: Pointer; // not a dynamic array, which costs every call a try block
 begin
   Interp := Data^.Interp;
 
@@ -1019,7 +1194,10 @@ begin
   // kept aside so this run's pushes don't overwrite them
   SavedTry := nil;
   if SavedTryTop >= 0 then
-    SavedTry := Copy(Interp^.TryStack.Frames, 0, SavedTryTop + 1);
+  begin
+    SavedTry := GetMem((SavedTryTop + 1) * SizeOf(TCallFrame));
+    Move(Interp^.TryStack.Frames[0], SavedTry^, (SavedTryTop + 1) * SizeOf(TCallFrame));
+  end;
 
   try
     if FrameInStack then
@@ -1036,8 +1214,11 @@ begin
     Interp^.RunCode         := VM_RUNNING;
     Interp^.RunSafe(Data^.BC^, True);
   finally
-    if SavedTryTop >= 0 then
-      Move(SavedTry[0], Interp^.TryStack.Frames[0], (SavedTryTop + 1) * SizeOf(TCallFrame));
+    if SavedTry <> nil then
+    begin
+      Move(SavedTry^, Interp^.TryStack.Frames[0], (SavedTryTop + 1) * SizeOf(TCallFrame));
+      FreeMem(SavedTry);
+    end;
     Interp^.StackPtr          := SavedStackPtr;
     Interp^.BasePtr           := SavedBasePtr;
     Interp^.MemBases[mpLocal] := SavedBasePtr;
@@ -1049,6 +1230,7 @@ begin
     Interp^.ProgramCounter    := SavedPC;
     Interp^.IsThread          := SavedIsThread;
     Interp^.RunCode           := SavedRunCode;
+    LeaveCriticalSection(Data^.Lock);
   end;
 end;
 
@@ -1067,26 +1249,23 @@ begin
   Interp := Data^.Interp;
 
   EnterCriticalSection(Data^.Lock);
-  try
-    // Build the frame at the interpreter's stack top, not at Data[0]: a
-    // recursive callback must not overwrite the frame of the one below it.
-    Frame := Interp^.StackPtr;
-    if PtrUInt(Frame - @Interp^.Data[0]) + PtrUInt(Data^.FrameSize) + 2*SizeOf(Pointer)
-       > PtrUInt(Length(Interp^.Data)) then
-    begin
-      // no script can run here and no exception may unwind through libffi
-      if Assigned(Interp^.OnRuntimeError) then
-        Interp^.OnRuntimeError('callback stack overflow (recursion too deep)', NoDocPos, '')
-      else
-        WriteLn('Fatal: callback stack overflow (recursion too deep)');
-      if Data^.HasReturn then FillByte(Ret^, Data^.RetSize, 0);
-      Exit;
-    end;
-    FillCallbackFrame(Data, Frame, Ret, Args);
-    RunCallbackBody(Data, Frame, True, Data^.BodyEntry, -1);
-  finally
+  // Build the frame at the interpreter's stack top, not at Data[0]: a
+  // recursive callback must not overwrite the frame of the one below it.
+  Frame := Interp^.StackPtr;
+  if PtrUInt(Frame - @Interp^.Data[0]) + PtrUInt(Data^.FrameSize) + 2*SizeOf(Pointer)
+     > PtrUInt(Length(Interp^.Data)) then
+  begin
     LeaveCriticalSection(Data^.Lock);
+    if Data^.HasReturn then FillByte(Ret^, Data^.RetSize, 0);
+    // no script can run here and no exception may unwind through libffi
+    if Assigned(Interp^.OnRuntimeError) then
+      Interp^.OnRuntimeError('callback stack overflow (recursion too deep)', NoDocPos, '')
+    else
+      WriteLn('Fatal: callback stack overflow (recursion too deep)');
+    Exit;
   end;
+  FillCallbackFrame(Data, Frame, Ret, Args);
+  RunCallbackBody(Data, Frame, True, Data^.BodyEntry, -1); // leaves the lock
 end;
 {$IFDEF EXPRESS}{$callbacks off}{$ENDIF}
 
@@ -1139,7 +1318,7 @@ var
 begin
   Result := nil;
   if not FFILoaded() then Exit;
-  if GCurrentInterpreter = nil then
+  if GCurrent.Interp = nil then
     raise Exception.Create('XprSetCurrentContext must be called before creating callbacks');
 
   // Extract closure details directly from the Lambda record
@@ -1149,7 +1328,7 @@ begin
 
   {$IFNDEF xpr_NoFFIJIT} {$IFNDEF xpr_NoX64_FFI}
   // check if the JIT tagged this function!
-  instr := @GCurrentBC^.Code.Data[FuncEntry + 1]; // land on bcNEWFRAME
+  instr := @GCurrent.BC^.Code.Data[FuncEntry + 1]; // land on bcNEWFRAME
   // a body that calls other JIT bodies natively places their frames after
   // its own, on the VM stack: it needs a frame there, not the trampoline's
   // a shared callback may be called by several threads at once, and the
@@ -1159,13 +1338,13 @@ begin
      (instr^.Args[3].Pos <> mpImm) then
   begin
     // only route to JIT-FFI if the ABI is simple primitives/pointers
-    if IsSafeForJitFFI(TypeInfo) and not ChangesRefcounts(GCurrentBC^, FuncEntry + 1) then
+    if IsSafeForJitFFI(TypeInfo) and not ChangesRefcounts(GCurrent.BC^, FuncEntry + 1) then
     begin
       JitPtr := Pointer(instr^.Args[1].Data.Addr);
 
       // reroute entirely to the faster native x64 emitter
       Result := XprCreateJITClosure(
-        GCurrentInterpreter^, GCurrentBC^, FuncEntry, TypeInfo,
+        GCurrent.Interp^, GCurrent.BC^, FuncEntry, TypeInfo,
         JitPtr, CaptureRefs, CaptureCount
       );
       // no need to copy captures, the JIT trampoline baked them in natively!
@@ -1180,8 +1359,8 @@ begin
   try
     Data^.Interp := AllocMem(SizeOf(TInterpreter));
     Data^.Interp^ := TInterpreter.NewForThread(
-      GCurrentInterpreter^, FuncEntry, GCurrentBC^.Code.Size);
-    Data^.BC        := GCurrentBC;
+      GCurrent.Interp^, FuncEntry, GCurrent.BC^.Code.Size);
+    Data^.BC        := GCurrent.BC;
     Data^.FuncEntry := FuncEntry;
     Data^.ArgCount  := TypeInfo^.ArgCount;
     Data^.HasReturn := TypeInfo^.HasReturn;
@@ -1202,7 +1381,7 @@ begin
       Data^.FFIArgTypes[i] := XprTypeToFFIType(TypeInfo^.ArgTypes[i]);
     end;
 
-    ScanPrologue(Data, GCurrentBC^);
+    ScanPrologue(Data, GCurrent.BC^);
 
     if Data^.HasReturn then
       RetPtr := XprTypeToFFIType(Data^.RetType)
@@ -1228,7 +1407,7 @@ begin
 
     // {<<< JIT-DIRECT [libffi layers the x64 jit body]
     {$IFNDEF xpr_NoFFIJIT}
-    if TryLinkJITBody(Data, GCurrentBC^) then
+    if TryLinkJITBody(Data, GCurrent.BC^) then
       BinderProc := @JitDirectBinder
     else
     {$ENDIF}
@@ -1363,10 +1542,10 @@ function XprCreateClosureFromRaw(
   FuncType:  XType_Method;
   ABI:       TFFIABI): PXprClosureData;
 begin
-  if GCurrentInterpreter = nil then
+  if GCurrent.Interp = nil then
     raise Exception.Create('XprSetCurrentContext must be called before creating callbacks');
   Result := XprCreateClosure(
-    GCurrentInterpreter^, GCurrentBC^, FuncEntry, FuncType, ABI);
+    GCurrent.Interp^, GCurrent.BC^, FuncEntry, FuncType, ABI);
 end;
 
 
@@ -1495,11 +1674,7 @@ begin
       if (Data^.JitPC > Data^.BodyEntry) and (EntryIns^.Code = bcIncTry) then
         Handler := EntryIns^.Args[0].Data.Addr;
       EnterCriticalSection(Data^.Lock);
-      try
-        RunCallbackBody(Data, Frame, False, Data^.JitPC + BailOut - 1, Handler);
-      finally
-        LeaveCriticalSection(Data^.Lock);
-      end;
+      RunCallbackBody(Data, Frame, False, Data^.JitPC + BailOut - 1, Handler); // leaves the lock
     end;
   finally
     if Frame <> @Local[0] then FreeMem(Frame);

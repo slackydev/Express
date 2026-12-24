@@ -82,6 +82,7 @@ type
     function IsBasicInstruction(i: Int32): Boolean;
 
     procedure Fuse();
+    procedure CallImportsDirectly();
     procedure FuseCalls();
     procedure Sweep();
     procedure UpdateJumpsAtIR(InsertAt, Offset: Int32);
@@ -277,6 +278,7 @@ begin
   end;
 
   Fuse();
+  CallImportsDirectly();
   FuseCalls();
   Sweep();
 
@@ -954,6 +956,97 @@ begin
       Bytecode.Code.Data[i+1].Code := bcERROR;
       Inc(removals);
     end;
+  end;
+end;
+
+(*
+  An imported function is NOOP; NEWFRAME; FFICALL; RET around the native one,
+  so that it can be a function value. A call of it by name does the FFICALL
+  itself: the arguments are on the ArgStack the same way.
+
+  Not when the script may have put another function in its place. Its variable
+  is then used other than to call it or to copy it, in a function as mpGlobal
+  and at the top level (where globals are locals) as either.
+*)
+procedure TBytecodeEmitter.CallImportsDirectly();
+var
+  Imports: array of record Loc: PtrInt; Code: Int32; end; // Code < 0: not to be trusted
+  InFunction: array of Boolean;
+  i, j, k: Int32;
+  Instr: ^TBytecodeInstruction;
+
+  // the import whose variable these bytes are in, or -1 (Imports is sorted)
+  function ImportAt(Loc: PtrInt): Int32;
+  var lo, hi, mid: Int32;
+  begin
+    lo := 0;
+    hi := Length(Imports);
+    while lo < hi do
+    begin
+      mid := (lo + hi) div 2;
+      if Imports[mid].Loc <= Loc - SizeOf(Pointer) then lo := mid + 1 else hi := mid;
+    end;
+    Result := -1;
+    if (lo < Length(Imports)) and (Imports[lo].Loc < Loc + SizeOf(Pointer)) then Result := lo;
+  end;
+
+  function OnlyRead(Code: EBytecode; Arg: Int32): Boolean;
+  begin
+    Result := ((Code >= bcMOV) and (Code <= bcMOVF64_f64) and (Arg > 0)) or
+              ((Code = bcCREATE_CALLBACK) and (Arg = 0));
+  end;
+
+begin
+  Imports := nil;
+  for i := 0 to High(Bytecode.FunctionTable) do
+  begin
+    k := Bytecode.FunctionTable[i].CodeLocation;
+    if (Bytecode.FunctionTable[i].ClassID <> -1) or (k + 2 > Bytecode.Code.High) or
+       (Bytecode.Code.Data[k + 1].Code <> bcNEWFRAME) or (Bytecode.Code.Data[k + 2].Code <> bcFFICALL) then Continue;
+    SetLength(Imports, Length(Imports) + 1);
+    j := High(Imports); // nearly always the place for it
+    while (j > 0) and (Imports[j - 1].Loc > PtrInt(Bytecode.FunctionTable[i].DataLocation)) do
+    begin
+      Imports[j] := Imports[j - 1];
+      Dec(j);
+    end;
+    Imports[j].Loc  := PtrInt(Bytecode.FunctionTable[i].DataLocation);
+    Imports[j].Code := k + 2;
+  end;
+  if Length(Imports) = 0 then Exit;
+
+  SetLength(InFunction, Bytecode.Code.Size);
+  for i := 0 to High(InFunction) do InFunction[i] := False;
+  for i := 0 to High(Bytecode.FunctionTable) do
+  begin
+    k := Bytecode.FunctionTable[i].CodeLocation;
+    if (k + 1 > Bytecode.Code.High) or (Bytecode.Code.Data[k + 1].Code <> bcNEWFRAME) then Continue;
+    j := k + 2;
+    while (j <= Bytecode.Code.High) and not (Bytecode.Code.Data[j].Code in [bcRET_RAISE, bcNEWFRAME]) do Inc(j);
+    if (j <= Bytecode.Code.High) and (Bytecode.Code.Data[j].Code = bcRET_RAISE) then
+      for j := k to j do InFunction[j] := True;
+  end;
+
+  for i := 0 to Bytecode.Code.High do
+  begin
+    Instr := @Bytecode.Code.Data[i];
+    if Instr^.Code = bcERROR then Continue;
+    for j := 0 to Min(Instr^.nArgs - 1, High(Instr^.Args)) do
+    begin
+      if not ((Instr^.Args[j].Pos = mpGlobal) or ((Instr^.Args[j].Pos = mpLocal) and not InFunction[i])) then Continue;
+      if (j = 0) and (Instr^.Code = bcINVOKE) or OnlyRead(Instr^.Code, j) then Continue;
+      k := ImportAt(PtrInt(Instr^.Args[j].Data.Addr));
+      if k >= 0 then Imports[k].Code := -1;
+    end;
+  end;
+
+  for i := 0 to Bytecode.Code.High do
+  begin
+    Instr := @Bytecode.Code.Data[i];
+    if (Instr^.Code <> bcINVOKE) or (Instr^.Args[0].Pos <> mpGlobal) then Continue;
+    k := ImportAt(PtrInt(Instr^.Args[0].Data.Addr));
+    if (k >= 0) and (Imports[k].Loc = PtrInt(Instr^.Args[0].Data.Addr)) and (Imports[k].Code >= 0) then
+      Instr^ := Bytecode.Code.Data[Imports[k].Code];
   end;
 end;
 

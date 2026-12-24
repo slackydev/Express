@@ -55,20 +55,24 @@ threadvar
   Depth: Int32; // of this thread's calls into the VM
 
 procedure XprEnterVM(Counted: Boolean = False);
+var D: PInt32;
 begin
-  if (Depth = 0) and not Counted then
+  D := @Depth; // once: to find a threadvar takes a call
+  if (D^ = 0) and not Counted then
   begin
     EnterCriticalSection(Lock);
     InterlockedIncrement(XprVMThreads);
     LeaveCriticalSection(Lock);
   end;
-  Inc(Depth);
+  Inc(D^);
 end;
 
 procedure XprLeaveVM();
+var D: PInt32;
 begin
-  Dec(Depth);
-  if Depth = 0 then InterlockedDecrement(XprVMThreads);
+  D := @Depth;
+  Dec(D^);
+  if D^ = 0 then InterlockedDecrement(XprVMThreads);
 end;
 
 function Slot(Obj: Pointer): PSizeInt; inline;
