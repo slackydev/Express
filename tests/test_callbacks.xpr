@@ -145,6 +145,7 @@ func TestTypes()
 func Ints(a, b, c, d, e, f, g, h, i, j: Int32): Int64; cdecl
   Result := a + 2*b + 3*c + 4*d + 5*e + 6*f + 7*g + 8*h + 9*i + 10*j
 
+{$jit max} // create_callback has a way of its own to such functions
 func Floats(a, b, c, d, e, f, g, h, i, j: Double): Double; cdecl
   Result := a + 2*b + 3*c + 4*d + 5*e + 6*f + 7*g + 8*h + 9*i + 10*j
 
@@ -153,6 +154,7 @@ func Both(a: Int8; b: Single; c: UInt8; d: Double; e: Int16; f: Single; g: UInt1
   Result := a + 2*b + 3*c + 4*d + 5*e + 6*f + 7*g + 8*h + 9*i + 10.0*j + 11*k + 13*m + 14*n
   if l then Result += 0.5
   o += 1
+{$jit auto}
 
 func Many(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, v, w, x, y, z: Int32): Int; cdecl
   Result := a + b*2 + c*3 + n*5 + u*7 + v*11 + w*13 + x*17 + y*19 + z*23
@@ -165,6 +167,8 @@ func RetU32(x: Int32): UInt32; cdecl  => UInt32(x)
 func RetF32(x: Int32): Single; cdecl  => x * 0.5
 func RetBool(x: Int32): Bool; cdecl   => x > 0
 
+type TFloats = func(Double, Double, Double, Double, Double, Double, Double, Double, Double, Double): Double; cdecl
+type TBoth   = func(Int8, Single, UInt8, Double, Int16, Single, UInt16, Double, Int32, UInt32, Int64, Bool, Int8, Single, Pointer): Double; cdecl
 func TestArguments()
   var fi := addr(Ints)
   assert(fi(1, -2, 3, -4, 5, -6, 7, -8, 9, -10) = Ints(1, -2, 3, -4, 5, -6, 7, -8, 9, -10))
@@ -177,6 +181,15 @@ func TestArguments()
   var b := fb  (-5, 0.5, 250, 1.25, -300, -2.5, 65000, 1e10, -70000, 4000000000, -5000000000, True, -7, 0.75, n)
   assert(a = b, 'mixed')
   assert(n = 2, 'ref')
+
+  var cf := create_callback(Floats)
+  assert(TFloats(cf)(1.5, -2, 3, -4, 5, -6, 7, -8, 9, -10.25) = Floats(1.5, -2, 3, -4, 5, -6, 7, -8, 9, -10.25))
+  free_callback(cf)
+  var cb := create_callback(Both)
+  a := TBoth(cb)(-5, 0.5, 250, 1.25, -300, -2.5, 65000, 1e10, -70000, 4000000000, -5000000000, True, -7, 0.75, addr(n))
+  free_callback(cb)
+  assert(a = b, 'mixed, create_callback')
+  assert(n = 3, 'ref, create_callback')
 
   var fm := addr(Many)
   assert(fm  (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,-26) =

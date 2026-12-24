@@ -86,7 +86,6 @@
   {$DEFINE xpr_NoNativeCall} // it is in assembler
 {$ENDIF}
 
-// UNTESTED:
-{$IFDEF UNIX}
+{$IFNDEF CPUX86_64}
 {$DEFINE xpr_NoX64_FFI}
 {$ENDIF}

@@ -49,7 +49,8 @@ function XprCreateJITClosure(
         CaptureRefs:  PPointerArray;
         CaptureCount: Int32): PXprClosureData;
 
-procedure XprFreeJITClosure(Closure: PXprClosureData);
+// Its code, for XprFreeClosure
+procedure XprFreeJITCode(FuncPtr: Pointer);
 
 implementation
 
@@ -171,6 +172,7 @@ begin
   Result := nil;
 
   Data := AllocMem(SizeOf(TXprClosureData));
+  InitCriticalSection(Data^.Lock); // which XprFreeClosure is done with
   Data^.Interp := AllocMem(SizeOf(TInterpreter));
   Data^.Interp^ := TInterpreter.NewForThread(MainInterp, FuncEntry, BC.Code.Size);
   Data^.BC        := @BC;
@@ -372,20 +374,9 @@ begin
   Result := Data;
 end;
 
-procedure XprFreeJITClosure(Closure: PXprClosureData);
+procedure XprFreeJITCode(FuncPtr: Pointer);
 begin
-  if Closure = nil then Exit;
-
-  if Assigned(Closure^.FFIFuncPtr) then
-    FreeExecutableMemory(Closure^.FFIFuncPtr, TRAMPOLINE_ALLOC_SIZE);
-
-  if Assigned(Closure^.Interp) then
-  begin
-    SetLength(Closure^.Interp^.Data, 0);
-    FreeMem(Closure^.Interp);
-  end;
-
-  FreeMem(Closure);
+  FreeExecutableMemory(FuncPtr, TRAMPOLINE_ALLOC_SIZE);
 end;
 
 end.

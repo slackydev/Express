@@ -1689,7 +1689,9 @@ procedure XprFreeClosure(var Closure: PXprClosureData);
 begin
   if Closure = nil then Exit;
   if Assigned(Closure^.FFIClosure) then
-    ffi_closure_free(Closure^.FFIClosure);
+    ffi_closure_free(Closure^.FFIClosure)
+  else if Assigned(Closure^.FFIFuncPtr) then
+    XprFreeJITCode(Closure^.FFIFuncPtr);
   DoneCriticalSection(Closure^.Lock);
   if Assigned(Closure^.Interp) then
   begin
