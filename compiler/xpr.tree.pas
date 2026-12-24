@@ -5765,7 +5765,8 @@ begin
   Result := Self;
 end;
 
-// Does each constrained type param (<T:numeric>) fit what the arguments bind it to?
+// Does each constrained type param (<T:numeric>) fit what the arguments bind it to,
+// and is there a typed pointer for each ^T?
 // A param that cannot be bound here counts as fitting; CopyMethod reports on it.
 function XTree_GenericFunction.ConstraintsFit(ASelfType: XType; const ArgTypes: XTypeArray): Boolean;
 
@@ -5780,7 +5781,9 @@ function XTree_GenericFunction.ConstraintsFit(ASelfType: XType; const ArgTypes: 
     end;
     if (Pattern is XType_Array) and (Concrete is XType_Array) and
        (XType_Array(Pattern).ItemType <> nil) then
-      Result := Bind(XType_Array(Pattern).ItemType, XType_Array(Concrete).ItemType, Key);
+      Result := Bind(XType_Array(Pattern).ItemType, XType_Array(Concrete).ItemType, Key)
+    else if (Pattern.BaseType = xtPointer) and (Concrete.BaseType = xtPointer) then
+      Result := Bind(XType_Pointer(Pattern).ItemType, XType_Pointer(Concrete).ItemType, Key);
   end;
 
 var
@@ -5791,6 +5794,11 @@ var
 begin
   Result := True;
   F := GenericFunction;
+  for j := 0 to Min(High(ArgTypes), High(F.ArgTypes)) do
+    if (F.ArgTypes[j] <> nil) and (F.ArgTypes[j].BaseType = xtPointer) and
+       (XType_Pointer(F.ArgTypes[j]).ItemType <> nil) and
+       (XType_Pointer(F.ArgTypes[j]).ItemType.BaseType = xtUnknown) and (ArgTypes[j] <> nil) and
+       ((ArgTypes[j].BaseType <> xtPointer) or (XType_Pointer(ArgTypes[j]).ItemType = nil)) then Exit(False);
   for i := 0 to High(F.TypeParams) do
     begin
       if (i > High(F.TypeConstraints)) or (F.TypeConstraints[i] = '') then Continue;
@@ -5805,6 +5813,7 @@ begin
       if (C = 'numeric') and not ((T is XType_Numeric) and not (T is XType_Pointer)) then Exit(False);
       if (C = 'array') and not (T is XType_Array) then Exit(False);
       if (C = 'class') and not (T is XType_Class) then Exit(False);
+      if (C = 'pointer') and (T.BaseType <> xtPointer) then Exit(False);
     end;
 end;
 
@@ -5915,6 +5924,11 @@ var
               'Generic constraint <numeric>: expected a numeric scalar type, got `%s`',
               [ArgType.ToString()], DocPos);
         end;
+      'pointer':
+        if ArgType.BaseType <> xtPointer then
+          ctx.RaiseExceptionFmt(
+            'Generic constraint <pointer>: expected a pointer type, got `%s`',
+            [ArgType.ToString()], DocPos);
       // 'type' accepts anything - no check needed
     end;
   end;
@@ -6197,7 +6211,8 @@ begin
             (constraint = 'type')  or
             ((constraint = 'numeric') and (elemType is XType_Numeric) and not (elemType is XType_Pointer)) or
             ((constraint = 'array')   and (elemType is XType_Array)) or
-            ((constraint = 'class')   and (elemType is XType_Class));
+            ((constraint = 'class')   and (elemType is XType_Class)) or
+            ((constraint = 'pointer') and (elemType.BaseType = xtPointer));
 
           if canBind and not ExplicitParams[i].Equals(elemType) then
             ctx.RaiseExceptionFmt(
@@ -6245,7 +6260,8 @@ begin
               (constraint = 'type')    or
               ((constraint = 'numeric') and (elemType is XType_Numeric) and not (elemType is XType_Pointer)) or
               ((constraint = 'array')   and (elemType is XType_Array))  or
-              ((constraint = 'class')   and (elemType is XType_Class));
+              ((constraint = 'class')   and (elemType is XType_Class))  or
+              ((constraint = 'pointer') and (elemType.BaseType = xtPointer));
             if canBind then
               SubstMap[XprCase(TypeParams[i])] := elemType;
           end;

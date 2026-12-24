@@ -197,11 +197,33 @@ begin
     'const PI   : Double = 3.14159265358979' + LineEnding +
     'const Euler: Double = 2.71828182845904' + LineEnding +
 
+    // a typed pointer steps by whole items, an untyped one by bytes. (p += n is
+    // always in bytes)
+    '@inline' + LineEnding +
+    'func Inc<T: pointer>(ref x: T) x += 1' + LineEnding +
+    '@inline' + LineEnding +
+    'func Inc<T: pointer>(ref x: T; n: Int) x += n' + LineEnding +
+    '@inline' + LineEnding +
+    'func Inc<T>(ref x: ^T) x += SizeOf(x^)' + LineEnding +
+    '@inline' + LineEnding +
+    'func Inc<T>(ref x: ^T; n: Int) x += n * SizeOf(x^)' + LineEnding +
     '@inline' + LineEnding +
     'func Inc<T: numeric>(ref x: T) x += 1' + LineEnding +
+    '@inline' + LineEnding +
+    'func Inc<T: numeric>(ref x: T; n: T) x += n' + LineEnding +
 
     '@inline' + LineEnding +
+    'func Dec<T: pointer>(ref x: T) x -= 1' + LineEnding +
+    '@inline' + LineEnding +
+    'func Dec<T: pointer>(ref x: T; n: Int) x -= n' + LineEnding +
+    '@inline' + LineEnding +
+    'func Dec<T>(ref x: ^T) x -= SizeOf(x^)' + LineEnding +
+    '@inline' + LineEnding +
+    'func Dec<T>(ref x: ^T; n: Int) x -= n * SizeOf(x^)' + LineEnding +
+    '@inline' + LineEnding +
     'func Dec<T: numeric>(ref x: T) x -= 1' + LineEnding +
+    '@inline' + LineEnding +
+    'func Dec<T: numeric>(ref x: T; n: T) x -= n' + LineEnding +
 
     '@inline' + LineEnding +
     'func Abs<T: numeric>(x: T): T => if(x >= 0) x else -x' + LineEnding +

@@ -313,6 +313,15 @@ p^ := 100
 print x.ToStr() // 100
 ```
 
+`Inc` and `Dec` step a typed pointer by whole items, and an untyped `Pointer` by bytes.
+`p + n` and `p += n` always count bytes.
+
+```pascal
+Inc(p)     // the next Int32: 4 bytes on
+Dec(p, 2)  // two Int32 back: 8 bytes
+p += 4     // 4 bytes on
+```
+
 ---
 
 ## Embedding in FPC
