@@ -79,8 +79,7 @@ not on Windows itself.
 Known gaps in the stand-ins: no untyped
 `var Buffer` parameters (TMemoryStream and the serial routines take a Char),
 FileOpen/FileSeek always fail, GetFPCHeapStatus reads zero, StrToFloat of bad
-text gives 0, BeginThread runs on ThreadSpawn and the Interlocked routines
-are not atomic. `uses Foo` in Pascal finds `Foo.pas` before `Foo.xpr`, and
+text gives 0, BeginThread runs on ThreadSpawn. `uses Foo` in Pascal finds `Foo.pas` before `Foo.xpr`, and
 `SysUtils.Now` where the unit has no `Now` is Express's own `Now`.
 TryStrToInt64 takes `$FF` and `0xFF` hex, as FPC's does.
 

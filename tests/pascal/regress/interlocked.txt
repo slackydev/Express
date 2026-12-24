@@ -1,0 +1,6 @@
+one thread was first
+150000 450000 -150000
+150000 6 6
+450000 1
+True True
+True 5

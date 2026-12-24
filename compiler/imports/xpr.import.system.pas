@@ -43,6 +43,7 @@ const
 
 {$I xpr.inc.import.system.inc}
 {$I xpr.inc.import.sort.inc}
+{$I xpr.inc.import.atomic.inc}
 
 procedure ImportExternalMethods(ctx: TCompilerContext);
 var
@@ -129,7 +130,12 @@ begin
   {$IFNDEF EXPRESS} // compiled by Express they are bytecode
   XprSetJITCallable([@_AtomicIncRef, @_AtomicDecRef, @_ArraySetLengthRaw,
     @_AnsiSetLength, @_UnicodeSetLength, @_AnsiRefcount, @_UnicodeRefcount,
-    @_FreeMem, @_ReallocMem, @_AllocMem, @_GetMem, @_FillByte, @_Move]);
+    @_FreeMem, @_ReallocMem, @_AllocMem, @_GetMem, @_FillByte, @_Move,
+    @_AtomicAdd32, @_AtomicAdd64, @_AtomicLoad, @_AtomicExchange, @_AtomicCAS,
+    @_InterlockedIncrement32, @_InterlockedDecrement32, @_InterlockedExchange32,
+    @_InterlockedExchangeAdd32, @_InterlockedCompareExchange32,
+    @_InterlockedIncrement64, @_InterlockedDecrement64, @_InterlockedExchange64,
+    @_InterlockedExchangeAdd64, @_InterlockedCompareExchange64]);
   XprSetCasts([@_Ord, @_Chr]);
   {$ENDIF}
 
@@ -355,6 +361,8 @@ begin
   ctx.AddExternalMethod(@_CSUnlock,  'Unlock',  TCS, [], [], nil);
 
 
+  ImportAtomics(ctx);
+
   // --- FFI / Dynamic Library ---
   ctx.AddExternalFunc(@_LoadLib,        'LoadLib',        [tString],         [pbCopy],         tInt);
   ctx.AddExternalFunc(@_FreeLib,        'FreeLib',        [tInt],            [pbCopy],         nil);
@@ -508,6 +516,14 @@ begin
   try
     Compile(NullResVar, []);
   finally
+    Free();
+  end;
+
+  // generic as well: AtomicLoad, AtomicCAS, ...
+  with XTree_ImportUnit.Create('system/atomics.xpr', '', ctx, DocPos) do
+  try
+    Compile(NullResVar, []);
+  finally
     // before Free: inside the with, ctx is the node's own (freed) field
     ctx.FSettings.JIT := oldJIT;
     Free();
@@ -549,4 +565,8 @@ begin
   ctx.MainFileContents:=oldFileContents;
 end;
 
+{$IFNDEF xpr_NativeAtomic64}
+initialization
+  InitCriticalSection(Atomic64Lock);
+{$ENDIF}
 end.

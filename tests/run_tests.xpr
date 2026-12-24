@@ -51,6 +51,9 @@ import 'tests/test_static_array.xpr'
 print 'Running test_thread:'
 import 'tests/test_thread.xpr'
 
+print 'Running test_atomics:'
+import 'tests/test_atomics.xpr'
+
 print 'Running test_exceptions:'
 import 'tests/test_exceptions.xpr'
 

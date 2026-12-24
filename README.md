@@ -322,6 +322,48 @@ Dec(p, 2)  // two Int32 back: 8 bytes
 p += 4     // 4 bytes on
 ```
 
+### Threads and atomics
+
+`ThreadSpawn(f, ..)` runs a function in a thread of its own, and `ThreadJoin` waits
+for it. `x += 1` from two threads loses some of the additions. These do not:
+
+```pascal
+var hits: Int32
+
+func Work(id: Int)
+  ref hits
+  for (var i := 0; i < 1000; i += 1) do
+    AtomicAdd(hits, 1)
+
+var a := ThreadSpawn(Work, 1)
+var b := ThreadSpawn(Work, 2)
+ThreadJoin(a)
+ThreadJoin(b)
+print hits // 2000
+```
+
+- `AtomicLoad(x)`, `AtomicStore(x, v)`. Use these for a variable that another thread
+  waits for: compiled code may keep a plain `x` in a register.
+- `AtomicExchange(x, v)` stores `v` and gives the old value.
+- `AtomicCAS(x, old, v)` stores `v` only if `x` holds `old`, and gives True if it did.
+- `AtomicAdd`, `AtomicSub`, `AtomicMin`, `AtomicMax`, `AtomicAnd`, `AtomicOr` and
+  `AtomicXor` give the new value.
+- Free Pascal's `InterlockedIncrement`, `InterlockedDecrement`, `InterlockedExchange`,
+  `InterlockedExchangeAdd` and `InterlockedCompareExchange` are there for Pascal code, and
+  their `64` versions, on 32-bit CPUs too.
+
+They work on numbers, `Bool`, enums and pointers. Strings, arrays and objects need a lock
+(`TCriticalSection`). On a 32-bit CPU the 64-bit ones share a lock, so read such a variable
+with `AtomicLoad` too.
+
+`TAtomic<T>` in `system/threading.xpr` holds a value that can only be reached that way:
+
+```pascal
+import 'system/threading.xpr' as *
+var ready := new TAtomic<Bool>(False)
+ready.Store(True)
+```
+
 ---
 
 ## Embedding in FPC

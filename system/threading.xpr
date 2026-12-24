@@ -56,3 +56,40 @@ type
         ThreadJoin(Self.Handle)
         Self.FTerminated := True
         Self.Handle := 0;
+
+(*
+  A value that threads share: nothing but atomic operations gets at it.
+
+    var hits := new TAtomic<Int32>(0)
+    hits.Add(1)
+
+  For the types that AtomicLoad takes: numbers, Bool, enums and pointers. Add
+  and Sub are for numbers.
+*)
+type
+  TAtomic<T> = class
+    private var FValue: T
+
+    constructor Create(value: T)
+      system::AtomicStore(Self.FValue, value)
+
+    func Load(): T
+      Result := system::AtomicLoad(Self.FValue)
+
+    func Store(value: T)
+      system::AtomicStore(Self.FValue, value)
+
+    // stores value, and gives what was there
+    func Exchange(value: T): T
+      Result := system::AtomicExchange(Self.FValue, value)
+
+    // stores value if expected is there, and says whether it did
+    func CAS(expected, value: T): Bool
+      Result := system::AtomicCAS(Self.FValue, expected, value)
+
+    // these give the new value
+    func Add(n: T): T
+      Result := system::AtomicAdd(Self.FValue, n)
+
+    func Sub(n: T): T
+      Result := system::AtomicSub(Self.FValue, n)
