@@ -83,7 +83,6 @@ type
     FSelfType:    string;                // type of the method being parsed
     FClassParent: string;                // parent of the class whose body is parsed (lower case)
     FExternalLib, FExternalName: string; // the last `external 'lib' name 'X'` ('' when none)
-    FSystemQualified: Boolean;           // the name just read was written System.Name
     FGenericRecords: array of XTree_TypeDecl;  // generic records of this file: their methods go into them
     FGenericClasses: array of XTree_ClassDecl; // generic classes of this file: their method bodies go into them
     FEnumMemberNames: array of string;   // enum members, and their enum (an untyped [a, b] const is a set of it)
@@ -187,6 +186,8 @@ type
     // -- top-level ---------------------------------------------------------
     function ParseProgram(): XTree_Node;
     function UnitQualifier(): string;
+    function SkipSystem(): Boolean;
+    function SystemKey(const Name: string): string;
     function IsSectionWord(): Boolean;
     function ParseDeclarations(): XNodeArray;
     function ParseDirective(): XTree_Node;
@@ -254,7 +255,7 @@ function UsedUnits(Tokenizer: TTokenizer; ctx: TCompilerContext): TStringArray;
 
 implementation
 
-uses xpr.Errors, xpr.Utils, xpr.PascalTokenizer;
+uses xpr.Errors, xpr.Utils, xpr.PascalTokenizer, xpr.MagicIntrinsics;
 
 // -----------------------------------------------------------------------------
 //  Public entry point
@@ -2021,15 +2022,6 @@ var
   Q: string;
 begin
   Result := '';
-  // System.Copy: the System unit is the built-ins, so the name is just Copy
-  if (Current.Token = tkIDENT) and (XprCase(Current.Value) = 'system') and
-     (Peek(1).Token = tkDOT) and (Peek(2).Token = tkIDENT) and (StaticTypeOf(
-       XTree_Identifier.Create(Current.Value, FContext, DocPos)) = nil) then
-  begin
-    Next(); Next();
-    FSystemQualified := True;
-    Exit;
-  end;
   if (Length(FUsedUnits) = 0) or (Current.Token <> tkIDENT) or (Peek(1).Token <> tkDOT) then
     Exit;
   Best := 0;
@@ -2059,6 +2051,27 @@ begin
   Result += '::';
 end;
 
+// System.Copy, where System is no variable: skips the `System.`, that is True
+function TPascalParser.SkipSystem(): Boolean;
+begin
+  Result := (Current.Token = tkIDENT) and (XprCase(Current.Value) = 'system') and
+            (Peek(1).Token = tkDOT) and (Peek(2).Token in [tkIDENT, tkKW_PRINT]) and (StaticTypeOf(
+              XTree_Identifier.Create(Current.Value, FContext, DocPos)) = nil);
+  if Result then
+  begin
+    Next(); Next();
+  end;
+end;
+
+// The X of System.X: Express's own X (system::X), whatever the host or the
+// program declares by that name. One that Express has not is a plain name.
+function TPascalParser.SystemKey(const Name: string): string;
+begin
+  Result := Name;
+  if FContext.HasSystemName(Name) or MagicMethods.Contains(XprCase(Name)) then
+    Result := SYSTEM_NS + Name;
+end;
+
 function TPascalParser.ParseTypeDefinition(): XType;
 var
   TypeName, MangledName, CallConv: string;
@@ -2069,7 +2082,7 @@ var
   ArgPass: TPassArgsBy;
   RetType, PType: XType;
   Idents: TStringArray;
-  isPacked: Boolean;
+  isPacked, IsSys: Boolean;
   ParentRec: XType_Record;
   RecNames: XStringList;
   RecTypes: XTypeList;
@@ -2279,7 +2292,10 @@ begin
   begin
     // a used unit's type: Shapes.TVec. Other qualified names
     // (System.Integer etc.): just take the last part
-    TypeName := UnitQualifier();
+    IsSys := SkipSystem();
+    if IsSys and FContext.SystemTypes.Contains(XprCase(Current.Value)) then TypeName := SYSTEM_NS
+    else if IsSys then TypeName := ''
+    else TypeName := UnitQualifier();
     if TypeName <> '' then
     begin
       TypeName += Current.Value;
@@ -2297,10 +2313,10 @@ begin
 
     // TList<Integer>: a specialization, as with `specialize`
     if (Current.Token = tkLT) or (FLape and (Current.Token = tkLPARENTHESES)) then
-      Exit(SpecializeNamed(TypeName, DocPos));
+      Exit(SpecializeNamed(PlainName(TypeName), DocPos));
 
     // 'string[N]' - treat as plain string
-    if (XprCase(TypeName) = 'string') and (Current.Token = tkLSQUARE) then
+    if (XprCase(PlainName(TypeName)) = 'string') and (Current.Token = tkLSQUARE) then
     begin
       while Current.Token <> tkRSQUARE do Next();
       Next(); // consume ']'
@@ -4041,6 +4057,15 @@ begin
     Exit(XTree_ExprList.Create(Args, FContext, Doc));
   end;
 
+  // System.WriteLn(..): the statement, as without the System
+  if (Peek(1).Token = tkDOT) and (Peek(2).Token = tkIDENT) then
+    case XprCase(Peek(2).Value) of
+      'write', 'writeln':
+        if SkipSystem() then FTokenizer.Tokens[FPos].Token := tkKW_PRINT;
+      'writestr':
+        SkipSystem();
+    end;
+
   // -- Check for goto / label placement before the expression parser ---------
   if Current.Token = tkIDENT then
   begin
@@ -4128,8 +4153,8 @@ begin
         inv := XTree_Invoke(Result);
         // FillMem(buf, ...) on a static array fills its items, not the array's handle
         if (inv.Method is XTree_Identifier) and (inv.SelfExpr = nil) and
-           ((XprCase(XTree_Identifier(inv.Method).Name) = 'fillmem') or
-            (XprCase(XTree_Identifier(inv.Method).Name) = 'fillchar')) and
+           ((XprCase(PlainName(XTree_Identifier(inv.Method).Name)) = 'fillmem') or
+            (XprCase(PlainName(XTree_Identifier(inv.Method).Name)) = 'fillchar')) and
            (Length(inv.Args) > 0) and (Length(StaticDimsOf(StaticTypeOf(inv.Args[0]))) > 0) then
           inv.Args[0] := XTree_Index.Create(inv.Args[0], XTree_Int.Create('0', FContext, Doc), FContext, Doc);
       end;
@@ -4680,7 +4705,7 @@ begin
   if (Node is XTree_Invoke) and (XTree_Invoke(Node).Method is XTree_Identifier) and
      (Length(XTree_Invoke(Node).Args) = 1) and (XTree_Invoke(Node).SelfExpr = nil) then
   begin
-    N := XprCase(XTree_Identifier(XTree_Invoke(Node).Method).Name);
+    N := XprCase(PlainName(XTree_Identifier(XTree_Invoke(Node).Method).Name));
     for i := High(FNamedTypes) downto 0 do
       if FNamedTypes[i].Name = N then Exit(N);
   end;
@@ -4880,7 +4905,7 @@ begin
   if (N is XTree_Invoke) and (XTree_Invoke(N).SelfExpr = nil) and (Length(XTree_Invoke(N).Args) = 1) and
      (XTree_Invoke(N).Method is XTree_Identifier) then
   begin
-    Name := XprCase(XTree_Identifier(XTree_Invoke(N).Method).Name);
+    Name := XprCase(PlainName(XTree_Identifier(XTree_Invoke(N).Method).Name));
     T := FContext.GetType(Name);
     if (Name = 'ord') or ((T <> nil) and (T.BaseType in XprOrdinalTypes)) then
       Exit(TryConstInt(XTree_Invoke(N).Args[0], V));
@@ -5097,7 +5122,7 @@ begin
   Dims := StaticDimsOf(T);
   if Length(Dims) > 0 then
   begin
-    Result += XTree_Invoke.Create(XTree_Identifier.Create('SetLength', FContext, Doc),
+    Result += XTree_Invoke.Create(XTree_Identifier.Create(SYSTEM_NS + 'SetLength', FContext, Doc),
                 [Target.Copy(), StaticLen(Dims[0], Doc)], FContext, Doc);
     Inc(FTempCounter);
     IterName := '!si' + IntToStr(FTempCounter);
@@ -5202,6 +5227,7 @@ var
   StepOp:  EOperator;
 begin
   Doc := DocPos;
+  IsSys := SkipSystem();
 
   // -- Identifier-keyed special forms ----------------------------------------
   if Current.Token = tkIDENT then
@@ -5247,7 +5273,7 @@ begin
     // Dec(x[, n])  →  x := x - n
     if ((S = 'inc') or (S = 'dec')) and (Peek(1).Token = tkLPARENTHESES) and
        (Peek(2).Token <> tkRPARENTHESES) and
-       not ((FSelfType <> '') and (FStaticSelf = '') and not FNoSelf and IsTypeMethod(FSelfType, S)) then
+       (IsSys or not ((FSelfType <> '') and (FStaticSelf = '') and not FNoSelf and IsTypeMethod(FSelfType, S))) then
     begin
       IsInc := (S = 'inc');
       Next(); Consume(tkLPARENTHESES);
@@ -5300,14 +5326,16 @@ begin
       Next(); Consume(tkLPARENTHESES);
       Args := ParseExpressionList();
       Consume(tkRPARENTHESES);
+      S2 := 'Format';
+      if IsSys then S2 := SYSTEM_NS + S2;
       if (Length(Args) = 2) and (Args[1] is XTree_InitializerList) then
       begin
-        Result := XTree_Invoke.Create(XTree_Identifier.Create('Format', FContext, Doc),
+        Result := XTree_Invoke.Create(XTree_Identifier.Create(S2, FContext, Doc),
                     XTree_InitializerList(Args[1]).Items, FContext, Doc);
         XTree_Invoke(Result).SelfExpr := Args[0];
         Exit;
       end;
-      Exit(XTree_Invoke.Create(XTree_Identifier.Create('Format', FContext, Doc), Args, FContext, Doc));
+      Exit(XTree_Invoke.Create(XTree_Identifier.Create(S2, FContext, Doc), Args, FContext, Doc));
     end;
 
     // GetEnumName(TypeInfo(T), n)  ->  ToStr(T(n)): Express names enum values itself
@@ -5334,8 +5362,9 @@ begin
         FTokenizer.Tokens[FPos].Value := Current.Value + '1';
     end;
 
-    // FillByte(var x; count, value) fills x itself, as FillChar does
-    if (S = 'fillbyte') and (Peek(1).Token = tkLPARENTHESES) and (ArgCountAhead() = 3) then
+    // FillByte(var x; count, value) fills x itself, as FillChar does (and
+    // System.FillByte(@x, count, value) takes the address)
+    if (S = 'fillbyte') and not IsSys and (Peek(1).Token = tkLPARENTHESES) and (ArgCountAhead() = 3) then
     begin
       FTokenizer.Tokens[FPos].Value := 'FillChar';
       S := 'fillchar';
@@ -5444,6 +5473,15 @@ begin
       begin
         // a used unit's name: Shapes.LenSq(V) is LenSq of that unit, even
         // where something else hides LenSq
+        if IsSys then
+        begin
+          Result := XTree_Identifier.Create(SystemKey(Current.Value), FContext, Doc);
+          Next();
+          // System.Now without parentheses is a call
+          if (not FNoAutoCall) and not (Current.Token in [tkLPARENTHESES, tkASGN]) then
+            Result := XTree_AutoCallIdent.Create(XTree_Identifier(Result).Name, FContext, Doc);
+          Exit;
+        end;
         S2 := UnitQualifier();
         if S2 <> '' then
         begin
@@ -5455,20 +5493,8 @@ begin
           Exit;
         end;
         S := XprCase(Current.Value);
-        // System.Copy(s, i, n) under {$zerobasedstrings off}: Copy1, as a
-        // bare Copy is (see ParsePrimary's special forms)
-        if FSystemQualified and FContext.FSettings.OneBasedStrings and (Peek(1).Token = tkLPARENTHESES) then
-        begin
-          i := ArgCountAhead();
-          if ((S = 'copy') and (i in [2, 3])) or (((S = 'delete') or (S = 'insert')) and (i = 3)) then
-            FTokenizer.Tokens[FPos].Value := Current.Value + '1';
-        end;
         Result := XTree_Identifier.Create(Current.Value, FContext, Doc);
         Next();
-        // System.Copy: the built-in, not a method of Self of the same name
-        IsSys := FSystemQualified;
-        FSystemQualified := False;
-        if IsSys then Exit;
         // a constant of the record whose method this is, or of a with subject
         if StaticTypeOf(Result) = nil then
         begin
@@ -5787,7 +5813,7 @@ begin
           if (Length(StaticDimsOf(StaticTypeOf(Left))) > 0) and
              not (Right is XTree_InitializerList) and
              ((Right is XTree_Identifier) or (Right is XTree_Field) or (Right is XTree_Index)) then
-            Right := XTree_Invoke.Create(XTree_Identifier.Create('Copy', FContext, Doc), [Right], FContext, Doc);
+            Right := XTree_Invoke.Create(XTree_Identifier.Create(SYSTEM_NS + 'Copy', FContext, Doc), [Right], FContext, Doc);
           Left := XTree_Assign.Create(op_Asgn, Left, Right, FContext, Doc);
         end;
       op_AsgnAdd..op_AsgnSHR:

@@ -169,6 +169,26 @@ program's own names hide bare ones, and a unit later in `uses` hides an
 earlier one, while the qualified name always reaches the unit's own. A unit
 used by several others is compiled and initialized once.
 
+#### The `system` namespace
+
+All that Express itself provides has a name in `system`: routines, constants,
+types, and what the compiler makes for a type, such as `SetLen` and `ToStr`.
+The plain name is enough until a script or its host declares the same one, and
+`system::` still reaches Express's own then:
+
+```pascal
+func FormatFloat(fmt: String; v: Double): String
+  Result := 'mine'
+
+print FormatFloat('%.2f', 1.5)          // mine
+print system::FormatFloat('%.2f', 1.5)  // 1.50
+print arr.system::Len(), system::Len(arr)
+```
+
+In Pascal it is `System.FormatFloat(..)`. A module imported `as system` adds
+names, and takes none away. The compiler's own code uses these names too, so
+what a script declares does not change how `Format`, `Sort` or `+=` work.
+
 #### Compiled units
 
 `main --unit-cache=<dir> script.xpr`, or `UnitCacheDir` of `TExpress` in a host,

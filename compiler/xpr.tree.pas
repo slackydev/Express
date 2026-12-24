@@ -535,6 +535,7 @@ type
     GenericFunction: XTree_Function;
     PrevOverload: XTree_GenericFunction; // an earlier generic of the same name
     UnitID: Int32; // the unit it is declared in, 0 if all may see it
+    IsSystem: Boolean; // Express's own, that system::Name finds
 
     function AcceptsArgCount(n: Int32): Boolean;
     function OverloadFor(n: Int32): XTree_GenericFunction;
@@ -2984,7 +2985,7 @@ begin
   end
   else if (foundVar.IsGlobal and ctx.IsInsideFunction()) then
   begin
-    if (foundVar.VarType.BaseType <> xtMethod) then
+    if (foundVar.VarType.BaseType <> xtMethod) and not IsSystemName(Self.Name) then
     begin
       // XXX we are moving away from this.. bit by bit.
       // Note: JIT doesnt have global support at the moment, none-local path is
@@ -3516,7 +3517,7 @@ begin
 
         // Call SetLen.
         SetLenCall := XTree_Invoke.Create(
-          XTree_Identifier.Create('SetLen', ctx, FDocPos),
+          XTree_Identifier.Create(SYSTEM_NS + 'SetLen', ctx, FDocPos),
           [XTree_Int.Create(IntToStr(ItemCount), ctx, FDocPos)], // The arguments
           ctx, FDocPos
         );
@@ -3683,7 +3684,7 @@ function TryConvertSet(Node: XTree_Node; const LV, RV: TXprVar): Boolean;
 begin
   Result := (LV.VarType is XType_Set) and XType_Set(LV.VarType).Converts(RV.VarType);
   if not Result then Exit;
-  with XTree_Invoke.Create(XTree_Identifier.Create('__setfrom__', Node.FContext, Node.FDocPos),
+  with XTree_Invoke.Create(XTree_Identifier.Create(SYSTEM_NS + '__setfrom__', Node.FContext, Node.FDocPos),
                            [XTree_VarStub.Create(RV, Node.FContext, Node.FDocPos)], Node.FContext, Node.FDocPos) do
   try
     FSettings := Node.FSettings;
@@ -3829,7 +3830,7 @@ begin
      (Expression.ResType() is XType_StaticArray) and
      XType_Array(Self.ResType()).ItemType.Equals(XType_StaticArray(Expression.ResType()).ItemType) then
   begin
-    with XTree_Invoke.Create(XTree_Identifier.Create('Copy', ctx, FDocPos), [], ctx, FDocPos) do
+    with XTree_Invoke.Create(XTree_Identifier.Create(SYSTEM_NS + 'Copy', ctx, FDocPos), [], ctx, FDocPos) do
     try
       FSettings := ctx.CurrentSetting(Self.FSettings);
       SelfExpr := XTree_StaticView.Create(Self.Expression, ctx, FDocPos);
@@ -5733,6 +5734,7 @@ begin
     Self.PrevOverload := XTree_GenericFunction(Existing);
   ctx.GenericMap[XprCase(Self.GenericFunction.Name)] := Self;
   Self.UnitID := ctx.DeclaringUnit();
+  if ctx.SystemDecl then Self.IsSystem := True;
   ctx.NoteTemplate(Self);
   Result := NullResVar;
 end;
@@ -6652,7 +6654,7 @@ begin
 
   Put(ClosureField('size'), XTree_Int.Create('1', ctx, FDocPos));
 
-  SetLenCall := XTree_Invoke.Create(XTree_Identifier.Create('SetLen', ctx, FDocPos),
+  SetLenCall := XTree_Invoke.Create(XTree_Identifier.Create(SYSTEM_NS + 'SetLen', ctx, FDocPos),
                                     [XTree_Int.Create('1', ctx, FDocPos)], ctx, FDocPos);
   SetLenCall.SelfExpr := ClosureField('args');
   SetLenCall.FSettings := Self.FSettings;
@@ -6759,7 +6761,7 @@ begin
 
     // B. Generate code to set the length of the array: closure.__args.SetLen(size)
     SetLenCall := XTree_Invoke.Create(
-      XTree_Identifier.Create('SetLen', FContext, FDocPos),
+      XTree_Identifier.Create(SYSTEM_NS + 'SetLen', FContext, FDocPos),
       [XTree_VarStub.Create(SizeFieldNode.Compile(NullResVar, Flags), ctx, FDocPos)], // Pass the __size field as the argument
       ctx, FDocPos
     );
@@ -7488,6 +7490,14 @@ begin
   end;
 end;
 
+// What a loop calls for the last index of a collection: Express's own High of an
+// array or string, and the High that a class has
+function HighOf(Collection: XType): string;
+begin
+  Result := 'High';
+  if Collection is XType_Array then Result := SYSTEM_NS + Result;
+end;
+
 // The type of a node if it can be had without side effects, else nil
 var
   GArgsCallNoArgFuncs: Boolean = False;
@@ -7527,7 +7537,7 @@ begin
   begin
     FStaticChecked := True;
     if not (Method is XTree_Identifier) then Exit(False);
-    Name := XprCase(XTree_Identifier(Method).Name);
+    Name := XprCase(PlainName(XTree_Identifier(Method).Name));
 
     // Lape: '%d'.Format([5]), the values are in a list
     if (Name = 'format') and FSettings.PascalInts and (SelfExpr <> nil) and (Length(Args) = 1) and
@@ -7626,7 +7636,7 @@ begin
           FStaticNode := XTree_Int.Create('1', ctx, FDocPos)
         else
         begin
-          FStaticNode := XTree_Invoke.Create(XTree_Identifier.Create('Len', ctx, FDocPos), [], ctx, FDocPos);
+          FStaticNode := XTree_Invoke.Create(XTree_Identifier.Create(SYSTEM_NS + 'Len', ctx, FDocPos), [], ctx, FDocPos);
           XTree_Invoke(FStaticNode).SelfExpr := Target;
         end;
         FStaticNode.FSettings := Self.FSettings;
@@ -7810,6 +7820,7 @@ var
   methType: XType;
   inner: XType;
   FieldNode: XTree_Node;
+  IsSys: Boolean;
 begin
   Result := False;
 
@@ -7838,7 +7849,7 @@ begin
      (Args[0] is XTree_InitializerList) then
   begin
     selfResType := SelfExpr.ResType();
-    case XprCase(XTree_Identifier(Method).Name) of
+    case XprCase(PlainName(XTree_Identifier(Method).Name)) of
       'equals', 'difference', 'symdifference', 'intersection':
         if (selfResType is XType_Array) and
            ((Length(XTree_InitializerList(Args[0]).Items) = 0) or
@@ -7899,7 +7910,9 @@ begin
 
   // --- WITH STACK RESOLUTION ---
   // Iterate top-down to prioritize latest bound with subjects
-  if SelfExpr = nil then
+  // (system::Copy is no method of a subject)
+  IsSys := (Method is XTree_Identifier) and IsSystemName(XTree_Identifier(Method).Name);
+  if (SelfExpr = nil) and not IsSys then
   begin
     for i := ctx.WithStack.High downto 0 do
     begin
@@ -7973,6 +7986,22 @@ begin
   else
     Func := ctx.ResolveMethod(XTree_Identifier(Method).Name, Arguments, nil, rettype, ExplicitTypeParams, Self.FDocPos, ArgNames);
 
+  // system::SetLen(arr, 5) is arr.system::SetLen(5)
+  if IsSys and (Func = NullResVar) and (SelfExpr = nil) and (Length(Args) > 0) and
+     (Args[0] <> nil) and (ArgNames[0] = '') and (Arguments[0] <> nil) and
+     (Arguments[0].BaseType <> xtUnknown) then
+  begin
+    Func := ctx.ResolveMethod(XTree_Identifier(Method).Name, System.Copy(Arguments, 1), Arguments[0], rettype,
+                              ExplicitTypeParams, Self.FDocPos, System.Copy(ArgNames, 1));
+    if Func <> NullResVar then
+    begin
+      SelfExpr  := Args[0];
+      Args      := System.Copy(Args, 1);
+      Arguments := System.Copy(Arguments, 1);
+      ArgNames  := System.Copy(ArgNames, 1);
+    end;
+  end;
+
   // A list literal takes its type from the parameter it is passed to:
   // Test([1, 2]) for Test(a: array of Int32), and [1..3] as an array or a set.
   if (Func = NullResVar) and (Method is XTree_Identifier) then
@@ -7983,7 +8012,7 @@ begin
     Func := PickRoutineArgs(Arguments, rettype, ArgNames);
 
   // the same for a method of a with subject: Run(4, []) inside `with x do`
-  if (Func = NullResVar) and (SelfExpr = nil) and (Method is XTree_Identifier) then
+  if (Func = NullResVar) and (SelfExpr = nil) and (Method is XTree_Identifier) and not IsSys then
     for i := ctx.WithStack.High downto 0 do
     begin
       SelfExpr := XTree_VarStub.Create(ctx.WithStack.Data[i].ObjVar, ctx, FDocPos);
@@ -7996,7 +8025,7 @@ begin
 
   // a field of a with subject (Self in a Pascal method) that holds a
   // routine, called bare: HashFunc(key)
-  if (Func = NullResVar) and (SelfExpr = nil) and (Method is XTree_Identifier) and
+  if (Func = NullResVar) and (SelfExpr = nil) and (Method is XTree_Identifier) and not IsSys and
      (ctx.TryGetVar(XTree_Identifier(Method).Name).VarType = nil) then
     for i := ctx.WithStack.High downto 0 do
     begin
@@ -8112,7 +8141,7 @@ begin
     begin
       // magic method
       if (Method is XTree_Identifier) and (SelfExpr = nil) and
-         (MagicMethods.Get(XprCase(XTree_Identifier(Method).Name), MagicNode)) then
+         (MagicMethods.Get(XprCase(PlainName(XTree_Identifier(Method).Name)), MagicNode)) then
       begin
         XTree_Invoke(MagicNode).Args     := Self.Args;
         XTree_Invoke(MagicNode).Method   := Self.Method;
@@ -8162,7 +8191,7 @@ begin
   Default := XTree_VarStub.Create(M.ParamDefaults[Param], ctx, FDocPos);
   if (M.Passing[Param] = pbRef) or not (M.Params[Param] is XType_Array) or
      (M.Params[Param] is XType_String) then Exit(Default);
-  Result := XTree_Invoke.Create(XTree_Identifier.Create('Copy', ctx, FDocPos), [], ctx, FDocPos);
+  Result := XTree_Invoke.Create(XTree_Identifier.Create(SYSTEM_NS + 'Copy', ctx, FDocPos), [], ctx, FDocPos);
   XTree_Invoke(Result).SelfExpr := Default;
   Result.FSettings := Self.FSettings;
 end;
@@ -8522,7 +8551,7 @@ begin
   // --- Regular functions
   if (Method is XTree_Identifier) then
   begin
-    debug_name_id := ctx.RegConst(XTree_Identifier(Self.Method).Name);
+    debug_name_id := ctx.RegConst(PlainName(XTree_Identifier(Self.Method).Name));
 
     self.ResolveMethod(Func, XType(FuncType));
 
@@ -8590,7 +8619,7 @@ begin
   // --- No regular function matched, check magic intrinsics
   if (Func = NullResVar) and (Method is XTree_Identifier) and (SelfExpr = nil) then
   begin
-    if MagicMethods.Get(XprCase(XTree_Identifier(Method).Name), MagicNode) then
+    if MagicMethods.Get(XprCase(PlainName(XTree_Identifier(Method).Name)), MagicNode) then
     begin
       XTree_Invoke(MagicNode).Args     := Self.Args;
       XTree_Invoke(MagicNode).Method   := Self.Method;
@@ -11069,7 +11098,7 @@ begin
   // a set is walked through its elements in order: s.ToArray()
   if collectionType is XType_Set then
   begin
-    itemAssignment := XTree_Invoke.Create(XTree_Identifier.Create('ToArray', ctx, FDocPos), [], ctx, Self.Collection.FDocPos);
+    itemAssignment := XTree_Invoke.Create(XTree_Identifier.Create(SYSTEM_NS + 'ToArray', ctx, FDocPos), [], ctx, Self.Collection.FDocPos);
     XTree_Invoke(itemAssignment).SelfExpr := Self.Collection;
     Self.Collection := itemAssignment;
     collectionType := Self.Collection.ResType();
@@ -11118,7 +11147,7 @@ begin
     highVarDecl := XTree_VarDecl.Create(
       highVarName,
       XTree_Invoke.Create(
-        XTree_Identifier.Create('High', ctx, Self.Collection.FDocPos),
+        XTree_Identifier.Create(HighOf(collectionType), ctx, Self.Collection.FDocPos),
         [], ctx, Self.Collection.FDocPos
       ),
       nil, False, ctx, FDocPos
@@ -13957,7 +13986,7 @@ begin
       highVarDecl := XTree_VarDecl.Create(
         highVarName,
         XTree_Invoke.Create(
-          XTree_Identifier.Create('High', ctx, FDocPos),
+          XTree_Identifier.Create(HighOf(Self.Collection.ResType()), ctx, FDocPos),
           [], ctx, FDocPos),
         nil, False, ctx, FDocPos);
       XTree_Invoke(highVarDecl.Expr).SelfExpr := XTree_Identifier.Create(colVarName, ctx, Self.Collection.FDocPos);
@@ -13985,7 +14014,7 @@ begin
 
     // result.SetLen(capacity)
     with XTree_Invoke.Create(
-        XTree_Identifier.Create('SetLen', ctx, FDocPos),
+        XTree_Identifier.Create(SYSTEM_NS + 'SetLen', ctx, FDocPos),
         [capacityExpr],
         ctx, FDocPos) do
     try
@@ -14154,7 +14183,7 @@ begin
     // result.SetLen(!idx)
     resultStub := XTree_VarStub.Create(resultVar, ctx, FDocPos);
     with XTree_Invoke.Create(
-        XTree_Identifier.Create('SetLen', ctx, FDocPos),
+        XTree_Identifier.Create(SYSTEM_NS + 'SetLen', ctx, FDocPos),
         [XTree_Identifier.Create(idxName, ctx, FDocPos)],
         ctx, FDocPos) do
     try
@@ -14944,7 +14973,7 @@ var Call: XTree_Invoke; LT: XType; Items: XTree_Node; Tmp: TXprVar;
       FSettings := Self.FSettings;
       Compile(NullResVar, Flags);
     end;
-    Call := XTree_Invoke.Create(XTree_Identifier.Create('Append', ctx, FDocPos), [Right], ctx, FDocPos);
+    Call := XTree_Invoke.Create(XTree_Identifier.Create(SYSTEM_NS + 'Append', ctx, FDocPos), [Right], ctx, FDocPos);
     Call.SelfExpr  := Value;
     Call.FSettings := Self.FSettings;
     Call.Compile(NullResVar, Flags);
@@ -14974,7 +15003,7 @@ begin
   begin
     Right.SetResTypeHint(XType_Array(LT).ItemType);
     Tmp := Right.Compile(ctx.GetTempVar(XType_Array(LT).ItemType), Flags);
-    Call := XTree_Invoke.Create(XTree_Identifier.Create('Append', ctx, FDocPos),
+    Call := XTree_Invoke.Create(XTree_Identifier.Create(SYSTEM_NS + 'Append', ctx, FDocPos),
                                 [XTree_VarStub.Create(Tmp, ctx, FDocPos)], ctx, FDocPos);
     Call.SelfExpr := Left;
     Call.FSettings := Self.FSettings;
@@ -14994,7 +15023,7 @@ begin
      (not (XType_Array(LT).ItemType is XType_Array) or (XType_Array(LT).ItemType is XType_String) or
       not (Right is XTree_InitializerList)) then
   begin
-    Call := XTree_Invoke.Create(XTree_Identifier.Create('Concat', ctx, FDocPos), [Items], ctx, FDocPos);
+    Call := XTree_Invoke.Create(XTree_Identifier.Create(SYSTEM_NS + 'Concat', ctx, FDocPos), [Items], ctx, FDocPos);
     Call.SelfExpr := Left;
     Call.FSettings := Self.FSettings;
     with XTree_Assign.Create(op_Asgn, Left, Call, ctx, FDocPos) do
@@ -15012,7 +15041,7 @@ begin
       AppendToProperty(Items);
       Exit(NullResVar);
     end;
-    Call := XTree_Invoke.Create(XTree_Identifier.Create('Append', ctx, FDocPos), [Right], ctx, FDocPos);
+    Call := XTree_Invoke.Create(XTree_Identifier.Create(SYSTEM_NS + 'Append', ctx, FDocPos), [Right], ctx, FDocPos);
     Call.SelfExpr := Left;
     Call.FSettings := Self.FSettings;
     Call.Compile(NullResVar, Flags);
@@ -15285,7 +15314,7 @@ begin
   if T is XType_Array then
   begin
     if Dest = Result then
-      with XTree_Invoke.Create(XTree_Identifier.Create('SetLen', ctx, FDocPos), [XTree_Int.Create('0', ctx, FDocPos)], ctx, FDocPos) do
+      with XTree_Invoke.Create(XTree_Identifier.Create(SYSTEM_NS + 'SetLen', ctx, FDocPos), [XTree_Int.Create('0', ctx, FDocPos)], ctx, FDocPos) do
       try
         SelfExpr := XTree_VarStub.Create(Result, ctx, FDocPos);
         Compile(NullResVar, Flags);
@@ -15295,9 +15324,9 @@ begin
     for i := 0 to High(Lo) do
     begin
       if (i <= High(Hi)) and (Hi[i] <> nil) then
-        Call := XTree_Invoke.Create(XTree_Identifier.Create('__appendrange__', ctx, FDocPos), [Lo[i], Hi[i]], ctx, FDocPos)
+        Call := XTree_Invoke.Create(XTree_Identifier.Create(SYSTEM_NS + '__appendrange__', ctx, FDocPos), [Lo[i], Hi[i]], ctx, FDocPos)
       else
-        Call := XTree_Invoke.Create(XTree_Identifier.Create('Append', ctx, FDocPos), [Lo[i]], ctx, FDocPos);
+        Call := XTree_Invoke.Create(XTree_Identifier.Create(SYSTEM_NS + 'Append', ctx, FDocPos), [Lo[i]], ctx, FDocPos);
       Call.FSettings := Self.FSettings;
       Call.SelfExpr := XTree_VarStub.Create(Result, ctx, FDocPos);
       try
@@ -15317,9 +15346,9 @@ begin
   begin
     Lo[i] := AsSetElem(Lo[i], T);
     if (i <= High(Hi)) and (Hi[i] <> nil) then
-      Call := XTree_Invoke.Create(XTree_Identifier.Create('IncludeRange', ctx, FDocPos), [Lo[i], Hi[i]], ctx, FDocPos)
+      Call := XTree_Invoke.Create(XTree_Identifier.Create(SYSTEM_NS + 'IncludeRange', ctx, FDocPos), [Lo[i], Hi[i]], ctx, FDocPos)
     else
-      Call := XTree_Invoke.Create(XTree_Identifier.Create('Include', ctx, FDocPos), [Lo[i]], ctx, FDocPos);
+      Call := XTree_Invoke.Create(XTree_Identifier.Create(SYSTEM_NS + 'Include', ctx, FDocPos), [Lo[i]], ctx, FDocPos);
     Call.FSettings := Self.FSettings;
     Call.SelfExpr := XTree_VarStub.Create(Result, ctx, FDocPos);
     try
@@ -15452,7 +15481,7 @@ begin
 
     if (Length(Self.Decimals) > i) and (Self.Decimals[i] <> nil) and
        (argType <> nil) and (argType.BaseType in XprFloatTypes) then
-      piece := Call('__FormatFixed', [piece, Self.Widths[i], Self.Decimals[i]])
+      piece := Call(SYSTEM_NS + '__FormatFixed', [piece, Self.Widths[i], Self.Decimals[i]])
     else
     begin
       if (argType <> nil) and (argType is XType_Char) then
@@ -15463,7 +15492,7 @@ begin
         XTree_Invoke(piece).SelfExpr := XTree_VarStub.Create(argVar, ctx, FDocPos);
       end;
       if (Length(Self.Widths) > i) and (Self.Widths[i] <> nil) then
-        piece := Call('__PadLeft', [piece, Self.Widths[i]]);
+        piece := Call(SYSTEM_NS + '__PadLeft', [piece, Self.Widths[i]]);
     end;
 
     if combined = nil then combined := piece
@@ -15493,7 +15522,7 @@ begin
       combinedVar := combinedVar.DerefToTemp(ctx);
     Self.Emit(GetInstr(icPRINT, [combinedVar, Immediate(combinedVar.VarType.Size)]), FDocPos);
   end else
-    Call('__WriteNoLn', [combined]).Compile(NullResVar, Flags);
+    Call(SYSTEM_NS + '__WriteNoLn', [combined]).Compile(NullResVar, Flags);
 
   Result := NullVar;
 end;

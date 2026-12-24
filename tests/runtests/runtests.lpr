@@ -53,6 +53,8 @@ begin
   // by itself: it is compiled differently in a program with the JIT off somewhere
   RunScript('../test_jit_whole.xpr');
   RunScript('../test_ordchr.xpr');
+  // by itself: it hides names of the system library
+  RunScript('../test_system_namespace.xpr');
 
   WriteLn('---- Under a host written for Lape -----------------------------');
   if RunLapeTests() > 0 then
@@ -70,5 +72,6 @@ begin
   begin
     RunScript('../run_tests.xpr', CACHE_DIR);
     RunScript('../units/import_jit_whole.xpr', CACHE_DIR);
+    RunScript('../units/import_system_namespace.xpr', CACHE_DIR);
   end;
 end.

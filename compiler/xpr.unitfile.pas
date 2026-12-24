@@ -75,7 +75,7 @@ uses
 
 const
   // Raise this when the format, or what the compiler puts in it, changes
-  UNIT_FILE_VERSION = 10;
+  UNIT_FILE_VERSION = 11;
   UNIT_FILE_MAGIC   = 'XPRUNIT';
   EXPORT_FILE_MAGIC = 'XPREXPORT';
   UNIT_FILE_EXT     = '.xpu';
@@ -1014,7 +1014,7 @@ begin
     V := ctx.Variables.Data[D^.Index];
     Out_.PutStr(D^.Key);
     Out_.PutStr(ctx.Spelled(D^.Key));
-    Out_.PutBool(D^.Generated);
+    Out_.PutByte(Ord(D^.Generated) or (Ord(ctx.IsSystemVar(D^.Index)) shl 1));
     PutVar(Out_, V);
     // the value of a constant is part of the interface
     if V.MemPos = mpConst then
@@ -2070,6 +2070,7 @@ var
   i, k, n, Index: Int32;
   Names: TByteReader;
   Key, Spelling: string;
+  Kind: Byte;
   Generated, Known: Boolean;
   V: TXprVar;
   List: XIntList;
@@ -2081,7 +2082,8 @@ begin
   begin
     Key       := Names.GetStr();
     Spelling  := Names.GetStr();
-    Generated := Names.GetBool();
+    Kind      := Names.GetByte();
+    Generated := (Kind and 1) <> 0;
     V         := GetVar(Names);
     if V.MemPos = mpConst then
       if V.VarType.BaseType in XprStringTypes then
@@ -2108,6 +2110,7 @@ begin
     end;
 
     Index := ctx.Variables.Add(V);
+    if (Kind and 2) <> 0 then ctx.NoteSystemVar(Index);
     if Generated then
     begin
       if Index > High(ctx.GeneratedVars) then SetLength(ctx.GeneratedVars, Index * 2 + 64);
