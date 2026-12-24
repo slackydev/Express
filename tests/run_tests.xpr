@@ -6,6 +6,9 @@ import 'tests/test_arraymethods.xpr'
 print 'Running test_bitwise:'
 import 'tests/test_bitwise.xpr'
 
+print 'Running test_incdec:'
+import 'tests/test_incdec.xpr'
+
 print 'Running test_fieldinvoke:'
 import 'tests/test_fieldinvoke.xpr'
 

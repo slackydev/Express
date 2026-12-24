@@ -6634,6 +6634,11 @@ begin
           Self.RaiseExceptionFmt(
             'specialize: type param `%s` of `%s` requires a class type, got `%s`',
             [TypeParams[i], SourceName, ExplicitParams[i].ToString()], DocPos);
+      'pointer':
+        if ExplicitParams[i].BaseType <> xtPointer then
+          Self.RaiseExceptionFmt(
+            'specialize: type param `%s` of `%s` requires a pointer type, got `%s`',
+            [TypeParams[i], SourceName, ExplicitParams[i].ToString()], DocPos);
       'numeric':
         if (ExplicitParams[i] is XType_Pointer) or
            not (ExplicitParams[i] is XType_Numeric) then
