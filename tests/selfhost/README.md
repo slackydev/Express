@@ -88,7 +88,7 @@ TryStrToInt64 takes `$FF` and `0xFF` hex, as FPC's does.
 Source changes made so far, where a rewrite was simpler than the feature:
 * `xpr.dictionary.pas`: `xprHash(PByte(@k[1]), ...)`, as a typed `^Char` does
   not pass for a `PByte` parameter.
-* `compiler/header.inc`: `xpr_DisableLowJIT`, `xpr_NoFFIJIT`, `xpr_NoX64_FFI` and `xpr_NoNativeCall`
+* `compiler/header.inc`: `xpr_DisableLowJIT`, `xpr_NoX64_FFI` and `xpr_NoNativeCall`
   under `EXPRESS`: the low JIT, the JIT's FFI stubs and the assembler are left out.
 * `xpr.pascalparser.pas`: `IndexArgs() + XTree_Node(..)` for `IndexArgs() + [..]`,
   as Express types an array literal of class items by its own item class.

@@ -232,6 +232,107 @@ func TestThreads()
   for(var i := 0; i < hs.Len(); i += 1) do ThreadJoin(hs[i])
   assert(right = 4 * 3000, 'threads')
 
+// JIT compiled as a whole, C calls these without the interpreter: each call
+// has a frame of its own
+{$jit max}
+func FibMax(n: Int32): Int; cdecl
+  if n < 2 then return n
+  var me: TFold := FibMax
+  return me(n - 1) + me(n - 2)
+
+func TriangleMax(n: Int32): Int; cdecl
+  for(var i := 1; i <= n; i += 1) do Result += i
+
+func Early(n: Int32): Int; cdecl     // leaves in the middle, the result unset or not
+  if n = 1 then return 10
+  if n = 2 then return Result
+  for(var i := 0; i < n; i += 1) do
+    if i = 5 then return 50 + n
+  Result += 7
+
+type TGrid = array[0..9] of Int32
+{$rangechecks on}
+func Local(n: Int32): Int; cdecl     // zeroed locals, and an index that can be out of range
+  var g: TGrid
+  g[n] := n
+  for(var i := 0; i < 10; i += 1) do Result += g[i]
+
+func Caught(n: Int32): Int; cdecl
+  var g: TGrid
+  try
+    g[n] := n
+    return g[n]
+  except
+    return -1
+
+{$rangechecks off}
+type TBig = array[0..1999] of Int32
+func Big(n: Int32): Int; cdecl       // a frame larger than a trampoline takes
+  var g: TBig
+  g[n] := n
+  for(var i := 0; i < 2000; i += 1) do Result += g[i]
+
+var total: Int := 0
+func AddTotal(x: Int32); cdecl
+  ref total
+  total += x
+{$jit auto}
+
+func WorkerMax(f: Pointer)
+  ref right
+  var g: TFold := f
+  for(var i := 1; i <= 20000; i += 1) do
+    var n := i % 50
+    if g(n) = n * (n + 1) div 2 then AtomicAdd(right, 1)
+
+func CheckMax(fib, early, local, caught, big: TFold; add: TAdd)
+  ref total
+  assert(fib(15) = 610, 'recursion')
+  for(var k := 0; k < 2; k += 1) do
+    assert(early(1) = 10)
+    assert(early(2) = 0)
+    assert(early(3) = 7)
+    assert(early(8) = 58)
+    for(var i := 0; i < 10; i += 1) do assert(local(i) = i, 'zeroed')
+    assert(caught(4) = 4)
+    assert(caught(12) = -1, 'finished by the interpreter')
+    assert(caught(3) = 3)
+    assert(big(1999) = 1999)
+  total := 0
+  add(40)
+  add(2)
+  assert(total = 42, 'captures')
+
+func TestMax()
+  ref right
+  CheckMax(addr(FibMax), addr(Early), addr(Local), addr(Caught), addr(Big), addr(AddTotal))
+  var a := create_callback(FibMax)
+  var b := create_callback(Early)
+  var c := create_callback(Local)
+  var d := create_callback(Caught)
+  var e := create_callback(Big)
+  var f := create_callback(AddTotal)
+  CheckMax(a, b, c, d, e, f)
+  free_callback(a)
+  free_callback(b)
+  free_callback(c)
+  free_callback(d)
+  free_callback(e)
+  free_callback(f)
+
+  var ff := addr(Floats)
+  assert(ff(1.5, -2, 3, -4, 5, -6, 7, -8, 9, -10.25) = Floats(1.5, -2, 3, -4, 5, -6, 7, -8, 9, -10.25))
+
+  right := 0
+  var hs: array of Int
+  var t := create_callback(TriangleMax)
+  for(var k := 1; k <= 4; k += 1) do
+    if k % 2 = 0 then hs.Append(ThreadSpawn(WorkerMax, addr(TriangleMax)))
+    else hs.Append(ThreadSpawn(WorkerMax, t))
+  for(var i := 0; i < hs.Len(); i += 1) do ThreadJoin(hs[i])
+  free_callback(t)
+  assert(right = 4 * 20000, 'threads')
+
 TestPassed()
 TestOnePointer()
 TestAddr()
@@ -239,6 +340,7 @@ TestTypes()
 TestArguments()
 TestReentry()
 TestThreads()
+TestMax()
 
 var a := Numbers()
 sort(addr(a[0]), a.Len(), 4, Up)   // from the program itself, not a function

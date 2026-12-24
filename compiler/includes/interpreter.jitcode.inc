@@ -1250,8 +1250,16 @@ begin
   if AllowJumps then
   begin
     BuildFunctionIndex(BC);
-    FindGlobalSlots(BC);
     FindAliases(BC);
+    // `ref x` of a global loads its address, a constant here (EmitGlobalAddr)
+    if MemBases[mpGlobal] <> nil then
+      for i := 0 to BC.Code.High do
+        if (BC.Code.Data[i].Code = bcLOAD_GLOBAL) and (BC.Settings.Data[i].JIT in [2, 3]) then
+        begin
+          BC.Code.Data[i].Code        := bcADDR;
+          BC.Code.Data[i].Args[1].Pos := mpGlobal;
+        end;
+    FindGlobalSlots(BC);
     SetLength(ForceHost, BC.Code.Size);
     for i := 0 to High(ForceHost) do ForceHost[i] := False;
     HostCallsOK := JIT_HOST_OPS;

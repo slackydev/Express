@@ -11,6 +11,7 @@ uses
   xpr.Types,
   xpr.Express,
   testunitcache,
+  testffi,
   testselfhost,
   testlape;
 
@@ -55,6 +56,10 @@ begin
   RunScript('../test_ordchr.xpr');
   // by itself: it hides names of the system library
   RunScript('../test_system_namespace.xpr');
+
+  WriteLn('---- Native functions and callbacks ----------------------------');
+  if RunFFITests() > 0 then
+    ExitCode := 1;
 
   WriteLn('---- Under a host written for Lape -----------------------------');
   if RunLapeTests() > 0 then

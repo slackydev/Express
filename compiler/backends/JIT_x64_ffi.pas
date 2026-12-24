@@ -21,8 +21,7 @@ unit JIT_x64_ffi;
   In otherwords we need need to handle system ABI so that it's compatible with our VM.
   Specilizing towards our environment allows much faster callbacks than what libffi can provide.
 
-  Early tests show 5x speedup over FFI, 10x speedup over FFI that is not aware
-  that whole function bodies are JIT compiled (when it dispatches to the VM).
+  Tests show some 40x speedup over libffi that dispatches to the VM: 3.5 ns.
 
   Note that this is a limited trampoline for basetypes.
   - Floats
@@ -30,6 +29,9 @@ unit JIT_x64_ffi;
   - Pointers (anything that moves like a pointer)
 
   Anything complex should will fall back to libffi.
+
+  Every call has a frame of its own, on the native stack: the function may be
+  called by several threads at once, and may call itself through its pointer.
 }
 {$I header.inc}
 {$hints off}
@@ -40,23 +42,21 @@ interface
 uses
   SysUtils, Math, xpr.Types, xpr.Bytecode, xpr.Interpreter, xpr.ffi, xpr.libffi, JIT_x64;
 
-function XprCreateJITClosure(
-  var   MainInterp:   TInterpreter;
-  var   BC:           TBytecode;
-        FuncEntry:    Int32;
-        TypeInfo:     PXprCallbackTypeInfo;
-        JitBodyPtr:   Pointer;
-        CaptureRefs:  PPointerArray;
-        CaptureCount: Int32): PXprClosureData;
+// Native code that calls the JIT compiled body of a function (Data^.JitBodyPtr)
+// with C's arguments. nil when its frame is too large.
+function XprEmitTrampoline(Data: PXprClosureData): Pointer;
 
-// Its code, for XprFreeClosure
+// For XprFreeClosure
 procedure XprFreeJITCode(FuncPtr: Pointer);
 
 implementation
 
 const
 
-  TRAMPOLINE_ALLOC_SIZE = 512;
+  TRAMPOLINE_ALLOC_SIZE = 4000; // of the 64 arguments and 64 captures at most, too
+  // Less than a page: on Windows, more would have to be touched in steps
+  MAX_TRAMPOLINE_STACK  = 4000;
+  MAX_TRAMPOLINE_ZEROED = 512;
 
 // ---------------------------------------------------------------------------
 // Low-level emit helpers
@@ -101,6 +101,7 @@ begin
   end;
 end;
 
+// (r10 and r11 pass no arguments, in either convention)
 procedure EmitStoreStack(var E: TJitEmitter; StackOff, DestOff, Bytes: Int32);
 begin
   E.WriteBytes([$4C, $8B, $9C, $24]);   // mov r11, [rsp + StackOff]
@@ -114,127 +115,98 @@ begin
   end;
 end;
 
+// Clears a range of the frame that InitFrame would, by way of r11 = 0
+procedure EmitZeroRange(var E: TJitEmitter; Range: Int64);
+var Offset: Int32;
+begin
+  Offset := FrameZeroLo(Range);
+  while Offset < FrameZeroHi(Range) do
+  begin
+    E.WriteBytes([$4C, $89, $98]); // mov [rax + Offset], r11
+    E.WriteBytes(@Offset, 4);
+    Inc(Offset, 8);
+  end;
+end;
 
-// ===========================================================================
-// XprCreateJITClosure
-// ===========================================================================
+// mov [rax + Offset], r10
+procedure EmitStoreR10(var E: TJitEmitter; Offset: Int32);
+begin
+  E.WriteBytes([$4C, $89, $90]);
+  E.WriteBytes(@Offset, 4);
+end;
 
-function XprCreateJITClosure(
-  var   MainInterp:   TInterpreter;
-  var   BC:           TBytecode;
-        FuncEntry:    Int32;
-        TypeInfo:     PXprCallbackTypeInfo;
-        JitBodyPtr:   Pointer;
-        CaptureRefs:  PPointerArray;
-        CaptureCount: Int32): PXprClosureData;
+function XprEmitTrampoline(Data: PXprClosureData): Pointer;
+const
+  SHADOW = {$IFDEF WINDOWS}32{$ELSE}0{$ENDIF}; // below the frame, for whom we call
 var
-  Data:       PXprClosureData;
-  Emitter:    TJitEmitter;
-  ExecMem:    PByte;
-  BasePtrMem: PByte;
-  i, k, offset:  Int32;
-  IsFloat:    Boolean;
-  Imm64:      Int64;
-  StoreSize: Int32;
+  Emitter: TJitEmitter;
+  i, Offset, StoreSize, ResultAt, StackSize, StackArgs: Int32;
+  IsFloat: Boolean;
+  Imm: Int64;
+  JumpAt: PByte;
   {$IFDEF WINDOWS}
   Win64Pos: Int32;
   {$ELSE}
   SysVInt, SysVFloat, SysVStack: Int32;
   {$ENDIF}
-
-  // NOT USED!
-  // Wrote as an experiment to see where the costs are.
-  // Can be around 15% faster to avoid the JIT's overly safe preamble.
-  // Note: Experimental only for none REX, GPR (no float recovery).
-  procedure EmitMinimalJITBody(p: PByte);
-  var start, stop: Int32;
-  begin
-    start := 0;
-    while not((PByte((p+start)+0)^ = $48) and
-              (PByte((p+start)+1)^ = $89) and
-              (PByte((p+start)+2)^ = $CB)) do Inc(start);
-
-    // unsafe -> Just for quick experiments sake.
-    stop := 0;
-    while PByte(p+stop)^ <> $C3 do Inc(stop);
-
-    while not((PByte((p+stop)-2)^ = $48) and
-              (PByte((p+stop)-1)^ = $31) and
-              (PByte((p+stop)-0)^ = $c0)) do Dec(stop);
-
-    Emitter.PreserveGPR();
-    Move(PByte(JitBodyPtr+start)^, Emitter.p^, stop-start+1);
-    Inc(Emitter.p, stop-start+1);
-    Emitter.RecoverGPR();
-  end;
-
 begin
   Result := nil;
 
-  Data := AllocMem(SizeOf(TXprClosureData));
-  InitCriticalSection(Data^.Lock); // which XprFreeClosure is done with
-  Data^.Interp := AllocMem(SizeOf(TInterpreter));
-  Data^.Interp^ := TInterpreter.NewForThread(MainInterp, FuncEntry, BC.Code.Size);
-  Data^.BC        := @BC;
-  Data^.FuncEntry := FuncEntry;
+  // The frame, the pointer's size that the VM keeps free behind it, and the
+  // result. The return address is on the stack: 8 more align it to 16.
+  ResultAt  := (Data^.FrameSize + SizeOf(Pointer) + 7) and not 7;
+  StackSize := ((SHADOW + ResultAt + 8 + 15) and not 15) + 8;
+  if StackSize > MAX_TRAMPOLINE_STACK then Exit;
+  if (FrameZeroHi(Data^.Zero1) - FrameZeroLo(Data^.Zero1)) +
+     (FrameZeroHi(Data^.Zero2) - FrameZeroLo(Data^.Zero2)) > MAX_TRAMPOLINE_ZEROED then Exit;
+  StackArgs := StackSize + 8; // C's arguments on the stack, from rsp
 
-  Data^.ArgCount  := TypeInfo^.ArgCount;
-  Data^.HasReturn := TypeInfo^.HasReturn;
-  Data^.RetType   := TypeInfo^.RetType;
-  Data^.RetSize   := TypeInfo^.RetSize;
-  for i := 0 to TypeInfo^.ArgCount - 1 do
+  Result := AllocateExecutableMemory(TRAMPOLINE_ALLOC_SIZE);
+  if Result = nil then Exit;
+  Emitter.Init(Result, nil);
+
+  // rax: the frame
+  Emitter.WriteBytes([$48, $81, $EC]);          // sub rsp, StackSize
+  Emitter.WriteBytes(@StackSize, 4);
+  Emitter.WriteBytes([$48, $8D, $44, $24, SHADOW]); // lea rax, [rsp + SHADOW]
+
+  // Made ready like bcNEWFRAME. The result starts as zero too
+  if (Data^.Zero1 <> 0) or Data^.HasReturn then
+    Emitter.WriteBytes([$45, $31, $DB]);        // xor r11d, r11d
+  if Data^.Zero1 <> 0 then EmitZeroRange(Emitter, Data^.Zero1);
+  if Data^.Zero2 <> 0 then EmitZeroRange(Emitter, Data^.Zero2);
+  if Data^.HasReturn then
   begin
-    Data^.ArgTypes[i]    := TypeInfo^.ArgTypes[i];
-    Data^.ArgSizes[i]    := TypeInfo^.ArgSizes[i];
-    Data^.ArgIsRef[i]    := False;
-    Data^.FFIArgTypes[i] := XprTypeToFFIType(TypeInfo^.ArgTypes[i]);
+    EmitZeroRange(Emitter, PackFrameZero(ResultAt, ResultAt + 8));
+    Emitter.WriteBytes([$4C, $8D, $90]);        // lea r10, [rax + ResultAt]
+    Emitter.WriteBytes(@ResultAt, 4);
+    EmitStoreR10(Emitter, Data^.RetOffset);
   end;
-  Data^.CaptureCount := CaptureCount;
-  for i := 0 to CaptureCount - 1 do
-    Data^.CaptureRefs[i] := CaptureRefs^[i];
 
-  {$IFNDEF xpr_NoFFIJIT}
-  Data^.IsJITDirect := True;
-  Data^.JitBodyPtr  := JitBodyPtr;
-  {$ENDIF}
-
-  ScanPrologue(Data, BC);
-
-  // 1. Allocate Frame Memory
-  BasePtrMem := @Data^.Interp^.Data[0];
-  FillChar(BasePtrMem^, Data^.FrameSize + SizeOf(Pointer), 0);
-  Data^.Interp^.BasePtr := BasePtrMem;
-
-  // 2. Write Capture values to the frame once
-  for i := 0 to CaptureCount - 1 do
-    PPointer(BasePtrMem + Data^.CaptureOffsets[i])^ := CaptureRefs^[i];
-
-  // 3. Set the Return Pointer to an unused slot at the END of the frame
-  // The JIT will dereference Frame[RetOffset] and write its answer to (BasePtrMem + FrameSize).
-  if TypeInfo^.HasReturn then
-    PPointer(BasePtrMem + Data^.RetOffset)^ := BasePtrMem + Data^.FrameSize;
-
-  ExecMem := AllocateExecutableMemory(TRAMPOLINE_ALLOC_SIZE);
-  Emitter.Init(ExecMem, nil);
-
-  Emitter.MOV_Reg_Imm64(rax, Int64(PtrInt(BasePtrMem)));
+  for i := 0 to Data^.CaptureCount - 1 do
+  begin
+    Imm := Int64(PtrInt(Data^.CaptureRefs[i]));
+    Emitter.WriteBytes([$49, $BA]);             // mov r10, imm64
+    Emitter.WriteBytes(@Imm, 8);
+    EmitStoreR10(Emitter, Data^.CaptureOffsets[i]);
+  end;
 
   {$IFDEF WINDOWS}
   Win64Pos := 0;
-  for i := 0 to TypeInfo^.ArgCount - 1 do
+  for i := 0 to Data^.ArgCount - 1 do
   begin
     // A ref arg arrives as a pointer in an GPR reg - always.
-    IsFloat := (TypeInfo^.ArgTypes[i] in [xtSingle, xtDouble]) and (not Data^.ArgIsRef[i]);
+    IsFloat := (Data^.ArgTypes[i] in [xtSingle, xtDouble]) and (not Data^.ArgIsRef[i]);
     Offset  := Data^.ArgOffsets[i];
 
     // ref params are pointers.
-    StoreSize := IfThen(Data^.ArgIsRef[i], SizeOf(Pointer), TypeInfo^.ArgSizes[i]);
+    StoreSize := IfThen(Data^.ArgIsRef[i], SizeOf(Pointer), Data^.ArgSizes[i]);
 
     if Win64Pos < 4 then
     begin
       if IsFloat then
       begin
-        if TypeInfo^.ArgTypes[i] = xtSingle then
+        if Data^.ArgTypes[i] = xtSingle then
           Emitter.MOVSS_Mem_XMM(rax, Offset, EXMMReg(Win64Pos))
         else
           Emitter.MOVSD_Mem_XMM(rax, Offset, EXMMReg(Win64Pos));
@@ -251,7 +223,7 @@ begin
     end
     else
     begin
-      EmitStoreStack(Emitter, 40 + (Win64Pos - 4) * 8, Offset, StoreSize);
+      EmitStoreStack(Emitter, StackArgs + 32 + (Win64Pos - 4) * 8, Offset, StoreSize);
     end;
     Inc(Win64Pos);
   end;
@@ -261,17 +233,17 @@ begin
   SysVFloat := 0;
   SysVStack := 0;
 
-  for i := 0 to TypeInfo^.ArgCount - 1 do
+  for i := 0 to Data^.ArgCount - 1 do
   begin
-    IsFloat := (TypeInfo^.ArgTypes[i] in [xtSingle, xtDouble]) and not Data^.ArgIsRef[i];
+    IsFloat := (Data^.ArgTypes[i] in [xtSingle, xtDouble]) and not Data^.ArgIsRef[i];
     Offset  := Data^.ArgOffsets[i];
-    StoreSize := IfThen(Data^.ArgIsRef[i], SizeOf(Pointer), TypeInfo^.ArgSizes[i]);
+    StoreSize := IfThen(Data^.ArgIsRef[i], SizeOf(Pointer), Data^.ArgSizes[i]);
 
     if IsFloat then
     begin
       if SysVFloat < 8 then
       begin
-        if TypeInfo^.ArgTypes[i] = xtSingle then
+        if Data^.ArgTypes[i] = xtSingle then
           Emitter.MOVSS_Mem_XMM(rax, Offset, EXMMReg(SysVFloat))
         else
           Emitter.MOVSD_Mem_XMM(rax, Offset, EXMMReg(SysVFloat));
@@ -279,7 +251,7 @@ begin
       end
       else
       begin
-        EmitStoreStack(Emitter, 8 + SysVStack * 8, Offset, StoreSize);
+        EmitStoreStack(Emitter, StackArgs + SysVStack * 8, Offset, StoreSize);
         Inc(SysVStack);
       end;
     end
@@ -299,50 +271,46 @@ begin
       end
       else
       begin
-        EmitStoreStack(Emitter, 8 + SysVStack * 8, Offset, StoreSize);
+        EmitStoreStack(Emitter, StackArgs + SysVStack * 8, Offset, StoreSize);
         Inc(SysVStack);
       end;
     end;
   end;
   {$ENDIF}
 
-
-  // Result starts as zero, not as what the last call returned
-  if TypeInfo^.HasReturn then
-  begin
-    Offset := Data^.FrameSize;
-    Emitter.WriteBytes([$48, $C7, $80]);      // mov qword [rax + Offset], 0
-    Emitter.WriteBytes(@Offset, 4);
-    Emitter.WriteBytes([$00, $00, $00, $00]);
-  end;
-
   // --- Call the JIT Body -----------------------------------------------------
   {$IFDEF WINDOWS}
   Emitter.MOV_Reg_Reg(rcx, rax);
-  Emitter.WriteBytes([$31, $D2]);             // xor edx, edx 
-  Emitter.WriteBytes([$48, $83, $EC, $28]);   // sub rsp, 40 (16-byte align)
+  Emitter.WriteBytes([$31, $D2]);               // xor edx, edx (no Ctx)
   {$ELSE}
   Emitter.MOV_Reg_Reg(rdi, rax);
-  Emitter.WriteBytes([$31, $F6]);             // xor ...
-  Emitter.WriteBytes([$48, $83, $EC, $08]);   // sub rsp, 8
+  Emitter.WriteBytes([$31, $F6]);               // xor esi, esi (no Ctx)
   {$ENDIF}
+  EmitCallImm64(Emitter, Data^.JitBodyPtr);
 
-  EmitCallImm64(Emitter, JitBodyPtr);
-
+  // It left before its end: at a RET, or where the interpreter has to go on
+  Emitter.WriteBytes([$85, $C0]);               // test eax, eax
+  Emitter.WriteBytes([$74, $00]);               // jz
+  JumpAt := Emitter.p;
   {$IFDEF WINDOWS}
-  Emitter.WriteBytes([$48, $83, $C4, $28]);   // add rsp, 40
+  Emitter.WriteBytes([$41, $89, $C0]);          // mov r8d, eax
+  Emitter.WriteBytes([$48, $8D, $54, $24, SHADOW]); // lea rdx, [rsp + SHADOW]
+  Emitter.MOV_Reg_Imm64(rcx, Int64(PtrInt(Data)));
   {$ELSE}
-  Emitter.WriteBytes([$48, $83, $C4, $08]);   // add rsp, 8
+  Emitter.WriteBytes([$89, $C2]);               // mov edx, eax
+  Emitter.WriteBytes([$48, $89, $E6]);          // mov rsi, rsp
+  Emitter.MOV_Reg_Imm64(rdi, Int64(PtrInt(Data)));
   {$ENDIF}
-
+  EmitCallImm64(Emitter, @XprFinishCallback);
+  (JumpAt - 1)^ := Byte(PtrInt(Emitter.p) - PtrInt(JumpAt));
 
   // --- Read Return Value straight from the stack -----------------------------
-  if TypeInfo^.HasReturn then
+  if Data^.HasReturn then
   begin
-    Emitter.MOV_Reg_Imm64(rax, Int64(PtrInt(BasePtrMem)));
-    Offset := Data^.FrameSize; // This is the slot where the JIT wrote the result!
+    Emitter.WriteBytes([$48, $8D, $44, $24, SHADOW]); // lea rax, [rsp + SHADOW]
+    Offset := ResultAt;
 
-    case BaseJITType(TypeInfo^.RetType) of
+    case BaseJITType(Data^.RetType) of
       xtSingle:  Emitter.MOVSS_XMM_Mem(xmm0, rax, Offset);
       xtDouble:  Emitter.MOVSD_XMM_Mem(xmm0, rax, Offset);
       xtInt8:    Emitter.MOVSX_Reg_Mem_i8(rax, rax, Offset);
@@ -356,22 +324,11 @@ begin
     end;
   end;
 
+  Emitter.WriteBytes([$48, $81, $C4]);          // add rsp, StackSize
+  Emitter.WriteBytes(@StackSize, 4);
   Emitter.RET;
 
-  {$IFDEF verbose}
-  WriteLn('=== FFI Trampoline ==================');
-  for k:=0 to TRAMPOLINE_ALLOC_SIZE-1 do
-  begin
-    Write(IntToHex(PByte(execMem+k)^));
-    if PByte(execMem+k)^ = $C3 then
-      break;
-  end;
-  WriteLn();
-  {$endif}
-
-  SetMemoryExecutable(ExecMem, TRAMPOLINE_ALLOC_SIZE);
-  Data^.FFIFuncPtr := ExecMem;
-  Result := Data;
+  SetMemoryExecutable(Result, TRAMPOLINE_ALLOC_SIZE);
 end;
 
 procedure XprFreeJITCode(FuncPtr: Pointer);

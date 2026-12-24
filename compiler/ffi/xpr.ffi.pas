@@ -40,10 +40,9 @@ unit xpr.ffi;
   Context:
     Call XprSetCurrentContext before running any script that creates callbacks.
 
-  Merger with the x64 JIT - disabled with xpr_NoFFIJIT:
-    Extended reasoning about opcode, where JITed function-bodies gets pointed to
-    directly by libffi. There is still a lot of overhead, and may be unsafe.
-    Experimental feature.
+  Merger with the x64 JIT - disabled with xpr_NoX64_FFI:
+    A function whose whole body is JIT compiled is called by native code
+    without libffi and without the interpreter, see JIT_x64_ffi.
 }
 {$I header.inc}
 {$hints off}
@@ -107,6 +106,11 @@ type
     // The CIF entry is ffi_type_pointer; XprCallImport supplies an extra indirection
     // layer so ffi_call passes &(address-of-original) rather than (address-of-original).
     IsRef:           array[0..63] of Boolean;
+    // The size of one that C is given the address of as its own copy, else 0: a
+    // record by value on x64 Windows and on ARM64, where libffi makes no copy.
+    // CopySize is theirs together.
+    CopySizes:       array[0..63] of Int32;
+    CopySize:        Int32;
     // How to call it without libffi, see PlanNativeCall
     Planned:         Boolean;
     StackSlots:      Int32;
@@ -122,7 +126,8 @@ function XprResolveImport(
   const Lib:      string;
   const Sym:      string;
         FuncType: XType_Method;
-        ABI:      TFFIABI = FFI_DEFAULT_ABI): Boolean;
+        ABI:      TFFIABI;
+  out   Structs:  Pointer): Boolean;
 
 procedure XprCallImport(
   var Interp: TInterpreter;
@@ -162,11 +167,9 @@ type
     RetOffset:      Int32;
     CaptureOffsets: array[0..63] of Int32;
 
-    {$IFNDEF xpr_NoFFIJIT}
-    IsJITDirect: Boolean;  // True when body is one complete bcJIT block
+    // When the body is one complete bcJIT block, see FindJITBody
     JitBodyPtr:  Pointer;  // The native code pointer from bcJIT.Args[4]
     JitPC:       Int32;    // index of that bcJIT, for resuming after a bail-out
-    {$ENDIF}
     // Serializes runs on the closure's interpreter (recursive: a callback
     // may re-enter itself through native code on the same thread).
     Lock:        TRTLCriticalSection;
@@ -185,13 +188,6 @@ type
     Shared:    Boolean;  // the one callback of a function, see XprSharedCallback
   end;
   PXprCallbackTypeInfo = ^TXprCallbackTypeInfo;
-
-  TCallBackbinder = procedure(
-    var Cif:      TFFICif;
-        Ret:      Pointer;
-        Args:     PPointerArray;
-        UserData: Pointer); cdecl;
-
 
   function XprCreateClosureFromTypeInfo(
     Lambda:    Pointer;
@@ -229,22 +225,26 @@ procedure ExpressCallbackBinder(
       UserData: Pointer); cdecl;
 {$IFDEF EXPRESS}{$callbacks off}{$ENDIF}
 
+// A native function, called as C does it: records by value too, while static
+// arrays go by their address. Structs, when not nil, has to live as long as
+// Import; free it with FreeMem. False when it cannot be called: a record by
+// value with fields that are not aligned, on x64 Linux.
 function XprBuildImport(
   out   Import:   TXprNativeImport;
         Func:     Pointer;
         FuncType: XType_Method;
-        ABI:      TFFIABI): Boolean;
+        ABI:      TFFIABI;
+  out   Structs:  Pointer): Boolean;
 
 function XprBuildImportCIF(
   out   Import:   TXprNativeImport;
         FuncType: XType_Method;
-        ABI:      TFFIABI): Boolean;
+        ABI:      TFFIABI;
+  out   Structs:  Pointer): Boolean;
 
 // A routine of a host's or its plugins', written in Pascal or C: with records
 // by value, and const ones as FPC passes them. Consts has a 1 for each
-// parameter that is const (Self not counted), else 0. Structs, when not nil,
-// has to live as long as Import; free it with FreeMem. False when it cannot be
-// called: a record by value with fields that are not aligned, on x64 Linux.
+// parameter that is const (Self not counted), else 0. Structs as above.
 function XprBuildHostImport(
   out   Import:   TXprNativeImport;
         Func:     Pointer;
@@ -253,10 +253,8 @@ function XprBuildHostImport(
   const Consts:   string;
   out   Structs:  Pointer): Boolean;
 
-{$IFNDEF xpr_NoFFIJIT}
-function TryLinkJITBody(Data: PXprClosureData; var BC: TBytecode): Boolean;
-procedure JitDirectBinder(var Cif: TFFICif; Ret: Pointer; Args: PPointerArray; UserData: Pointer); cdecl;
-{$ENDIF}
+// For a trampoline (JIT_x64_ffi) whose JIT code left the body before its end
+procedure XprFinishCallback(Data: PXprClosureData; Frame: PByte; BailOut: Int32);
 
 procedure ScanPrologue(Data: PXprClosureData; var BC: TBytecode);
 
@@ -550,85 +548,6 @@ begin
   PlanNativeCall(Import, FuncType, ABI);
 end;
 
-function XprBuildImport(
-  out   Import:   TXprNativeImport;
-        Func:     Pointer;
-        FuncType: XType_Method;
-        ABI:      TFFIABI): Boolean;
-var
-  i, paramStart, cifI: Int32;
-begin
-  FillChar(Import, SizeOf(Import), 0);
-  Import.Func            := Func;
-  Import.ExpressArgCount := FuncType.RealParamcount;
-  Import.HasReturn       := (FuncType.ReturnType <> nil) and
-                            (FuncType.ReturnType.BaseType <> xtUnknown);
-
-  // -- Detect FPC managed return types ----------------------------------------
-  // FPC does weird stuff here:
-  // strings / dyn arrays aren't returned normally, it passes a hidden pointer
-  // as first arg instead (result goes there, function returns void)
-  //
-  // also structs:
-  // - win64: >8 bytes => hidden pointer
-  // - sysv:  >16 bytes => same thing
-  //
-  // small structs go in registers but libffi can't deal with that properly
-  // unless you define ffi_type_struct (not doing that here)
-  //
-  // workaround: just pass them by ref instead
-  Import.FPCResult := Import.HasReturn and
-    ((FuncType.ReturnType.BaseType in [xtAnsiString, xtUnicodeString, xtArray]) or
-     ((FuncType.ReturnType.BaseType = xtRecord) and
-      (FuncType.ReturnType.Size() > {$IFDEF MSWINDOWS}8{$ELSE}16{$ENDIF})));
-
-  // -- Build CIF arg type list ------------------------------------------------
-  cifI       := 0;
-  paramStart := Length(FuncType.Params) - Import.ExpressArgCount;
-
-  if Import.FPCResult then
-  begin
-    // Slot 0: hidden result pointer passed before all declared params
-    Import.ArgTypes[0] := @ffi_type_pointer;
-    cifI := 1;
-  end;
-
-  for i := 0 to Import.ExpressArgCount - 1 do
-  begin
-    // pbRef: C receives a pointer to the value.  ffi_type_pointer + RefStore.
-    //
-    // pbCopy xtRecord: on x86_64 (both Win64 and System V) structs larger than
-    // 8/16 bytes are passed via an implicit pointer anyway, the caller provides
-    // the address, the callee reads through it. bcPUSH already leaves &record_slot
-    // on the ArgStack, so using the same RefStore indirection as pbRef gives
-    // ffi_call the right address to pass as the pointer argument.
-    // small records that fit in registers need an ffi_type_struct descriptor
-    if (FuncType.Passing[paramStart + i] = pbRef) or
-       (FuncType.Params[paramStart + i].BaseType = xtRecord) then
-    begin
-      Import.IsRef[i]       := True;
-      Import.ArgTypes[cifI] := @ffi_type_pointer;
-    end else
-    begin
-      Import.IsRef[i]       := False;
-      Import.ArgTypes[cifI] := XprTypeToFFIType(FuncType.Params[paramStart + i].BaseType);
-    end;
-    Inc(cifI);
-  end;
-
-  Import.ArgCount := cifI;  // total CIF args (hidden + declared)
-
-  // -- Return type -------------------------------------------------------------
-  if Import.FPCResult then
-    Import.RetType := @ffi_type_void   // hidden-param convention, void C return
-  else if Import.HasReturn then
-    Import.RetType := XprTypeToFFIType(FuncType.ReturnType.BaseType)
-  else
-    Import.RetType := @ffi_type_void;
-
-  Result := PrepareImport(Import, FuncType, ABI);
-end;
-
 type
   // A record by value: its type, and the types of what is in it
   PFFIStruct = ^TFFIStruct;
@@ -715,6 +634,12 @@ begin
       S.Elems[i] := @ffi_type_uint8
     else
       S.Elems[i] := nil;
+end;
+
+procedure CopyFor(var Import: TXprNativeImport; Arg, Size: Int32);
+begin
+  Import.CopySizes[Arg] := Size;
+  Inc(Import.CopySize, (Size + 15) and not 15);
 end;
 
 function XprBuildHostImport(
@@ -831,7 +756,12 @@ begin
     if Import.IsRef[i] then
       Import.ArgTypes[cifI] := @ffi_type_pointer
     else
+    begin
       Import.ArgTypes[cifI] := ValueType(T);
+      {$IF NOT (DEFINED(CPUX86_64) OR DEFINED(CPUI386))}
+      if IsRecord(T) then CopyFor(Import, i, T.Size());
+      {$ENDIF}
+    end;
     Inc(cifI);
   end;
   Import.ArgCount := cifI;
@@ -844,12 +774,39 @@ begin
   Result := Fits and PrepareImport(Import, FuncType, ABI);
 end;
 
+function XprBuildImport(
+  out   Import:   TXprNativeImport;
+        Func:     Pointer;
+        FuncType: XType_Method;
+        ABI:      TFFIABI;
+  out   Structs:  Pointer): Boolean;
+var
+  i, First: Int32;
+  T: XType;
+begin
+  Result := XprBuildHostImport(Import, Func, FuncType, ABI,
+                               StringOfChar('0', FuncType.RealParamcount), Structs);
+  if not Result then Exit;
+
+  // Those passed by address, though not declared so, are the callee's to change
+  First := Length(FuncType.Params) - Import.ExpressArgCount;
+  for i := 0 to Import.ExpressArgCount - 1 do
+  begin
+    T := FuncType.Params[First + i];
+    if Import.IsRef[i] and (FuncType.Passing[First + i] <> pbRef) and
+       not (T is XType_StaticArray) and not (T is XType_Set) then
+      CopyFor(Import, i, T.Size());
+  end;
+  if Import.CopySize > 0 then Import.Planned := False;
+end;
+
 function XprBuildImportCIF(
   out   Import:   TXprNativeImport;
         FuncType: XType_Method;
-        ABI:      TFFIABI): Boolean;
+        ABI:      TFFIABI;
+  out   Structs:  Pointer): Boolean;
 begin
-  Result := XprBuildImport(Import, nil, FuncType, ABI);
+  Result := XprBuildImport(Import, nil, FuncType, ABI, Structs);
 end;
 
 function XprResolveImport(
@@ -857,12 +814,14 @@ function XprResolveImport(
   const Lib:      string;
   const Sym:      string;
         FuncType: XType_Method;
-        ABI:      TFFIABI): Boolean;
+        ABI:      TFFIABI;
+  out   Structs:  Pointer): Boolean;
 var
   Handle: TLibHandle;
   Func:   Pointer;
 begin
-  Result := False;
+  Result  := False;
+  Structs := nil;
   if not FFILoaded() then Exit;
 
   Handle := system.LoadLibrary(Lib);
@@ -875,7 +834,7 @@ begin
     Exit;
   end;
 
-  Result := XprBuildImport(Import, Func, FuncType, ABI);
+  Result := XprBuildImport(Import, Func, FuncType, ABI, Structs);
 end;
 
 {$IFNDEF xpr_NoNativeCall}
@@ -946,6 +905,8 @@ var
   RetPtr:        Pointer;
   HiddenArg:     Pointer;
   Wide:          PtrInt;   // see ShortResult
+  SmallCopies:   array[0..31] of Int64;
+  Copies, Copy:  PByte;    // see CopySizes
 begin
   // base = index of first Express arg in ArgStack
   base := Interp.ArgStack.Count - Import.ExpressArgCount;
@@ -955,6 +916,11 @@ begin
     RetPtr := Interp.ArgStack.Data[base - 1]
   else
     RetPtr := nil;
+
+  Copies := nil;
+  if Import.CopySize > SizeOf(SmallCopies) then Copies := GetMem(Import.CopySize);
+  Copy := Copies;
+  if Copy = nil then Copy := PByte(@SmallCopies[0]);
 
   cifI := 0;
 
@@ -970,19 +936,23 @@ begin
 
   for i := 0 to Import.ExpressArgCount - 1 do
   begin
-    if Import.IsRef[i] then
+    // ArgStack.Data[base+i] is the address of the value (pushed by either bcPUSH
+    // on a value var or bcPUSHREF on a ref var)
+    RefStore[i] := Interp.ArgStack.Data[base + i];
+    if Import.CopySizes[i] > 0 then
     begin
-      // The ArgStack slot already holds the address-of-original (pushed by
-      // either bcPUSH on a value var or bcPUSHREF on a ref var - both result
-      // in "address of the actual value" sitting in ArgStack.Data[base+i]).
+      Move(PByte(RefStore[i])^, Copy^, Import.CopySizes[i]);
+      RefStore[i] := Copy;
+      Inc(Copy, (Import.CopySizes[i] + 15) and not 15);
+    end;
+
+    if Import.IsRef[i] then
       // For a pointer-typed CIF entry ffi_call reads *avalue[i], so we need
       // avalue[i] = &(address-of-original).  RefStore provides that level.
-      RefStore[i]  := Interp.ArgStack.Data[base + i];
-      ArgPtrs[cifI] := @RefStore[i];
-    end else
-      // Value param: ArgStack.Data[base+i] = address of value slot.
-      // ffi reads *avalue[i] = the value itself.  Already correct.
-      ArgPtrs[cifI] := Interp.ArgStack.Data[base + i];
+      ArgPtrs[cifI] := @RefStore[i]
+    else
+      // Value param: ffi reads *avalue[i] = the value itself.
+      ArgPtrs[cifI] := RefStore[i];
 
     Inc(cifI);
   end;
@@ -1001,6 +971,8 @@ begin
     ffi_call(Import.Cif, Func, RetPtr, PPointerArray(@ArgPtrs[0]))
   else
     ffi_call(Import.Cif, Func, RetPtr, nil);
+
+  if Copies <> nil then FreeMem(Copies);
 end;
 
 procedure XprCallImport(
@@ -1104,7 +1076,7 @@ begin
   begin
     Data^.ArgOffsets[Data^.ArgCount - 1 - i] := allOffsets[argBase + i];
     // bcPOP = value param, bcPOPH = ref param (pointer-sized arg).
-    // Propagate refness so callers (trampoline, JitDirectBinder) use the correct argument type
+    // Propagate refness so callers (the trampoline) use the correct argument type
     Data^.ArgIsRef[Data^.ArgCount - 1 - i]   := isRef[argBase + i];
   end;
 
@@ -1269,6 +1241,90 @@ begin
 end;
 {$IFDEF EXPRESS}{$callbacks off}{$ENDIF}
 
+{$IFNDEF xpr_NoX64_FFI}
+// Whether a trampoline can call the function without the interpreter: its whole
+// body is a single JIT trace followed by bcRET. Sets JitBodyPtr and JitPC.
+// Called after ScanPrologue.
+function FindJITBody(Data: PXprClosureData; var BC: TBytecode): Boolean;
+var
+  pc, len: Int32;
+  instr, final: ^TBytecodeInstruction;
+begin
+  Result := False;
+  pc := Data^.BodyEntry;
+  if (pc > BC.Code.High) or ChangesRefcounts(BC, pc) then Exit;
+
+  instr := @BC.Code.Data[pc];
+
+  // A body that calls other JIT bodies natively places their frames right
+  // after its own, so it must run on the VM stack, not on a native
+  // frame: leave it to the interpreter (bcNEWFRAME.Args[3]).
+  final := instr;
+  while (PtrUInt(final) > PtrUInt(@BC.Code.Data[0])) and ((final-1)^.Code in [bcPOP, bcPOPH]) do
+    Dec(final);
+  if (PtrUInt(final) > PtrUInt(@BC.Code.Data[0])) and ((final-1)^.Code = bcNEWFRAME) and
+     ((final-1)^.Args[3].Pos = mpImm) then
+    Exit;
+
+  // function bodies are generally packed in IncTry .. DecTry
+  if instr^.Code = bcIncTry then Inc(instr);
+
+  // Must start with a JIT super-instruction
+  if instr^.Code <> bcJIT then Exit;
+
+  // The bcJIT instruction's Args[3] = number of original opcodes merged
+  // This is only valid if the trace cover the whole body.
+  len := instr^.Args[3].Data.Addr;
+  if (pc + len + 2) > BC.Code.High then Exit;
+
+  // a trace that ends in the function's own RET, right before its
+  // exception exit, covers the whole body too (its returns exit the block
+  // as bail-outs onto a bcRET, see XprFinishCallback)
+  if (instr = @BC.Code.Data[pc]) and
+     (BC.Code.Data[pc + len - 1].Code = bcRET) and
+     (BC.Code.Data[pc + len].Code = bcRET_RAISE) then
+  begin
+    Data^.JitBodyPtr := Pointer(instr^.Args[4].Data.Addr);
+    Data^.JitPC      := (PtrUInt(instr) - PtrUInt(@BC.Code.Data[0])) div SizeOf(TBytecodeInstruction);
+    Exit(Data^.JitBodyPtr <> nil);
+  end;
+
+  final := instr;
+  Inc(final, len);
+
+  // here comes a bcDecTry
+  if final^.Code = bcDecTry then Inc(final);
+
+  if final^.Code <> bcRET then Exit;
+
+  // Whole body covered - grab the pre-compiled native code pointer.
+  Data^.JitBodyPtr := Pointer(instr^.Args[4].Data.Addr);
+  Data^.JitPC      := (PtrUInt(instr) - PtrUInt(@BC.Code.Data[0])) div SizeOf(TBytecodeInstruction);
+  Result           := Data^.JitBodyPtr <> nil;
+end;
+{$ENDIF}
+
+// Rare: BailOut is where the JIT code left the body, from 1 on. The result is
+// written through the frame, as the body itself does.
+procedure XprFinishCallback(Data: PXprClosureData; Frame: PByte; BailOut: Int32);
+var
+  Handler:  PtrInt;
+  EntryIns: ^TBytecodeInstruction;
+begin
+  // a RET inside the trace exits it onto that bcRET: the body has returned
+  if Data^.BC^.Code.Data[Data^.JitPC + BailOut - 1].Code = bcRET then Exit;
+
+  // Or it bailed out (e.g. a range check failed): finish the body in the
+  // interpreter from the failing instruction, as bcJIT does, so the error is
+  // raised there instead of a partial result returned.
+  Handler := -1;
+  EntryIns := @Data^.BC^.Code.Data[Data^.BodyEntry];
+  if (Data^.JitPC > Data^.BodyEntry) and (EntryIns^.Code = bcIncTry) then
+    Handler := EntryIns^.Args[0].Data.Addr;
+  EnterCriticalSection(Data^.Lock);
+  RunCallbackBody(Data, Frame, False, Data^.JitPC + BailOut - 1, Handler); // leaves the lock
+end;
+
 // -- Closure creation ----------------------------------------------------------
 
 function XprCreateClosureFromTypeInfo(
@@ -1285,12 +1341,7 @@ var
   CaptureCount: Int32;
   CaptureRefs:  PPointerArray;
 
-  BinderProc: TCallBackbinder;
-
-  {$IFNDEF xpr_NoFFIJIT}
-  instr:        ^TBytecodeInstruction;
-  JitPtr:       Pointer;
-
+  {$IFNDEF xpr_NoX64_FFI}
   function IsSafeForJitFFI(TypeInfo: PXprCallbackTypeInfo): Boolean;
   var
     i: Int32;
@@ -1301,7 +1352,8 @@ var
     if TypeInfo^.HasReturn then
     begin
       // If it returns a Record, or a managed type that requires FPC hidden-pointer ABI
-      if TypeInfo^.RetType in [xtRecord, xtArray, xtAnsiString, xtUnicodeString] then
+      if (TypeInfo^.RetType in [xtRecord, xtArray, xtAnsiString, xtUnicodeString]) or
+         (TypeInfo^.RetSize > SizeOf(Pointer)) then
         Exit(False);
     end;
 
@@ -1310,7 +1362,7 @@ var
     begin
       // If an argument is a Record passed by value, the ABI rules are too complex.
       // (Note: Arrays and Strings as ARGUMENTS are fine, they are just passed as pointers).
-      if TypeInfo^.ArgTypes[i] = xtRecord then
+      if (TypeInfo^.ArgTypes[i] = xtRecord) or (TypeInfo^.ArgSizes[i] > SizeOf(Pointer)) then
         Exit(False);
     end;
   end;
@@ -1326,34 +1378,6 @@ begin
   CaptureCount := PSizeInt(PByte(Lambda) + SizeOf(PtrInt))^;
   CaptureRefs  := PPointerArray(PPointer(PByte(Lambda) + SizeOf(PtrInt) + SizeOf(SizeInt))^);
 
-  {$IFNDEF xpr_NoFFIJIT} {$IFNDEF xpr_NoX64_FFI}
-  // check if the JIT tagged this function!
-  instr := @GCurrent.BC^.Code.Data[FuncEntry + 1]; // land on bcNEWFRAME
-  // a body that calls other JIT bodies natively places their frames after
-  // its own, on the VM stack: it needs a frame there, not the trampoline's
-  // a shared callback may be called by several threads at once, and the
-  // trampoline has one frame for all calls
-  if (not TypeInfo^.Shared) and
-     (instr^.Code = bcNEWFRAME) and (instr^.Args[1].Pos = mpImm) and
-     (instr^.Args[3].Pos <> mpImm) then
-  begin
-    // only route to JIT-FFI if the ABI is simple primitives/pointers
-    if IsSafeForJitFFI(TypeInfo) and not ChangesRefcounts(GCurrent.BC^, FuncEntry + 1) then
-    begin
-      JitPtr := Pointer(instr^.Args[1].Data.Addr);
-
-      // reroute entirely to the faster native x64 emitter
-      Result := XprCreateJITClosure(
-        GCurrent.Interp^, GCurrent.BC^, FuncEntry, TypeInfo,
-        JitPtr, CaptureRefs, CaptureCount
-      );
-      // no need to copy captures, the JIT trampoline baked them in natively!
-      Exit;
-    end;
-  end;
-  {$ENDIF} {$ENDIF}
-
-  // 2. Fallback to libffi
   Data := AllocMem(SizeOf(TXprClosureData));
   InitCriticalSection(Data^.Lock);
   try
@@ -1367,7 +1391,6 @@ begin
     Data^.RetSize   := TypeInfo^.RetSize;
     Data^.RetType   := TypeInfo^.RetType;
 
-    // Copy the captures for the fallback ExpressCallbackBinder
     Data^.CaptureCount := CaptureCount;
     if (CaptureCount > 0) and (CaptureRefs <> nil) then
       for i := 0 to CaptureCount - 1 do
@@ -1382,6 +1405,14 @@ begin
     end;
 
     ScanPrologue(Data, GCurrent.BC^);
+
+    {$IFNDEF xpr_NoX64_FFI}
+    if IsSafeForJitFFI(TypeInfo) and FindJITBody(Data, GCurrent.BC^) then
+    begin
+      Data^.FFIFuncPtr := XprEmitTrampoline(Data);
+      if Data^.FFIFuncPtr <> nil then Exit(Data);
+    end;
+    {$ENDIF}
 
     if Data^.HasReturn then
       RetPtr := XprTypeToFFIType(Data^.RetType)
@@ -1405,17 +1436,8 @@ begin
       FreeMem(Data^.Interp); FreeMem(Data); Exit;
     end;
 
-    // {<<< JIT-DIRECT [libffi layers the x64 jit body]
-    {$IFNDEF xpr_NoFFIJIT}
-    if TryLinkJITBody(Data, GCurrent.BC^) then
-      BinderProc := @JitDirectBinder
-    else
-    {$ENDIF}
-      BinderProc := @ExpressCallbackBinder;
-    // }
-
     if ffi_prep_closure_loc(Data^.FFIClosure^, Data^.Cif,
-         BinderProc, Data, FuncPtr) <> FFI_OK then
+         @ExpressCallbackBinder, Data, FuncPtr) <> FFI_OK then
     begin
       ffi_closure_free(Data^.FFIClosure);
       FreeMem(Data^.Interp); FreeMem(Data); Exit;
@@ -1446,7 +1468,6 @@ var
   paramStart: Int32;
   ArgPtrs:    PFFITypeArray;
   RetPtr:     PFFIType;
-  BinderProc: TCallBackbinder;
 begin
   Result := nil;
   if not FFILoaded() then Exit;
@@ -1508,18 +1529,9 @@ begin
       FreeMem(Data^.Interp); FreeMem(Data); Exit;
     end;
 
-    // {<<< JIT-DIRECT: [libffi layers the x64 jit body]
-    {$IFNDEF xpr_NoFFIJIT}
-    if TryLinkJITBody(Data, BC) then
-      BinderProc := @JitDirectBinder
-    else
-    {$ENDIF}
-      BinderProc := @ExpressCallbackBinder;
-    // }
-
-    if ffi_prep_closure_loc(                            // {<<< JIT-DIRECT: was hardcoded @ExpressCallbackBinder
+    if ffi_prep_closure_loc(
          Data^.FFIClosure^, Data^.Cif,
-         BinderProc, Data, FuncPtr) <> FFI_OK then
+         @ExpressCallbackBinder, Data, FuncPtr) <> FFI_OK then
     begin
       ffi_closure_free(Data^.FFIClosure);
       FreeMem(Data^.Interp); FreeMem(Data); Exit;
@@ -1548,139 +1560,6 @@ begin
     GCurrent.Interp^, GCurrent.BC^, FuncEntry, FuncType, ABI);
 end;
 
-
-
-// Called once, right after ScanPrologue.
-// Returns True and populates JitBodyPtr / IsJITDirect when the whole
-// function body is a single JIT trace followed by bcRET.
-{$IFNDEF xpr_NoFFIJIT}
-function TryLinkJITBody(Data: PXprClosureData; var BC: TBytecode): Boolean;
-var
-  pc, len: Int32;
-  instr, final: ^TBytecodeInstruction;
-begin
-  Result := False;
-  pc := Data^.BodyEntry;
-  if (pc > BC.Code.High) or ChangesRefcounts(BC, pc) then Exit;
-
-  instr := @BC.Code.Data[pc];
-
-  // A body that calls other JIT bodies natively places their frames right
-  // after its own, so it must run on the VM stack, not on the binder's
-  // native frame: leave it to the interpreter binder (bcNEWFRAME.Args[3]).
-  final := instr;
-  while (PtrUInt(final) > PtrUInt(@BC.Code.Data[0])) and ((final-1)^.Code in [bcPOP, bcPOPH]) do
-    Dec(final);
-  if (PtrUInt(final) > PtrUInt(@BC.Code.Data[0])) and ((final-1)^.Code = bcNEWFRAME) and
-     ((final-1)^.Args[3].Pos = mpImm) then
-    Exit;
-
-  // function bodies are generally packed in IncTry .. DecTry
-  if instr^.Code = bcIncTry then Inc(instr);
-
-  // Must start with a JIT super-instruction
-  if instr^.Code <> bcJIT then Exit;
-
-  // The bcJIT instruction's Args[3] = number of original opcodes merged
-  // This is only valid if the trace cover the whole body.
-  len := instr^.Args[3].Data.Addr;
-  if (pc + len + 2) > BC.Code.High then Exit;
-
-  // a trace that ends in the function's own RET, right before its
-  // exception exit, covers the whole body too (its returns exit the block
-  // as bail-outs onto a bcRET, see JitDirectBinder)
-  if (instr = @BC.Code.Data[pc]) and
-     (BC.Code.Data[pc + len - 1].Code = bcRET) and
-     (BC.Code.Data[pc + len].Code = bcRET_RAISE) then
-  begin
-    Data^.JitBodyPtr  := Pointer(instr^.Args[4].Data.Addr);
-    Data^.JitPC       := (PtrUInt(instr) - PtrUInt(@BC.Code.Data[0])) div SizeOf(TBytecodeInstruction);
-    Data^.IsJITDirect := Data^.JitBodyPtr <> nil;
-    Exit(Data^.IsJITDirect);
-  end;
-
-  final := instr;
-  Inc(final, len);
-
-  // here comes a bcDecTry
-  if final^.Code = bcDecTry then Inc(final);
-
-  if final^.Code <> bcRET then Exit;
-
-  // Whole body covered - grab the pre-compiled native code pointer.
-  Data^.JitBodyPtr  := Pointer(instr^.Args[4].Data.Addr);
-  Data^.JitPC       := (PtrUInt(instr) - PtrUInt(@BC.Code.Data[0])) div SizeOf(TBytecodeInstruction);
-  Data^.IsJITDirect := Data^.JitBodyPtr <> nil;
-  Result            := Data^.IsJITDirect;
-end;
-
-
-// Drop-in replacement for ExpressCallbackBinder.
-// A specialized JIT body trampoline.
-//
-// libffi still owns ABI translation; this stub only replaces the inner
-// interpreter.Run() call with a direct call to the JIT body.
-//
-// TJitMethod = function(BasePtr: Pointer): Int32 (from xpr.Interpreter)
-//   - BasePtr lands in rbx (see JIT Preamble: mov rbx, rdi / mov rbx, rcx)
-//   - All locals are [rbx + offset]
-//   - The JIT body writes the return value through the pointer stored at
-//     [rbx + RetOffset], which we set to `ret` below.
-procedure JitDirectBinder(
-  var Cif:      TFFICif;
-      Ret:      Pointer;
-      Args:     PPointerArray;
-      UserData: Pointer); cdecl;
-const
-  LOCAL_FRAME = 2048;
-var
-  Data:     PXprClosureData;
-  Frame:    PByte;
-  Local:    array[0..LOCAL_FRAME-1] of Byte;
-  JitFunc:  TJitMethod;
-  BailOut:  Int32;
-  Handler:  PtrInt;
-  EntryIns: ^TBytecodeInstruction;
-begin
-  Data := PXprClosureData(UserData);
-
-  // A frame of its own per call, on the native stack: recursive and
-  // concurrent calls of the same callback no longer share Data[0].
-  if Data^.FrameSize + SizeOf(Pointer) <= LOCAL_FRAME then
-    Frame := @Local[0]
-  else
-    Frame := GetMem(Data^.FrameSize + SizeOf(Pointer));
-  try
-    FillCallbackFrame(Data, Frame, Ret, Args);
-
-    // Call the JIT body directly:
-    //   rbx = Frame; the body reads args from [rbx + ArgOffset[i]] and writes
-    //   the result through the pointer at [rbx + RetOffset], which is Ret.
-    JitFunc := TJitMethod(Data^.JitBodyPtr);
-    BailOut := JitFunc(Frame, nil); // no native calls in here, see TryLinkJITBody
-
-    // a RET inside the trace exits it as a bail-out onto that bcRET: the
-    // body has returned and the result is written
-    if (BailOut <> 0) and (Data^.BC^.Code.Data[Data^.JitPC + BailOut - 1].Code = bcRET) then
-      BailOut := 0;
-
-    // Non-zero = the JIT bailed out (e.g. a range check failed): finish the
-    // body in the interpreter from the failing instruction, as bcJIT does,
-    // so the error is raised there instead of a partial result returned.
-    if BailOut <> 0 then
-    begin
-      Handler := -1;
-      EntryIns := @Data^.BC^.Code.Data[Data^.BodyEntry];
-      if (Data^.JitPC > Data^.BodyEntry) and (EntryIns^.Code = bcIncTry) then
-        Handler := EntryIns^.Args[0].Data.Addr;
-      EnterCriticalSection(Data^.Lock);
-      RunCallbackBody(Data, Frame, False, Data^.JitPC + BailOut - 1, Handler); // leaves the lock
-    end;
-  finally
-    if Frame <> @Local[0] then FreeMem(Frame);
-  end;
-end;
-{$ENDIF}
 
 
 // -- Closure free --------------------------------------------------------------
