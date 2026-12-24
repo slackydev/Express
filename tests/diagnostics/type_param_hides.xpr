@@ -1,0 +1,4 @@
+var t: Int8 := 1
+func Next<T>(x: T): Int
+  return t + 1
+print Next(1.5)

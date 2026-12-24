@@ -1,0 +1,4 @@
+EXC: ExpressError: tests/diagnostics/type_param_hides.xpr:3:10: error: `t` is a type here, which hides the variable of that name. Declare it with `ref t` to use the variable
+  3 |   return t + 1
+    |          ^
+--- stderr

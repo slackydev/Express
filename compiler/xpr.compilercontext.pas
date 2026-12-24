@@ -622,7 +622,7 @@ type
     function TryGetLocalVar(Name: string): TXprVar;
     function TryGetGlobalVar(Name: string): TXprVar;
 
-    function GetVar(Name: string; Pos:TDocPos): TXprVar;
+    function GetVar(Name: string; Pos:TDocPos; PastTypes: Boolean = False): TXprVar;
     function TryGetVar(Name: string): TXprVar;
     function IsBlockScopedGlobal(Name: string): Boolean;
 
@@ -2580,9 +2580,11 @@ end;
 
 
 
-function TCompilerContext.GetVar(Name: string; Pos:TDocPos): TXprVar;
+// PastTypes: also a variable that a type of the routine hides (`ref t` in F<T>)
+function TCompilerContext.GetVar(Name: string; Pos:TDocPos; PastTypes: Boolean = False): TXprVar;
 var
   i: Int32;
+  LocalType: Boolean;
   Where: SizeInt;
   LName, LPrefixed, LPrivate, NS, Bare: string;
   PList: ^XIntList;
@@ -2644,14 +2646,27 @@ begin
     LPrefixed := '';
     if CurrentNamespace <> '' then LPrefixed := XprCase(CurrentNamespace) + LName;
 
+    LocalType := (not PastTypes) and (WhereDeclared(DeclaredTypes, LName) and 2 <> 0);
+
     // Search scopes from the inside out (current scope -> parent -> ... -> global)
     for i := Self.Scope downto GLOBAL_SCOPE do
     begin
-      if (i <> GLOBAL_SCOPE) and (Where and 2 = 0) then Continue;
+      if (i <> GLOBAL_SCOPE) and (Where and 2 = 0) and not LocalType then Continue;
       // the unit's private names first, then local w/ namespace
       if (LPrivate <> '') and Find(LPrivate, Result) then Exit;
       if (LPrefixed <> '') and Find(LPrefixed, Result) then Exit;
       if Find(LName, Result) then Exit;
+
+      // a routine's own type, such as T of a generic, hides the variables of
+      // that name further out: SizeOf(T) is not that of a global t
+      if LocalType and (i > GLOBAL_SCOPE) and (TypeDecl[i] <> nil) and
+         TypeDecl[i].Contains(LName) then
+      begin
+        if (Pos.Column <> -1) and (GetVar(Name, NoDocPos, True) <> NullResVar) then
+          RaiseExceptionFmt('`%s` is a type here, which hides the variable of that name. Declare it with `ref %s` to use the variable', [Name, Name], Pos);
+        Where := 0;
+        Break;
+      end;
     end;
 
     // then the used units, the last used first

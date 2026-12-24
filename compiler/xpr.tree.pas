@@ -3058,7 +3058,7 @@ begin
   for i:=0 to Self.Variables.High() do
   begin
     Result := NullResVar;
-    foundVar := ctx.GetVar(Self.Variables.Data[i].Name, FDocPos);
+    foundVar := ctx.GetVar(Self.Variables.Data[i].Name, FDocPos, True);
 
     if (foundVar.IsGlobal and ctx.IsInsideFunction()) then
     begin
