@@ -1,0 +1,7 @@
+// a compiled unit that hides names of the system library, and what is made for
+// a type or from a generic of it, asked for again here
+import 'tests/test_system_namespace.xpr' as Hiding
+
+var a: array of Int = [4, 2]
+print system::Abs(-2), system::Min(5, 3), a.system::Len(), system::Len(a), a.system::High()
+Hiding::Check()

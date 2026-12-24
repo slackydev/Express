@@ -33,6 +33,9 @@ const
 
   // the library name of what the host itself gives (see THostNatives)
   HOST_LIBRARY = '!host';
+  // The namespace of all that Express itself provides: `system::X` is its X,
+  // whatever a host or a script declares by that name
+  SYSTEM_NS = 'system::';
   // the same, for a routine that is called through the FFI. Its name is
   // `X:abi:consts`: see HostImport
   HOST_FFI_LIBRARY = '!hostffi';
@@ -321,6 +324,11 @@ type
     FirstOwnVar: Int32;          // Variables from here on are the program's
     FOwnFrom, FOwnTo: XTypeArray; // the own types of the generic record specialized now
     Generating: Int32;           // > 0 while something is generated
+    // Express's own names, those of `system::`. They are declared by their plain
+    // names, where a host's or a script's may hide them, and marked here.
+    SystemDecl: Boolean;              // what is declared now is Express's own
+    SystemVars: array of Boolean;     // by index in Variables
+    SystemTypes: TStringToObject;     // by plain name (lowercase)
     GeneratedVars: array of Boolean;  // by index in Variables
     // Nested routines are in the global scope like all routines, but only what
     // is in the same function sees them. The functions being compiled, the
@@ -508,6 +516,10 @@ type
     function GetGlobalType(const Key: string): XType;
     function TypeOfUnit(const Key: string; UnitID: Int32): XType;
     function DeclaringUnit(): Int32;
+    procedure NoteSystemVar(Index: Int32);
+    function IsSystemVar(Index: Int32): Boolean;
+    function SystemGeneric(const Name: string): XTree_Node;
+    function HasSystemName(const Name: string): Boolean;
     function UnseenNote(const Name: string): string;
     function RealPath(const Path: string): string;
     function FindUnitFile(const UnitPath, ImportingFileDir: string; UsesUnit: Boolean): string;
@@ -732,6 +744,12 @@ const
 function OperatorFuncName(OP: EOperator): string;
 // `operator +=` and its like, for the binary operator: Pascal's {$mode lape}
 function AssignOperatorFuncName(OP: EOperator): string;
+
+// `system::X`, a name of Express's own whatever else is called X: see SYSTEM_NS.
+// PlainName is X, both of X and of system::X
+function IsSystemName(const Name: string; out Bare: string): Boolean;
+function IsSystemName(const Name: string): Boolean; overload;
+function PlainName(const Name: string): string;
 
 function Bind(const Name: string; Ptr: Pointer): TNativeBinding;
 function BindOverload(const Name: string; Ptr: Pointer; const Params: array of XType): TNativeBinding;
@@ -996,6 +1014,7 @@ begin
   FirstOwnVar := High(Int32);
   TypeUnits   := TStringToIntDict.Create(@HashStr);
   OlderTypes  := TStringToObject.Create(@HashStr);
+  SystemTypes := TStringToObject.Create(@HashStr);
   GenericTypeUnits := TStringToIntDict.Create(@HashStr);
   ClassUIDs   := TStringToIntDict.Create(@HashStr);
 
@@ -1014,7 +1033,9 @@ begin
   FEmptySectionPos := NoDocPos;
   SetLength(Units, 1);
   OpenSection(skInit, NewUnit('__main__'));
+  SystemDecl := True;
   Self.RegisterInternals;
+  SystemDecl := False;
 end;
 
 destructor TCompilerContext.Destroy;
@@ -1037,6 +1058,7 @@ begin
   UnitIDs.Free;
   TypeUnits.Free;
   OlderTypes.Free;
+  SystemTypes.Free;
   GenericTypeUnits.Free;
   ClassUIDs.Free;
 
@@ -2353,6 +2375,79 @@ end;
 // ----------------------------------------------------------------------------
 // All getters prefer local with namespace before it looks outside namespace
 
+// Is it `system::X`, a name of Express's own? Bare is the X.
+function IsSystemName(const Name: string; out Bare: string): Boolean;
+begin
+  Result := (Length(Name) > Length(SYSTEM_NS)) and (Name[Length(SYSTEM_NS)] = ':') and
+            (Name[Length(SYSTEM_NS) - 1] = ':') and
+            (XprCase(Copy(Name, 1, Length(SYSTEM_NS))) = SYSTEM_NS);
+  if Result then Bare := Copy(Name, Length(SYSTEM_NS) + 1, Length(Name))
+  else           Bare := Name;
+end;
+
+function IsSystemName(const Name: string): Boolean;
+var Bare: string;
+begin
+  Result := IsSystemName(Name, Bare);
+end;
+
+function PlainName(const Name: string): string;
+var Bare: string;
+begin
+  IsSystemName(Name, Bare);
+  Result := Bare;
+end;
+
+procedure TCompilerContext.NoteSystemVar(Index: Int32);
+begin
+  if Index > High(SystemVars) then SetLength(SystemVars, Index * 2 + 64);
+  SystemVars[Index] := True;
+end;
+
+function TCompilerContext.IsSystemVar(Index: Int32): Boolean;
+begin
+  Result := (Index <= High(SystemVars)) and SystemVars[Index];
+end;
+
+// Express's newest generic of that plain name, or nil
+function TCompilerContext.SystemGeneric(const Name: string): XTree_Node;
+begin
+  if not GenericMap.Get(XprCase(Name), Result) then Exit(nil);
+  while (Result <> nil) and not XTree_GenericFunction(Result).IsSystem do
+    Result := XTree_GenericFunction(Result).PrevOverload;
+end;
+
+const
+  // What GenerateIntrinsics makes for a type when it is called, less the names
+  // with underscores
+  INTRINSIC_NAMES: array[0..35] of string = (
+    'high', 'len', 'length', 'low', 'setlen', 'collect', 'tostr', 'default',
+    'next', 'prev', 'append', 'pop', 'slice', 'copy', 'contains', 'indexof',
+    'delete', 'insert', 'remove', 'reverse', 'reversed', 'concat',
+    'insertionsort', 'sort', 'sorted', 'format', 'sum', 'min', 'max', 'mean',
+    'variance', 'stddev', 'median', 'include', 'exclude', 'toarray');
+
+// Has Express a variable, constant, routine or type of that plain name?
+function TCompilerContext.HasSystemName(const Name: string): Boolean;
+var
+  Key: string;
+  List: XIntList;
+  i: Int32;
+  T: XType;
+begin
+  Key := XprCase(Name);
+  if (SystemGeneric(Key) <> nil) or SystemTypes.Get(Key, T) then Exit(True);
+  for i := 0 to High(INTRINSIC_NAMES) do
+    if INTRINSIC_NAMES[i] = Key then Exit(True);
+  Result := False;
+  if VarDecl[GLOBAL_SCOPE].Get(Key, List) then
+    for i := 0 to List.High do
+      if IsSystemVar(DecodeVarIndex(List.Data[i]).Index) then Exit(True);
+  if VarDecl[GLOBAL_SCOPE].Get(SYSTEM_NS + Key, List) then
+    for i := 0 to List.High do
+      if IsSystemVar(DecodeVarIndex(List.Data[i]).Index) then Exit(True);
+end;
+
 // The name of a VarDecl or TypeDecl key without its namespaces (`unit::name`)
 function BareName(const Key: string): string;
 var i: SizeInt;
@@ -2489,7 +2584,7 @@ function TCompilerContext.GetVar(Name: string; Pos:TDocPos): TXprVar;
 var
   i: Int32;
   Where: SizeInt;
-  LName, LPrefixed, LPrivate, NS: string;
+  LName, LPrefixed, LPrivate, NS, Bare: string;
   PList: ^XIntList;
 
   // the first variable of the key in scope i that is in sight
@@ -2516,9 +2611,29 @@ var
     end;
   end;
 
+  // Express's own of the key
+  function FindSystem(const Key: string; var V: TXprVar): Boolean;
+  var
+    k: Int32;
+    List: ^XIntList;
+  begin
+    Result := False;
+    List := Self.VarDecl[GLOBAL_SCOPE].GetRef(Key);
+    if List = nil then Exit;
+    for k := 0 to List^.High do
+      if IsSystemVar(DecodeVarIndex(List^.Data[k]).Index) then
+      begin
+        V := Self.Variables.Data[DecodeVarIndex(List^.Data[k]).Index];
+        V.NestingLevel := Self.Scope - GLOBAL_SCOPE;
+        V.IsGlobal := True;
+        Exit(True);
+      end;
+  end;
+
 begin
   Result := NullResVar;
   LName := XprCase(Name);
+  if IsSystemName(LName, Bare) and (FindSystem(Bare, Result) or FindSystem(LName, Result)) then Exit;
   Where := WhereDeclared(DeclaredVars, LName);
 
   if Where <> 0 then
@@ -2604,11 +2719,11 @@ var
   Found: Boolean;
   IndexList: XIntList;
   i, Penalty: Int32;
-  NS, LName, LPrefixed, LPrivate: string;
+  NS, LName, LPrefixed, LPrivate, Bare: string;
   Where: SizeInt;
   PList: ^XIntList;
 
-  procedure AddVarsFromIndexList(const IndexList: XIntList; IsGlobal: Boolean; CostDistance: Int32);
+  procedure AddVarsFromIndexList(const IndexList: XIntList; IsGlobal: Boolean; CostDistance: Int32; SystemOnly: Boolean = False);
   var
     j: Int32;
     temp: TXprVar;
@@ -2619,6 +2734,7 @@ var
       for j := IndexList.High downto 0 do
       begin
         Decoded := DecodeVarIndex(IndexList.Data[j]);
+        if SystemOnly and not IsSystemVar(Decoded.Index) then Continue;
         if (Decoded.Depth <= NameScopeDepth) and VarInSight(Decoded.Index) then
         begin
           Found := True;
@@ -2640,6 +2756,16 @@ begin
   Found := False;
   // the keys, lowered once (not per scope)
   LName := XprCase(Name);
+  // system::X, which nothing hides: only Express's own
+  if IsSystemName(LName, Bare) then
+  begin
+    PList := Self.VarDecl[GLOBAL_SCOPE].GetRef(Bare);
+    if PList <> nil then AddVarsFromIndexList(PList^, True, 0, True);
+    PList := Self.VarDecl[GLOBAL_SCOPE].GetRef(LName);
+    if PList <> nil then AddVarsFromIndexList(PList^, True, 0, True);
+    // else a unit that a script imports `as system`
+    if Found or HasSystemName(Bare) then Exit;
+  end;
   Where := WhereDeclared(DeclaredVars, LName);
   if Where = 0 then Exit;
   LPrefixed := XprCase(CurrentNamespace) + LName;
@@ -2756,6 +2882,8 @@ begin
   if (scope < 0) or (scope >= Length(TypeDecl)) then Exit;
 
   LName := XprCase(Name);
+  if IsSystemName(LName, NS) and SystemTypes.Get(NS, Result) then Exit;
+  Result := nil;
   Where := WhereDeclared(DeclaredTypes, LName);
   if Where = 0 then Exit;
 
@@ -3035,6 +3163,8 @@ begin
     targetScope := Scope;
 
   NoteSpelling(Name);
+  if SystemDecl and (targetScope = GLOBAL_SCOPE) then
+    SystemTypes[BareName(XprCase(Name))] := Typ;
   if NominalMethods and (Typ <> nil) and (Typ.DeclAs = '') and ((Typ.StrictOf <> nil) or (Typ.BaseType in [xtArray, xtRecord])) then
     Typ.DeclAs := XprCase(Name);
   if targetScope = GLOBAL_SCOPE then
@@ -3283,6 +3413,7 @@ begin
     Value.IsGlobal := True;
 
   Result := Self.Variables.Add(Value);
+  if SystemDecl then NoteSystemVar(Result);
   if Generating > 0 then
   begin
     if Result > High(GeneratedVars) then SetLength(GeneratedVars, Result * 2 + 64);
@@ -3435,7 +3566,7 @@ end;
 
 function TCompilerContext.AddExternalFunc(Addr: TExternalProc; Name: string; const Params: array of XType; const PassBy: array of EPassBy; ResType: XType): TXprVar;
 var
-  i: Int32;
+  i, Index: Int32;
   argtypes: XTypeArray;
   passing: TPassArgsBy;
   exists: Boolean;
@@ -3457,12 +3588,14 @@ begin
 
   Result := TXprVar.Create(XType_Method.Create(Name, argtypes, passing, ResType, False), PtrInt(Addr), mpHeap);
   Self.AddManagedType(Result.VarType);
+  Index := Self.Variables.Add(Result);
+  if SystemDecl then NoteSystemVar(Index);
 
   exists := self.VarDecl[scope].Get(Xprcase(Name), declList);
   if exists then
-    declList.Add(EncodeVarIndex(NameScopeDepth, Self.Variables.Add(Result)))
+    declList.Add(EncodeVarIndex(NameScopeDepth, Index))
   else
-    declList.Init([EncodeVarIndex(NameScopeDepth, Self.Variables.Add(Result))]);
+    declList.Init([EncodeVarIndex(NameScopeDepth, Index)]);
 
   Self.VarDecl[scope][Xprcase(Name)] := declList;
   NoteDeclared(DeclaredVars, Xprcase(Name), scope);
@@ -3478,7 +3611,7 @@ function TCompilerContext.AddExternalMethod(Addr: TExternalProc;
   Name: string; SelfType: XType; const Params: array of XType;
   const PassBy: array of EPassBy; ResType: XType): TXprVar;
 var
-  i: Int32;
+  i, Index: Int32;
   argtypes: XTypeArray;
   passing: TPassArgsBy;
   exists: Boolean;
@@ -3501,12 +3634,14 @@ begin
   Self.AddManagedType(method);
 
   Result := TXprVar.Create(method, PtrInt(Addr), mpHeap);
+  Index := Self.Variables.Add(Result);
+  if SystemDecl then NoteSystemVar(Index);
 
   exists := self.VarDecl[scope].Get(XprCase(Name), declList);
   if exists then
-    declList.Add(EncodeVarIndex(NameScopeDepth, Self.Variables.Add(Result)))
+    declList.Add(EncodeVarIndex(NameScopeDepth, Index))
   else
-    declList.Init([EncodeVarIndex(NameScopeDepth, Self.Variables.Add(Result))]);
+    declList.Init([EncodeVarIndex(NameScopeDepth, Index)]);
 
   Self.VarDecl[scope][XprCase(Name)] := declList;
   NoteDeclared(DeclaredVars, XprCase(Name), scope);
@@ -3942,7 +4077,7 @@ begin
   // XXX, special.. maybe not.. few percent faster
   if VarToFinalize.VarType.BaseType = xtArray then
   begin
-    with XTree_Invoke.Create(XTree_Identifier.Create('SetLen', Self, CurrentDocPos),[XTree_Int.Create('0', Self, CurrentDocPos)], Self, CurrentDocPos) do
+    with XTree_Invoke.Create(XTree_Identifier.Create(SYSTEM_NS + 'SetLen', Self, CurrentDocPos),[XTree_Int.Create('0', Self, CurrentDocPos)], Self, CurrentDocPos) do
     try
       SelfExpr := XTree_VarStub.Create(VarToFinalize.IfRefDeref(Self), Self, CurrentDocPos);
       Compile(NullResVar,[]);
@@ -3987,7 +4122,7 @@ begin
 
   if VarToFinalize.VarType is XType_Array then
   begin
-    with XTree_Invoke.Create(XTree_Identifier.Create('SetLen', Self, CurrentDocPos),[XTree_Int.Create('0', Self, CurrentDocPos)], Self, CurrentDocPos) do
+    with XTree_Invoke.Create(XTree_Identifier.Create(SYSTEM_NS + 'SetLen', Self, CurrentDocPos),[XTree_Int.Create('0', Self, CurrentDocPos)], Self, CurrentDocPos) do
     try
       SelfExpr := XTree_VarStub.Create(VarToFinalize.IfRefDeref(Self), Self, CurrentDocPos);
       Compile(NullResVar,[]);
@@ -4483,6 +4618,7 @@ end;
 function TCompilerContext.GenerateIntrinsics(Name: string; Arguments: array of XType; SelfType: XType; CompileAs: string = ''): XTree_Node;
 var
   CURRENT_SCOPE, CleanScope, i: Int32;
+  SavedDecl: Boolean;
   SavedMiniCtx: TMiniContext;
 begin
   Result := nil;
@@ -4569,9 +4705,12 @@ begin
     Result.FContext.Scope := GLOBAL_SCOPE;
     Inc(Result.FContext.DetachedCompile);
     Inc(Generating);
+    SavedDecl  := SystemDecl;
+    SystemDecl := True;
     try
       Result.Compile(NullResVar,[]);
     finally
+      SystemDecl := SavedDecl;
       Dec(Generating);
       Dec(Result.FContext.DetachedCompile);
     end;
@@ -4892,7 +5031,8 @@ var
   CURRENT_SCOPE, i: Int32;
   First: XType;
   LName: string;
-  ByName: Boolean;
+  ByName, SystemOnly, SavedDecl: Boolean;
+  Bare: string; // Name, without its system::
 
   // Difference([[1, 2]]), with a Difference of the program's: not the method of
   // arrays, whatever is wrong with the arguments
@@ -4902,7 +5042,7 @@ var
     j: Int32;
   begin
     Result := False;
-    if (SelfType <> nil) or (XTree_GenericFunction(G).GenericFunction.SelfType = nil) then Exit;
+    if (SelfType <> nil) or SystemOnly or (XTree_GenericFunction(G).GenericFunction.SelfType = nil) then Exit;
     List := Self.GetVarList(LName);
     for j := 0 to List.High do
       if (List.Data[j].VarType is XType_Method) and not XType_Method(List.Data[j].VarType).TypeMethod then
@@ -4921,6 +5061,11 @@ var
   // The newest generic of the name that is in sight
   function GetGeneric(out G: XTree_Node): Boolean;
   begin
+    if SystemOnly then
+    begin
+      G := SystemGeneric(LName);
+      Exit(G <> nil);
+    end;
     if not Self.GenericMap.Get(LName, G) then G := nil;
     while (G <> nil) and not UnitInSight(XTree_GenericFunction(G).UnitID) do
       G := XTree_GenericFunction(G).PrevOverload;
@@ -4961,7 +5106,8 @@ begin
   if (Name = LAPE_STR) and (SelfType <> nil) then
     Name := LAPE_STR + XprCase(SelfType.ToString());
 
-  LName := XprCase(Name);
+  SystemOnly := IsSystemName(Name, Bare);
+  LName := XprCase(Bare);
 
   // the first argument, which goes in the first parameter unless it is named
   First := SelfType;
@@ -4981,7 +5127,7 @@ begin
   begin
     intrinsic := nil;
     if (SelfType is XType_Set) or not Self.NotIntrinsic.Contains(LName) then
-      intrinsic := Self.GenerateIntrinsics(name, arguments, selftype);
+      intrinsic := Self.GenerateIntrinsics(Bare, arguments, selftype);
 
     if intrinsic <> nil then
     begin
@@ -5002,11 +5148,14 @@ begin
       Func.FContext.Scope := GLOBAL_SCOPE;
       Inc(Func.FContext.DetachedCompile);
       Inc(Generating);
+      SavedDecl  := SystemDecl;
+      SystemDecl := XTree_GenericFunction(generics).IsSystem;
       try
         Result := Func.Compile(NullResVar,[]);
         if Result.VarType is XType_Method then
           XType_Method(Result.VarType).TypeArgs := Func.TypeArgs;
       finally
+        SystemDecl := SavedDecl;
         Dec(Generating);
         Dec(Func.FContext.DetachedCompile);
       end;
@@ -5742,6 +5891,7 @@ var
 begin
   Result := False;
   FieldNode := nil;
+  if IsSystemName(Name) then Exit;
 
   for i := WithStack.High downto 0 do
   begin

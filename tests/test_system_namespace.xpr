@@ -1,0 +1,143 @@
+// system::X is Express's own X, whatever else is called X. What the compiler
+// writes itself (ToStr, Format, Sort, SetLen, ..) goes by those names.
+{$assertions on}
+
+func IntToStr(x: Int): String
+  Result := 'mine'
+
+func FormatFloat(f: String; v: Double): String
+  Result := 'mine'
+
+func FormatInt(f: String; v: Int): String
+  Result := 'mine'
+
+func FloatToStr(v: Double): String
+  Result := 'mine'
+
+func __WriteNoLn(s: String)
+  Assert(False, 'called from the outside')
+
+func Memmove(src, dst: Pointer; sz: Int)
+  Assert(False, 'Memmove called from the outside')
+
+func FreeMem(ref p: Pointer)
+  Assert(False, 'FreeMem called from the outside')
+
+func Move(ref a, b: Int; n: Int)
+  Assert(False, 'Move called from the outside')
+
+func __array_setlength_raw(p: Pointer; n, size: Int): Pointer
+  Assert(False, '__array_setlength_raw called from the outside')
+
+func __atomic_dec_ref(p: Pointer)
+  Assert(False, '__atomic_dec_ref called from the outside')
+
+func Sqrt(v: Double): Double
+  Result := -1
+
+func Abs<T: numeric>(x: T): T
+  Result := T(-1)
+
+func Min<T: numeric>(x, y: T): T
+  Result := T(-1)
+
+func SizeOf(x: Int): Int
+  Result := -1
+
+type TInts = array of Int
+type TNames = array of String
+type TBox = class
+  var N: Int
+type TBoxes = array of TBox
+
+// methods of the arrays that the compiler works with
+func TInts.Len(): Int
+  Result := -1
+
+func TInts.High(): Int
+  Result := -7
+
+func TInts.SetLen(n: Int)
+  Assert(False, 'SetLen called from the outside')
+
+func TInts.Mean(): Double
+  Result := -1
+
+func TInts.Copy(): TInts
+  Assert(False, 'Copy called from the outside')
+
+const PI := 1.0
+type TCriticalSection = Int
+
+func Check()
+  ref PI
+  // the plain names are the script's
+  Assert(IntToStr(5) = 'mine')
+  Assert(FormatFloat('%f', 1.5) = 'mine')
+  Assert(Sqrt(4) = -1)
+  Assert(Abs(-3) = -1)
+  Assert(SizeOf(5) = -1)
+  Assert(PI = 1.0)
+
+  // these are not: routines, overloads, generics, constants and types
+  Assert(system::IntToStr(5) = '5')
+  Assert(SYSTEM::inttostr(5) = '5')
+  Assert(system::FormatFloat('%.2f', 1.5) = '1.50')
+  Assert(system::Sqrt(4) = 2)
+  Assert(system::Round(2.6) = 3)
+  Assert(system::Round(2.66, 1) > 2.69)
+  Assert(system::Abs(-3) = 3)
+  Assert(system::Abs(-3) + system::Abs(-4) = 7)
+  Assert(system::Min(4, 3) = 3)
+  Assert(system::SizeOf(Int32(5)) = 4) // an Int has the size of a pointer
+  Assert(system::PI > 3.14)
+  Assert(system::Int32(5) = 5)
+  var cs: system::TCriticalSection = nil
+  Assert(cs = nil)
+  var f := system::IntToStr
+  Assert(f(12) = '12')
+
+  // what the compiler writes
+  Assert((5).ToStr() = '5')
+  Assert((2.5).ToStr() = '2.5')
+  Assert('%d|%.2f'.Format(5, 1.5) = '5|1.50')
+
+  // methods, in both forms
+  var a: TInts = [3, 1, 2]
+  Assert(a.Len() = -1)
+  Assert(a.system::Len() = 3)
+  Assert(system::Len(a) = 3)
+  Assert(system::High(a) = 2)
+  system::SetLen(a, 4)
+  Assert(system::Len(a) = 4)
+  a.system::SetLen(3)
+  Assert(system::Len(a) = 3)
+  a.Sort()
+  Assert(a.ToStr() = '[1, 2, 3]')
+  a += 9
+  a += [10, 11]
+  Assert(system::Len(a) = 6)
+  Assert(a.Variance() > 0)
+  var b := a.system::Copy()
+  b.Append(1)
+  Assert((a.system::Len() = 6) and (b.system::Len() = 7))
+  var sum := 0
+  for var x in a do sum += x
+  Assert(sum = 36)
+  var twice := [for var x in a do x * 2]
+  Assert(twice.ToStr() = '[2, 4, 6, 18, 20, 22]')
+
+  var s: TNames = ['b', 'a']
+  s.Reverse()
+  Assert((s[0] = 'a') and (s[1] = 'b'))
+
+  // counted objects come and go
+  var boxes: TBoxes
+  for (var i := 0; i < 5; i += 1) do
+    boxes += new TBox()
+  var other := boxes
+  boxes.system::SetLen(2)
+  Assert(other.system::Len() = 5)
+
+Check()
+print 'system::  ok'

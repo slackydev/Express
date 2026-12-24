@@ -49,7 +49,7 @@ const
   // Variable names must match the FunctionDef arg names below.
 
   SRC_CONTAINS =
-    'var h := self.Len() - 1'                           + LineEnding +
+    'var h := self.system::Len() - 1'                           + LineEnding +
     JIT_RC_STATE                                     + LineEnding +
     'for(var i := 0; i <= h; i += 1) do'             + LineEnding +
     '  if(self[i] = Value)then'                      + LineEnding +
@@ -57,7 +57,7 @@ const
     'return False'                                   + LineEnding;
 
   SRC_INDEXOF =
-    'var h := self.Len() - 1'                           + LineEnding +
+    'var h := self.system::Len() - 1'                           + LineEnding +
     JIT_RC_STATE                                     + LineEnding +
     'for(var i := 0; i <= h; i += 1) do'             + LineEnding +
     '  if(self[i] = Value)then'                      + LineEnding +
@@ -67,34 +67,34 @@ const
   // returns the item it took out
   SRC_DELETE =
     'if(self = nil) then return'                        + LineEnding +
-    'self.SetLen(self.Len())  // its own items, if it is shared' + LineEnding +
+    'self.system::SetLen(self.system::Len())  // its own items, if it is shared' + LineEnding +
     'Result := self[Index]'                             + LineEnding +
-    'var h := self.Len() - 1'                              + LineEnding +
+    'var h := self.system::Len() - 1'                              + LineEnding +
     JIT_RC_STATE                                        + LineEnding +
     'for(var j := Index; j < h; j += 1) do'             + LineEnding +
     '  self[j] := self[j + 1]'                          + LineEnding +
-    'self.SetLen(self.Len() - 1)'                       + LineEnding;
+    'self.system::SetLen(self.system::Len() - 1)'                       + LineEnding;
 
   // an index from 0 to the length: at the length it appends
   SRC_INSERT =
     '@opt(''rangechecks:on'')'                          + LineEnding +
-    'if(Index < 0) or (Index > self.Len()) then'        + LineEnding +
+    'if(Index < 0) or (Index > self.system::Len()) then'        + LineEnding +
     '  self[-1] := Value'                               + LineEnding +
-    'self.SetLen(self.Len() + 1)'                       + LineEnding +
-    'var h := self.Len() - 1'                              + LineEnding +
+    'self.system::SetLen(self.system::Len() + 1)'                       + LineEnding +
+    'var h := self.system::Len() - 1'                              + LineEnding +
     JIT_RC_STATE                                        + LineEnding +
     'for(var j := h; j > Index; j -= 1) do'             + LineEnding +
     '  self[j] := self[j - 1]'                          + LineEnding +
     'self[Index] := Value'                              + LineEnding;
 
   SRC_REMOVE =
-    'var i := self.IndexOf(Value)'                      + LineEnding +
+    'var i := self.system::IndexOf(Value)'                      + LineEnding +
     'if(i >= 0) then'                                   + LineEnding +
-    '  self.Delete(i)'                                  + LineEnding;
+    '  self.system::Delete(i)'                                  + LineEnding;
 
   SRC_REVERSE =
     'if(self = nil) then return'                        + LineEnding +
-    'var l := self.Len()'                               + LineEnding +
+    'var l := self.system::Len()'                               + LineEnding +
     JIT_RC_STATE                                        + LineEnding +
     'for(var lo := 0; lo < l / 2; lo += 1) do'          + LineEnding +
     '  var hi := (l-1) - lo'                            + LineEnding +
@@ -132,16 +132,16 @@ const
     '                                                          ' + LineEnding +
     '  {rest}                                                  ' + LineEnding +
     '                                                          ' + LineEnding +
-    'var N := loc.len();                                       ' + LineEnding +
+    'var N := loc.system::len();                                       ' + LineEnding +
     'if N <= 1 then return;                                    ' + LineEnding +
     'var L := 0;                                               ' + LineEnding +
     'while L < N do                                            ' + LineEnding +
     '  var E := L + RUN - 1                                    ' + LineEnding +
     '  if E >= N then E := N - 1                               ' + LineEnding +
-    '  Self.InsertionSort(L, E)                                ' + LineEnding +
+    '  Self.system::InsertionSort(L, E)                                ' + LineEnding +
     '  L += RUN                                                ' + LineEnding +
     '                                                          ' + LineEnding +
-    'buf.SetLen(N)                                             ' + LineEnding +
+    'buf.system::SetLen(N)                                             ' + LineEnding +
     'var width := RUN                                          ' + LineEnding +
     JIT_RC_STATE                                                 + LineEnding +
     'while width < N do                                        ' + LineEnding +
@@ -155,14 +155,14 @@ const
     '      Merge(L, M, R)                                      ' + LineEnding +
     '    L += 2 * width                                        ' + LineEnding +
     '  width *= 2;                                             ' + LineEnding +
-    'buf.setlen(0);loc.setlen(0);                              ' + LineEnding;
+    'buf.system::setlen(0);loc.system::setlen(0);                              ' + LineEnding;
 
   // The end of a merge: what is left of one run, and all of it back. Raw where
   // the items hold no references, else counted as the rest of the merge is.
   SRC_SORT_REST =
-    'if I <= M then Move(loc[I], buf[K], (M - I + 1) * SizeOf(loc[0]))' + LineEnding +
-    '  if J <= R then Move(loc[J], buf[K], (R - J + 1) * SizeOf(loc[0]))' + LineEnding +
-    '  Move(buf[L], loc[L], (R - L + 1) * SizeOf(loc[0]))';
+    'if I <= M then system::Move(loc[I], buf[K], (M - I + 1) * system::SizeOf(loc[0]))' + LineEnding +
+    '  if J <= R then system::Move(loc[J], buf[K], (R - J + 1) * system::SizeOf(loc[0]))' + LineEnding +
+    '  system::Move(buf[L], loc[L], (R - L + 1) * system::SizeOf(loc[0]))';
 
   SRC_SORT_REST_MANAGED =
     'while I <= M do'                                             + LineEnding +
@@ -176,9 +176,9 @@ const
   SRC_SORT_WEIGHTED =
     'if(self = nil) then return'                               + LineEnding +
     'var loc := self;'                                         + LineEnding +
-    'var N := loc.len();'                                      + LineEnding +
+    'var N := loc.system::len();'                                      + LineEnding +
     '@opt(''rangechecks:on'')'                                 + LineEnding +
-    'if weights.Len() < N then weights[-1] := weights[-1]'     + LineEnding +
+    'if weights.system::Len() < N then weights[-1] := weights[-1]'     + LineEnding +
     'if N <= 1 then return;'                                   + LineEnding +
     'const RUN := 24'                                          + LineEnding +
     'var bufL: TypeOf(self)'                                   + LineEnding +
@@ -210,7 +210,7 @@ const
     '    J += 1; K += 1'                                       + LineEnding +
 
     '  {back}'                                                 + LineEnding +
-    '  Move(bufW[L], weights[L], (R - L + 1) * SizeOf(weights[0]))' + LineEnding +
+    '  system::Move(bufW[L], weights[L], (R - L + 1) * system::SizeOf(weights[0]))' + LineEnding +
     // insertion pre-pass
     'var L := 0;'                                              + LineEnding +
     JIT_RC_STATE                                               + LineEnding +
@@ -231,8 +231,8 @@ const
     '    i += 1'                                               + LineEnding +
     '  L += RUN'                                               + LineEnding +
 
-    'bufL.SetLen(N)'                                           + LineEnding +
-    'bufW.SetLen(N)'                                           + LineEnding +
+    'bufL.system::SetLen(N)'                                           + LineEnding +
+    'bufW.system::SetLen(N)'                                           + LineEnding +
     'var width := RUN'                                         + LineEnding +
     JIT_RC_STATE                                               + LineEnding +
     'while width < N do'                                       + LineEnding +
@@ -247,35 +247,35 @@ const
     '    L += 2 * width'                                       + LineEnding +
     '  width *= 2'                                             + LineEnding +
 
-    'bufL.SetLen(0)'                                           + LineEnding +
-    'bufW.SetLen(0)'                                           + LineEnding +
-    'loc.SetLen(0)'                                            + LineEnding;
+    'bufL.system::SetLen(0)'                                           + LineEnding +
+    'bufW.system::SetLen(0)'                                           + LineEnding +
+    'loc.system::SetLen(0)'                                            + LineEnding;
 
   SRC_SORT_BACK =
-    'Move(bufL[L], loc[L], (R - L + 1) * SizeOf(loc[0]))';
+    'system::Move(bufL[L], loc[L], (R - L + 1) * system::SizeOf(loc[0]))';
 
   SRC_SORT_BACK_MANAGED =
     'for(K := L; K <= R; K += 1) do loc[K] := bufL[K]';
 
   SRC_CONCAT =
-    'if(self = nil) then return Other.Copy()'                             + LineEnding +
-    'if(Other = nil) then return self.Copy()'                             + LineEnding +
-    'var lenA := self.Len()'                                              + LineEnding +
-    'var lenB := Other.Len()'                                             + LineEnding +
+    'if(self = nil) then return Other.system::Copy()'                             + LineEnding +
+    'if(Other = nil) then return self.system::Copy()'                             + LineEnding +
+    'var lenA := self.system::Len()'                                              + LineEnding +
+    'var lenB := Other.system::Len()'                                             + LineEnding +
     'if(lenA + lenB <= 0) then return nil'                                + LineEnding +
-    'result.SetLen(lenA + lenB)'                                          + LineEnding +
+    'result.system::SetLen(lenA + lenB)'                                          + LineEnding +
     'if(lenA > 0) then'                                                   + LineEnding +
-    '  memmove(addr(self[0]), addr(result[0]), SizeOf(self[0])*lenA)'     + LineEnding +
+    '  system::memmove(system::addr(self[0]), system::addr(result[0]), system::SizeOf(self[0])*lenA)'     + LineEnding +
     'if(lenB > 0) then'                                                   + LineEnding +
-    '  memmove(addr(Other[0]), addr(result[lenA]), SizeOf(Other[0])*lenB)'+ LineEnding;
+    '  system::memmove(system::addr(Other[0]), system::addr(result[lenA]), system::SizeOf(Other[0])*lenB)'+ LineEnding;
 
   SRC_CONCAT_MANAGED =
-    'if(self = nil) then return Other.Copy()'                             + LineEnding +
-    'if(Other = nil) then return self.Copy()'                             + LineEnding +
-    'var lenA := self.Len()'                                              + LineEnding +
-    'var lenB := Other.Len()'                                             + LineEnding +
+    'if(self = nil) then return Other.system::Copy()'                             + LineEnding +
+    'if(Other = nil) then return self.system::Copy()'                             + LineEnding +
+    'var lenA := self.system::Len()'                                              + LineEnding +
+    'var lenB := Other.system::Len()'                                             + LineEnding +
     'if(lenA + lenB <= 0) then return nil'                                + LineEnding +
-    'result.SetLen(lenA + lenB)'                                          + LineEnding +
+    'result.system::SetLen(lenA + lenB)'                                          + LineEnding +
     JIT_RC_STATE                                                          + LineEnding +
     'for(var i := 0; i < lenA; i += 1) do'                                + LineEnding +
     '  result[i] := self[i]'                                              + LineEnding +
@@ -284,22 +284,22 @@ const
 
   SRC_CONCAT_ITEM =
     'if(self = nil) then'                                                 + LineEnding +
-    '  result.SetLen(1)'                                                  + LineEnding +
+    '  result.system::SetLen(1)'                                                  + LineEnding +
     '  result[0] := Item'                                                 + LineEnding +
     '  return'                                                            + LineEnding +
-    'var l := self.Len()'                                                 + LineEnding +
-    'result.SetLen(l + 1)'                                                + LineEnding +
+    'var l := self.system::Len()'                                                 + LineEnding +
+    'result.system::SetLen(l + 1)'                                                + LineEnding +
     'if(l > 0) then'                                                      + LineEnding +
-    '  memmove(addr(self[0]), addr(result[0]), SizeOf(self[0]) * l)'      + LineEnding +
+    '  system::memmove(system::addr(self[0]), system::addr(result[0]), system::SizeOf(self[0]) * l)'      + LineEnding +
     'result[l] := Item'                                                   + LineEnding;
 
   SRC_CONCAT_ITEM_MANAGED =
     'if(self = nil) then'                                                 + LineEnding +
-    '  result.SetLen(1)'                                                  + LineEnding +
+    '  result.system::SetLen(1)'                                                  + LineEnding +
     '  result[0] := Item'                                                 + LineEnding +
     '  return'                                                            + LineEnding +
-    'var l := self.Len()'                                                 + LineEnding +
-    'result.SetLen(l + 1)'                                                + LineEnding +
+    'var l := self.system::Len()'                                                 + LineEnding +
+    'result.system::SetLen(l + 1)'                                                + LineEnding +
     JIT_RC_STATE                                                          + LineEnding +
     'for(var i := 0; i < l; i += 1) do'                                   + LineEnding +
     '  result[i] := self[i]'                                              + LineEnding +
@@ -308,7 +308,7 @@ const
   SRC_SUM =
     'if(self = nil) then return 0'           + LineEnding +
     'var s := self[0]'                       + LineEnding +
-    'var h := self.Len() - 1'                   + LineEnding +
+    'var h := self.system::Len() - 1'                   + LineEnding +
     JIT_RC_STATE                             + LineEnding +
     'for(var i := 1; i <= h; i += 1) do'     + LineEnding +
     '  s += self[i]'                         + LineEnding +
@@ -317,7 +317,7 @@ const
   SRC_MIN =
     'if(self = nil) then return 0'           + LineEnding +
     'Result := self[0]'                      + LineEnding +
-    'var h := self.Len() - 1'                   + LineEnding +
+    'var h := self.system::Len() - 1'                   + LineEnding +
     JIT_RC_STATE                             + LineEnding +
     'for(var i := 1; i <= h; i += 1) do'     + LineEnding +
     '  if(self[i] < Result) then'            + LineEnding +
@@ -327,7 +327,7 @@ const
   SRC_MAX =
     'if(self = nil) then return 0'           + LineEnding +
     'Result := self[0]'                      + LineEnding +
-    'var h := self.Len() - 1'                   + LineEnding +
+    'var h := self.system::Len() - 1'                   + LineEnding +
     JIT_RC_STATE                             + LineEnding +
     'for(var i := 1; i <= h; i += 1) do'     + LineEnding +
     '  if(self[i] > Result) then'            + LineEnding +
@@ -337,56 +337,56 @@ const
   // summed as Double: Sum is of the item type and may overflow
   SRC_MEAN =
     'if(self = nil) then return 0.0'                            + LineEnding +
-    'if(self.Len() = 0) then return 0.0'                        + LineEnding +
+    'if(self.system::Len() = 0) then return 0.0'                        + LineEnding +
     'var sum := 0.0'                                            + LineEnding +
-    'var h := self.Len() - 1'                                      + LineEnding +
+    'var h := self.system::Len() - 1'                                      + LineEnding +
     JIT_RC_STATE                                                + LineEnding +
     'for(var i := 0; i <= h; i += 1) do'                        + LineEnding +
     '  sum += Double(self[i])'                                  + LineEnding +
-    'return sum / Double(self.Len())'                           + LineEnding;
+    'return sum / Double(self.system::Len())'                           + LineEnding;
 
   SRC_VARIANCE =
     'if(self = nil) then return 0.0'                + LineEnding +
-    'if(self.Len() = 0) then return 0.0'            + LineEnding +
-    'var mean := self.Mean()'                       + LineEnding +
+    'if(self.system::Len() = 0) then return 0.0'            + LineEnding +
+    'var mean := self.system::Mean()'                       + LineEnding +
     'var sum := 0.0'                                + LineEnding +
-    'var h := self.Len() - 1'                          + LineEnding +
+    'var h := self.system::Len() - 1'                          + LineEnding +
     JIT_RC_STATE                                    + LineEnding +
     'for(var i := 0; i <= h; i += 1) do'            + LineEnding +
     '  var d := Double(self[i]) - mean'             + LineEnding +
     '  sum += d * d'                                + LineEnding +
-    'return sum / Double(self.Len())'               + LineEnding;
+    'return sum / Double(self.system::Len())'               + LineEnding;
 
   SRC_STDDEV =
-    'return Sqrt(self.Variance())' + LineEnding;
+    'return system::Sqrt(self.system::Variance())' + LineEnding;
 
   SRC_MEDIAN =
     'if(self = nil) then return 0.0'                               + LineEnding +
-    'if(self.Len() = 0) then return 0.0'                           + LineEnding +
-    'var tmp := self.Copy()'                                       + LineEnding +
-    'tmp.Sort()'                                                   + LineEnding +
-    'var mid := tmp.Len() / 2'                                     + LineEnding +
-    'if(tmp.Len() % 2 = 0) then'                                   + LineEnding +
+    'if(self.system::Len() = 0) then return 0.0'                           + LineEnding +
+    'var tmp := self.system::Copy()'                                       + LineEnding +
+    'tmp.system::Sort()'                                                   + LineEnding +
+    'var mid := tmp.system::Len() / 2'                                     + LineEnding +
+    'if(tmp.system::Len() % 2 = 0) then'                                   + LineEnding +
     '  return (Double(tmp[mid - 1]) + Double(tmp[mid])) / 2.0'     + LineEnding +
     'return Double(tmp[mid])'                                      + LineEnding;
 
   SRC_SORTED =
-    'Result := self.Copy()'  + LineEnding +
-    'Result.Sort()'          + LineEnding;
+    'Result := self.system::Copy()'  + LineEnding +
+    'Result.system::Sort()'          + LineEnding;
 
   SRC_SORTED_CMP =
-    'Result := self.Copy()'  + LineEnding +
-    'Result.Sort(Cmp)'       + LineEnding;
+    'Result := self.system::Copy()'  + LineEnding +
+    'Result.system::Sort(Cmp)'       + LineEnding;
 
   SRC_SORTED_WEIGHTED =
-    'var w := Weights.Copy()' + LineEnding +
-    'Result := self.Copy()'   + LineEnding +
-    'Result.Sort(w)'          + LineEnding +
+    'var w := Weights.system::Copy()' + LineEnding +
+    'Result := self.system::Copy()'   + LineEnding +
+    'Result.system::Sort(w)'          + LineEnding +
     'return Result'           + LineEnding;
 
   SRC_REVERSED =
-    'Result := self.Copy()'  + LineEnding +
-    'Result.Reverse()'       + LineEnding;
+    'Result := self.system::Copy()'  + LineEnding +
+    'Result.system::Reverse()'       + LineEnding;
 
 type
   TTypeIntrinsics = class(TIntrinsics)
@@ -697,9 +697,9 @@ end;
 function TTypeIntrinsics.ArrayRefcount(ArrayExpr: XTree_Node; BaseType:EExpressBaseType): XTree_Node;
 begin
   if BaseType = xtAnsiString then
-    Result := Call('__astring_refcount', [ArrayExpr])
+    Result := Call(SYSTEM_NS + '__astring_refcount', [ArrayExpr])
   else if BaseType = xtUnicodeString then
-    Result := Call('__ustring_refcount', [ArrayExpr])
+    Result := Call(SYSTEM_NS + '__ustring_refcount', [ArrayExpr])
   else
     Result := ArrayHeaderField(ArrayExpr, -2);
 end;
@@ -861,7 +861,7 @@ begin
           ExprList([
             ReturnStmt(
               BinOp(op_Add,
-                    BinOp(op_Add,StringLiteral(EnumT.Invalid + '('),Call('__IntToStr', [SelfId()])),
+                    BinOp(op_Add,StringLiteral(EnumT.Invalid + '('),Call(SYSTEM_NS + 'IntToStr', [SelfId()])),
                     StringLiteral(')')
               ))]),
           FContext, FDocPos
@@ -874,13 +874,13 @@ begin
         Exit;
       end
       else if SelfType.BaseType = xtUInt64 then
-        ReturnNode := Call('__UIntToStr', [SelfId()])
+        ReturnNode := Call(SYSTEM_NS + 'UIntToStr', [SelfId()])
       else
-        ReturnNode := Call('__IntToStr', [SelfId()]);
+        ReturnNode := Call(SYSTEM_NS + 'IntToStr', [SelfId()]);
     end;
 
     xtSingle, xtDouble:
-      ReturnNode := Call('__FloatToStr', [SelfId()]);
+      ReturnNode := Call(SYSTEM_NS + 'FloatToStr', [SelfId()]);
 
     xtBool:
       ReturnNode := XTree_IfExpr.Create(
@@ -888,7 +888,7 @@ begin
         FContext, FDocPos);
 
     xtPointer:
-      ReturnNode := Call('__PtrToStr', [SelfId()]);
+      ReturnNode := Call(SYSTEM_NS + 'PtrToStr', [SelfId()]);
 
     xtArray:
     begin
@@ -897,7 +897,7 @@ begin
       Body.List += VarDecl(['!r'], StringType, StringLiteral('['));
       Body.List += ForLoop(
         VarDecl(['!i'], IntType, IntLiteral(0)),
-        BinOp(op_LTE, Id('!i'), MethodCall(SelfId(), 'High', [])),
+        BinOp(op_LTE, Id('!i'), MethodCall(SelfId(), SYSTEM_NS + 'High', [])),
         Assign(Id('!i'), BinOp(op_ADD, Id('!i'), IntLiteral(1))),
         ExprList([
           IfStmt(BinOp(op_GT, Id('!i'), IntLiteral(0)),
@@ -1018,11 +1018,11 @@ var
   begin
     Body.List += VarDecl(['!r'], StringType, StringLiteral('['));
     Body.List += ForLoop(
-      VarDecl(['!i'], FContext.GetType(xtInt), MethodCall(SelfId(), 'Low', [])),
-      BinOp(op_LTE, Id('!i'), MethodCall(SelfId(), 'High', [])),
+      VarDecl(['!i'], FContext.GetType(xtInt), MethodCall(SelfId(), SYSTEM_NS + 'Low', [])),
+      BinOp(op_LTE, Id('!i'), MethodCall(SelfId(), SYSTEM_NS + 'High', [])),
       Assign(Id('!i'), BinOp(op_ADD, Id('!i'), IntLiteral(1))),
       ExprList([
-        IfStmt(BinOp(op_GT, Id('!i'), MethodCall(SelfId(), 'Low', [])),
+        IfStmt(BinOp(op_GT, Id('!i'), MethodCall(SelfId(), SYSTEM_NS + 'Low', [])),
           Assign(Id('!r'), BinOp(op_ADD, Id('!r'), StringLiteral(', '))),
           nil),
         Assign(Id('!r'), BinOp(op_ADD, Id('!r'),
@@ -1122,7 +1122,7 @@ begin
 
   case XType_Pointer(Args[0]).ItemType.BaseType of
     xtPointer:
-      Body.List += Call('freemem', [Deref(Id('ptr'))]);
+      Body.List += Call(SYSTEM_NS + 'freemem', [Deref(Id('ptr'))]);
     else
       Body.List += XTree_Default.Create(nil, [Deref(Id('ptr'))], FContext, FDocPos);
   end;
@@ -1166,10 +1166,10 @@ begin
     end;
 
     xtArray:
-      Body.List += MethodCall(SelfIdent, 'SetLen', [IntLiteral(0)]);
+      Body.List += MethodCall(SelfIdent, SYSTEM_NS + 'SetLen', [IntLiteral(0)]);
 
     xtAnsiString, xtUnicodeString:
-      Body.List += MethodCall(SelfIdent, 'SetLen', [IntLiteral(0)]);
+      Body.List += MethodCall(SelfIdent, SYSTEM_NS + 'SetLen', [IntLiteral(0)]);
 
     xtClass:
     begin
@@ -1188,11 +1188,11 @@ begin
         ExprList([
           // by the runtime class: Self may be typed as a parent class
           VarDecl(['next'], FContext.GetType(xtPointer),
-            Call('__object_release', [SelfIdent, BoolLiteral(False)])),
-          IfStmt(BinOp(op_NEQ, Id('next'), NilPointer), Call('__internal::__object_free', [Id('next')]), nil)
+            Call(SYSTEM_NS + '__object_release', [SelfIdent, BoolLiteral(False)])),
+          IfStmt(BinOp(op_NEQ, Id('next'), NilPointer), Call(SYSTEM_NS + '__object_free', [Id('next')]), nil)
         ]),
         // use atomic decref:
-        Call('__atomic_dec_ref', [SelfIdent])
+        Call(SYSTEM_NS + '__atomic_dec_ref', [SelfIdent])
         // OLD PATH:
         //Assign(
         //  Deref(Id('raw'), FContext.GetType(xtInt)),
@@ -1234,9 +1234,9 @@ begin
   if SelfType is XType_String then
   begin
     if SelfType.BaseType = xtAnsiString then
-      Body.List += Call('__astring_setlength', [Id('self'), Id(ArgName)])
+      Body.List += Call(SYSTEM_NS + '__astring_setlength', [Id('self'), Id(ArgName)])
     else if SelfType.BaseType = xtUnicodeString then
-      Body.List += Call('__ustring_setlength', [Id('self'), Id(ArgName)]);
+      Body.List += Call(SYSTEM_NS + '__ustring_setlength', [Id('self'), Id(ArgName)]);
   end else
   begin
     ItemType  := (SelfType as XType_Array).ItemType;
@@ -1267,7 +1267,7 @@ begin
     if ItemType.Size > 0 then
       Body.List += IfStmt(
         BinOp(op_GT, Id(ArgName), IntLiteral(MaxBytes div ItemType.Size)),
-        ExprList([Call('__out_of_memory', [])]), nil);
+        ExprList([Call(SYSTEM_NS + '__out_of_memory', [])]), nil);
 
     Body.List += VarDecl(['raw'], FContext.GetType(xtPointer), SelfAsPtr());
     // no managed items: nothing to dispose or assign, the native version
@@ -1275,7 +1275,7 @@ begin
       Body.List += Assign(
         XTree_TypeCast.Create(FContext.GetType(xtPointer), SelfId(), FContext, FDocPos),
         XTree_Invoke.Create(
-          Id('__array_setlength_raw'),
+          Id(SYSTEM_NS + '__array_setlength_raw'),
           [Id('raw'), Id(ArgName), IntLiteral(ItemType.Size)],
           FContext, FDocPos))
     else
@@ -1287,7 +1287,7 @@ begin
         FDocPos
       ),
       XTree_Invoke.Create(
-        Id('__internal::__array_setlength'),
+        Id(SYSTEM_NS + '__array_setlength'),
         [Id('raw'), Id(ArgName), IntLiteral(ItemType.Size), Id('dispose'), Id('copy')],
         FContext, FDocPos)
       );
@@ -1332,19 +1332,19 @@ begin
   end;
 
   Body := ExprList();
-  Body.List += MethodCall(SelfId(), 'SetLen', [Id('Dim0')]);
+  Body.List += MethodCall(SelfId(), SYSTEM_NS + 'SetLen', [Id('Dim0')]);
 
   SetLength(InnerCallArgs, NumDims - 1);
   for i := 1 to NumDims - 1 do
     InnerCallArgs[i - 1] := Id('Dim' + IntToStr(i));
 
   LoopBody := ExprList([
-    MethodCall(Index(SelfId(), Id('!sli')), 'SetLen', InnerCallArgs)
+    MethodCall(Index(SelfId(), Id('!sli')), SYSTEM_NS + 'SetLen', InnerCallArgs)
   ]);
 
   Body.List += ForLoop(
     VarDecl(['!sli'], IntType, IntLiteral(0)),
-    BinOp(op_LTE, Id('!sli'), MethodCall(SelfId(), 'High', [])),
+    BinOp(op_LTE, Id('!sli'), MethodCall(SelfId(), SYSTEM_NS + 'High', [])),
     Assign(Id('!sli'), BinOp(op_ADD, Id('!sli'), IntLiteral(1))),
     LoopBody
   );
@@ -1368,8 +1368,8 @@ begin
   ItemType := (SelfType as XType_Array).ItemType;
   Body := ExprList();
   Body.List += Parse('__internal__', FContext,
-    'self.SetLen(self.Len() + 1)' + LineEnding +
-    'self[self.Len() - 1] := Value'  + LineEnding);
+    'self.system::SetLen(self.system::Len() + 1)' + LineEnding +
+    'self[self.system::Len() - 1] := Value'  + LineEnding);
 
   Result := FunctionDef('Append', ['Value'], [pbCopy], [ItemType], nil, Body);
   Result.SelfType := SelfType;
@@ -1405,8 +1405,8 @@ begin
     'var lo := Int64(a)'                                  + LineEnding +
     'var hi := Int64(b)'                                  + LineEnding +
     'if(hi < lo) then return'                             + LineEnding +
-    'var n := self.Len()'                                 + LineEnding +
-    'self.SetLen(n + Int(hi - lo + 1))'                   + LineEnding +
+    'var n := self.system::Len()'                                 + LineEnding +
+    'self.system::SetLen(n + Int(hi - lo + 1))'                   + LineEnding +
     'for(var k := lo; k <= hi; k += 1) do'                + LineEnding +
     '  self[n + Int(k - lo)] := ' + ItemOf                + LineEnding);
 
@@ -1427,8 +1427,8 @@ begin
   ItemType := (SelfType as XType_Array).ItemType;
   Body := ExprList();
   Body.List += Parse('__internal__', FContext,
-    'Result := self[self.Len() - 1]'  + LineEnding +
-    'self.SetLen(self.Len() - 1)'  + LineEnding +
+    'Result := self[self.system::Len() - 1]'  + LineEnding +
+    'self.system::SetLen(self.system::Len() - 1)'  + LineEnding +
     'return Result'                + LineEnding);
 
   Result := FunctionDef('Pop', [], nil, [], ItemType, Body);
@@ -1461,14 +1461,14 @@ begin
     ArgPass  := [pbCopy];
     ArgTypes := [IntType];
     ToLine   := 'if(Start < 0) then Start := 0'                                  + LineEnding +
-                'var len := self.Len() - Start';
+                'var len := self.system::Len() - Start';
   end else
   begin
     ArgNames := ['Start', 'Stop'];
     ArgPass  := [pbCopy, pbCopy];
     ArgTypes := [IntType, IntType];
     ToLine   := 'if(Start < 0) then Start := 0'                                  + LineEnding +
-                'if((Stop = -1) or (Stop > self.Len())) then Stop := self.Len()' + LineEnding +
+                'if((Stop = -1) or (Stop > self.system::Len())) then Stop := self.system::Len()' + LineEnding +
                 'if(Stop <= Start) then return nil'                              + LineEnding + // or Stop - Start could wrap
                 'var len := Stop - Start';
   end;
@@ -1480,14 +1480,14 @@ begin
       '  result[i] := self[Start + i]'      + LineEnding
   else
     CopyLines :=
-      'memmove(addr(self[Start]), addr(result[0]), SizeOf(self[0])*len)' + LineEnding;
+      'system::memmove(system::addr(self[Start]), system::addr(result[0]), system::SizeOf(self[0])*len)' + LineEnding;
 
   Body := ExprList();
   Body.List += Parse('__internal__', FContext,
     'if(self = nil) then return nil' + LineEnding +
     ToLine                           + LineEnding +
     'if(len <= 0) then return nil'   + LineEnding +
-    'result.SetLen(len)'             + LineEnding +
+    'result.system::SetLen(len)'             + LineEnding +
     CopyLines);
 
   Result := FunctionDef('Slice', ArgNames, ArgPass, ArgTypes, SelfType, Body);
@@ -1509,18 +1509,18 @@ begin
      (SelfType as XType_Array).ItemType.IsManagedType(FContext) then
     CopyBody :=
       'if(self = nil) then return nil'                + LineEnding +
-      'var l := self.Len()'                           + LineEnding +
+      'var l := self.system::Len()'                           + LineEnding +
       'if(l <= 0) then return nil'                    + LineEnding +
-      'result.SetLen(l)'                              + LineEnding +
+      'result.system::SetLen(l)'                              + LineEnding +
       'for(var i := 0; i < l; i += 1) do'             + LineEnding +
       '  result[i] := self[i]'                        + LineEnding
   else
     CopyBody :=
       'if(self = nil) then return nil'                + LineEnding +
-      'var l := self.Len()'                           + LineEnding +
+      'var l := self.system::Len()'                           + LineEnding +
       'if(l <= 0) then return nil'                    + LineEnding +
-      'result.SetLen(l)'                              + LineEnding +
-      'memmove(addr(self[0]), addr(result[0]), SizeOf(self[0])*l)' + LineEnding;
+      'result.system::SetLen(l)'                              + LineEnding +
+      'system::memmove(system::addr(self[0]), system::addr(result[0]), system::SizeOf(self[0])*l)' + LineEnding;
 
   Body := ExprList();
   Body.List += Parse('__internal__', FContext, CopyBody);
@@ -1585,8 +1585,8 @@ begin
 
   Body := ExprList();
   Body.List += Parse('__internal__', FContext,
-    'if(self.Len() != Other.Len()) then return False'  + LineEnding +
-    'var h := self.Len() - 1'                             + LineEnding +
+    'if(self.system::Len() != Other.system::Len()) then return False'  + LineEnding +
+    'var h := self.system::Len() - 1'                             + LineEnding +
     JIT_RC_STATE                                       + LineEnding +
     'for(var i:=0; i<=h; i += 1) do'                   + LineEnding +
     '  if(self[i] != Other[i]) then'                   + LineEnding +
@@ -1619,8 +1619,8 @@ begin
 
   Body := ExprList();
   Body.List += Parse('__internal__', FContext,
-    'if(self.Len() != Other.Len()) then return True'  + LineEnding +
-    'var h := self.Len() - 1'                             + LineEnding +
+    'if(self.system::Len() != Other.system::Len()) then return True'  + LineEnding +
+    'var h := self.system::Len() - 1'                             + LineEnding +
     JIT_RC_STATE                                       + LineEnding +
     'for(var i:=0; i<=h; i += 1) do'                   + LineEnding +
     '  if(self[i] != Other[i]) then'                   + LineEnding +
@@ -1799,10 +1799,10 @@ begin
   //Body.List += Parse('__internal__', FContext, SRC_SORT_CMP);
 
   Body.List += Parse('__internal__', FContext,
-    'if self.len() > 0 then'                                                + LineEnding +
-    '  var nativeFunc := create_callback(Cmp)'                              + LineEnding +
-    '  __MergeSort(addr(self[0]), self.len(), SizeOf(self[0]), nativeFunc)' + LineEnding +
-    '  free_callback(nativeFunc)'                                           + LineEnding
+    'if self.system::len() > 0 then'                                                + LineEnding +
+    '  var nativeFunc := system::create_callback(Cmp)'                              + LineEnding +
+    '  system::__MergeSort(system::addr(self[0]), self.system::len(), system::SizeOf(self[0]), nativeFunc)' + LineEnding +
+    '  system::free_callback(nativeFunc)'                                           + LineEnding
   );
 
   Result := FunctionDef('sort', ['cmp'], [pbCopy], [CmpType], nil, Body);
@@ -2204,7 +2204,7 @@ begin
   Src :=
     'var res := ' + Q+Q                                  + LineEnding +
     'var i := 0'                                         + LineEnding +
-    'var h := self.Len() - 1'                               + LineEnding +
+    'var h := self.system::Len() - 1'                               + LineEnding +
     'var argIdx := 0'                                    + LineEnding +
     'var spec := ' + Q+Q                                 + LineEnding +
     'var n := 0'                                         + LineEnding +
@@ -2238,12 +2238,12 @@ begin
   for i := 0 to N - 1 do
   begin
     case Args[i].BaseType of
-      xtInt8..xtUInt64:   FuncCall := '__FormatInt(spec, Int(arg'    + IntToStr(i) + '))';
-      xtSingle, xtDouble: FuncCall := '__FormatFloat(spec, Double(arg' + IntToStr(i) + '))';
-      xtString: FuncCall := '__FormatString(spec, arg' + IntToStr(i) + ')';
-      xtAnsiChar: FuncCall := '__FormatString(spec, ' + Q+Q + ' + arg' + IntToStr(i) + ')'; // ToStr quotes it
+      xtInt8..xtUInt64:   FuncCall := 'system::FormatInt(spec, Int(arg'    + IntToStr(i) + '))';
+      xtSingle, xtDouble: FuncCall := 'system::FormatFloat(spec, Double(arg' + IntToStr(i) + '))';
+      xtString: FuncCall := 'system::FormatString(spec, arg' + IntToStr(i) + ')';
+      xtAnsiChar: FuncCall := 'system::FormatString(spec, ' + Q+Q + ' + arg' + IntToStr(i) + ')'; // ToStr quotes it
     else
-      FuncCall := '__FormatString(spec, arg' + IntToStr(i) + '.ToStr())';
+      FuncCall := 'system::FormatString(spec, arg' + IntToStr(i) + '.ToStr())';
     end;
 
     if i = 0 then
