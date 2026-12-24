@@ -51,12 +51,8 @@
 // Disables the JIT completely
 {.$DEFINE xpr_DisableJIT}
 
-// Disables fast callbacks for fully JITed functions..
-// Avoids the VM when possible - 2x faster:
-{.$DEFINE xpr_NoFFIJIT}
-
-// No specialized 64bit FFI (always use libffi).
-// This is ~10x faster than pure libffi + VM, ~5x faster than libffi + JIT
+// No specialized 64bit callbacks (always use libffi and the VM). Those are for
+// functions that are JIT compiled as a whole: ~40x faster
 {.$DEFINE xpr_NoX64_FFI}
 
 // Always libffi for calls of native functions, not xpr.nativecall (x64 only)
@@ -81,7 +77,6 @@
 // that are bytecode there, so they are left out too.
 {$IFDEF EXPRESS}
   {$DEFINE xpr_DisableLowJIT}
-  {$DEFINE xpr_NoFFIJIT}
   {$DEFINE xpr_NoX64_FFI}
   {$DEFINE xpr_NoNativeCall} // it is in assembler
 {$ENDIF}
