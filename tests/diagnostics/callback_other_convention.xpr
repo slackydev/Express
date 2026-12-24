@@ -1,0 +1,4 @@
+// nor one with another convention than the type has
+type THandler = func(Int): Int; cdecl
+func Twice(x: Int): Int; stdcall => x * 2
+var h: THandler := Twice

@@ -674,6 +674,9 @@ type
     procedure EmitDecref(VarToDecref: TXprVar);
     procedure EmitIncref(VarToIncref: TXprVar);
     procedure EmitStaticRefs(Arr: TXprVar; Inc: Boolean);
+    function NewCallbackInfo(Sig: XType; ABI: Int32): Pointer{PXprCallbackTypeInfo};
+    function EmitNativePointer(Func: TXprVar; TargetType: XType; DocPos: TDocPos): TXprVar;
+    function NativePointerType(Routine: XType): XType;
     function EmitUpcastIfNeeded(VarToCast: TXprVar; TargetType: XType; DerefIfUpcast:Boolean): TXprVar;
     procedure VarToDefault(TargetVar: TXprVar);
     procedure EmitRangeCheck(ArrVar, IndexVar, ExceptionVar: TXprVar; DocPos: TDocPos);
@@ -778,6 +781,8 @@ implementation
 uses
   Math,LazFileUtils,
   xpr.Vartypes,
+  xpr.FFI,
+  xpr.libFFI,
   xpr.Cycles,
   xpr.Langdef,
   xpr.Tree,
@@ -4310,6 +4315,141 @@ end;
 
 
 // In the implementation section:
+// What native code passes to a function of type Sig that it calls. It lives as
+// long as the bytecode.
+function TCompilerContext.NewCallbackInfo(Sig: XType; ABI: Int32): Pointer;
+var
+  Info: PXprCallbackTypeInfo;
+  Method: XType_Method;
+  i, First: Int32;
+begin
+  Method := Sig as XType_Method;
+  Info := AllocMem(SizeOf(TXprCallbackTypeInfo));
+  Intermediate.AddNativeImport(Info);
+  if Method.RealParamcount > Length(Info^.ArgTypes) then
+    RaiseException('Too many parameters for a native callback', CurrentDocPos);
+
+  Info^.ABI      := TFFIABI(ABI);
+  Info^.ArgCount := Method.RealParamcount;
+  First := Length(Method.Params) - Info^.ArgCount; // no Self, as in XprBuildImport
+  for i := 0 to Info^.ArgCount - 1 do
+  begin
+    // a ref parameter comes as the address of the variable
+    if Method.Passing[First + i] = pbRef then
+      Info^.ArgTypes[i] := xtPointer
+    else
+      Info^.ArgTypes[i] := Method.Params[First + i].BaseType;
+    Info^.ArgSizes[i] := XprTypeSize[Info^.ArgTypes[i]];
+  end;
+
+  Info^.HasReturn := (Method.ReturnType <> nil) and (Method.ReturnType.BaseType <> xtUnknown);
+  if Info^.HasReturn then
+  begin
+    Info^.RetType := Method.ReturnType.BaseType;
+    Info^.RetSize := XprTypeSize[Info^.RetType];
+  end;
+  Result := Info;
+end;
+
+// An Express function is a position in the bytecode, which native code cannot
+// call. Where one with a calling convention becomes a pointer, or a routine
+// type with one, it is the address of its native callback instead. Any other
+// value is returned as it is.
+function TCompilerContext.EmitNativePointer(Func: TXprVar; TargetType: XType; DocPos: TDocPos): TXprVar;
+var
+  Method: XType_Method;
+  Info: PXprCallbackTypeInfo;
+  Conv, Wanted, FuncName: string;
+  i: Int32;
+
+  procedure CheckPlain(T: XType; const What: string);
+  begin
+    if (T <> nil) and (T.BaseType = xtUnknown) then
+      RaiseExceptionFmt('Undefined type "%s" in %s of %s', [T.Name, What, FuncName], DocPos);
+    if (T <> nil) and
+       (T.IsManagedType(Self) or (T is XType_StaticArray) or (T.BaseType = xtRecord)) then
+      RaiseExceptionFmt('%s cannot be called from native code: %s is a `%s`. Use a pointer or a ref parameter',
+        [FuncName, What, T.ToString()], DocPos);
+  end;
+
+begin
+  Result := Func;
+  if (TargetType = nil) or not (Func.VarType is XType_Method) then Exit;
+  Method := XType_Method(Func.VarType);
+
+  if Method.Name <> '' then FuncName := '`' + Method.Name + '`'
+  else                      FuncName := 'A `' + Method.ToString() + '`';
+
+  if Method.BaseType = xtExternalMethod then
+  begin
+    if (TargetType is XType_Method) and (TargetType.BaseType = xtMethod) then
+      RaiseExceptionFmt('%s is a native routine, and cannot be used as a `%s`: that type has no calling convention',
+        [FuncName, TargetType.ToString()], DocPos);
+    Exit;
+  end;
+  if Method.BaseType <> xtMethod then Exit;
+
+  Conv := ConventionName(Method.CallingConvention);
+  if (TargetType is XType_Method) and (TargetType.BaseType = xtExternalMethod) then
+  begin
+    Wanted := ConventionName(XType_Method(TargetType).CallingConvention);
+    if Conv = '' then
+      RaiseExceptionFmt('%s has no calling convention, so native code cannot call it: declare it `%s`',
+        [FuncName, XType_Method(TargetType).CallingConvention], DocPos);
+    if Conv <> Wanted then
+      RaiseExceptionFmt('%s is `%s`, but a `%s` function is expected',
+        [FuncName, Method.CallingConvention, XType_Method(TargetType).CallingConvention], DocPos);
+  end
+  else if (TargetType.BaseType <> xtPointer) or (Conv = '') then
+    Exit;
+
+  if Method.ClassMethod then
+    RaiseExceptionFmt('%s is a virtual method, which native code cannot call', [FuncName], DocPos);
+  if Length(Method.Params) > Method.RealParamcount then
+    RaiseExceptionFmt('%s uses variables of the function around it (`%s`): make its pointer with create_callback, from a lambda',
+      [FuncName, Method.ParamNames[Method.RealParamcount]], DocPos);
+  for i := 0 to Method.RealParamcount - 1 do
+    ResolveToFinalType(Method.Params[i]);
+  if Method.ReturnType <> nil then
+    ResolveToFinalType(Method.ReturnType);
+  for i := 0 to Method.RealParamcount - 1 do
+    if Method.Passing[i] <> pbRef then
+      CheckPlain(Method.Params[i], 'parameter ' + IntToStr(i + 1));
+  CheckPlain(Method.ReturnType, 'the result');
+
+  Info := NewCallbackInfo(Method, Ord(StrToABI(Conv)));
+  Info^.Shared := True;
+
+  Func := Func.IfRefDeref(Self);
+  if Func.IsGlobal and IsInsideFunction() then Func.MemPos := mpGlobal;
+  Result := GetTempVar(TargetType);
+  Self.Emit(GetInstr(icCREATE_CALLBACK, [Func, Immediate(PtrInt(Info)), Result]), DocPos, FSettings);
+end;
+
+// The type of a pointer to the routine that native code can call, which is what
+// addr(Cmp) gives; nil when the routine has no calling convention.
+function TCompilerContext.NativePointerType(Routine: XType): XType;
+var
+  Method: XType_Method;
+  n: Int32;
+begin
+  Result := nil;
+  if not (Routine is XType_Method) or (Routine is XType_Lambda) then Exit;
+  if Routine.BaseType = xtExternalMethod then Exit(Routine);
+
+  Method := XType_Method(Routine);
+  if (Method.BaseType <> xtMethod) or Method.ClassMethod or
+     (ConventionName(Method.CallingConvention) = '') then Exit;
+
+  // hidden parameters are left out: EmitNativePointer refuses such a routine
+  n := Method.RealParamcount;
+  Result := XType_Method.Create('', System.Copy(Method.Params, 0, n), System.Copy(Method.Passing, 0, n),
+                                Method.ReturnType, False);
+  XType_Method(Result).CallingConvention := Method.CallingConvention;
+  Result.BaseType := xtExternalMethod;
+  AddManagedType(Result);
+end;
+
 function TCompilerContext.EmitUpcastIfNeeded(VarToCast: TXprVar; TargetType: XType; DerefIfUpcast: Boolean): TXprVar;
 var
   InstrCast: EIntermediate;
@@ -4325,6 +4465,7 @@ begin
   if DerefIfUpcast and VarToCast.Reference then
     VarToCast := VarToCast.DerefToTemp(Self);
 
+  VarToCast := EmitNativePointer(VarToCast, TargetType, CurrentDocPos);
   Result := VarToCast;
 
   if (VarToCast.VarType.BaseType = TargetType.BaseType) and
@@ -5858,6 +5999,15 @@ begin
         'off','false': FSettings.OneBasedStrings := True;
       else
         RaiseException('Unknown zerobasedstrings setting', DocPos);
+      end;
+    // off: `cdecl` on a routine is only read, @Routine stays Express's own
+    // address of it, which native code cannot call
+    'callbacks':
+      case DirectiveValue of
+        'on', 'true':  FSettings.NoCallbacks := False;
+        'off','false': FSettings.NoCallbacks := True;
+      else
+        RaiseException('Unknown callbacks setting', DocPos);
       end;
     'assertions', 'c':
       case DirectiveValue of

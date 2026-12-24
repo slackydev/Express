@@ -1,0 +1,4 @@
+// native code cannot call a function without a calling convention
+type THandler = func(Int): Int; cdecl
+func Twice(x: Int): Int => x * 2
+var h: THandler := Twice

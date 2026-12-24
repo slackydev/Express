@@ -51,8 +51,10 @@ interpreter that is itself interpreted, and its low JIT is off).
 
 Limits of the self-compiled Express (as a test, not for use):
 * FFI works (libffi loaded through LoadLibrary, its routines called through
-  the running Express's FFI); C calling back into the compiled Express
-  (closures) is untried;
+  the running Express's FFI). C calling back into the compiled Express reaches
+  it, but its script does not get the arguments right yet. The source's own
+  `cdecl` routines are only native pointers where C calls them: `header.inc`
+  turns that off for the rest with `{$callbacks off}`;
 * its native x64 JIT (`{$jit max}` in the script it runs) works: the code is
   emitted by the compiled Express into memory from the real mmap/VirtualAlloc
   (through `external` routines in rtl/baseunix.pas and rtl/windows.pas) and
@@ -86,8 +88,8 @@ TryStrToInt64 takes `$FF` and `0xFF` hex, as FPC's does.
 Source changes made so far, where a rewrite was simpler than the feature:
 * `xpr.dictionary.pas`: `xprHash(PByte(@k[1]), ...)`, as a typed `^Char` does
   not pass for a `PByte` parameter.
-* `compiler/header.inc`: `xpr_DisableLowJIT`, `xpr_NoFFIJIT` and `xpr_NoX64_FFI`
-  under `EXPRESS`: the low JIT and the JIT's FFI stubs are left out.
+* `compiler/header.inc`: `xpr_DisableLowJIT`, `xpr_NoFFIJIT`, `xpr_NoX64_FFI` and `xpr_NoNativeCall`
+  under `EXPRESS`: the low JIT, the JIT's FFI stubs and the assembler are left out.
 * `xpr.pascalparser.pas`: `IndexArgs() + XTree_Node(..)` for `IndexArgs() + [..]`,
   as Express types an array literal of class items by its own item class.
 * `xpr.import.system.pas`: `DynLibs` in the implementation's uses, for LoadLibrary.

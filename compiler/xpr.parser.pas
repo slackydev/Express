@@ -1812,6 +1812,10 @@ begin
 
   // allow a calling convention
   CallingConv := '';
+  // (without a return type its `;` is still there: func Done(); cdecl)
+  if (not HasReturn) and (Current.Token = tkSEMI) and (Peek(1).Token = tkIDENT) and
+     (Peek(1).DocPos.Line = DocPos.Line) and (ConventionName(Peek(1).Value) <> '') then
+    Next();
   if (Peek(-1).Token = tkSEMI) and (Current.Token = tkIDENT) then
   begin
     CallingConv := Current.Value;

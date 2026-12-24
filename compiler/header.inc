@@ -1,6 +1,11 @@
 (* basedefines *)
 {$mode objfpc}{$H+}
 {$zerobasedstrings off} // s[1] is the first char, also where Express compiles this source
+{$IFDEF EXPRESS}
+  // The native functions of the system library are `cdecl` for FPC, but here
+  // they are called as Express functions, by their address in the bytecode
+  {$callbacks off}
+{$ENDIF}
 {$modeswitch advancedrecords}
 {$macro on}
 {$inline on}
@@ -54,6 +59,12 @@
 // This is ~10x faster than pure libffi + VM, ~5x faster than libffi + JIT
 {.$DEFINE xpr_NoX64_FFI}
 
+// Always libffi for calls of native functions, not xpr.nativecall (x64 only)
+{.$DEFINE xpr_NoNativeCall}
+{$IFNDEF CPUX86_64}
+  {$DEFINE xpr_NoNativeCall}
+{$ENDIF}
+
 // ARM NEEDS ITS OWN MAGIC SAUSE, ARM JIT PERHAPS
 {$IF NOT (Defined(CPUX86_64) or Defined(CPUI386))}
   {$DEFINE xpr_DisableJIT}
@@ -72,9 +83,9 @@
   {$DEFINE xpr_DisableLowJIT}
   {$DEFINE xpr_NoFFIJIT}
   {$DEFINE xpr_NoX64_FFI}
+  {$DEFINE xpr_NoNativeCall} // it is in assembler
 {$ENDIF}
 
-// UNTESTED:
-{$IFDEF UNIX}
+{$IFNDEF CPUX86_64}
 {$DEFINE xpr_NoX64_FFI}
 {$ENDIF}

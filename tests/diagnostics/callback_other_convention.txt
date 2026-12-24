@@ -1,0 +1,4 @@
+EXC: ExpressError: tests/diagnostics/callback_other_convention.xpr:4:20: error: `Twice` is `stdcall`, but a `cdecl` function is expected
+  4 | var h: THandler := Twice
+    |                    ^~~~~
+--- stderr

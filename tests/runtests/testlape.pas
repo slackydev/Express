@@ -652,6 +652,52 @@ begin
   Result := InLine(Output);
 end;
 
+// A routine with a calling convention is a pointer that native code can call
+procedure TestCallbacks();
+const
+  LIBC = {$IFDEF WINDOWS}'msvcrt.dll'{$ELSE}'libc.so.6'{$ENDIF};
+begin
+  Report('cdecl routines as native pointers', RunOutput([
+    'type',
+    '  PInt = ^Int32;',
+    '  TCmp = function(a, b: PInt): Int32; cdecl;',
+    'procedure qsort(base: Pointer; count, size: NativeInt; cmp: TCmp); cdecl; external ''' + LIBC + ''';',
+    'procedure qsort_p(base: Pointer; count, size: NativeInt; cmp: Pointer); cdecl; external ''' + LIBC + ''' name ''qsort'';',
+    'function c_abs(x: Int32): Int32; cdecl; external ''' + LIBC + ''' name ''abs'';',
+    'function Up(a, b: PInt): Int32; cdecl; begin Result := a^ - b^; end;',
+    'function Down(a, b: PInt): Int32; cdecl; begin Result := b^ - a^; end;',
+    'procedure Foo; cdecl; begin Write(''foo '') end;',
+    'var',
+    '  list: array of Int32;',
+    '  cmp: TCmp;',
+    '  p: Pointer;',
+    '  x, y: Int32;',
+    'begin',
+    '  list := [5, 3, 9];',
+    '  qsort(@list[0], 3, 4, @Up);     WriteLn(list);',
+    '  qsort_p(@list[0], 3, 4, @Down); WriteLn(list);',
+    '  cmp := @Up;',
+    '  qsort(@list[0], 3, 4, cmp);     WriteLn(list);',
+    '  x := 1; y := 4;',
+    '  p := @Up;',
+    '  WriteLn(cmp(@x, @y), '' '', Up(@x, @y), '' '', p = Pointer(@Up), '' '', c_abs(-7));',
+    '  var temp := @Foo;',
+    '  Foo(); temp();',
+    '  var t2 := @Up;',
+    '  WriteLn(t2(@y, @x), '' '', Pointer(t2) = p);',
+    'end.']),
+    '[3, 5, 9]|[9, 5, 3]|[3, 5, 9]|-3 -3 True 7|foo foo 3 True|');
+
+  Report('a routine without a convention', RunOutput([
+    'type TCall = procedure(x: Int32); cdecl;',
+    'procedure P(x: Int32); begin end;',
+    'var c: TCall;',
+    'begin',
+    '  c := @P;',
+    'end.']),
+    '`P` has no calling convention, so native code cannot call it: declare it `cdecl` [script.simba 5:9]|');
+end;
+
 procedure TestHooks(Host: THost);
 begin
   Compiler.OnHandleDirective := @Host.HandleDirective;
@@ -943,6 +989,7 @@ begin
     Pauser.Free();
 
     TestHooks(Host);
+    TestCallbacks();
 
     // in a declaration: Compile says which
     Compiler.addGlobalFunc('function Broken(A: ): Integer;', @_Ticks);

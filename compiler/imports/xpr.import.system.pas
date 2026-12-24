@@ -367,7 +367,7 @@ begin
   ctx.AddExternalFunc(@_LoadLib,        'LoadLib',        [tString],         [pbCopy],         tInt);
   ctx.AddExternalFunc(@_FreeLib,        'FreeLib',        [tInt],            [pbCopy],         nil);
   ctx.AddExternalFunc(@_GetProc,        'GetProc',        [tInt, tString],   [pbCopy, pbCopy], tInt);
-  ctx.AddExternalFunc(@_FreeCallback,   'free_callback',  [tInt],            [pbCopy],         nil);
+  ctx.AddExternalFunc(@_FreeCallback,   'free_callback',  [tPointer],        [pbCopy],         nil);
 
 
   // --- Sockets & Serial -------------------

@@ -71,6 +71,7 @@ type
     NoWarnings: Boolean;  // {$warnings off}: suppress compiler warnings
     OneBasedStrings: Boolean; // {$zerobasedstrings off}: s[1] is the first char (Pascal frontend)
     PascalInts: Boolean;      // Pascal source: a signed and an unsigned int compare as Int64
+    NoCallbacks: Boolean;     // {$callbacks off}: a routine's calling convention is ignored
   end;
   PCompilerSettings = ^TCompilerSettings;
 

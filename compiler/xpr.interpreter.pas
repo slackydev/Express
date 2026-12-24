@@ -96,6 +96,12 @@ type
   end;
   TThreadHeldArgs = array of TThreadHeldArg;
 
+  // What the host is told of an error that no one handled
+  TErrorReport = record
+    Msg, Trace: string;
+    Pos: TDocPos;
+  end;
+
   // Callframe is maintains frame data, this is used for calls but also for
   // exception handling frames (try-except).
   TCallFrame = packed record
@@ -190,6 +196,7 @@ type
     SoftStopPending: Boolean;
     HaltRequested: Boolean;  // the soft stop is the script's own Halt()
     UnhandledError: Boolean; // set by RunSafe when a script error went unhandled
+    Report: TErrorReport;    // of RunSafe, which sends it when it is done
     RecursionDepth: Int32;
     ProgramStart: PtrUInt;
     JitCtx: TJitContext;
@@ -1259,6 +1266,10 @@ begin
   Left  := Pointer(MEMBASE_0);  // pointer TO closure record
   Right := PXprCallbackTypeInfo(pc^.Args[1].Data.Addr);
 
+  // a function with a calling convention: Left points to its code address
+  if PXprCallbackTypeInfo(Right)^.Shared then
+    Exit(XprSharedCallback(PPtrInt(Left)^, Right));
+
   // Pass the Lambda record 'Left' directly!
   Right := XprCreateClosureFromTypeInfo(Left, Right);
 
@@ -1947,23 +1958,31 @@ begin
 end;
 
 procedure TInterpreter.RunSafe(var BC: TBytecode; ResetExceptions:Boolean=True);
+// Callbacks come through here: no strings in its own body and none among its
+// variables, which would cost every run a try block of the compiler's.
 var
   TryFrame: TCallFrame;
   IsFatal, WasSoftStop, HasReport: Boolean;
-  Report, ReportTrace: string;
-  ReportPos: TDocPos;
 
   // For the host, which gets the first one when the run is over
   procedure KeepReport(const Msg: string);
   begin
     if HasReport then Exit;
-    HasReport   := True;
-    Report      := Msg;
-    ReportTrace := ErrorTraceString(BC);
+    HasReport    := True;
+    Report.Msg   := Msg;
+    Report.Trace := ErrorTraceString(BC);
     if ErrorTraceCount > 0 then
-      ReportPos := BC.Docpos.Data[(PtrUInt(ErrorTrace[0]) - PtrUInt(@BC.Code.Data[0])) div SizeOf(TBytecodeInstruction)]
+      Report.Pos := BC.Docpos.Data[(PtrUInt(ErrorTrace[0]) - PtrUInt(@BC.Code.Data[0])) div SizeOf(TBytecodeInstruction)]
     else
-      ReportPos := BC.Docpos.Data[ProgramCounter];
+      Report.Pos := BC.Docpos.Data[ProgramCounter];
+  end;
+
+  procedure SendReport();
+  var R: TErrorReport;
+  begin
+    R := Report;
+    Report := Default(TErrorReport); // the interpreter may be freed without it
+    OnRuntimeError(R.Msg, R.Pos, R.Trace);
   end;
 
   function UnhandledException(): Boolean;
@@ -2037,6 +2056,71 @@ var
       ArgStack.Count := TryFrame.ArgCount;
     ProgramCounter := PtrUInt(TryFrame.ReturnAddress);
   end;
+
+  // Run raised it. True when that ends the script.
+  function NativeException(E: Exception): Boolean;
+  begin
+    // Halt(): stop the script, unwinding like a soft stop
+    if E is EXprHalt then
+    begin
+      Self.HaltRequested := True;
+      Self.RunCode := VM_SOFT_STOP;
+      Exit(UnhandledException());
+    end;
+
+    if Self.RunCode = VM_RUNNING then Self.RunCode := VM_EXCEPTION; // Native crash
+
+    // A script `raise` never reaches here (bcRAISE sets RunCode and
+    // returns), so this is always a native error. CurrentException may
+    // still hold the exception of an enclosing except-block; replace it,
+    // otherwise e.g. `1 div 0` inside a handler re-raises the old one.
+    TranslateNativeException(E);
+    TraceRaise(Self.ProgramRawLocation);
+
+    Result := UnhandledException();
+    if Result and (Self.RunCode = VM_EXCEPTION) then
+    begin
+      Self.UnhandledError := True;
+      if Assigned(OnRuntimeError) then
+        KeepReport(E.ToString)
+      else
+      begin
+        WriteLn('=== RunSafe Fatal Crashlog =================');
+        Writeln('>> ', E.ToString);
+        DumpExceptionBacktrace(Output);
+        WriteLn('============================================');
+      end;
+    end;
+  end;
+
+  // All try-stacks are exhausted, shows unhandled failure
+  procedure FatalError();
+  begin
+    Self.UnhandledError := True;
+    if Assigned(OnRuntimeError) then
+      KeepReport(Self.GetCurrentExceptionString())
+    else
+    begin
+      Writeln('=== Fatal RuntimeError ====================');
+      WriteLn(Self.GetCurrentExceptionString());
+      WriteLn(ErrorTraceString(BC));
+      Writeln('=== Stacktrace ============================');
+      WriteLn(Self.BuildStackTraceString(BC));
+    end;
+
+    // -------------------------------------------------
+    // Any leftover exception? release
+    // This feels a little bit risky
+    // NativeTemplates are borrowed pointers to the global templates (no ref held).
+    FillChar(Self.NativeTemplates, SizeOf(Self.NativeTemplates), 0);
+
+    if (Self.CurrentException <> nil) then
+      Self.ReleaseException(Self.CurrentException);
+    Self.CurrentException := nil;
+  end;
+
+const
+  ALL_MASKED = [exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision];
 var
   OldMask: TFPUExceptionMask;
   PrevCtxInterp, PrevCtxBC: Pointer;
@@ -2049,8 +2133,9 @@ begin
   // A nested RunSafe (e.g. a callback run from native code) puts the outer
   // context back when it returns, so the outer script never creates
   // callbacks against the inner, short-lived interpreter.
-  XprGetCurrentContext(PrevCtxInterp, PrevCtxBC);
-  XprSetCurrentContext(Self, BC);
+  PrevCtxInterp := @Self;
+  PrevCtxBC     := @BC;
+  XprSwapCurrentContext(PrevCtxInterp, PrevCtxBC);
   Self.UnhandledError := False;
   Self.ErrorTraceCount := 0;
   Self.ErrorTraceOf := nil;
@@ -2061,9 +2146,10 @@ begin
   Self.SoftStopPending := False;
   Self.HaltRequested := False;
 
-  //as per IEEE 754
+  //as per IEEE 754 (in a callback they are masked already, and to set it is slow)
   OldMask := GetExceptionMask;
-  SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
+  if OldMask <> ALL_MASKED then
+    SetExceptionMask(ALL_MASKED);
 
   Self.ProgramBase := @BC.Code.Data[0];
   if IsThread then
@@ -2095,79 +2181,22 @@ begin
         // it may have left compiled code
         Self.JitCtx.HostStack := SavedHostStack;
         if SavedAltStack <> nil then Self.JitCtx.AltStackTop := SavedAltStack;
-
-        // Halt(): stop the script, unwinding like a soft stop
-        if E is EXprHalt then
-        begin
-          Self.HaltRequested := True;
-          Self.RunCode := VM_SOFT_STOP;
-          if UnhandledException() then Break;
-          Continue;
-        end;
-
-        if Self.RunCode = VM_RUNNING then Self.RunCode := VM_EXCEPTION; // Native crash
-
-        // A script `raise` never reaches here (bcRAISE sets RunCode and
-        // returns), so this is always a native error. CurrentException may
-        // still hold the exception of an enclosing except-block; replace it,
-        // otherwise e.g. `1 div 0` inside a handler re-raises the old one.
-        TranslateNativeException(E);
-        TraceRaise(Self.ProgramRawLocation);
-
-        if UnhandledException() then
-        begin
-          if Self.RunCode = VM_EXCEPTION then
-          begin
-            Self.UnhandledError := True;
-            if Assigned(OnRuntimeError) then
-              KeepReport(E.ToString)
-            else
-            begin
-              WriteLn('=== RunSafe Fatal Crashlog =================');
-              Writeln('>> ', E.ToString);
-              DumpExceptionBacktrace(Output);
-              WriteLn('============================================');
-            end;
-          end;
-          Break;
-        end;
+        if NativeException(E) then Break;
       end;
     end;
   until False;
 
-  // All try-stacks are exhausted, shows unhandled failure
   if (not WasSoftStop) and (IsFatal and (ErrorTraceCount <> 0)) then
-  begin
-    Self.UnhandledError := True;
-    if Assigned(OnRuntimeError) then
-      KeepReport(Self.GetCurrentExceptionString())
-    else
-    begin
-      Writeln('=== Fatal RuntimeError ====================');
-      WriteLn(Self.GetCurrentExceptionString());
-      WriteLn(ErrorTraceString(BC));
-      Writeln('=== Stacktrace ============================');
-      WriteLn(Self.BuildStackTraceString(BC));
-    end;
+    FatalError();
 
-    // -------------------------------------------------
-    // Any leftover exception? release
-    // This feels a little bit risky
-    // NativeTemplates are borrowed pointers to the global templates (no ref held).
-    FillChar(Self.NativeTemplates, SizeOf(Self.NativeTemplates), 0);
-
-    if (Self.CurrentException <> nil) then
-      Self.ReleaseException(Self.CurrentException);
-    Self.CurrentException := nil;
-  end;
-
-  SetExceptionMask(oldMask);
+  if OldMask <> ALL_MASKED then
+    SetExceptionMask(OldMask);
   if PrevCtxInterp <> nil then
     XprRestoreCurrentContext(PrevCtxInterp, PrevCtxBC);
   XprLeaveVM();
 
   if HasReport then
-    OnRuntimeError(Report, ReportPos, ReportTrace);
+    SendReport();
 end;
 
 
