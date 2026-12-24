@@ -2214,6 +2214,7 @@ const
 var
   OldMask: TFPUExceptionMask;
   PrevCtxInterp, PrevCtxBC: Pointer;
+  Caller: ^TInterpreter; // of the callback, when there is one
   SavedHostStack: PtrUInt;
   SavedAltStack: PByte;
   PrevRunning, SavedInNativeCall: Boolean;
@@ -2230,9 +2231,10 @@ begin
   PrevRunning   := True;
   XprSwapCurrentContext(PrevCtxInterp, PrevCtxBC, PrevRunning);
 
+  Caller := PrevCtxInterp;
   // (the exception of another script has a class that this one does not know)
   KeepError := Self.IsCallback and PrevRunning and (PrevCtxBC = Pointer(@BC)) and
-               PInterpreter(PrevCtxInterp)^.InNativeCall;
+               Caller^.InNativeCall;
   // it may be this same interpreter that is in a native call
   SavedInNativeCall  := Self.InNativeCall;
   SavedCallbackError := Self.CallbackError;
@@ -2300,7 +2302,7 @@ begin
   Self.InNativeCall  := SavedInNativeCall;
   Self.CallbackError := SavedCallbackError;
   if KeepError and Self.UnhandledError then
-    PInterpreter(PrevCtxInterp)^.KeepCallbackError(Self);
+    Caller^.KeepCallbackError(Self);
   XprLeaveVM();
 
   if HasReport then
