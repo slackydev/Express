@@ -9,6 +9,9 @@ import 'tests/test_bitwise.xpr'
 print 'Running test_incdec:'
 import 'tests/test_incdec.xpr'
 
+print 'Running test_generic_scope:'
+import 'tests/test_generic_scope.xpr'
+
 print 'Running test_fieldinvoke:'
 import 'tests/test_fieldinvoke.xpr'
 

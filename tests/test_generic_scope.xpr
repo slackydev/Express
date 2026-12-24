@@ -1,0 +1,94 @@
+{$assertions on}
+// A type parameter is the nearest thing of its name in the generic's body:
+// a variable of the program that is called the same does not hide it.
+
+type TRec3 = (a, b, c: Int32)
+
+var t: Int8 := 1
+var k: Int8 := 2
+
+func SizeOfIt<T>(x: T): Int
+  return SizeOf(T)
+
+func Zero<T>(x: T): T
+  return Default(T)
+
+func Convert<T>(x: Int): T
+  return T(x)
+
+func Outer<T>(x: T): Int
+  return SizeOfIt<T>(x) + SizeOf(T)
+
+func Pair<K, V>(a: K; b: V): Int
+  return SizeOf(K) * 100 + SizeOf(V)
+
+// a method of every array
+func array.ItemSize<T>(): Int
+  return SizeOf(T)
+
+type TBox<T> = class
+  var v: T
+  func Size(): Int
+    return SizeOf(T)
+  func Conv(x: Int): T
+    return T(x)
+
+// the generic's own variable, or parameter, is as near as T is
+func OwnVar<T>(x: T): Int
+  var t: Int16 := 3
+  return SizeOf(t) + t
+
+func OwnParam<T>(x: T; t: Int16): Int
+  return SizeOf(t) + t
+
+// `ref` asks for the program's variable
+func Global<T>(x: T): Int
+  ref t
+  t += 1
+  return t
+
+func SwapThem<T>(ref x, y: T)
+  var t := x
+  x := y
+  y := t
+
+@inline
+func InlineSize<T>(x: T): Int => SizeOf(T)
+
+// a type of the routine's own, without generics
+func LocalType(): Int
+  type K = Double
+  return SizeOf(K)
+
+// T of a generic called here is no type here
+func Caller(): Int
+  var a := InlineSize(1.5) + SizeOfIt(1.5)
+  return a + SizeOf(t) + t
+
+assert(SizeOfIt(1.5) = 8)
+assert(SizeOfIt(Int16(1)) = 2)
+assert(Zero(1.5) = 0.0)
+var r: TRec3
+assert(SizeOfIt(r) = 12)
+assert(Convert<Int64>(300) = 300)
+assert(Outer(1.5) = 16)
+assert(Pair(1.5, Int16(1)) = 802)
+var items: array of Double := [1.5]
+assert(items.ItemSize() = 8)
+var box := new TBox<Double>()
+assert(box.Size() = 8)
+assert(box.Conv(300) = 300.0)
+assert(OwnVar(1.5) = 5)
+assert(OwnParam(1.5, 4) = 6)
+assert(InlineSize(1.5) = 8)
+assert(LocalType() = 8)
+assert(Caller() = 18)
+assert(Global(1.5) = 2)
+assert(t = 2)
+assert(SizeOf(t) = 1)
+var p := 1.5
+var q := 2.5
+SwapThem(p, q)
+assert(p = 2.5)
+
+print 'test_generic_scope: ok'
