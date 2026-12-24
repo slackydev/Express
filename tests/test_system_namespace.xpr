@@ -89,7 +89,7 @@ func Check()
   Assert(system::Abs(-3) = 3)
   Assert(system::Abs(-3) + system::Abs(-4) = 7)
   Assert(system::Min(4, 3) = 3)
-  Assert(system::SizeOf(5) = 8)
+  Assert(system::SizeOf(Int32(5)) = 4) // an Int has the size of a pointer
   Assert(system::PI > 3.14)
   Assert(system::Int32(5) = 5)
   var cs: system::TCriticalSection = nil
