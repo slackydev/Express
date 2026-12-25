@@ -411,6 +411,7 @@ var
   // {$ELSE}/{$ENDIF} are passed on as directive tokens
   Deferred: array of Boolean;
   MacName, MacVal: string;
+  Octal: Int64;
   IncPath, HostText: string;
   MacroExpansions: Int32;
   InAsm: Boolean;
@@ -1009,6 +1010,31 @@ begin
       // -- numbers --
       '$': Result.AddHexNumber();
       '0'..'9': Result.AddNumber();
+
+      // &644 is octal, and &type a name that is otherwise a keyword
+      '&':
+        begin
+          tokPos := Result.DocPos;
+          Inc(Result.Pos);
+          startPos := Result.Pos;
+          while Result.Current in ['a'..'z', 'A'..'Z', '0'..'9', '_'] do
+            Inc(Result.Pos);
+          identStr := Copy(Result.Data, startPos, Result.Pos - startPos);
+          if identStr = '' then
+            Result.Error('Invalid symbol `&`');
+          if identStr[1] in ['0'..'9'] then
+          begin
+            Octal := 0;
+            for P := 1 to Length(identStr) do
+              if identStr[P] in ['0'..'7'] then
+                Octal := Octal * 8 + Ord(identStr[P]) - Ord('0')
+              else
+                Result.Error('`&' + identStr + '` is no octal number');
+            Result.Append(tkINTEGER, IntToStr(Octal));
+          end
+          else
+            Result.Append(tkIDENT, identStr);
+        end;
 
       // -- identifiers & keywords --
       'a'..'z', 'A'..'Z', '_':

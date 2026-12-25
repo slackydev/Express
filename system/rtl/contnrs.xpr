@@ -1,0 +1,612 @@
+(*
+  FPC's Contnrs, in Express: object lists, stacks, queues, and tables that find
+  what they hold by a name.
+
+  An object is freed with the last reference to it. A list that owns its objects
+  and one that does not are therefore the same here: OwnsObjects is only kept.
+*)
+unit Contnrs
+
+interface
+{$scopedenums off}
+{$hints off}
+uses SysUtils, Classes
+
+type
+  TObjectListCallback       = lambda(TObject, Pointer)
+  TObjectListStaticCallback = func(TObject, Pointer)
+  THashFunction   = func(String, UInt32): UInt32
+  TDataIteratorMethod   = lambda(Pointer, String, ref Bool)
+  TDataIteratorCallBack = func(Pointer, String, ref Bool)
+  TStringIteratorMethod   = lambda(String, String, ref Bool)
+  TStringIteratorCallback = func(String, String, ref Bool)
+  TObjectIteratorMethod   = lambda(TObject, String, ref Bool)
+  TObjectIteratorCallback = func(TObject, String, ref Bool)
+  TBucketProc       = func(Pointer, Pointer, Pointer, ref Bool)
+  TBucketListSizes  = enum(bl2, bl4, bl8, bl16, bl32, bl64, bl128, bl256)
+
+type EDuplicate   = class(Exception)
+type EKeyNotFound = class(Exception)
+
+// ===== lists of objects ======================================================
+type _TObjectEnumerator = class
+  var FItems: array of TObject
+  var FPosition: Int32
+  func MoveNext(): Bool
+    self.FPosition += 1
+    Result := self.FPosition < self.FItems.Len()
+  property Current(): TObject
+    Result := self.FItems[self.FPosition]
+
+type TObjectList = class(TList)
+  var FFreeObjects: Bool
+  constructor Create()
+    self.FFreeObjects := True
+  constructor Create(freeObjects: Bool)
+    self.FFreeObjects := freeObjects
+  func Get(index: Int32): TObject
+    self.CheckIndex(index)
+    Result := self.FObjects[index]
+  func Extract(item: TObject): TObject
+    Result := nil
+    var i := self.IndexOf(item)
+    if i >= 0 then
+      Result := self.FObjects[i]
+      self.Take(i, lnExtracted)
+  func Remove(item: TObject): Int32
+    Result := self.IndexOf(item)
+    if Result >= 0 then self.Delete(Result)
+  func IndexOf(item: TObject): Int32
+    for (var i := 0; i <= self.FCount-1; i += 1) do
+      if self.FItems[i] = Pointer(item) then return i
+    Result := -1
+  func First(): TObject
+    Result := (if(self.FCount = 0) nil else self.FObjects[0])
+  func Last(): TObject
+    Result := (if(self.FCount = 0) nil else self.FObjects[self.FCount-1])
+  func Expand(): TObjectList
+    if self.FCount = self.GetCapacity() then self.Grow()
+    Result := self
+  // the first of a class (or of one that descends from it), from an index on
+  func FindInstanceOf(c: TClass; exact: Bool; start: Int32): Int32
+    for (var i := start; i <= self.FCount-1; i += 1) do
+      if self.FObjects[i] != nil then
+        if exact and (self.FObjects[i].ClassType() = c) then return i
+        if not exact and self.FObjects[i].InheritsFrom(c) then return i
+    Result := -1
+  func GetEnumerator(): _TObjectEnumerator
+    Result := new _TObjectEnumerator()
+    Result.FPosition := -1
+    for (var i := 0; i <= self.FCount-1; i += 1) do Result.FItems.Append(self.FObjects[i])
+  property OwnsObjects(): Bool
+    Result := self.FFreeObjects
+  property OwnsObjects(v: Bool)
+    self.FFreeObjects := v
+  property Items(index: Int32): TObject
+    Result := self.Get(index)
+  property __index__(index: Int32): TObject
+    Result := self.Get(index)
+
+type TFPObjectList = class(TObjectList)
+  func ForEachCall(callback: TObjectListCallback; arg: Pointer)
+    for (var i := 0; i <= self.FCount-1; i += 1) do callback(self.FObjects[i], arg)
+
+type TComponentList = class(TObjectList)
+  func Get(index: Int32): TComponent
+    self.CheckIndex(index)
+    Result := TComponent(self.FObjects[index])
+  func First(): TComponent
+    Result := (if(self.FCount = 0) TComponent(nil) else self.Get(0))
+  func Last(): TComponent
+    Result := (if(self.FCount = 0) TComponent(nil) else self.Get(self.FCount-1))
+  property Items(index: Int32): TComponent
+    Result := self.Get(index)
+  property __index__(index: Int32): TComponent
+    Result := self.Get(index)
+
+type TClassList = class
+  var FItems: array of TClass
+  func CheckIndex(index: Int32)
+    if (index < 0) or (index >= self.FItems.Len()) then raise new EListError(Format('List index (%d) out of bounds', [index]))
+  func Add(c: TClass): Int32
+    Result := Int32(self.FItems.Len())
+    self.FItems.Append(c)
+  func Insert(index: Int32; c: TClass)
+    self.FItems.Append(c)
+    for (var i := self.FItems.Len() - 1; i > index; i -= 1) do self.FItems[i] := self.FItems[i-1]
+    self.FItems[index] := c
+  func IndexOf(c: TClass): Int32
+    for (var i := 0; i <= self.FItems.Len()-1; i += 1) do
+      if self.FItems[i] = c then return Int32(i)
+    Result := -1
+  func Delete(index: Int32)
+    self.CheckIndex(index)
+    self.FItems.Delete(index)
+  func Remove(c: TClass): Int32
+    Result := self.IndexOf(c)
+    if Result >= 0 then self.Delete(Result)
+  func Extract(c: TClass): TClass
+    Result := (if(self.Remove(c) >= 0) c else TClass(nil))
+  func Clear()
+    self.FItems.SetLen(0)
+  func First(): TClass
+    Result := (if(self.FItems.Len() = 0) TClass(nil) else self.FItems[0])
+  func Last(): TClass
+    Result := (if(self.FItems.Len() = 0) TClass(nil) else self.FItems[self.FItems.High()])
+  property Count(): Int32
+    Result := Int32(self.FItems.Len())
+  property Items(index: Int32): TClass
+    self.CheckIndex(index)
+    Result := self.FItems[index]
+  property Items(index: Int32; c: TClass)
+    self.CheckIndex(index)
+    self.FItems[index] := c
+  property __index__(index: Int32): TClass
+    self.CheckIndex(index)
+    Result := self.FItems[index]
+  property __index__(index: Int32; c: TClass)
+    self.CheckIndex(index)
+    self.FItems[index] := c
+
+// ===== stacks and queues =====================================================
+type TOrderedList = class
+  var FList: TList
+  constructor Create()
+    self.FList := new TList()
+  @virtual
+  func PushItem(item: Pointer)
+    self.FList.Add(item)
+  @virtual
+  func PopItem(): Pointer
+    if self.FList.Count = 0 then return nil
+    Result := self.FList.Last()
+    self.FList.Delete(self.FList.Count - 1)
+  @virtual
+  func PeekItem(): Pointer
+    Result := self.FList.Last()
+  func Count(): Int32
+    Result := self.FList.Count
+  func AtLeast(n: Int32): Bool
+    Result := self.FList.Count >= n
+  func Push(item: Pointer): Pointer
+    self.PushItem(item)
+    Result := item
+  func Pop(): Pointer
+    Result := (if(self.FList.Count = 0) nil else self.PopItem())
+  func Peek(): Pointer
+    Result := (if(self.FList.Count = 0) nil else self.PeekItem())
+  property List(): TList
+    Result := self.FList
+
+type TStack = class(TOrderedList)
+
+// the first in is the last of the list, so that it is the first out
+type TQueue = class(TOrderedList)
+  @override
+  func PushItem(item: Pointer)
+    self.FList.Insert(0, item)
+
+type TObjectStack = class(TOrderedList)
+  func Push(item: TObject): TObject
+    self.FList.Add(item)
+    Result := item
+  func Pop(): TObject
+    Result := self.Peek()
+    if self.FList.Count > 0 then self.FList.Delete(self.FList.Count - 1)
+  func Peek(): TObject
+    Result := (if(self.FList.Count = 0) nil else self.FList.FObjects[self.FList.Count - 1])
+
+type TObjectQueue = class(TObjectStack)
+  func Push(item: TObject): TObject
+    self.FList.Insert(0, item)
+    Result := item
+
+// ===== by name ===============================================================
+// names with an index each, found by their hash: FHeads has the first of the
+// names of a slot, FNext the one after a name
+type _TNames = class
+  var FNames: array of String
+  var FHeads: array of Int32
+  var FNext: array of Int32
+  func Slot(name: String): Int
+    Result := FPHash(name) % self.FHeads.Len()
+  func Find(name: String): Int32
+    if self.FNames.Len() = 0 then return -1
+    Result := self.FHeads[self.Slot(name)]
+    while (Result >= 0) and (self.FNames[Result] != name) do Result := self.FNext[Result]
+  func Link(i: Int32)
+    var s := self.Slot(self.FNames[i])
+    self.FNext[i]  := self.FHeads[s]
+    self.FHeads[s] := i
+  func Rebuild(slots: Int)
+    self.FHeads.SetLen(slots)
+    self.FNext.SetLen(self.FNames.Len())
+    for (var i := 0; i <= slots-1; i += 1) do self.FHeads[i] := -1
+    for (var i := 0; i <= Int32(self.FNames.Len())-1; i += 1) do self.Link(i)
+  func Add(name: String): Int32
+    Result := Int32(self.FNames.Len())
+    self.FNames.Append(name)
+    self.FNext.Append(-1)
+    if self.FNames.Len() > self.FHeads.Len() then
+      self.Rebuild(self.FHeads.Len() * 2 + 8)
+    else
+      self.Link(Result)
+  func Delete(i: Int32)
+    self.FNames.Delete(i)
+    self.Rebuild(self.FHeads.Len())
+  func Rename(i: Int32; name: String)
+    self.FNames[i] := name
+    self.Rebuild(self.FHeads.Len())
+  func Clear()
+    self.FNames.SetLen(0)
+    self.FNext.SetLen(0)
+    self.FHeads.SetLen(0)
+
+type TFPHashList = class
+  var FNames: _TNames
+  var FItems: array of Pointer
+  var FObjects: array of TObject
+  constructor Create()
+    self.FNames := new _TNames()
+  func CheckIndex(index: Int32)
+    if (index < 0) or (index >= self.FItems.Len()) then raise new EListError(Format('List index (%d) out of bounds', [index]))
+  func Add(name: String; item: Pointer): Int32
+    Result := self.FNames.Add(name)
+    self.FItems.Append(item)
+    self.FObjects.Append(nil)
+  func Add(name: String; item: TObject): Int32
+    Result := self.FNames.Add(name)
+    self.FItems.Append(Pointer(item))
+    self.FObjects.Append(item)
+  func Clear()
+    self.FNames.Clear()
+    self.FItems.SetLen(0)
+    self.FObjects.SetLen(0)
+  func NameOfIndex(index: Int32): String
+    self.CheckIndex(index)
+    Result := self.FNames.FNames[index]
+  func HashOfIndex(index: Int32): UInt32
+    Result := FPHash(self.NameOfIndex(index))
+  func Delete(index: Int32)
+    self.CheckIndex(index)
+    var keep := self.FObjects[index]
+    self.FNames.Delete(index)
+    self.FItems.Delete(index)
+    self.FObjects.Delete(index)
+  func IndexOf(item: Pointer): Int32
+    for (var i := 0; i <= self.FItems.Len()-1; i += 1) do
+      if self.FItems[i] = item then return Int32(i)
+    Result := -1
+  func Extract(item: Pointer): Pointer
+    Result := (if(self.Remove(item) >= 0) item else nil)
+  func Remove(item: Pointer): Int32
+    Result := self.IndexOf(item)
+    if Result >= 0 then self.Delete(Result)
+  func FindIndexOf(name: String): Int32
+    Result := self.FNames.Find(name)
+  func Find(name: String): Pointer
+    var i := self.FNames.Find(name)
+    Result := (if(i < 0) nil else self.FItems[i])
+  func FindWithHash(name: String; hash: UInt32): Pointer
+    Result := self.Find(name)
+  func Rename(old, name: String): Int32
+    Result := self.FNames.Find(old)
+    if Result >= 0 then self.FNames.Rename(Result, name)
+  func Pack()
+    for (var i := Int32(self.FItems.Len())-1; i >= 0; i -= 1) do
+      if self.FItems[i] = nil then self.Delete(i)
+  func ForEachCall(callback: TListCallback; arg: Pointer)
+    for (var i := 0; i <= self.FItems.Len()-1; i += 1) do callback(self.FItems[i], arg)
+  property Count(): Int32
+    Result := Int32(self.FItems.Len())
+  property Capacity(): Int32
+    Result := Int32(self.FItems.Len())
+  property Capacity(n: Int32)
+    pass
+  property Items(index: Int32): Pointer
+    self.CheckIndex(index)
+    Result := self.FItems[index]
+  property Items(index: Int32; item: Pointer)
+    self.CheckIndex(index)
+    self.FItems[index]   := item
+    self.FObjects[index] := nil
+  property __index__(index: Int32): Pointer
+    self.CheckIndex(index)
+    Result := self.FItems[index]
+  property __index__(index: Int32; item: Pointer)
+    self.CheckIndex(index)
+    self.FItems[index]   := item
+    self.FObjects[index] := nil
+
+type TFPHashObjectList = class
+  var FList: TFPHashList
+  var FFreeObjects: Bool
+  constructor Create(freeObjects: Bool = True)
+    self.FFreeObjects := freeObjects
+    self.FList := new TFPHashList()
+  func Add(name: String; item: TObject): Int32
+    Result := self.FList.Add(name, item)
+  func Clear()
+    self.FList.Clear()
+  func Delete(index: Int32)
+    self.FList.Delete(index)
+  func NameOfIndex(index: Int32): String
+    Result := self.FList.NameOfIndex(index)
+  func HashOfIndex(index: Int32): UInt32
+    Result := self.FList.HashOfIndex(index)
+  func IndexOf(item: TObject): Int32
+    Result := self.FList.IndexOf(Pointer(item))
+  func Extract(item: TObject): TObject
+    Result := (if(self.FList.Remove(Pointer(item)) >= 0) item else nil)
+  func Remove(item: TObject): Int32
+    Result := self.FList.Remove(Pointer(item))
+  func FindIndexOf(name: String): Int32
+    Result := self.FList.FindIndexOf(name)
+  func Find(name: String): TObject
+    var i := self.FList.FindIndexOf(name)
+    Result := (if(i < 0) nil else self.FList.FObjects[i])
+  func Rename(old, name: String): Int32
+    Result := self.FList.Rename(old, name)
+  func Pack()
+    self.FList.Pack()
+  func FindInstanceOf(c: TClass; exact: Bool; start: Int32): Int32
+    for (var i := start; i <= Int32(self.FList.FObjects.Len())-1; i += 1) do
+      var o := self.FList.FObjects[i]
+      if o != nil then
+        if exact and (o.ClassType() = c) then return i
+        if not exact and o.InheritsFrom(c) then return i
+    Result := -1
+  func ForEachCall(callback: TObjectListCallback; arg: Pointer)
+    for var o in self.FList.FObjects do callback(o, arg)
+  property Count(): Int32
+    Result := self.FList.Count
+  property OwnsObjects(): Bool
+    Result := self.FFreeObjects
+  property OwnsObjects(v: Bool)
+    self.FFreeObjects := v
+  property List(): TFPHashList
+    Result := self.FList
+  property Items(index: Int32): TObject
+    self.FList.CheckIndex(index)
+    Result := self.FList.FObjects[index]
+  property __index__(index: Int32): TObject
+    self.FList.CheckIndex(index)
+    Result := self.FList.FObjects[index]
+
+// ===== hash tables ===========================================================
+type TFPCustomHashTable = class
+  var FNames: _TNames
+  var FTableSize: UInt32
+  var FHashFunction: THashFunction
+  constructor Create()
+    self.FNames     := new _TNames()
+    self.FTableSize := 196613
+  constructor CreateWith(size: UInt32; hash: THashFunction)
+    self.FNames        := new _TNames()
+    self.FTableSize    := size
+    self.FHashFunction := hash
+  @virtual
+  func Clear()
+    self.FNames.Clear()
+  @virtual
+  func DeleteAt(index: Int32)
+    self.FNames.Delete(index)
+  @virtual
+  func Delete(key: String)
+    var i := self.FNames.Find(key)
+    if i >= 0 then self.DeleteAt(i)
+  @virtual
+  func ChangeTableSize(size: UInt32)
+    self.FTableSize := size
+  func IsEmpty(): Bool
+    Result := self.FNames.FNames.Len() = 0
+  func NewKey(key: String): Int32
+    if self.FNames.Find(key) >= 0 then raise new EDuplicate(Format('An item with key %s already exists', [key]))
+    Result := self.FNames.Add(key)
+  property Count(): UInt32
+    Result := UInt32(self.FNames.FNames.Len())
+  property HashTableSize(): UInt32
+    Result := self.FTableSize
+  property HashTableSize(size: UInt32)
+    self.ChangeTableSize(size)
+  property HashFunction(): THashFunction
+    Result := self.FHashFunction
+  property HashFunction(f: THashFunction)
+    self.FHashFunction := f
+  property LoadFactor(): Double
+    Result := Double(self.FNames.FNames.Len()) / Double(self.FTableSize)
+
+type TFPDataHashTable = class(TFPCustomHashTable)
+  var FData: array of Pointer
+  @override
+  func Clear()
+    inherited()
+    self.FData.SetLen(0)
+  @override
+  func DeleteAt(index: Int32)
+    inherited(index)
+    self.FData.Delete(index)
+  @virtual
+  func Add(key: String; item: Pointer)
+    self.NewKey(key)
+    self.FData.Append(item)
+  func Iterate(f: TDataIteratorMethod): Pointer
+    Result := nil
+    var go_on := True
+    for (var i := 0; i <= self.FData.Len()-1; i += 1) do
+      f(self.FData[i], self.FNames.FNames[i], go_on)
+      if not go_on then return self.FData[i]
+  property Items(key: String): Pointer
+    var i := self.FNames.Find(key)
+    Result := (if(i < 0) nil else self.FData[i])
+  property Items(key: String; item: Pointer)
+    var i := self.FNames.Find(key)
+    if i < 0 then
+      self.Add(key, item)
+    else
+      self.FData[i] := item
+  property __index__(key: String): Pointer
+    var i := self.FNames.Find(key)
+    Result := (if(i < 0) nil else self.FData[i])
+  property __index__(key: String; item: Pointer)
+    var i := self.FNames.Find(key)
+    if i < 0 then
+      self.Add(key, item)
+    else
+      self.FData[i] := item
+
+type TFPStringHashTable = class(TFPCustomHashTable)
+  var FData: array of String
+  @override
+  func Clear()
+    inherited()
+    self.FData.SetLen(0)
+  @override
+  func DeleteAt(index: Int32)
+    inherited(index)
+    self.FData.Delete(index)
+  @virtual
+  func Add(key, item: String)
+    self.NewKey(key)
+    self.FData.Append(item)
+  func Iterate(f: TStringIteratorMethod): String
+    Result := ''
+    var go_on := True
+    for (var i := 0; i <= self.FData.Len()-1; i += 1) do
+      f(self.FData[i], self.FNames.FNames[i], go_on)
+      if not go_on then return self.FData[i]
+  property Items(key: String): String
+    var i := self.FNames.Find(key)
+    Result := (if(i < 0) '' else self.FData[i])
+  property Items(key: String; item: String)
+    var i := self.FNames.Find(key)
+    if i < 0 then
+      self.Add(key, item)
+    else
+      self.FData[i] := item
+  property __index__(key: String): String
+    var i := self.FNames.Find(key)
+    Result := (if(i < 0) '' else self.FData[i])
+  property __index__(key: String; item: String)
+    var i := self.FNames.Find(key)
+    if i < 0 then
+      self.Add(key, item)
+    else
+      self.FData[i] := item
+
+type TFPObjectHashTable = class(TFPCustomHashTable)
+  var FData: array of TObject
+  var FOwnsObjects: Bool
+  constructor Create(ownsObjects: Bool = True)
+    self.FNames       := new _TNames()
+    self.FTableSize   := 196613
+    self.FOwnsObjects := ownsObjects
+  @override
+  func Clear()
+    inherited()
+    self.FData.SetLen(0)
+  @override
+  func DeleteAt(index: Int32)
+    inherited(index)
+    self.FData.Delete(index)
+  @virtual
+  func Add(key: String; item: TObject)
+    self.NewKey(key)
+    self.FData.Append(item)
+  func Iterate(f: TObjectIteratorMethod): TObject
+    Result := nil
+    var go_on := True
+    for (var i := 0; i <= self.FData.Len()-1; i += 1) do
+      f(self.FData[i], self.FNames.FNames[i], go_on)
+      if not go_on then return self.FData[i]
+  property OwnsObjects(): Bool
+    Result := self.FOwnsObjects
+  property Items(key: String): TObject
+    var i := self.FNames.Find(key)
+    Result := (if(i < 0) nil else self.FData[i])
+  property Items(key: String; item: TObject)
+    var i := self.FNames.Find(key)
+    if i < 0 then
+      self.Add(key, item)
+    else
+      self.FData[i] := item
+  property __index__(key: String): TObject
+    var i := self.FNames.Find(key)
+    Result := (if(i < 0) nil else self.FData[i])
+  property __index__(key: String; item: TObject)
+    var i := self.FNames.Find(key)
+    if i < 0 then
+      self.Add(key, item)
+    else
+      self.FData[i] := item
+
+// data for pointers (and for objects, which are pointers too)
+type TCustomBucketList = class
+  var FItems: TFPDataHashTable
+  var FKeys: array of Pointer
+  constructor Create(buckets: Int32 = 2)
+    self.FItems := new TFPDataHashTable()
+  func IndexOf(item: Pointer): Int32
+    Result := self.FItems.FNames.Find(IntToStr(Int(item)))
+  func Clear()
+    self.FItems.Clear()
+    self.FKeys.SetLen(0)
+  func Add(item, data: Pointer): Pointer
+    if self.Exists(item) then raise new EListError('Item already exists in bucket list')
+    self.FItems.Add(IntToStr(Int(item)), data)
+    self.FKeys.Append(item)
+    Result := data
+  func Remove(item: Pointer): Pointer
+    Result := nil
+    var i := self.IndexOf(item)
+    if i >= 0 then
+      Result := self.FItems.FData[i]
+      self.FItems.DeleteAt(i)
+      self.FKeys.Delete(i)
+  func Exists(item: Pointer): Bool
+    Result := self.IndexOf(item) >= 0
+  func Find(item: Pointer; ref data: Pointer): Bool
+    var i := self.IndexOf(item)
+    Result := i >= 0
+    data   := (if(Result) self.FItems.FData[i] else nil)
+  func ForEach(f: TBucketProc; info: Pointer = nil): Bool
+    Result := True
+    for (var i := 0; i <= self.FKeys.Len()-1; i += 1) do
+      if Result then f(info, self.FKeys[i], self.FItems.FData[i], Result)
+  func GetData(item: Pointer): Pointer
+    if not self.Find(item, Result) then raise new ERangeError('Item is not in the bucket list')
+  func SetData(item, data: Pointer)
+    var i := self.IndexOf(item)
+    if i < 0 then raise new ERangeError('Item is not in the bucket list')
+    self.FItems.FData[i] := data
+  property Data(item: Pointer): Pointer
+    Result := self.GetData(item)
+  property Data(item: Pointer; data: Pointer)
+    self.SetData(item, data)
+  property __index__(item: Pointer): Pointer
+    Result := self.GetData(item)
+  property __index__(item: Pointer; data: Pointer)
+    self.SetData(item, data)
+type TBucketList       = class(TCustomBucketList)
+type TObjectBucketList = class(TCustomBucketList)
+const MaxHashListSize: Int32 := 134217727
+const MaxItemsPerHash: Int32 := 3
+
+func FPHash(s: String): UInt32
+func RSHash(s: String; size: UInt32): UInt32
+
+implementation
+
+// the hash of the tables here: h * 31 xor c
+func FPHash(s: String): UInt32
+  var h: UInt32 := 0
+  for var c in s do h := UInt32((UInt64(h) * 31) % 4294967296) xor UInt32(Ord(c))
+  Result := h
+
+func RSHash(s: String; size: UInt32): UInt32
+  var a: UInt64 := 63689
+  var h: UInt64 := 0
+  for var c in s do
+    h := (h * a + UInt64(Ord(c))) % 4294967296
+    a := (a * 378551) % 4294967296
+  Result := UInt32((h % 2147483648) % size)

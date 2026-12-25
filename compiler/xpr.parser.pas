@@ -216,7 +216,7 @@ end;
 function Parse(Tokenizer: TTokenizer; ctx: TCompilerContext = nil): XTree_Node;
 var
   Parser: TParser;
-  OldPascalInts: Boolean;
+  OldPascalInts, OldOneBased: Boolean;
 begin
   if ctx = nil then
     ctx := TCompilerContext.Create(Tokenizer.Data)
@@ -226,11 +226,14 @@ begin
   // an Express unit imported from Pascal source keeps Express's own rules
   OldPascalInts := ctx.FSettings.PascalInts;
   ctx.FSettings.PascalInts := False;
+  OldOneBased := ctx.FSettings.OneBasedStrings;
+  if OldPascalInts then ctx.FSettings.OneBasedStrings := False;
   Parser := TParser.Create(Tokenizer, ctx);
   try
     Result := Parser.Parse();
   finally
     ctx.FSettings.PascalInts := OldPascalInts;
+    if OldPascalInts then ctx.FSettings.OneBasedStrings := OldOneBased;
     Parser.Free();
   end;
 end;

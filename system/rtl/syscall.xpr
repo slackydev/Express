@@ -1,0 +1,22 @@
+(*
+  FPC's SysCall, in Express: system calls by their number (see BaseUnix for
+  them by name). A failed one gives -1, and fpGetErrno says why.
+*)
+unit SysCall
+
+interface
+{$scopedenums off}
+{$hints off}
+
+type
+  TSysParam  = Int64
+  TSysResult = Int64
+@native('libc.so.6::syscall')
+func _c_syscall(number, a, b, c, d, e, f: Int64): Int64
+
+func Do_SysCall(number: Int64; a: Int64 = 0; b: Int64 = 0; c: Int64 = 0; d: Int64 = 0; e: Int64 = 0; f: Int64 = 0): Int64
+
+implementation
+
+func Do_SysCall(number: Int64; a: Int64; b: Int64; c: Int64; d: Int64; e: Int64; f: Int64): Int64
+  Result := _c_syscall(number, a, b, c, d, e, f)

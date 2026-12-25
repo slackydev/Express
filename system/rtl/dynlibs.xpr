@@ -1,0 +1,62 @@
+(*
+  FPC's DynLibs, in Express: shared libraries at runtime.
+*)
+unit DynLibs
+
+interface
+{$scopedenums off}
+{$hints off}
+uses SysUtils
+
+type
+  TLibHandle       = Int64
+  TOrdinalEntry    = Int64
+  HModule          = TLibHandle
+  EDynLibError     = class(Exception)
+const NilHandle: Int64 := 0
+const SharedSuffix: String := (if(DirectorySeparator = '\') 'dll' else 'so')
+var _LastError: String
+
+func LoadLibrary(name: String): TLibHandle
+func SafeLoadLibrary(name: String): TLibHandle
+func GetProcedureAddress(lib: TLibHandle; name: String): Pointer
+func GetProcAddress(lib: TLibHandle; name: String): Pointer
+func UnloadLibrary(lib: TLibHandle): Bool
+func FreeLibrary(lib: TLibHandle): Bool
+func GetLoadErrorStr(): String
+
+implementation
+
+// 0 when there is no such library (GetLoadErrorStr says why)
+func LoadLibrary(name: String): TLibHandle
+  _LastError := ''
+  Result := 0
+  try
+    Result := system::LoadLib(name)
+  except on e: Exception do
+    _LastError := e.Message
+  if (Result = 0) and (_LastError = '') then _LastError := name + ': cannot open shared object file'
+
+func SafeLoadLibrary(name: String): TLibHandle
+  Result := LoadLibrary(name)
+
+func GetProcedureAddress(lib: TLibHandle; name: String): Pointer
+  Result := nil
+  if lib != 0 then
+    try
+      Result := Pointer(Int(system::GetProc(lib, name)))
+    except on e: Exception do
+      _LastError := e.Message
+
+func GetProcAddress(lib: TLibHandle; name: String): Pointer
+  Result := GetProcedureAddress(lib, name)
+
+func UnloadLibrary(lib: TLibHandle): Bool
+  Result := lib != 0
+  if Result then system::FreeLib(lib)
+
+func FreeLibrary(lib: TLibHandle): Bool
+  Result := UnloadLibrary(lib)
+
+func GetLoadErrorStr(): String
+  Result := _LastError

@@ -164,6 +164,7 @@ type
 
     // -- conditional compilation ({$IFDEF}, {$IF}, {$IFDECL} ...) ------------
     procedure Preprocess();
+    procedure FreeNames();
     function PPDefined(const Name: string): Boolean;
     function PPDeclared(const Name: string; Before: Int32): Boolean;
     function PPEval(const Expr: string; Before: Int32): Boolean;
@@ -425,9 +426,39 @@ begin
   for i := 0 to High(PascalPlatformDefines()) do
     FDefines += XprCase(PascalPlatformDefines()[i]);
   Preprocess();
+  FreeNames();
   if NoParse then Exit;
   if FContext.RecordUnits then FKept := Copy(FTokenizer.Tokens);
   SkipNewlines();
+end;
+
+(*
+  `Break` and `Continue` are routines in Pascal, so they can be names too:
+  procedure Next(const Key: string; var Continue: Boolean). They are the
+  statements only where a statement starts, and is over after them.
+*)
+procedure TPascalParser.FreeNames();
+const
+  BEFORE = [tkSEMI, tkCOLON, tkKW_BEGIN, tkKW_THEN, tkKW_ELSE, tkKW_DO, tkKW_REPEAT, tkKW_TRY, tkKW_FINALLY, tkKW_EXCEPT];
+  AFTER  = [tkSEMI, tkKW_END, tkKW_ELSE, tkKW_UNTIL, tkKW_FINALLY, tkKW_EXCEPT];
+var
+  i, k: Int32;
+  Last: ETokenKind;
+begin
+  Last := tkSEMI;
+  for i := 0 to High(FTokenizer.Tokens) do
+  begin
+    if FTokenizer.Tokens[i].Token in [tkNEWLINE, tkDIRECTIVE] then Continue;
+    if FTokenizer.Tokens[i].Token in [tkKW_BREAK, tkKW_CONTINUE] then
+    begin
+      k := i + 1;
+      while (k < High(FTokenizer.Tokens)) and (FTokenizer.Tokens[k].Token in [tkNEWLINE, tkDIRECTIVE]) do Inc(k);
+      if (k <= High(FTokenizer.Tokens)) and (Last <> tkDOT) and
+         not ((Last in BEFORE) and (FTokenizer.Tokens[k].Token in AFTER)) then
+        FTokenizer.Tokens[i].Token := tkIDENT;
+    end;
+    Last := FTokenizer.Tokens[i].Token;
+  end;
 end;
 
 // The body that starts at token First and ends before the current one becomes
@@ -2970,6 +3001,7 @@ end;
 function TPascalParser.ParseClassDecl(const ClsName, GenericParams: string): XTree_ClassDecl;
 var
   Param, ParentName: string;
+  ParentTypes: XTypeArray;
   Fields, TypeDecls, Methods: XNodeArray;
   FuncNode: XTree_Node;
   IdentList: XIdentNodeList;
@@ -2992,17 +3024,29 @@ begin
 
   // Optional parent: class(TParent), and the interfaces: class(TParent, IFoo)
   ParentName := '';
+  ParentTypes := nil;
   Intfs := nil;
   GUID := '';
   if NextIf(tkLPARENTHESES) then
   begin
     repeat
+      NextIf(tkKW_SPECIALIZE);
       S := Current.Value;
       Consume(tkIDENT);
       while NextIf(tkDOT) do
       begin
         S += '.' + Current.Value;
         Consume(tkIDENT);
+      end;
+      // class(specialize TFPGList<TItem>): the types are those of the parent
+      if (Current.Token = tkLT) and (ParentName = '') then
+      begin
+        Next();
+        repeat
+          SetLength(ParentTypes, Length(ParentTypes) + 1);
+          ParentTypes[High(ParentTypes)] := ParseTypeDefinition();
+        until not NextIf(tkCOMMA);
+        Consume(tkGT);
       end;
       if ParentName = '' then ParentName := S else Intfs += S;
     until not NextIf(tkCOMMA);
@@ -3031,6 +3075,7 @@ begin
     // Emit an empty class with no fields; implementations arrive later
     Result := XTree_ClassDecl.Create(ClsName, ParentName, nil, nil, nil, FContext, Doc);
     Result.IsForwardDecl := ParentName = '';
+    Result.ParentExplicitTypes := ParentTypes;
     Result.IsInterface   := IsIntf;
     Result.Interfaces    := Intfs;
     if GenericParams <> '' then
@@ -3213,6 +3258,7 @@ begin
 
   // PASS Methods INSTEAD OF nil!
   Result := XTree_ClassDecl.Create(ClsName, ParentName, TypeDecls, Fields, Methods, FContext, Doc);
+  Result.ParentExplicitTypes := ParentTypes;
   Result.IsInterface := IsIntf;
   Result.Interfaces  := Intfs;
   Result.GUID        := GUID;
@@ -5591,21 +5637,6 @@ begin
         Next(); Next(); Next(); Next();
         Exit(LValue);
       end;
-    end;
-
-    // GetEnumName(TypeInfo(T), n)  ->  ToStr(T(n)): Express names enum values itself
-    if (S = 'getenumname') and (Peek(1).Token = tkLPARENTHESES) and
-       (Peek(2).Token = tkIDENT) and (XprCase(Peek(2).Value) = 'typeinfo') and
-       (Peek(3).Token = tkLPARENTHESES) and (Peek(4).Token = tkIDENT) and
-       (Peek(5).Token = tkRPARENTHESES) and (Peek(6).Token = tkCOMMA) then
-    begin
-      Next(); Next(); Next(); Next();
-      S2 := Current.Value;
-      Next(); Next(); Next();
-      LValue := ParseExpression();
-      Consume(tkRPARENTHESES);
-      LValue := XTree_Invoke.Create(XTree_Identifier.Create(S2, FContext, Doc), [LValue], FContext, Doc);
-      Exit(XTree_Invoke.Create(XTree_Identifier.Create('ToStr', FContext, Doc), [LValue], FContext, Doc));
     end;
 
     // {$zerobasedstrings off}: Copy/Delete/Insert count string positions

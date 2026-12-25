@@ -7143,6 +7143,21 @@ begin
     TypeParams[oldLen] := SourceName;
     ExplicitParams[oldLen] := selfTyp;      // "TSet_Int64" --> "TSet"
 
+    // type TItems = specialize TList<T> in the class: each specialization of
+    // the class has its own, and that is what the name stands for in it
+    for i := 0 to High(cloneClass.TypeDecls) do
+      if cloneClass.TypeDecls[i] is XTree_Specialize then
+      begin
+        specNode := XTree_Specialize(cloneClass.TypeDecls[i]);
+        if not specNode.IsTypeSpecialization then Continue;
+        selfTyp := XType.Create(xtUnknown);
+        selfTyp.Name := ConcreteTypeName + '.' + specNode.ConcreteTypeName;
+        Self.AddManagedType(selfTyp);
+        TypeParams     += specNode.ConcreteTypeName;
+        ExplicitParams += selfTyp;
+        specNode.ConcreteTypeName := selfTyp.Name;
+      end;
+
     BindOwnTypes(DependentTypes(cloneClass.TypeDecls, TypeParams));
 
     // Parent can be generic placeholders as well - Resolve

@@ -6975,9 +6975,9 @@ var
 begin
   if IsTypeSpecialization then
     clone := XTree_Specialize.CreateTypeSpec(
-               ConcreteTypeName, FuncName, ExplicitTypes, FContext, FDocPos)
+               ConcreteTypeName, FuncName, System.Copy(ExplicitTypes), FContext, FDocPos)
   else
-    clone := XTree_Specialize.Create(FuncName, ExplicitTypes, FContext, FDocPos);
+    clone := XTree_Specialize.Create(FuncName, System.Copy(ExplicitTypes), FContext, FDocPos);
   clone.FSettings := Self.FSettings;
   Result := clone;
 end;
@@ -15492,7 +15492,7 @@ begin
              CopyNodeArray(Self.TypeDecls), CopyNodeArray(Self.Fields), CopyNodeArray(Self.Methods), FContext, FDocPos);
   clone.TypeParams          := Self.TypeParams;
   clone.TypeConstraints     := Self.TypeConstraints;
-  clone.ParentExplicitTypes := Self.ParentExplicitTypes;
+  clone.ParentExplicitTypes := System.Copy(Self.ParentExplicitTypes);
   clone.IsForwardDecl       := Self.IsForwardDecl;
   clone.IsInterface         := Self.IsInterface;
   clone.GUID                := Self.GUID;

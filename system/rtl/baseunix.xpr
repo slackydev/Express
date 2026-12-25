@@ -1,0 +1,592 @@
+(*
+  FPC's BaseUnix, in Express: the system calls of Linux, through libc.
+*)
+unit BaseUnix
+
+interface
+{$scopedenums off}
+{$hints off}
+uses ctypes
+
+type
+  TPid    = Int32
+  TUid    = UInt32
+  TGid    = UInt32
+  TMode   = UInt32
+  TOff    = Int64
+  TSize   = UInt64
+  TSSize  = Int64
+  TTime   = Int64
+  TClock  = Int64
+  pid_t   = Int32
+  size_t  = UInt64
+  ssize_t = Int64
+  PTime   = ^Int64
+
+type TTimeVal = record
+  tv_sec: Int64
+  tv_usec: Int64
+type PTimeVal = ^TTimeVal
+
+type TTimeSpec = record
+  tv_sec: Int64
+  tv_nsec: Int64
+type PTimeSpec = ^TTimeSpec
+
+type TTimeZone = record
+  tz_minuteswest: Int32
+  tz_dsttime: Int32
+type PTimeZone = ^TTimeZone
+
+type TTms = record
+  tms_utime: Int64
+  tms_stime: Int64
+  tms_cutime: Int64
+  tms_cstime: Int64
+type PTms = ^TTms
+
+// as the kernel has it on x86-64
+type TStat = record
+  st_dev: UInt64
+  st_ino: UInt64
+  st_nlink: UInt64
+  st_mode: UInt32
+  st_uid: UInt32
+  st_gid: UInt32
+  __pad0: UInt32
+  st_rdev: UInt64
+  st_size: Int64
+  st_blksize: Int64
+  st_blocks: Int64
+  st_atime: Int64
+  st_atime_nsec: Int64
+  st_mtime: Int64
+  st_mtime_nsec: Int64
+  st_ctime: Int64
+  st_ctime_nsec: Int64
+  __unused: array[0..2] of Int64
+type PStat = ^TStat
+
+type TFDSet = record
+  fds_bits: array[0..15] of UInt64
+type PFDSet = ^TFDSet
+
+type TPollFd = record
+  fd: Int32
+  events: Int16
+  revents: Int16
+type PPollFd = ^TPollFd
+
+type TFilDes = array[0..1] of Int32
+type PFilDes = ^TFilDes
+
+type
+  stat     = TStat
+  timeval  = TTimeVal
+  timespec = TTimeSpec
+  timezone = TTimeZone
+  tms      = TTms
+  uid_t    = UInt32
+  gid_t    = UInt32
+  mode_t   = UInt32
+  off_t    = Int64
+  time_t   = Int64
+const O_RDONLY: Int32 := 0
+const O_WRONLY: Int32 := 1
+const O_RDWR: Int32 := 2
+const O_CREAT: Int32 := $40
+const O_EXCL: Int32 := $80
+const O_NOCTTY: Int32 := $100
+const O_TRUNC: Int32 := $200
+const O_APPEND: Int32 := $400
+const O_NONBLOCK: Int32 := $800
+const O_NDELAY: Int32 := $800
+const O_SYNC: Int32 := $1000
+const SEEK_SET: Int32 := 0
+const SEEK_CUR: Int32 := 1
+const SEEK_END: Int32 := 2
+const S_IFMT: UInt32 := $F000
+const S_IFSOCK: UInt32 := $C000
+const S_IFLNK: UInt32 := $A000
+const S_IFREG: UInt32 := $8000
+const S_IFBLK: UInt32 := $6000
+const S_IFDIR: UInt32 := $4000
+const S_IFCHR: UInt32 := $2000
+const S_IFIFO: UInt32 := $1000
+const S_IRUSR: UInt32 := 256
+const S_IWUSR: UInt32 := 128
+const S_IXUSR: UInt32 := 64
+const S_IRGRP: UInt32 := 32
+const S_IWGRP: UInt32 := 16
+const S_IXGRP: UInt32 := 8
+const S_IROTH: UInt32 := 4
+const S_IWOTH: UInt32 := 2
+const S_IXOTH: UInt32 := 1
+const S_IRWXU: UInt32 := 448
+const S_IRWXG: UInt32 := 56
+const S_IRWXO: UInt32 := 7
+const F_OK: Int32 := 0
+const R_OK: Int32 := 4
+const W_OK: Int32 := 2
+const X_OK: Int32 := 1
+const F_GETFD: Int32 := 1
+const F_SETFD: Int32 := 2
+const F_GETFL: Int32 := 3
+const F_SETFL: Int32 := 4
+const WNOHANG: Int32 := 1
+const WUNTRACED: Int32 := 2
+const PROT_NONE: Int32 := 0
+const PROT_READ: Int32 := 1
+const PROT_WRITE: Int32 := 2
+const PROT_EXEC: Int32 := 4
+const MAP_SHARED: Int32 := 1
+const MAP_PRIVATE: Int32 := 2
+const MAP_FIXED: Int32 := $10
+const MAP_ANONYMOUS: Int32 := $20
+const MAP_ANON: Int32 := $20
+const MAP_FAILED: Pointer := Pointer(-1)
+const POLLIN: Int32 := 1
+const POLLPRI: Int32 := 2
+const POLLOUT: Int32 := 4
+const POLLERR: Int32 := 8
+const POLLHUP: Int32 := 16
+const POLLNVAL: Int32 := 32
+const FD_MAXFDSET: Int32 := 1024
+const SIGHUP: Int32 := 1
+const SIGINT: Int32 := 2
+const SIGQUIT: Int32 := 3
+const SIGILL: Int32 := 4
+const SIGTRAP: Int32 := 5
+const SIGABRT: Int32 := 6
+const SIGBUS: Int32 := 7
+const SIGFPE: Int32 := 8
+const SIGKILL: Int32 := 9
+const SIGUSR1: Int32 := 10
+const SIGSEGV: Int32 := 11
+const SIGUSR2: Int32 := 12
+const SIGPIPE: Int32 := 13
+const SIGALRM: Int32 := 14
+const SIGTERM: Int32 := 15
+const SIGCHLD: Int32 := 17
+const SIGCONT: Int32 := 18
+const SIGSTOP: Int32 := 19
+const ESysEPERM: Int32 := 1
+const ESysENOENT: Int32 := 2
+const ESysESRCH: Int32 := 3
+const ESysEINTR: Int32 := 4
+const ESysEIO: Int32 := 5
+const ESysEBADF: Int32 := 9
+const ESysECHILD: Int32 := 10
+const ESysEAGAIN: Int32 := 11
+const ESysEWOULDBLOCK: Int32 := 11
+const ESysENOMEM: Int32 := 12
+const ESysEACCES: Int32 := 13
+const ESysEFAULT: Int32 := 14
+const ESysEBUSY: Int32 := 16
+const ESysEEXIST: Int32 := 17
+const ESysEXDEV: Int32 := 18
+const ESysENODEV: Int32 := 19
+const ESysENOTDIR: Int32 := 20
+const ESysEISDIR: Int32 := 21
+const ESysEINVAL: Int32 := 22
+const ESysEMFILE: Int32 := 24
+const ESysENOTTY: Int32 := 25
+const ESysEFBIG: Int32 := 27
+const ESysENOSPC: Int32 := 28
+const ESysESPIPE: Int32 := 29
+const ESysEROFS: Int32 := 30
+const ESysEPIPE: Int32 := 32
+const ESysERANGE: Int32 := 34
+const ESysENOTEMPTY: Int32 := 39
+const ESysENOTSOCK: Int32 := 88
+const ESysEADDRINUSE: Int32 := 98
+const ESysECONNRESET: Int32 := 104
+const ESysENOTCONN: Int32 := 107
+const ESysETIMEDOUT: Int32 := 110
+const ESysECONNREFUSED: Int32 := 111
+const ESysEINPROGRESS: Int32 := 115
+
+@native('libc.so.6::__errno_location')
+func _c_errno(): Pointer
+@native('libc.so.6::open')
+func _c_open(path: Pointer; flags: Int32; mode: UInt32): Int32
+@native('libc.so.6::close')
+func _c_close(fd: Int32): Int32
+@native('libc.so.6::read')
+func _c_read(fd: Int32; buf: Pointer; n: UInt64): Int64
+@native('libc.so.6::write')
+func _c_write(fd: Int32; buf: Pointer; n: UInt64): Int64
+@native('libc.so.6::lseek')
+func _c_lseek(fd: Int32; offset: Int64; whence: Int32): Int64
+@native('libc.so.6::ftruncate')
+func _c_ftruncate(fd: Int32; size: Int64): Int32
+@native('libc.so.6::unlink')
+func _c_unlink(path: Pointer): Int32
+@native('libc.so.6::rename')
+func _c_rename(a, b: Pointer): Int32
+@native('libc.so.6::link')
+func _c_link(a, b: Pointer): Int32
+@native('libc.so.6::symlink')
+func _c_symlink(a, b: Pointer): Int32
+@native('libc.so.6::readlink')
+func _c_readlink(path, buf: Pointer; n: UInt64): Int64
+@native('libc.so.6::mkdir')
+func _c_mkdir(path: Pointer; mode: UInt32): Int32
+@native('libc.so.6::rmdir')
+func _c_rmdir(path: Pointer): Int32
+@native('libc.so.6::chdir')
+func _c_chdir(path: Pointer): Int32
+@native('libc.so.6::getcwd')
+func _c_getcwd(buf: Pointer; n: UInt64): Pointer
+@native('libc.so.6::chmod')
+func _c_chmod(path: Pointer; mode: UInt32): Int32
+@native('libc.so.6::chown')
+func _c_chown(path: Pointer; uid, gid: UInt32): Int32
+@native('libc.so.6::umask')
+func _c_umask(mode: UInt32): UInt32
+@native('libc.so.6::access')
+func _c_access(path: Pointer; mode: Int32): Int32
+@native('libc.so.6::syscall')
+func _c_syscall(number, a, b, c: Int64): Int64
+@native('libc.so.6::fcntl')
+func _c_fcntl(fd, cmd: Int32; arg: Int64): Int32
+@native('libc.so.6::ioctl')
+func _c_ioctl(fd: Int32; request: UInt64; data: Pointer): Int32
+@native('libc.so.6::pipe')
+func _c_pipe(fds: Pointer): Int32
+@native('libc.so.6::dup')
+func _c_dup(fd: Int32): Int32
+@native('libc.so.6::dup2')
+func _c_dup2(a, b: Int32): Int32
+@native('libc.so.6::poll')
+func _c_poll(fds: Pointer; n: UInt64; timeout: Int32): Int32
+@native('libc.so.6::select')
+func _c_select(n: Int32; r, w, e, timeout: Pointer): Int32
+@native('libc.so.6::getpid')
+func _c_getpid(): Int32
+@native('libc.so.6::getppid')
+func _c_getppid(): Int32
+@native('libc.so.6::getuid')
+func _c_getuid(): UInt32
+@native('libc.so.6::geteuid')
+func _c_geteuid(): UInt32
+@native('libc.so.6::getgid')
+func _c_getgid(): UInt32
+@native('libc.so.6::getegid')
+func _c_getegid(): UInt32
+@native('libc.so.6::getenv')
+func _c_getenv(name: Pointer): PChar
+@native('libc.so.6::kill')
+func _c_kill(pid, sig: Int32): Int32
+@native('libc.so.6::waitpid')
+func _c_waitpid(pid: Int32; status: Pointer; options: Int32): Int32
+@native('libc.so.6::time')
+func _c_time(p: Pointer): Int64
+@native('libc.so.6::nanosleep')
+func _c_nanosleep(req, rem: Pointer): Int32
+@native('libc.so.6::gettimeofday')
+func _c_gettimeofday(tv, tz: Pointer): Int32
+@native('libc.so.6::mmap')
+func _c_mmap(start: Pointer; len: UInt64; prot, flags, fd: Int32; offset: Int64): Pointer
+@native('libc.so.6::munmap')
+func _c_munmap(start: Pointer; len: UInt64): Int32
+@native('libc.so.6::mprotect')
+func _c_mprotect(start: Pointer; len: UInt64; prot: Int32): Int32
+
+func fpGetErrno(): Int32
+func fpSetErrno(code: Int32)
+
+// -- files ------------------------------------------------------------------
+func fpOpen(path: String; flags: Int32; mode: UInt32 = 438): Int32
+func fpCreat(path: String; mode: UInt32): Int32
+func fpClose(fd: Int32): Int32
+func fpRead(fd: Int32; buf: Pointer; n: UInt64): Int64
+func fpWrite(fd: Int32; buf: Pointer; n: UInt64): Int64
+func fpRead(fd: Int32; ref buf; n: UInt64): Int64
+func fpWrite(fd: Int32; ref buf; n: UInt64): Int64
+func fpLSeek(fd: Int32; offset: Int64; whence: Int32): Int64
+func fpFTruncate(fd: Int32; size: Int64): Int32
+func fpUnlink(path: String): Int32
+func fpRename(old, name: String): Int32
+func fpLink(existing, name: String): Int32
+func fpSymlink(target, name: String): Int32
+func fpReadLink(name: String): String
+func fpMkDir(path: String; mode: UInt32): Int32
+func fpRmDir(path: String): Int32
+func fpChDir(path: String): Int32
+func fpGetCwd(): String
+func fpChmod(path: String; mode: UInt32): Int32
+func fpChown(path: String; uid, gid: UInt32): Int32
+func fpUmask(mode: UInt32): UInt32
+func fpAccess(path: String; mode: Int32): Int32
+func fpStat(path: String; ref info: TStat): Int32
+func fpLStat(path: String; ref info: TStat): Int32
+func fpFStat(fd: Int32; ref info: TStat): Int32
+func fpS_ISDIR(mode: UInt32): Bool
+func fpS_ISREG(mode: UInt32): Bool
+func fpS_ISLNK(mode: UInt32): Bool
+func fpS_ISCHR(mode: UInt32): Bool
+func fpS_ISBLK(mode: UInt32): Bool
+func fpS_ISFIFO(mode: UInt32): Bool
+func fpS_ISSOCK(mode: UInt32): Bool
+func fpFcntl(fd, cmd: Int32; arg: Int64 = 0): Int32
+func fpIOCtl(fd: Int32; request: UInt64; data: Pointer): Int32
+func fpPipe(ref input, output: Int32): Int32
+func fpDup(fd: Int32): Int32
+func fpDup2(old, fd: Int32): Int32
+func fpPoll(fds: PPollFd; n: UInt32; timeout: Int32): Int32
+func fpFD_ZERO(ref set_: TFDSet)
+func fpFD_SET(fd: Int32; ref set_: TFDSet): Int32
+func fpFD_CLR(fd: Int32; ref set_: TFDSet): Int32
+func fpFD_ISSET(fd: Int32; ref set_: TFDSet): Int32
+func fpSelect(n: Int32; readSet, writeSet, exceptSet: PFDSet; timeout: PTimeVal): Int32
+func fpSelect(n: Int32; readSet, writeSet, exceptSet: PFDSet; ms: Int32): Int32
+
+// -- processes ----------------------------------------------------------------
+func fpGetPid(): Int32
+func fpGetPPid(): Int32
+func fpGetUid(): UInt32
+func fpGetEUid(): UInt32
+func fpGetGid(): UInt32
+func fpGetEGid(): UInt32
+func fpGetEnv(name: String): PChar
+func fpKill(pid, sig: Int32): Int32
+func fpWaitPid(pid: Int32; ref status: Int32; options: Int32): Int32
+func WIFEXITED(status: Int32): Bool
+func WEXITSTATUS(status: Int32): Int32
+func WTERMSIG(status: Int32): Int32
+func WIFSIGNALED(status: Int32): Bool
+
+// -- time ------------------------------------------------------------------------
+func fpTime(): Int64
+func fpTime(ref t: Int64): Int64
+func fpNanoSleep(req, rem: PTimeSpec): Int32
+func fpGetTimeOfDay(tv: PTimeVal; tz: PTimeZone): Int32
+
+// -- memory -------------------------------------------------------------------------
+func fpMMap(start: Pointer; len: UInt64; prot, flags, fd: Int32; offset: Int64): Pointer
+func fpMUnmap(start: Pointer; len: UInt64): Int32
+func fpMProtect(start: Pointer; len: UInt64; prot: Int32): Int32
+
+implementation
+
+func fpGetErrno(): Int32
+  Result := pcint(_c_errno())^
+
+func fpSetErrno(code: Int32)
+  pcint(_c_errno())^ := code
+
+// -- files ------------------------------------------------------------------
+func fpOpen(path: String; flags: Int32; mode: UInt32): Int32
+  Result := _c_open(PChar(path), flags, mode)
+
+func fpCreat(path: String; mode: UInt32): Int32
+  Result := _c_open(PChar(path), O_CREAT or O_WRONLY or O_TRUNC, mode)
+
+func fpClose(fd: Int32): Int32
+  Result := _c_close(fd)
+
+func fpRead(fd: Int32; buf: Pointer; n: UInt64): Int64
+  Result := _c_read(fd, buf, n)
+
+func fpWrite(fd: Int32; buf: Pointer; n: UInt64): Int64
+  Result := _c_write(fd, buf, n)
+
+func fpRead(fd: Int32; ref buf; n: UInt64): Int64
+  Result := _c_read(fd, Addr(buf), n)
+
+func fpWrite(fd: Int32; ref buf; n: UInt64): Int64
+  Result := _c_write(fd, Addr(buf), n)
+
+func fpLSeek(fd: Int32; offset: Int64; whence: Int32): Int64
+  Result := _c_lseek(fd, offset, whence)
+
+func fpFTruncate(fd: Int32; size: Int64): Int32
+  Result := _c_ftruncate(fd, size)
+
+func fpUnlink(path: String): Int32
+  Result := _c_unlink(PChar(path))
+
+func fpRename(old, name: String): Int32
+  Result := _c_rename(PChar(old), PChar(name))
+
+func fpLink(existing, name: String): Int32
+  Result := _c_link(PChar(existing), PChar(name))
+
+func fpSymlink(target, name: String): Int32
+  Result := _c_symlink(PChar(target), PChar(name))
+
+func fpReadLink(name: String): String
+  Result := ''
+  Result.SetLen(4096)
+  var n := _c_readlink(PChar(name), Addr(Result[0]), 4096)
+  Result.SetLen(Int((if(n < 0) 0 else n)))
+
+func fpMkDir(path: String; mode: UInt32): Int32
+  Result := _c_mkdir(PChar(path), mode)
+
+func fpRmDir(path: String): Int32
+  Result := _c_rmdir(PChar(path))
+
+func fpChDir(path: String): Int32
+  Result := _c_chdir(PChar(path))
+
+func fpGetCwd(): String
+  Result := ''
+  var buf: array of Char
+  buf.SetLen(4096)
+  var p := _c_getcwd(Addr(buf[0]), 4096)
+  if p != nil then
+    for var c in buf do
+      if c = #0 then break
+      Result += c
+
+func fpChmod(path: String; mode: UInt32): Int32
+  Result := _c_chmod(PChar(path), mode)
+
+func fpChown(path: String; uid, gid: UInt32): Int32
+  Result := _c_chown(PChar(path), uid, gid)
+
+func fpUmask(mode: UInt32): UInt32
+  Result := _c_umask(mode)
+
+func fpAccess(path: String; mode: Int32): Int32
+  Result := _c_access(PChar(path), mode)
+
+func fpStat(path: String; ref info: TStat): Int32
+  Result := Int32(_c_syscall(4, Int64(PChar(path)), Int64(Addr(info)), 0))
+
+func fpLStat(path: String; ref info: TStat): Int32
+  Result := Int32(_c_syscall(6, Int64(PChar(path)), Int64(Addr(info)), 0))
+
+func fpFStat(fd: Int32; ref info: TStat): Int32
+  Result := Int32(_c_syscall(5, Int64(fd), Int64(Addr(info)), 0))
+
+func fpS_ISDIR(mode: UInt32): Bool
+  Result := (mode and S_IFMT) = S_IFDIR
+
+func fpS_ISREG(mode: UInt32): Bool
+  Result := (mode and S_IFMT) = S_IFREG
+
+func fpS_ISLNK(mode: UInt32): Bool
+  Result := (mode and S_IFMT) = S_IFLNK
+
+func fpS_ISCHR(mode: UInt32): Bool
+  Result := (mode and S_IFMT) = S_IFCHR
+
+func fpS_ISBLK(mode: UInt32): Bool
+  Result := (mode and S_IFMT) = S_IFBLK
+
+func fpS_ISFIFO(mode: UInt32): Bool
+  Result := (mode and S_IFMT) = S_IFIFO
+
+func fpS_ISSOCK(mode: UInt32): Bool
+  Result := (mode and S_IFMT) = S_IFSOCK
+
+func fpFcntl(fd, cmd: Int32; arg: Int64): Int32
+  Result := _c_fcntl(fd, cmd, arg)
+
+func fpIOCtl(fd: Int32; request: UInt64; data: Pointer): Int32
+  Result := _c_ioctl(fd, request, data)
+
+func fpPipe(ref input, output: Int32): Int32
+  var fds: array[0..1] of Int32
+  Result := _c_pipe(Addr(fds[0]))
+  input  := fds[0]
+  output := fds[1]
+
+func fpDup(fd: Int32): Int32
+  Result := _c_dup(fd)
+
+func fpDup2(old, fd: Int32): Int32
+  Result := _c_dup2(old, fd)
+
+func fpPoll(fds: PPollFd; n: UInt32; timeout: Int32): Int32
+  Result := _c_poll(fds, UInt64(n), timeout)
+
+func fpFD_ZERO(ref set_: TFDSet)
+  for (var i := 0; i <= 15; i += 1) do set_.fds_bits[i] := 0
+
+func fpFD_SET(fd: Int32; ref set_: TFDSet): Int32
+  set_.fds_bits[fd div 64] := set_.fds_bits[fd div 64] or (UInt64(1) shl (fd % 64))
+  Result := 0
+
+func fpFD_CLR(fd: Int32; ref set_: TFDSet): Int32
+  if fpFD_ISSET(fd, set_) = 1 then set_.fds_bits[fd div 64] := set_.fds_bits[fd div 64] xor (UInt64(1) shl (fd % 64))
+  Result := 0
+
+func fpFD_ISSET(fd: Int32; ref set_: TFDSet): Int32
+  Result := (if((set_.fds_bits[fd div 64] and (UInt64(1) shl (fd % 64))) != 0) 1 else 0)
+
+func fpSelect(n: Int32; readSet, writeSet, exceptSet: PFDSet; timeout: PTimeVal): Int32
+  Result := _c_select(n, readSet, writeSet, exceptSet, timeout)
+
+func fpSelect(n: Int32; readSet, writeSet, exceptSet: PFDSet; ms: Int32): Int32
+  var tv: TTimeVal
+  tv.tv_sec  := Int64(ms div 1000)
+  tv.tv_usec := Int64(ms % 1000) * 1000
+  Result := _c_select(n, readSet, writeSet, exceptSet, (if(ms < 0) nil else Pointer(Addr(tv))))
+
+// -- processes ----------------------------------------------------------------
+func fpGetPid(): Int32
+  Result := _c_getpid()
+
+func fpGetPPid(): Int32
+  Result := _c_getppid()
+
+func fpGetUid(): UInt32
+  Result := _c_getuid()
+
+func fpGetEUid(): UInt32
+  Result := _c_geteuid()
+
+func fpGetGid(): UInt32
+  Result := _c_getgid()
+
+func fpGetEGid(): UInt32
+  Result := _c_getegid()
+
+func fpGetEnv(name: String): PChar
+  Result := _c_getenv(PChar(name))
+
+func fpKill(pid, sig: Int32): Int32
+  Result := _c_kill(pid, sig)
+
+func fpWaitPid(pid: Int32; ref status: Int32; options: Int32): Int32
+  Result := _c_waitpid(pid, Addr(status), options)
+
+func WIFEXITED(status: Int32): Bool
+  Result := (status and 127) = 0
+
+func WEXITSTATUS(status: Int32): Int32
+  Result := (status shr 8) and 255
+
+func WTERMSIG(status: Int32): Int32
+  Result := status and 127
+
+func WIFSIGNALED(status: Int32): Bool
+  Result := ((status and 127) != 0) and ((status and 127) != 127)
+
+// -- time ------------------------------------------------------------------------
+func fpTime(): Int64
+  Result := _c_time(nil)
+
+func fpTime(ref t: Int64): Int64
+  t := _c_time(nil)
+  Result := t
+
+func fpNanoSleep(req, rem: PTimeSpec): Int32
+  Result := _c_nanosleep(req, rem)
+
+func fpGetTimeOfDay(tv: PTimeVal; tz: PTimeZone): Int32
+  Result := _c_gettimeofday(tv, tz)
+
+// -- memory -------------------------------------------------------------------------
+func fpMMap(start: Pointer; len: UInt64; prot, flags, fd: Int32; offset: Int64): Pointer
+  Result := _c_mmap(start, len, prot, flags, fd, offset)
+
+func fpMUnmap(start: Pointer; len: UInt64): Int32
+  Result := _c_munmap(start, len)
+
+func fpMProtect(start: Pointer; len: UInt64; prot: Int32): Int32
+  Result := _c_mprotect(start, len, prot)

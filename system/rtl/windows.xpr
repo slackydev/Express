@@ -1,0 +1,372 @@
+(*
+  The part of FPC's Windows unit that programs without windows use, in
+  Express: kernel32's memory, time, console, files, processes and libraries.
+*)
+unit Windows
+
+interface
+{$scopedenums off}
+{$hints off}
+uses SysUtils
+
+type
+  TLibHandle = Int64
+  THandle    = UInt64
+  HANDLE     = UInt64
+  HMODULE    = UInt64
+  HINST      = UInt64
+  HWND       = UInt64
+  DWORD      = UInt32
+  WORD       = UInt16
+  UINT       = UInt32
+  LONG       = Int32
+  ULONG      = UInt32
+  LPVOID     = Pointer
+  SIZE_T     = UInt64
+  BOOL       = Bool
+  WINBOOL    = Bool
+  PDWORD     = ^DWORD
+  LPDWORD    = ^DWORD
+
+type COORD = record
+  X: Int16
+  Y: Int16
+type TCoord = COORD
+
+type SMALL_RECT = record
+  Left: Int16
+  Top: Int16
+  Right: Int16
+  Bottom: Int16
+type TSmallRect = SMALL_RECT
+
+type CONSOLE_SCREEN_BUFFER_INFO = record
+  dwSize: COORD
+  dwCursorPosition: COORD
+  wAttributes: UInt16
+  srWindow: SMALL_RECT
+  dwMaximumWindowSize: COORD
+type TConsoleScreenBufferInfo = CONSOLE_SCREEN_BUFFER_INFO
+
+type SYSTEMTIME = record
+  wYear: UInt16
+  wMonth: UInt16
+  wDayOfWeek: UInt16
+  wDay: UInt16
+  wHour: UInt16
+  wMinute: UInt16
+  wSecond: UInt16
+  wMilliseconds: UInt16
+type TSystemTime = SYSTEMTIME
+
+type FILETIME = record
+  dwLowDateTime: UInt32
+  dwHighDateTime: UInt32
+type TFileTime = FILETIME
+
+type SYSTEM_INFO = record
+  wProcessorArchitecture: UInt16
+  wReserved: UInt16
+  dwPageSize: UInt32
+  lpMinimumApplicationAddress: Pointer
+  lpMaximumApplicationAddress: Pointer
+  dwActiveProcessorMask: UInt64
+  dwNumberOfProcessors: UInt32
+  dwProcessorType: UInt32
+  dwAllocationGranularity: UInt32
+  wProcessorLevel: UInt16
+  wProcessorRevision: UInt16
+type TSystemInfo = SYSTEM_INFO
+
+type MEMORY_BASIC_INFORMATION = record
+  BaseAddress: Pointer
+  AllocationBase: Pointer
+  AllocationProtect: UInt32
+  __pad1: UInt32
+  RegionSize: UInt64
+  State: UInt32
+  Protect: UInt32
+  Type_: UInt32
+  __pad2: UInt32
+type TMemoryBasicInformation = MEMORY_BASIC_INFORMATION
+const NilHandle: Int64 := 0
+const INVALID_HANDLE_VALUE: UInt64 := UInt64(-1)
+const INFINITE: UInt32 := 4294967295
+const STD_INPUT_HANDLE: UInt32 := 4294967286
+const STD_OUTPUT_HANDLE: UInt32 := 4294967285
+const STD_ERROR_HANDLE: UInt32 := 4294967284
+const MEM_COMMIT: UInt32 := $1000
+const MEM_RESERVE: UInt32 := $2000
+const MEM_DECOMMIT: UInt32 := $4000
+const MEM_RELEASE: UInt32 := $8000
+const PAGE_NOACCESS: UInt32 := $01
+const PAGE_READONLY: UInt32 := $02
+const PAGE_READWRITE: UInt32 := $04
+const PAGE_EXECUTE: UInt32 := $10
+const PAGE_EXECUTE_READ: UInt32 := $20
+const PAGE_EXECUTE_READWRITE: UInt32 := $40
+const GENERIC_READ: UInt32 := $80000000
+const GENERIC_WRITE: UInt32 := $40000000
+const FILE_SHARE_READ: UInt32 := 1
+const FILE_SHARE_WRITE: UInt32 := 2
+const CREATE_NEW: UInt32 := 1
+const CREATE_ALWAYS: UInt32 := 2
+const OPEN_EXISTING: UInt32 := 3
+const OPEN_ALWAYS: UInt32 := 4
+const FILE_ATTRIBUTE_READONLY: UInt32 := 1
+const FILE_ATTRIBUTE_HIDDEN: UInt32 := 2
+const FILE_ATTRIBUTE_DIRECTORY: UInt32 := 16
+const FILE_ATTRIBUTE_NORMAL: UInt32 := 128
+const INVALID_FILE_ATTRIBUTES: UInt32 := 4294967295
+const WAIT_OBJECT_0: UInt32 := 0
+const WAIT_TIMEOUT: UInt32 := 258
+const WAIT_FAILED: UInt32 := 4294967295
+const FOREGROUND_BLUE: UInt16 := 1
+const FOREGROUND_GREEN: UInt16 := 2
+const FOREGROUND_RED: UInt16 := 4
+const FOREGROUND_INTENSITY: UInt16 := 8
+const ENABLE_VIRTUAL_TERMINAL_PROCESSING: UInt32 := 4
+const CP_ACP: UInt32 := 0
+const CP_UTF8: UInt32 := 65001
+const ERROR_SUCCESS: UInt32 := 0
+const ERROR_FILE_NOT_FOUND: UInt32 := 2
+const ERROR_ACCESS_DENIED: UInt32 := 5
+
+@native('kernel32.dll::GetLastError')
+func _k_GetLastError(): UInt32
+@native('kernel32.dll::SetLastError')
+func _k_SetLastError(code: UInt32)
+@native('kernel32.dll::QueryPerformanceFrequency')
+func _k_QueryPerformanceFrequency(p: Pointer): Int32
+@native('kernel32.dll::QueryPerformanceCounter')
+func _k_QueryPerformanceCounter(p: Pointer): Int32
+@native('kernel32.dll::GetTickCount')
+func _k_GetTickCount(): UInt32
+@native('kernel32.dll::GetLocalTime')
+func _k_GetLocalTime(p: Pointer)
+@native('kernel32.dll::GetSystemTime')
+func _k_GetSystemTime(p: Pointer)
+@native('kernel32.dll::GetSystemTimeAsFileTime')
+func _k_GetSystemTimeAsFileTime(p: Pointer)
+@native('kernel32.dll::GetSystemInfo')
+func _k_GetSystemInfo(p: Pointer)
+@native('kernel32.dll::VirtualAlloc')
+func _k_VirtualAlloc(p: Pointer; size: UInt64; kind, protect: UInt32): Pointer
+@native('kernel32.dll::VirtualProtect')
+func _k_VirtualProtect(p: Pointer; size: UInt64; protect: UInt32; old: Pointer): Int32
+@native('kernel32.dll::VirtualFree')
+func _k_VirtualFree(p: Pointer; size: UInt64; kind: UInt32): Int32
+@native('kernel32.dll::VirtualQuery')
+func _k_VirtualQuery(p, info: Pointer; size: UInt64): UInt64
+@native('kernel32.dll::FlushInstructionCache')
+func _k_FlushInstructionCache(process: UInt64; p: Pointer; size: UInt64): Int32
+@native('kernel32.dll::GetStdHandle')
+func _k_GetStdHandle(which: UInt32): UInt64
+@native('kernel32.dll::GetConsoleScreenBufferInfo')
+func _k_GetConsoleScreenBufferInfo(h: UInt64; info: Pointer): Int32
+@native('kernel32.dll::SetConsoleTextAttribute')
+func _k_SetConsoleTextAttribute(h: UInt64; attributes: UInt16): Int32
+@native('kernel32.dll::GetConsoleMode')
+func _k_GetConsoleMode(h: UInt64; mode: Pointer): Int32
+@native('kernel32.dll::SetConsoleMode')
+func _k_SetConsoleMode(h: UInt64; mode: UInt32): Int32
+@native('kernel32.dll::SetConsoleOutputCP')
+func _k_SetConsoleOutputCP(cp: UInt32): Int32
+@native('kernel32.dll::GetConsoleOutputCP')
+func _k_GetConsoleOutputCP(): UInt32
+@native('kernel32.dll::GetCurrentProcess')
+func _k_GetCurrentProcess(): UInt64
+@native('kernel32.dll::GetCurrentProcessId')
+func _k_GetCurrentProcessId(): UInt32
+@native('kernel32.dll::GetCurrentThreadId')
+func _k_GetCurrentThreadId(): UInt32
+@native('kernel32.dll::GetModuleHandleA')
+func _k_GetModuleHandleA(name: PChar): UInt64
+@native('kernel32.dll::CloseHandle')
+func _k_CloseHandle(h: UInt64): Int32
+@native('kernel32.dll::WaitForSingleObject')
+func _k_WaitForSingleObject(h: UInt64; ms: UInt32): UInt32
+@native('kernel32.dll::GetFileAttributesA')
+func _k_GetFileAttributesA(name: PChar): UInt32
+@native('kernel32.dll::CreateFileA')
+func _k_CreateFileA(name: PChar; access, share: UInt32; security: Pointer; how, flags: UInt32; tmpl: UInt64): UInt64
+@native('kernel32.dll::ReadFile')
+func _k_ReadFile(h: UInt64; buf: Pointer; n: UInt32; done, overlapped: Pointer): Int32
+@native('kernel32.dll::WriteFile')
+func _k_WriteFile(h: UInt64; buf: Pointer; n: UInt32; done, overlapped: Pointer): Int32
+@native('kernel32.dll::OutputDebugStringA')
+func _k_OutputDebugStringA(text: PChar)
+
+// -- libraries ----------------------------------------------------------------
+func LoadLibrary(name: String): TLibHandle
+func LoadLibrary(name: PChar): TLibHandle
+func GetProcAddress(lib: TLibHandle; name: String): Pointer
+func FreeLibrary(lib: TLibHandle): Bool
+func GetModuleHandle(name: PChar): HMODULE
+
+// -- errors, time, the system -----------------------------------------------------
+func GetLastError(): UInt32
+func SetLastError(code: UInt32)
+func QueryPerformanceFrequency(ref frequency: Int64): Bool
+func QueryPerformanceCounter(ref count: Int64): Bool
+func GetTickCount(): UInt32
+func GetLocalTime(ref time: TSystemTime)
+func GetSystemTime(ref time: TSystemTime)
+func GetSystemTimeAsFileTime(ref time: TFileTime)
+func GetSystemInfo(ref info: TSystemInfo)
+func OutputDebugString(text: PChar)
+
+// -- memory ------------------------------------------------------------------------
+func VirtualAlloc(p: Pointer; size: UInt64; kind, protect: UInt32): Pointer
+func VirtualProtect(p: Pointer; size: UInt64; protect: UInt32; old: PDWORD): Bool
+func VirtualProtect(p: Pointer; size: UInt64; protect: UInt32; ref old: UInt32): Bool
+func VirtualFree(p: Pointer; size: UInt64; kind: UInt32): Bool
+func VirtualQuery(p: Pointer; ref info: TMemoryBasicInformation; size: UInt64): UInt64
+func FlushInstructionCache(process: THandle; p: Pointer; size: UInt64): Bool
+
+// -- the console ----------------------------------------------------------------------
+func GetStdHandle(which: UInt32): THandle
+func GetConsoleScreenBufferInfo(h: THandle; ref info: CONSOLE_SCREEN_BUFFER_INFO): Bool
+func SetConsoleTextAttribute(h: THandle; attributes: UInt16): Bool
+func GetConsoleMode(h: THandle; ref mode: UInt32): Bool
+func SetConsoleMode(h: THandle; mode: UInt32): Bool
+func SetConsoleOutputCP(cp: UInt32): Bool
+func GetConsoleOutputCP(): UInt32
+
+// -- processes, handles, files ------------------------------------------------------------
+func GetCurrentProcess(): THandle
+func GetCurrentProcessId(): UInt32
+func GetCurrentThreadId(): UInt32
+func CloseHandle(h: THandle): Bool
+func WaitForSingleObject(h: THandle; ms: UInt32): UInt32
+func GetFileAttributes(name: PChar): UInt32
+func CreateFile(name: PChar; access, share: UInt32; security: Pointer; how, flags: UInt32; tmpl: THandle): THandle
+func ReadFile(h: THandle; ref buffer; n: UInt32; ref done: UInt32; overlapped: Pointer): Bool
+func WriteFile(h: THandle; ref buffer; n: UInt32; ref done: UInt32; overlapped: Pointer): Bool
+
+implementation
+
+// -- libraries ----------------------------------------------------------------
+func LoadLibrary(name: String): TLibHandle
+  Result := 0
+  try
+    Result := system::LoadLib(name)
+  except on e: Exception do
+    Result := 0
+
+func LoadLibrary(name: PChar): TLibHandle
+  Result := LoadLibrary(StrPas(name))
+
+func GetProcAddress(lib: TLibHandle; name: String): Pointer
+  Result := nil
+  try
+    Result := Pointer(Int(system::GetProc(lib, name)))
+  except on e: Exception do
+    Result := nil
+
+func FreeLibrary(lib: TLibHandle): Bool
+  Result := lib != 0
+  if Result then system::FreeLib(lib)
+
+func GetModuleHandle(name: PChar): HMODULE
+  Result := _k_GetModuleHandleA(name)
+
+// -- errors, time, the system -----------------------------------------------------
+func GetLastError(): UInt32
+  Result := _k_GetLastError()
+
+func SetLastError(code: UInt32)
+  _k_SetLastError(code)
+
+func QueryPerformanceFrequency(ref frequency: Int64): Bool
+  Result := _k_QueryPerformanceFrequency(Addr(frequency)) != 0
+
+func QueryPerformanceCounter(ref count: Int64): Bool
+  Result := _k_QueryPerformanceCounter(Addr(count)) != 0
+
+func GetTickCount(): UInt32
+  Result := _k_GetTickCount()
+
+func GetLocalTime(ref time: TSystemTime)
+  _k_GetLocalTime(Addr(time))
+
+func GetSystemTime(ref time: TSystemTime)
+  _k_GetSystemTime(Addr(time))
+
+func GetSystemTimeAsFileTime(ref time: TFileTime)
+  _k_GetSystemTimeAsFileTime(Addr(time))
+
+func GetSystemInfo(ref info: TSystemInfo)
+  _k_GetSystemInfo(Addr(info))
+
+func OutputDebugString(text: PChar)
+  _k_OutputDebugStringA(text)
+
+// -- memory ------------------------------------------------------------------------
+func VirtualAlloc(p: Pointer; size: UInt64; kind, protect: UInt32): Pointer
+  Result := _k_VirtualAlloc(p, size, kind, protect)
+
+func VirtualProtect(p: Pointer; size: UInt64; protect: UInt32; old: PDWORD): Bool
+  Result := _k_VirtualProtect(p, size, protect, old) != 0
+
+func VirtualProtect(p: Pointer; size: UInt64; protect: UInt32; ref old: UInt32): Bool
+  Result := _k_VirtualProtect(p, size, protect, Addr(old)) != 0
+
+func VirtualFree(p: Pointer; size: UInt64; kind: UInt32): Bool
+  Result := _k_VirtualFree(p, size, kind) != 0
+
+func VirtualQuery(p: Pointer; ref info: TMemoryBasicInformation; size: UInt64): UInt64
+  Result := _k_VirtualQuery(p, Addr(info), size)
+
+func FlushInstructionCache(process: THandle; p: Pointer; size: UInt64): Bool
+  Result := _k_FlushInstructionCache(process, p, size) != 0
+
+// -- the console ----------------------------------------------------------------------
+func GetStdHandle(which: UInt32): THandle
+  Result := _k_GetStdHandle(which)
+
+func GetConsoleScreenBufferInfo(h: THandle; ref info: CONSOLE_SCREEN_BUFFER_INFO): Bool
+  Result := _k_GetConsoleScreenBufferInfo(h, Addr(info)) != 0
+
+func SetConsoleTextAttribute(h: THandle; attributes: UInt16): Bool
+  Result := _k_SetConsoleTextAttribute(h, attributes) != 0
+
+func GetConsoleMode(h: THandle; ref mode: UInt32): Bool
+  Result := _k_GetConsoleMode(h, Addr(mode)) != 0
+
+func SetConsoleMode(h: THandle; mode: UInt32): Bool
+  Result := _k_SetConsoleMode(h, mode) != 0
+
+func SetConsoleOutputCP(cp: UInt32): Bool
+  Result := _k_SetConsoleOutputCP(cp) != 0
+
+func GetConsoleOutputCP(): UInt32
+  Result := _k_GetConsoleOutputCP()
+
+// -- processes, handles, files ------------------------------------------------------------
+func GetCurrentProcess(): THandle
+  Result := _k_GetCurrentProcess()
+
+func GetCurrentProcessId(): UInt32
+  Result := _k_GetCurrentProcessId()
+
+func GetCurrentThreadId(): UInt32
+  Result := _k_GetCurrentThreadId()
+
+func CloseHandle(h: THandle): Bool
+  Result := _k_CloseHandle(h) != 0
+
+func WaitForSingleObject(h: THandle; ms: UInt32): UInt32
+  Result := _k_WaitForSingleObject(h, ms)
+
+func GetFileAttributes(name: PChar): UInt32
+  Result := _k_GetFileAttributesA(name)
+
+func CreateFile(name: PChar; access, share: UInt32; security: Pointer; how, flags: UInt32; tmpl: THandle): THandle
+  Result := _k_CreateFileA(name, access, share, security, how, flags, tmpl)
+
+func ReadFile(h: THandle; ref buffer; n: UInt32; ref done: UInt32; overlapped: Pointer): Bool
+  Result := _k_ReadFile(h, Addr(buffer), n, Addr(done), overlapped) != 0
+
+func WriteFile(h: THandle; ref buffer; n: UInt32; ref done: UInt32; overlapped: Pointer): Bool
+  Result := _k_WriteFile(h, Addr(buffer), n, Addr(done), overlapped) != 0

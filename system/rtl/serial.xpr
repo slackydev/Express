@@ -1,0 +1,53 @@
+(*
+  FPC's Serial, in Express, on Express's own serial ports.
+*)
+unit Serial
+
+interface
+{$scopedenums off}
+{$hints off}
+
+type
+  TSerialHandle = Int32
+  TParityType   = system::TSerialParity
+  TSerialFlag   = enum(RtsCtsFlowControl)
+  TSerialFlags  = set of TSerialFlag
+
+func SerOpen(device: String): TSerialHandle
+func SerClose(handle: TSerialHandle)
+func SerFlush(handle: TSerialHandle)
+func SerDrain(handle: TSerialHandle)
+func SerFlushOutput(handle: TSerialHandle)
+func SerSync(handle: TSerialHandle)
+func SerSetParams(handle: TSerialHandle; bitsPerSec: Int; byteSize: Int; parity: TParityType; stopBits: Int; flags: TSerialFlags)
+func SerRead(handle: TSerialHandle; ref buffer; count: Int32): Int32
+func SerWrite(handle: TSerialHandle; ref buffer; count: Int32): Int32
+
+implementation
+
+func SerOpen(device: String): TSerialHandle
+  Result := system::SerOpen(device)
+
+func SerClose(handle: TSerialHandle)
+  system::SerClose(handle)
+
+func SerFlush(handle: TSerialHandle)
+  system::SerSync(handle)
+
+func SerDrain(handle: TSerialHandle)
+  system::SerSync(handle)
+
+func SerFlushOutput(handle: TSerialHandle)
+  system::SerFlushOutput(handle)
+
+func SerSync(handle: TSerialHandle)
+  system::SerSync(handle)
+
+func SerSetParams(handle: TSerialHandle; bitsPerSec: Int; byteSize: Int; parity: TParityType; stopBits: Int; flags: TSerialFlags)
+  system::SerSetParams(handle, Int32(bitsPerSec), Int32(byteSize), parity, Int32(stopBits), (if(RtsCtsFlowControl in flags) Int32(1) else Int32(0)))
+
+func SerRead(handle: TSerialHandle; ref buffer; count: Int32): Int32
+  Result := system::SerRead(handle, Addr(buffer), count)
+
+func SerWrite(handle: TSerialHandle; ref buffer; count: Int32): Int32
+  Result := system::SerWrite(handle, Addr(buffer), count)

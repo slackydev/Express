@@ -833,6 +833,11 @@ begin
   EnterCriticalSection(PRTLCriticalSection(PPointer(Params^[0])^)^);
 end;
 
+procedure _CSTryLock(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  PBoolean(Result)^ := TryEnterCriticalSection(PRTLCriticalSection(PPointer(Params^[0])^)^) <> 0;
+end;
+
 procedure _CSUnlock(const Params: PParamArray); cdecl;
 begin
   LeaveCriticalSection(PRTLCriticalSection(PPointer(Params^[0])^)^);
@@ -1013,6 +1018,24 @@ begin
   Int32(Result^) := fpShutdown(
     Int32(Params^[0]^),
     Int32(Params^[1]^)
+  );
+end;
+
+procedure _fpGetSockName(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int32(Result^) := fpGetSockName(
+    Int32(Params^[0]^),
+    PSockAddr(Params^[1]^),
+    PSockLen(Params^[2]^)
+  );
+end;
+
+procedure _fpGetPeerName(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int32(Result^) := fpGetPeerName(
+    Int32(Params^[0]^),
+    PSockAddr(Params^[1]^),
+    PSockLen(Params^[2]^)
   );
 end;
 

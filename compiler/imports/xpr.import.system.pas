@@ -454,6 +454,7 @@ begin
   ctx.AddExternalMethod(@_CSInit,    'Create',  TCS, [], [], TCS);
   ctx.AddExternalMethod(@_CSDestroy, 'Destroy', TCS, [], [], nil);
   ctx.AddExternalMethod(@_CSLock,    'Lock',    TCS, [], [], nil);
+  ctx.AddExternalMethod(@_CSTryLock, 'TryLock', TCS, [], [], ctx.GetType(xtBool));
   ctx.AddExternalMethod(@_CSUnlock,  'Unlock',  TCS, [], [], nil);
 
 
@@ -518,6 +519,8 @@ begin
     'func fpGetSockOpt(sockfd, level, optname: Int32; optval: Pointer; ref optlen: Int32): Int32' + LineEnding +
     'func fpSelect(nfds: Int32; readfds, writefds, exceptfds: Pointer; timeout: Pointer): Int32' + LineEnding +
     'func fpShutdown(sockfd, how: Int32): Int32' + LineEnding +
+    'func fpGetSockName(sockfd: Int32; addr, addrlen: Pointer): Int32' + LineEnding +
+    'func fpGetPeerName(sockfd: Int32; addr, addrlen: Pointer): Int32' + LineEnding +
 
     // --- Byte order ---
     'func htons(v: UInt16): UInt16' + LineEnding +
@@ -548,6 +551,8 @@ begin
      Bind('fpGetSockOpt',    @_fpGetSockOpt),
      Bind('fpSelect',        @_fpSelect),
      Bind('fpShutdown',      @_fpShutdown),
+     Bind('fpGetSockName',   @_fpGetSockName),
+     Bind('fpGetPeerName',   @_fpGetPeerName),
 
      Bind('htons',           @_htons),
      Bind('htonl',           @_htonl),
