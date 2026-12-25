@@ -1,7 +1,9 @@
 program nbody; {$mode objfpc}{$H+}{$minfpconstprec 64}
 uses SysUtils, btimer;
-type TBody = record x,y,z,vx,vy,vz,mass: Double; end;
-function energy(var b: array of TBody): Double;
+type
+  TBody = record x,y,z,vx,vy,vz,mass: Double; end;
+  TBodies = array of TBody;
+function energy(var b: TBodies): Double;
 var i,j: Int64; dx,dy,dz: Double;
 begin
   Result := 0;
@@ -13,7 +15,7 @@ begin
     end;
   end;
 end;
-procedure advance(var b: array of TBody; dt: Double);
+procedure advance(var b: TBodies; dt: Double);
 var i,j,n: Int64; dx,dy,dz,d2,mag: Double;
 begin
   n := Length(b);
@@ -25,7 +27,8 @@ begin
   end;
   for i := 0 to n-1 do begin b[i].x += dt*b[i].vx; b[i].y += dt*b[i].vy; b[i].z += dt*b[i].vz; end;
 end;
-var b: array of TBody; i,s: Int64; t: Double;
+procedure main;
+var b: TBodies; i,s: Int64; t: Double;
 begin
   SetLength(b,5);
   for i := 0 to 4 do begin
@@ -35,4 +38,5 @@ begin
   t := MarkTime;
   for s := 0 to 500000-1 do advance(b, 0.001);
   WriteLn('ms ', MarkTime-t:0:3); WriteLn('chk ', energy(b):0:12);
-end.
+end;
+begin main; end.

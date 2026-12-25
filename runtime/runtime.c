@@ -86,10 +86,12 @@ void     EnterCriticalSection(CRITICAL_SECTION *);
 void     LeaveCriticalSection(CRITICAL_SECTION *);
 void     DeleteCriticalSection(CRITICAL_SECTION *);
 HANDLE   LoadLibraryW(const uint16_t *);
-void    *AddVectoredExceptionHandler(uint32_t, int32_t (*)(void *));
+void     RaiseException(uint32_t, uint32_t, uint32_t, const u64 *);
+int      SetThreadStackGuarantee(uint32_t *);
 int      FreeLibrary(HANDLE);
 void    *GetProcAddress(HANDLE, const char *);
 void    *VirtualAlloc(void *, size_t, uint32_t, uint32_t);
+int      VirtualProtect(void *, size_t, uint32_t, uint32_t *);
 uint32_t GetLastError(void);
 int      FlushInstructionCache(HANDLE, const void *, size_t);
 uint16_t *GetCommandLineW(void);
@@ -136,6 +138,11 @@ static int print(char *Buffer, size_t Size, const char *Format, ...) {
 
 /* ---- the program ------------------------------------------------------ */
 
+// What a variable of a routine type holds is its code, as the program calls it. That
+// takes its arguments in registers, by their types. The runtime calls the function's
+// thunk (see entry_of), which takes the addresses of them all, that of the result
+// first. It gives 1 when it raised.
+typedef const void *Routine;
 typedef int (*Thunk)(void **args, i64 n, void **refs);
 
 typedef struct {
@@ -151,16 +158,15 @@ typedef struct {
   const char *Name;
   int32_t FieldCount, HasCycles;
   const Field *Fields;
-  Thunk   Free;
+  Routine Free;
 } Class;
-
 
 // A place in the source: file (14 bits), function (18), line + 1 (20), column (12).
 // 0 is none
 typedef u64 Location;
 
 typedef struct { i64 Size, Kind; } Param;
-typedef struct { Thunk Func; i64 Count; const Param *Params; } Entry;
+typedef struct { Routine Func; Thunk Call; i64 Count; const Param *Params; /* if it starts threads */ } Entry;
 
 enum { KIND_STRING = 1, KIND_USTRING = 2, KIND_ARRAY = 3, KIND_CLASS = 4 };
 
@@ -172,6 +178,19 @@ extern const Entry *const xm_entries;
 extern const i64          xm_entry_count;
 void xm_init(void);
 int  xm_main(void);
+
+/* ---- the stack --------------------------------------------------------- */
+
+// The program does not test how much is left. Windows stops it when only STACK_KEPT
+// is, which is for the handlers. That must not happen in Windows' own code, or while
+// a lock is held: what may take a while asks for STACK_ROOM more before it starts.
+#define STACK_KEPT (96 << 10)
+#define STACK_ROOM (64 << 10)
+
+INLINE char *stack_end(void) { return *(char *__attribute__((address_space(256))) *)0x1478; } // gs: the thread's block
+INLINE char *stack_here(void) { char *p; __asm__("movq %%rsp, %0" : "=r"(p)); return p; }
+static void  stack_is_low(void);
+INLINE void  stack_check(void) { if (UNLIKELY(stack_here() < stack_end() + STACK_KEPT + STACK_ROOM)) stack_is_low(); }
 
 /* ---- what a thread has ------------------------------------------------- */
 
@@ -190,6 +209,10 @@ typedef struct {
   int32_t StopMe;                   // xr_stop_thread asks for it
   int32_t NoPause;                  // it runs a call that the host makes meanwhile
   int32_t Depth;                    // of calls into the program
+  int32_t Fault;                    // what stopped it last, an E_
+  int32_t OfRoutine;                // that was a call of nil
+  uint32_t FaultCode;               // of Windows, for E_GENERIC
+  int32_t Deep;                     // the stack was full: handlers may use what is kept of it
   int32_t TraceCount;
   Location Trace[TRACE_MAX]; // where the current exception came by
 } Thread;
@@ -209,6 +232,8 @@ COLD static Thread *new_thread_state(void) {
   if (__atomic_add_fetch(&Threads, 1, __ATOMIC_SEQ_CST) > 1) Multi = 1;
   Thread *t = calloc(1, sizeof(Thread));
   TlsSetValue(TlsSlot, t);
+  uint32_t Size = STACK_KEPT;
+  SetThreadStackGuarantee(&Size);
   return t;
 }
 
@@ -246,24 +271,29 @@ typedef struct {
 } Memory;
 Memory xr_memory;
 
-INLINE void *mem_get(size_t Size) {
+INLINE void *mem_get_now(size_t Size) {
   void *p = xr_memory.Get ? xr_memory.Get(room(Size)) : malloc(room(Size));
   if (UNLIKELY(!p)) no_memory();
   return p;
 }
 
-INLINE void *mem_zero(size_t Size) {
+INLINE void *mem_zero_now(size_t Size) {
   void *p = xr_memory.Zero ? xr_memory.Zero(room(Size)) : calloc(1, room(Size));
   if (UNLIKELY(!p)) no_memory();
   return p;
 }
 
-INLINE void *mem_resize(void *p, size_t Size) {
+INLINE void *mem_resize_now(void *p, size_t Size) {
   size_t n = Size ? room(Size) : 16; // of 0 bytes, realloc frees it
   p = xr_memory.Resize ? xr_memory.Resize(p, n) : realloc(p, n);
   if (UNLIKELY(!p)) no_memory();
   return p;
 }
+
+// _now: with a lock held, or for an error
+INLINE void *mem_get(size_t Size)              { stack_check(); return mem_get_now(Size); }
+INLINE void *mem_zero(size_t Size)             { stack_check(); return mem_zero_now(Size); }
+INLINE void *mem_resize(void *p, size_t Size)  { stack_check(); return mem_resize_now(p, Size); }
 
 INLINE void mem_free(void *p) {
   if (xr_memory.Free) xr_memory.Free(p); else free(p);
@@ -526,6 +556,7 @@ static void out_add(const char *Text, i64 Length) {
 }
 
 static void out(const char *Text, i64 Length, int NewLine) {
+  stack_check();
   if (UNLIKELY(xr_host.Output != NULL)) { xr_host.Output(xr_host.Data, Text ? Text : "", Length, NewLine); return; }
   EnterCriticalSection(&OutLock);
   out_add(Text, Length);
@@ -567,7 +598,7 @@ COLD static void raise_text(int Kind, char *Message, Location Loc) {
     out_flush();
     ExitProcess(1);
   }
-  i64  *p   = mem_zero(((i64 *)Template)[-1]);
+  i64  *p   = mem_zero_now(((i64 *)Template)[-1]);
   void *Obj = p + 3;
   p[0] = CLASS(Template);
   p[1] = 1;
@@ -579,14 +610,128 @@ COLD static void raise_text(int Kind, char *Message, Location Loc) {
 }
 
 COLD static void raise(int Kind, const char *Message, Location Loc) {
-  raise_text(Kind, str_make(Message, strlen(Message)), Loc);
+  i64   n = strlen(Message);
+  char *p = (char *)mem_get_now(TEXT_HEADER + n + 1) + TEXT_HEADER;
+  ((i64 *)p)[-3] = ANSI_TEXT;
+  COUNT(p) = 1;
+  LEN(p)   = n;
+  memcpy(p, Message, n + 1);
+  raise_text(Kind, p, Loc);
 }
 
-COLD void xr_raise_nil(Location Loc)      { raise(E_ACCESS, "Access violation", Loc); }
-COLD void xr_raise_nilcall(Location Loc)  { raise(E_ACCESS, "Access violation: call of a nil routine", Loc); }
-COLD void xr_raise_abstract(Location Loc) { raise(E_ABSTRACT, "Abstract method called or invalid VMT", Loc); }
-COLD void xr_raise_div(Location Loc)      { raise(E_DIV, "Division by zero", Loc); }
-COLD void xr_raise_stack(Location Loc)    { raise(E_STACK, "Stack overflow", Loc); }
+COLD void xr_raise_div(Location Loc) { raise(E_DIV, "Division by zero", Loc); }
+
+/* ---- faults ------------------------------------------------------------- */
+
+// The program tests no pointer: the processor finds a bad one, and Windows looks for
+// who handles that, up the stack. Those are the functions of the program that have a
+// handler (compiler/xpr.llvm.pas), and call_script.
+
+#define ACCESS_VIOLATION 0xC0000005
+#define STACK_OVERFLOW   0xC00000FD
+#define OWN_FAULT        0xE0587072 // from fault()
+
+typedef struct { uint32_t Code, Flags; void *Next, *Address; uint32_t Count; u64 Info[15]; } Record;
+Record **__current_exception(void); // ucrtbase, in a handler
+
+// As if the processor had found it
+COLD __attribute__((noreturn)) static void fault(int Kind) {
+  u64 Info = Kind;
+  RaiseException(OWN_FAULT, 1, 1, &Info);
+  __builtin_unreachable();
+}
+
+void xr_abstract(void) { fault(E_ABSTRACT); }
+
+COLD static void stack_is_low(void) {
+  Thread *t = self();
+  if (t->Deep && stack_here() > stack_end() + STACK_KEPT / 3) return;
+  t->Deep = 1;
+  fault(E_STACK);
+}
+
+// Windows tells once that the stack is full: the page that it watches is used then.
+// Another is set, as soon as the handlers are back where there is room.
+COLD static void stack_guard(Thread *t) {
+  char *Here = stack_here(), *End = stack_end(), *At = End + STACK_KEPT;
+  uint32_t Old;
+  if (Here < At + STACK_ROOM + 8192) At = Here - STACK_KEPT / 3; else t->Deep = 0;
+  if (At < End + 16384) return;
+  VirtualProtect((void *)((u64)At & ~(u64)4095), 16384, 0x104 /* to read and write, and a guard */, &Old);
+}
+
+COLD static int take_fault(const Record *r) {
+  Thread *t = self();
+  switch (r->Code) {
+    case ACCESS_VIOLATION: t->Fault = E_ACCESS; break;
+    case STACK_OVERFLOW:   t->Fault = E_STACK; t->Deep = 1; break;
+    case OWN_FAULT:        t->Fault = r->Info[0]; break;
+    default:               t->Fault = E_GENERIC; t->FaultCode = r->Code; return 0;
+  }
+  // it went to nil, or took the class of nil for a method
+  t->OfRoutine = r->Code == ACCESS_VIOLATION && (r->Info[0] == 8 || r->Info[1] == (u64)-24);
+  return 1;
+}
+
+// The program's handlers, before the stack is unwound to them. They take all
+COLD void xr_caught(void) { take_fault(*__current_exception()); }
+
+// Of the handlers here: is it for them?
+COLD static int32_t is_fault(void *Info) { return take_fault(*(Record **)Info); }
+
+COLD static void let_go(CRITICAL_SECTION *c) {
+  while (c->a[2] == (void *)(u64)GetCurrentThreadId()) LeaveCriticalSection(c);
+}
+
+// The handler starts: makes an exception of it
+COLD void xr_fault(Location Loc) {
+  Thread *t = self();
+  let_go(&Lock); // a bad pointer that it gave to the runtime
+  let_go(&OutLock);
+  if (t->Deep) stack_guard(t);
+  char Text[64] = "External exception ";
+  if (t->Fault == E_GENERIC) {
+    char *p = Text + strlen(Text);
+    for (int i = 28; i >= 0; i -= 4) *p++ = "0123456789ABCDEF"[t->FaultCode >> i & 15];
+    *p = 0;
+  }
+  raise(t->Fault, t->Fault == E_GENERIC   ? Text :
+                  t->Fault == E_STACK    ? "Stack overflow" :
+                  t->Fault == E_ABSTRACT ? "Abstract method called or invalid VMT" :
+                  t->OfRoutine           ? "Access violation: call of a nil routine" : "Access violation", Loc);
+}
+
+static const Entry *entry_of(Routine Func) {
+  for (i64 i = 0; i < xm_entry_count; i++)
+    if (xm_entries[i].Func == Func) return &xm_entries[i];
+  return NULL;
+}
+
+static Thunk thunk_of(Routine Func) {
+  const Entry *e = entry_of(Func);
+  return e ? e->Call : NULL;
+}
+
+// All that the runtime runs of the program goes by here
+__attribute__((noinline)) static int call_script(Thunk Func, void **Args, i64 Count, void **Refs) {
+  __try {
+    return Func(Args, Count, Refs);
+  } __except (is_fault(__exception_info())) {
+    xr_fault(0);
+    return 1;
+  }
+}
+
+__attribute__((noinline)) static int call_main(void) {
+  __try {
+    return xm_main();
+  } __except (is_fault(__exception_info())) {
+    xr_fault(0);
+    return 1;
+  }
+}
+
+/* ---- errors, more ------------------------------------------------------- */
 
 COLD void xr_raise_range(void *Array, i64 Index, int IsText, void *Template, Location Loc) {
   char Text[128];
@@ -603,7 +748,7 @@ COLD void xr_raise(void *Obj, Location Loc) {
   Thread *t = self();
   if (t->Halting) return;
   if (Obj == t->Current && Obj) return; // the one it handles, once more
-  if (!Obj) { xr_raise_nil(Loc); return; }
+  if (!Obj) { raise(E_ACCESS, "Access violation", Loc); return; }
   t->TraceCount = 0;
   add_trace(t, Loc);
   void *Old = t->Current;
@@ -619,6 +764,7 @@ COLD int xr_is_stopped(void) { return self()->Halting == 2; }
 void xr_get_exception(void **Var) {
   Thread *t = self();
   void *Old = *Var;
+  if (UNLIKELY(t->Deep)) stack_guard(t);
   if (Old == t->Current) return;
   xr_incref_obj(t->Current);
   *Var = t->Current;
@@ -641,7 +787,7 @@ void xr_set_template(int Kind, void *Obj) {
 // The same as xr_unhandled prints, for the host's own report
 COLD static int tell_host(Thread *t, char *Message) {
   Location At = t->TraceCount ? t->Trace[0] : 0;
-  char *Trace = mem_get(1024 * (TRACE_MAX + 1)), *o = Trace;
+  char *Trace = mem_get_now(1024 * (TRACE_MAX + 1)), *o = Trace;
   *o = 0;
   for (int i = 0; i < t->TraceCount && i < TRACE_MAX; i++) {
     const char *Name = xm_functions[t->Trace[i] >> 32 & 0x3FFFF];
@@ -834,7 +980,7 @@ int xn_ObjectRelease(void **Params, void *Result) {
 }
 
 int xn_ObjectFreeBody(void **Params, void *Result) {
-  *(Thunk *)Result = xm_classes[CLASS(*(void **)Params[0])].Free;
+  *(Routine *)Result = xm_classes[CLASS(*(void **)Params[0])].Free;
   return 0;
 }
 
@@ -858,7 +1004,7 @@ static void cycle_add(void *Obj) {
   if (ListedCount >= ListedLimit) cycle_collect();
   if (ListedCount == ListedSize) {
     ListedSize = 2 * ListedSize + 64;
-    Listed = mem_resize(Listed, ListedSize * sizeof(void *));
+    Listed = mem_resize_now(Listed, ListedSize * sizeof(void *));
   }
   Listed[ListedCount] = Obj;
   SLOT(Obj) = ListedCount++;
@@ -923,8 +1069,8 @@ static i64 cycle_collect(void) {
     LeaveCriticalSection(&Lock);
     return 0;
   }
-  w.Outside = mem_get(ListedCount * sizeof(i64));
-  w.Work    = mem_get(ListedCount * sizeof(void *));
+  w.Outside = mem_get_now(ListedCount * sizeof(i64));
+  w.Work    = mem_get_now(ListedCount * sizeof(void *));
   w.Top     = 0;
   for (i = 0; i < ListedCount; i++) w.Outside[i] = COUNT(Listed[i]);
   for (i = 0; i < ListedCount; i++) cycle_visit_object(&w, Listed[i], VISIT_COUNT);
@@ -964,8 +1110,7 @@ static void thread_leave(Thread *t) {
 }
 
 typedef struct {
-  Thunk Func;
-  const Entry *Info;
+  const Entry *Info; // NULL when it was started with nil
   i64   Count, RefCount;
   void **Args, **Refs;
   char *Values;
@@ -975,7 +1120,7 @@ static uint32_t thread_run(void *Data) {
   Start  *s = Data;
   Thread *t = self();
   t->Depth = 1; // counted by who started it
-  if (s->Func(s->Args, s->Count, s->Refs)) xr_unhandled();
+  if (call_script(s->Info ? s->Info->Call : NULL, s->Args, s->Count, s->Refs)) xr_unhandled();
   if (t->Current) xr_unset_exception();
   for (i64 i = 0; s->Info && i < s->Count + s->RefCount && i < s->Info->Count; i++) {
     void **v = i < s->Count ? s->Args[i] : s->Refs[i - s->Count];
@@ -995,12 +1140,10 @@ static uint32_t thread_run(void *Data) {
 }
 
 // The values are copied, with a reference of their own: who starts it may go on
-i64 xr_spawn(Thunk Func, i64 Count, void **Args, i64 RefCount, void **Refs) {
+i64 xr_spawn(Routine Func, i64 Count, void **Args, i64 RefCount, void **Refs) {
   Start *s = mem_zero(sizeof(Start));
   i64 i, Size = 0;
-  for (i = 0; i < xm_entry_count; i++)
-    if (xm_entries[i].Func == Func) s->Info = &xm_entries[i];
-  s->Func     = Func;
+  s->Info     = entry_of(Func);
   s->Count    = Count;
   s->RefCount = RefCount;
   s->Args     = mem_zero((Count + RefCount + 1) * sizeof(void *));
@@ -1031,7 +1174,8 @@ i64 xr_spawn(Thunk Func, i64 Count, void **Args, i64 RefCount, void **Refs) {
 /* ---- C calls the program ------------------------------------------------ */
 
 typedef struct Callback {
-  Thunk Func;              // the code that the compiler wrote for it reads these three
+  Routine Func;
+  Thunk   Call;            // of that
   i64   Count;
   void **Refs;
   u8    Code[32];          // the pointer that C has
@@ -1043,7 +1187,7 @@ enum { CB_UNUSED, CB_OWNED, CB_SHARED };
 
 static Callback *Shared, *Unused;
 
-static void *callback_make(void *Stub, Thunk Func, i64 Count, void **Refs, int IsShared) {
+static void *callback_make(void *Stub, Routine Func, i64 Count, void **Refs, int IsShared) {
   Callback *c;
   EnterCriticalSection(&Lock);
   if (IsShared)
@@ -1060,12 +1204,13 @@ static void *callback_make(void *Stub, Thunk Func, i64 Count, void **Refs, int I
   c = Unused;
   Unused = c->Next;
   c->Func  = Func;
+  c->Call  = thunk_of(Func);
   c->Count = Count;
   c->Refs  = NULL;
   c->State = IsShared ? CB_SHARED : CB_OWNED;
   c->Next  = NULL;
   if (Count > 0) {
-    c->Refs = mem_get(Count * sizeof(void *));
+    c->Refs = mem_get_now(Count * sizeof(void *));
     memcpy(c->Refs, Refs, Count * sizeof(void *));
   }
   // mov r10, c; mov r11, Stub; jmp r11 (LLVM takes a `nest` argument in r10)
@@ -1078,8 +1223,8 @@ static void *callback_make(void *Stub, Thunk Func, i64 Count, void **Refs, int I
   return c->Code;
 }
 
-void *xr_callback(void *Stub, Thunk Func, i64 Count, void **Refs) { return Func ? callback_make(Stub, Func, Count, Refs, 0) : NULL; }
-void *xr_shared_callback(void *Stub, Thunk Func)                  { return Func ? callback_make(Stub, Func, 0, NULL, 1) : NULL; }
+void *xr_callback(void *Stub, Routine Func, i64 Count, void **Refs) { return Func ? callback_make(Stub, Func, Count, Refs, 0) : NULL; }
+void *xr_shared_callback(void *Stub, Routine Func)                { return Func ? callback_make(Stub, Func, 0, NULL, 1) : NULL; }
 
 int xn_FreeCallback(void **Params, void *Result) {
   u8 *p = *(u8 **)Params[0];
@@ -1098,7 +1243,7 @@ int xn_FreeCallback(void **Params, void *Result) {
 }
 
 // The exception that the program handles now, if any, is not the callback's
-void xr_enter_callback(void **Save) {
+static void enter_callback(void **Save) {
   Thread *t = TlsGetValue(TlsSlot);
   if (!t) t = new_thread_state(); // a thread of the C code's own
   thread_enter(t);
@@ -1107,7 +1252,7 @@ void xr_enter_callback(void **Save) {
   t->Current = NULL;
 }
 
-void xr_leave_callback(void **Save) {
+static void leave_callback(void **Save) {
   Thread *t = self();
   if (t->Current) xr_unset_exception();
   t->Current = Save[0];
@@ -1115,7 +1260,7 @@ void xr_leave_callback(void **Save) {
   thread_leave(t);
 }
 
-void xr_callback_failed(void) {
+static void callback_failed(void) {
   Thread *t = self();
   if (t->Halting || !t->Current) return;
   if (t->Depth < 2) { xr_unhandled(); return; } // there is no caller to raise it in
@@ -1123,6 +1268,14 @@ void xr_callback_failed(void) {
   t->CallbackError = t->Current;
   t->Current = NULL;
   __atomic_add_fetch(&xr_callback_error, 1, __ATOMIC_SEQ_CST);
+}
+
+// From the code that C has the address of, with where it put the arguments
+void xr_run_callback(Callback *c, void **Args, i64 Count) {
+  void *Save[2];
+  enter_callback(Save);
+  if (call_script(c->Call, Args, Count, c->Refs)) callback_failed();
+  leave_callback(Save);
 }
 
 // A C function has returned, and some thread has such an error
@@ -2014,14 +2167,15 @@ NATIVE(ntohl) RET_U32(__builtin_bswap32(*(uint32_t *)P[0]))
 
 __attribute__((used)) int _fltused = 1; // the linker wants to see that floats are used
 
-// The machine stopped it: a bad pointer, that the checks do not cover. Says where, in
-// addresses as lld-link's /map gives them.
+// It was stopped, and the program cannot handle it: nobody calls the code that did it,
+// or it is not a kind of error that has a class. Says where, in addresses as lld-link's
+// /map gives them.
 static int32_t crashed(void *Info) {
-  struct { uint32_t Code, Flags; void *Next, *Address; uint32_t Count; u64 Info[15]; } *r = *(void **)Info;
+  Record *r = *(Record **)Info;
   char Text[128], *Base = GetModuleHandleW(NULL);
   void *Stack[32];
   int n = RtlCaptureStackBackTrace(0, 32, Stack, NULL), Found = 0;
-  if (r->Code == 0xC0000005)
+  if (r->Code == ACCESS_VIOLATION)
     print(Text, sizeof(Text), "Fatal: access violation %s %p, at %llx\r\n", r->Info[0] ? "writing" : "reading", (void *)r->Info[1], (char *)r->Address - Base);
   else
     print(Text, sizeof(Text), "Fatal: error %X at %llx\r\n", r->Code, (char *)r->Address - Base);
@@ -2040,7 +2194,7 @@ static int32_t crashed(void *Info) {
 static uint32_t program(void *Unused) {
   Thread *t = self();
   thread_enter(t);
-  if (xm_main()) xr_unhandled();
+  if (call_main()) xr_unhandled();
   while (cycle_collect() > 0); // again after a find: it may have held more
   thread_leave(t);
   out_flush();
@@ -2094,20 +2248,20 @@ int xr_run_prepared(void) { ExitCode = 0; return program(NULL); }
 
 // Runs one routine: 0, or 1 when it raised (that has been told) or was stopped.
 // Own, if given, is where the thread is kept meanwhile, for xr_stop_thread
-int xr_call(Thunk Func, void **Args, i64 Count, void **Refs, void **Own) {
+int xr_call(Routine Func, void **Args, i64 Count, void **Refs, void **Own) {
   void *Save[2];
-  xr_enter_callback(Save);
+  enter_callback(Save);
   Thread *t = self();
   int NoPause = t->NoPause;
   t->Halting = 0;
   t->NoPause = 1;
   if (Own) *Own = t;
-  int Failed = Func(Args, Count, Refs);
+  int Failed = call_script(thunk_of(Func), Args, Count, Refs);
   if (Failed) xr_unhandled();
   if (Own) *Own = NULL;
   t->NoPause = NoPause;
   t->StopMe  = 0;
-  xr_leave_callback(Save);
+  leave_callback(Save);
   if (!xr_host.Output) { EnterCriticalSection(&OutLock); out_flush(); LeaveCriticalSection(&OutLock); }
   return Failed;
 }
@@ -2128,7 +2282,7 @@ int xr_host_call(void *Func, void **Params, void *Result) {
 
 // The host calls a method of the program. No error goes through the host's code: it
 // is told, and the program ends with it
-typedef struct { Thunk Func; i64 Count; void **Refs; void *Owner; } Method;
+typedef struct { Routine Func; i64 Count; void **Refs; void *Owner; } Method;
 void xr_event(Method *m, void **Args, i64 Count) {
   if (xr_call(m->Func, Args, Count, m->Refs, NULL)) xr_ask_for(ASK_STOP, 1);
 }
@@ -2159,17 +2313,10 @@ void xr_close(void) {
   DeleteCriticalSection(&OutLock);
 }
 
-// For the JIT: its code is not known to Windows as a function table, so what is
-// looked for up the stack is never found. This one is asked first.
-static int32_t crashed_first(void *Info) {
-  uint32_t Code = **(uint32_t **)Info;
-  if (Code != 0xC0000005 && Code != 0xC00000FD && Code != 0xC000001D && Code != 0xC0000094) return 0;
-  return crashed(Info);
-}
-void xr_catch_crashes(void) { AddVectoredExceptionHandler(1, crashed_first); }
+void xr_catch_crashes(void) { SetUnhandledExceptionFilter(crashed); }
 
 // The start of an executable
 void xr_start(void) {
-  SetUnhandledExceptionFilter(crashed);
+  xr_catch_crashes();
   ExitProcess(xr_run());
 }

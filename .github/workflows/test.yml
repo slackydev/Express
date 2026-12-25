@@ -36,14 +36,17 @@ jobs:
         run: |
           curl -fsSL -o llvm.tar.zst "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/$LLVM.tar.zst"
           echo "$LLVM_SHA256  llvm.tar.zst" | sha256sum -c
-          zstd -dc llvm.tar.zst | tar -x -C "$RUNNER_TEMP"
+          # it was packed with a window of 1 GB, more than zstd takes unasked
+          zstd -dc --long=30 llvm.tar.zst | tar -xf - -C "$(cygpath "$RUNNER_TEMP")"
           echo "XPR_LLVM=$(cygpath -w "$RUNNER_TEMP/$LLVM/bin")" >> "$GITHUB_ENV"
           echo "XPR_HOME=$(cygpath -w "$PWD")" >> "$GITHUB_ENV"
 
       - name: First xprc, by Free Pascal
         run: |
           mkdir -p bin/fpc
-          fpc -O2 -Fucompiler -Fucompiler/extra -Fucompiler/imports -Ficompiler -FUbin/fpc -FEbin/fpc xprc.pas
+          # setup-lazarus puts only lazbuild on the PATH
+          FPC="$(cygpath "$RUNNER_TEMP")/fpclazup/fpc/bin/x86_64-win64/fpc.exe"
+          "$FPC" -O2 -Fucompiler -Fucompiler/extra -Fucompiler/imports -Ficompiler -FUbin/fpc -FEbin/fpc xprc.pas
 
       - name: Express compiles itself
         run: |

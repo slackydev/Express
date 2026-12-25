@@ -1,5 +1,6 @@
 program append; {$mode objfpc}{$H+}
 uses SysUtils, btimer;
+procedure main;
 var a: array of Int64; n,i,s: Int64; t: Double;
 begin
   t := MarkTime; n := 0;
@@ -9,4 +10,5 @@ begin
   end;
   s := 0; for i := 0 to n-1 do s += a[i];
   WriteLn('ms ', MarkTime-t:0:3); WriteLn('chk ', s);
-end.
+end;
+begin main; end.

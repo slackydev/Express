@@ -1,5 +1,6 @@
 program collatz; {$mode objfpc}{$H+}
 uses SysUtils, btimer;
+procedure main;
 var best,bestn,n,x,steps: Int64; t: Double;
 begin
   best := 0; bestn := 0; t := MarkTime;
@@ -12,4 +13,5 @@ begin
     if steps > best then begin best := steps; bestn := n; end;
   end;
   WriteLn('ms ', MarkTime-t:0:3); WriteLn('chk ', bestn, ' ', best);
-end.
+end;
+begin main; end.

@@ -104,3 +104,9 @@ import 'tests/test_raise_temps.xpr'
 
 print 'Running test_strappend:'
 import 'tests/test_strappend.xpr'
+
+print 'Running test_faults:'
+import 'tests/test_faults.xpr'
+
+print 'Running test_byref:'
+import 'tests/test_byref.xpr'

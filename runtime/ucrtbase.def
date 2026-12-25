@@ -1,5 +1,7 @@
 LIBRARY ucrtbase.dll
 EXPORTS
+__CxxFrameHandler3
+__current_exception
 __stdio_common_vsprintf
 acos
 asin

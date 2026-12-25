@@ -211,6 +211,7 @@ type
     function GetVMTIndex(): Int32;
     function CanAssign(Other: XType): Boolean; override;
     function PointerCompatible(Func: XType_Method): Boolean;
+    function Signature(): string;
     function Equals(Other: XType): Boolean; override;
     function ToString(): string; override;
     function Hash(): string; override;
@@ -1228,6 +1229,35 @@ begin
     if (Self.Passing[i] <> Func.Passing[i]) or
        (not Same(Self.Params[i], Func.Params[i])) then
       Exit(False);
+end;
+
+// How a call passes its values, for xpr.llvm: two characters for each, behind a `:`,
+// or a `=` when the first is for the result. The base type, and the size in bytes
+// when a register can hold it, or 0. 'R0' is the address of a variable, 'C0' that of
+// one that it captured.
+function XType_Method.Signature(): string;
+
+  function Value(T: XType): string;
+  begin
+    Result := Chr(Ord('a') + Ord(T.BaseType));
+    case T.Size() of
+      1: Result += '1';
+      2: Result += '2';
+      4: Result += '4';
+      8: Result += '8';
+    else
+      Result += '0';
+    end;
+  end;
+
+var i: Int32;
+begin
+  if Self.ReturnType <> nil then Result := '=' + Value(Self.ReturnType)
+  else                           Result := ':';
+  for i := 0 to High(Self.Params) do
+    if i >= Self.RealParamcount then Result += 'C0'
+    else if (i < Length(Self.Passing)) and (Self.Passing[i] = pbRef) then Result += 'R0'
+    else Result += Value(Self.Params[i]);
 end;
 
 function XType_Method.Equals(Other: XType): Boolean;

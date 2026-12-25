@@ -5549,6 +5549,13 @@ var
       Result := SelfType.Name + '.' + Result;
   end;
 
+  // For POP and POPH, of the parameter i: 2 for a variable that it captured, else 0.
+  // The result's has a 1
+  function Kind(): TXprVar;
+  begin
+    Result := Immediate(2 * Ord(i >= XType_Method(Self.MethodVar.VarType).RealParamcount));
+  end;
+
   function FFICall(): TXprVar;
   var
     nativeStr, libName, symName: string;
@@ -5647,7 +5654,7 @@ begin
         ctx.Variables.Data[ptrIdx].Reference := True;
         ctx.Variables.Data[ptrIdx].VarType   := ArgTypes[i];
         ptrVar := ctx.Variables.Data[ptrIdx];
-        Self.Emit(GetInstr(icPOPH, [ptrVar, Immediate(ptrVar.VarType.Size)]), Self.FDocPos); // the size: for the JIT
+        Self.Emit(GetInstr(icPOPH, [ptrVar, Immediate(ptrVar.VarType.Size), Kind()]), Self.FDocPos);
       end else
       begin
         // Note: Trigger IncRef here by using a temp, then assigning to var
@@ -5656,7 +5663,7 @@ begin
         if arg.IsManaged(ctx) then
         begin
           tmpVar := ctx.GetTempVar(arg.VarType);
-          Self.Emit(GetInstr(icPOP, [Immediate(arg.VarType.Size), tmpVar]), FDocPos);
+          Self.Emit(GetInstr(icPOP, [Immediate(arg.VarType.Size), tmpVar, Kind()]), FDocPos);
 
           // Assign triggers refcounting and cleanup, we disable cleanup though
           with XTree_Assign.Create(op_Asgn, nil, nil, ctx, FDocPos) do
@@ -5670,7 +5677,7 @@ begin
           end;
         end else
         begin
-          Self.Emit(GetInstr(icPOP, [Immediate(arg.VarType.Size), arg]), FDocPos);
+          Self.Emit(GetInstr(icPOP, [Immediate(arg.VarType.Size), arg, Kind()]), FDocPos);
         end;
         InitStaticSlot(Self, arg);
       end;
@@ -5683,7 +5690,7 @@ begin
       ctx.Variables.Data[ptrIdx].Reference := True;
       ctx.Variables.Data[ptrIdx].VarType   := Self.ResType();
       ptrVar := ctx.Variables.Data[ptrIdx];
-      Self.Emit(GetInstr(icPOPH, [ptrVar, Immediate(ptrVar.VarType.Size)]), Self.FDocPos);
+      Self.Emit(GetInstr(icPOPH, [ptrVar, Immediate(ptrVar.VarType.Size), Immediate(1)]), Self.FDocPos);
     end;
 
     tryExceptPatch := Self.Emit(GetInstr(icIncTry, [NullVar]), Self.FDocPos);
@@ -8787,14 +8794,16 @@ begin
   end
   else if FuncType.ClassMethod then
   begin
-    Self.Emit(GetInstr(icINVOKE_VIRTUAL, [Immediate(FuncType.GetVMTIndex()), Immediate(totalSlots), Immediate(Ord(FuncType.ReturnType <> nil))]), FDocPos);
+    Self.Emit(GetInstr(icINVOKE_VIRTUAL, [Immediate(FuncType.GetVMTIndex()), Immediate(totalSlots), Immediate(Ord(FuncType.ReturnType <> nil)),
+      ctx.RegConst(FuncType.Signature())]), FDocPos);
   end else if Func.MemPos = mpHeap then
-    Self.Emit(GetInstr(icINVOKEX, [Func, Immediate(totalSlots), Immediate(Ord(FuncType.ReturnType <> nil))]), FDocPos)
+    Self.Emit(GetInstr(icINVOKEX, [Func, Immediate(totalSlots), Immediate(Ord(FuncType.ReturnType <> nil)),
+      ctx.RegConst(FuncType.Signature())]), FDocPos)
   else
   begin
     if Func.IsGlobal then Func.MemPos := mpGlobal;
-    // the last: how many values were pushed for it (see xpr.llvm)
-    Self.Emit(GetInstr(icINVOKE, [Func, debug_name_id, Immediate(Pushed)]), FDocPos);
+    // how many values were pushed for it, and what they are (see xpr.llvm)
+    Self.Emit(GetInstr(icINVOKE, [Func, debug_name_id, Immediate(Pushed), ctx.RegConst(FuncType.Signature())]), FDocPos);
   end;
 
 end;

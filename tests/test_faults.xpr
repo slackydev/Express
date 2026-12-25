@@ -1,0 +1,166 @@
+// What the processor finds, and Windows takes to the handler: a bad pointer, a full
+// stack. The handler has to find the variables as they were
+var fl_failed := 0
+func fl_check(ok: Bool; lbl: String)
+  ref fl_failed
+  if not ok then
+    fl_failed += 1
+    raise Exception('test_faults failed: ' + lbl)
+
+type TFlBase = class
+  var n: Int64
+  @virtual
+  func V(a: Int64; b: Double): Double
+    Result := a + b + Self.n
+type TFlArr = array of Int64
+type TFlRec = record a, b, c: Int64;
+type PFlRec = ^TFlRec
+
+// -- values of variables and the result, in the handler and after it --
+func fl_values(a: TFlArr; n: Int64): Int64
+  var s: Int64 := 7
+  var t := 'text'
+  var d: Double := 0.5
+  Result := 5
+  try
+    s := 11
+    t := t + '!'
+    d := d * 3
+    Result += a[n]
+    s := 12
+    t := 'after'
+  except on E: EAccessViolation do
+    fl_check(t = 'text!', 'a text in the handler')
+    fl_check(d = 1.5, 'a float in the handler')
+    Result += s
+  Result := Result * 2
+var fl_none: TFlArr
+fl_check(fl_values(fl_none, 0) = 32, 'nil array, first item')
+fl_check(fl_values(fl_none, 3) = 32, 'nil array')
+fl_check(fl_values(fl_none, 100000000) = 32, 'nil array, far away')
+fl_check(fl_values([1, 2, 3], 1) = 14, 'no fault')
+
+// -- in a loop, whose variables would all be in registers --
+func fl_loop(a: TFlArr; stop: Int64): Int64
+  var sum: Int64 := 0
+  var i: Int64 := 0
+  var b := a
+  try
+    while True do
+      if i = stop then b := nil
+      sum += b[i]
+      i += 1
+  except
+    Result := sum * 1000 + i
+fl_check(fl_loop([1, 2, 3, 4, 5, 6, 7, 8], 5) = 15005, 'the loop is as it was')
+
+// -- a write, a record, a nested try, a finally --
+var fl_log := ''
+func fl_nested(ref r: TFlRec; p: PFlRec): Int64
+  ref fl_log
+  try
+    try
+      r.a := 1
+      fl_log += 'a'
+      p^.b := 5
+      fl_log += 'b'
+    finally
+      fl_log += 'c'
+      r.b := r.a + 1
+  except on E: EDivByZero do
+    fl_log += 'd'
+  Result := 9
+func fl_outer(): Int64
+  ref fl_log
+  var r: TFlRec
+  try
+    Result := fl_nested(r, nil)
+  except on E: ENativeError do
+    fl_log += 'e' + E.ClassName()
+    Result := r.a * 10 + r.b
+fl_check(fl_outer() = 12, 'a record that another function was writing')
+fl_check(fl_log = 'aceEAccessViolation', 'finally, then the handler outside: ' + fl_log)
+
+// -- text and arrays on the way are released, the object as well --
+var fl_freed := 0
+type TFlCount = class
+  func Free()
+    ref fl_freed
+    fl_freed += 1
+func fl_managed(n: Int64; o: TFlBase): String
+  var c := new TFlCount()
+  var t := 'n' + n.ToStr()
+  Result := t + 'x'
+  if n = 0 then o.n := 1
+  Result := fl_managed(n - 1, o) + t
+var fl_text := ''
+try
+  fl_text := fl_managed(20, nil)
+except on E: EAccessViolation do
+  fl_text := 'nil'
+fl_check(fl_text = 'nil', 'from far below')
+fl_check(fl_freed = 21, 'all were released')
+
+// -- nil routines and methods, of every shape --
+type TFlF1 = func(Int64, Double): Double
+type TFlF2 = func(ref TFlRec, String, TFlRec): TFlRec
+type TFlF3 = func()
+var fl_f1: TFlF1
+var fl_f2: TFlF2
+var fl_f3: TFlF3
+var fl_o: TFlBase
+var fl_r: TFlRec
+func fl_nilcall(kind: Int64): String
+  ref fl_f1, fl_f2, fl_f3, fl_o, fl_r
+  try
+    switch kind of
+      case 0: fl_f1(1, 2.5)
+      case 1: fl_r := fl_f2(fl_r, 'a', fl_r)
+      case 2: fl_f3()
+      case 3: fl_o.V(1, 2.5)
+  except on E: EAccessViolation do
+    Result := E.Message
+for var k := 0; k <= 3; k += 1 do
+  fl_check(fl_nilcall(k) = 'Access violation: call of a nil routine', 'nil call: ' + fl_nilcall(k))
+
+// -- the stack, again and again --
+func fl_deep(n: Int64): Int64
+  Result := fl_deep(n + 1) + 1
+func fl_deep_text(n: Int64): String
+  Result := fl_deep_text(n + 1) + 'x' + Chr(65 + n % 20)
+func fl_deep_array(a: TFlArr): Int64
+  var b: TFlArr
+  b.SetLen(100)
+  Result := fl_deep_array(b) + b.Len() + a[0]
+type TFlDeep = class
+  @virtual
+  func V(n: Int64): Int64
+    Result := Self.V(n + 1) + 1
+func fl_overflow(kind: Int64): String
+  var here := kind * 3
+  try
+    switch kind of
+      case 0: fl_deep(0)
+      case 1: Result := fl_deep_text(0)
+      case 2: fl_deep_array([1, 2])
+      case 3: (new TFlDeep()).V(1)
+  except on E: EStackOverflow do
+    Result := E.ClassName()
+  fl_check(here = kind * 3, 'the variables here')
+for var k := 0; k <= 39; k += 1 do
+  fl_check(fl_overflow(k % 4) = 'EStackOverflow', 'stack overflow ' + Chr(48 + k % 4))
+
+// it goes on in the handler, and in a finally on the way
+var fl_ways := 0
+func fl_deep_finally(n: Int64): Int64
+  ref fl_ways
+  try
+    Result := fl_deep_finally(n + 1) + 1
+  finally
+    fl_ways += 1
+try
+  fl_deep_finally(0)
+except on E: EStackOverflow do
+  fl_check(fl_ways > 1000, 'each finally ran')
+
+if fl_failed = 0 then print 'faults ok'

@@ -1,5 +1,6 @@
 program mandel; {$mode objfpc}{$H+}{$minfpconstprec 64}
 uses SysUtils, btimer;
+procedure main;
 var w,h,maxit,total,x,y,it: Int64; ci,cr,zr,zi,tmp,t: Double;
 begin
   w := 800; h := 600; maxit := 200; total := 0; t := MarkTime;
@@ -14,4 +15,5 @@ begin
     end;
   end;
   WriteLn('ms ', MarkTime-t:0:3); WriteLn('chk ', total);
-end.
+end;
+begin main; end.

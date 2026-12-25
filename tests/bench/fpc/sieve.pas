@@ -1,5 +1,6 @@
 program sieve; {$mode objfpc}{$H+}
 uses SysUtils, btimer;
+procedure main;
 var n,i,j,count: Int64; flags: array of Int8; t: Double;
 begin
   n := 20000000; SetLength(flags, n+1); t := MarkTime; count := 0;
@@ -9,4 +10,5 @@ begin
     Inc(i);
   end;
   WriteLn('ms ', MarkTime-t:0:3); WriteLn('chk ', count);
-end.
+end;
+begin main; end.

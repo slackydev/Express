@@ -44,6 +44,12 @@ type
   // was compiled so (TEmitOptions.Interruptible)
   EProgramRequest = (prPause = 1, prStop = 2);
 
+  TPlace = record
+    Start: PByte;
+    Size: PtrUInt;
+  end;
+  TPlaces = array of TPlace;
+
   // A program that was compiled to memory. It is there until it is freed.
   //
   // One that is Hosted works together with this program: it calls its routines and
@@ -59,7 +65,15 @@ type
     FOnError: TRuntimeErrorEvent;
     FAsked: PInt32;
     FCall: function(Func: Pointer; Args: Pointer; Count: Int64; Refs, Own: Pointer): Int32; cdecl;
+    // where its code and data are
+    FSpace, FNext, FBase: PByte;   // all, what is not used, where the current object file starts
+    FSections: TPlaces;            // that are run, of the current one
+    FTable: TPlace;                // of its functions, for Windows
+    FTables: TPlaces;              // those it has
     procedure Check(Error: Pointer);
+    function TakeMemory(Size: PtrUInt; const Name: string; IsCode: Boolean): Pointer;
+    function FinishMemory(): Boolean;
+    procedure FreeMemory();
   public
     // Module: LLVM IR, in pieces (ProgramToLLVM). Level: 0..3, as clang's -O
     constructor Create(const Module: TStringArray; Level: Int32 = 2; Hosted: Boolean = False);
@@ -120,13 +134,21 @@ const
   RELOC_PIC   = 2; // LLVMRelocPIC
   MODEL_SMALL = 3; // LLVMCodeModelSmall
 
+  // LLVM would also put statements next to each other in one vector (SLP). It gains
+  // nothing in tests/bench and SciMark: most are the same with it, sieve is slower
+  PACK_STATEMENTS = 0;
+
+  // Of the code generator. A value that is only used after a fault can be in a stack
+  // slot: another may not have it, where LLVM sees no way from there to the handler
+  OWN_SLOTS = '-no-stack-slot-sharing';
+
 type
   PPChar = ^PChar;
 
   // The parts of LLVM's C API that are used, as they are declared in llvm-c/*.h
   TLLVM = record
     Lib: TLibHandle;
-    InitTargetInfo, InitTarget, InitTargetMC, InitAsmPrinter: procedure(); cdecl;
+    InitTargetInfo, InitTarget, InitTargetMC, InitAsmPrinter, InitAsmParser: procedure(); cdecl;
     ContextCreate: function(): Pointer; cdecl;
     ContextDispose: procedure(Context: Pointer); cdecl;
     BufferOfText: function(Data: PChar; Length: PtrUInt; Name: PChar): Pointer; cdecl;
@@ -146,6 +168,8 @@ type
     SetDataLayout: procedure(Module, Layout: Pointer); cdecl;
     DisposeLayout: procedure(Layout: Pointer); cdecl;
     CreatePassOptions: function(): Pointer; cdecl;
+    ParseOptions: procedure(Count: Int32; List: PPChar; Overview: PChar); cdecl;
+    PackStatements: procedure(Options: Pointer; Wanted: Int32); cdecl;
     DisposePassOptions: procedure(Options: Pointer); cdecl;
     RunPasses: function(Module: Pointer; Passes: PChar; Machine, Options: Pointer): Pointer; cdecl;
     ErrorMessage: function(Error: Pointer): PChar; cdecl;
@@ -157,6 +181,11 @@ type
     CreateEngineBuilder: function(): Pointer; cdecl;
     MachineBuilder: function(Machine: Pointer): Pointer; cdecl;
     SetMachineBuilder: procedure(Builder, Machine: Pointer); cdecl;
+    SetLayerCreator: procedure(Builder, Creator, Context: Pointer); cdecl;
+    CreateLayer: function(Session, Context, Create, Ending, TakeCode, TakeData, Finish, Release: Pointer): Pointer; cdecl;
+    ObjectChanger: function(Engine: Pointer): Pointer; cdecl;
+    SetChange: procedure(Changer, Change, Context: Pointer); cdecl;
+    BufferStart: function(Buffer: Pointer): PByte; cdecl;
     CreateEngine: function(var Engine: Pointer; Builder: Pointer): Pointer; cdecl;
     DisposeEngine: function(Engine: Pointer): Pointer; cdecl;
     MainLibrary: function(Engine: Pointer): Pointer; cdecl;
@@ -166,8 +195,19 @@ type
     Lookup: function(Engine: Pointer; var Address: UInt64; Name: PChar): Pointer; cdecl;
   end;
 
+  // Of Windows
+  TWindows = record
+    Lib: TLibHandle;
+    Take: function(Place: Pointer; Size: PtrUInt; Kind, Protection: UInt32): Pointer; cdecl;
+    Release: function(Place: Pointer; Size: PtrUInt; Kind: UInt32): Int32; cdecl;
+    Protect: function(Place: Pointer; Size: PtrUInt; Protection: UInt32; var Old: UInt32): Int32; cdecl;
+    AddTable: function(Table: Pointer; Count: UInt32; Base: PtrUInt): UInt8; cdecl;
+    RemoveTable: function(Table: Pointer): UInt8; cdecl;
+  end;
+
 var
   LLVM: TLLVM;
+  Windows: TWindows;
   LLVMDir: string; // with its \, '' when it is on the PATH
 
 function LLVMPlaces(): TStringArray;
@@ -184,6 +224,7 @@ end;
 procedure LoadLLVM();
 var
   Places: TStringArray;
+  Options: array[0..1] of PChar;
   i: Int32;
 
   function Find(const Name: string): Pointer;
@@ -211,6 +252,7 @@ begin
   Pointer(LLVM.InitTarget)           := Find('LLVMInitializeX86Target');
   Pointer(LLVM.InitTargetMC)         := Find('LLVMInitializeX86TargetMC');
   Pointer(LLVM.InitAsmPrinter)       := Find('LLVMInitializeX86AsmPrinter');
+  Pointer(LLVM.InitAsmParser)        := Find('LLVMInitializeX86AsmParser');
   Pointer(LLVM.ContextCreate)        := Find('LLVMContextCreate');
   Pointer(LLVM.ContextDispose)       := Find('LLVMContextDispose');
   Pointer(LLVM.BufferOfText)         := Find('LLVMCreateMemoryBufferWithMemoryRangeCopy');
@@ -231,6 +273,8 @@ begin
   Pointer(LLVM.SetDataLayout)        := Find('LLVMSetModuleDataLayout');
   Pointer(LLVM.DisposeLayout)        := Find('LLVMDisposeTargetData');
   Pointer(LLVM.CreatePassOptions)    := Find('LLVMCreatePassBuilderOptions');
+  Pointer(LLVM.ParseOptions)         := Find('LLVMParseCommandLineOptions');
+  Pointer(LLVM.PackStatements)       := Find('LLVMPassBuilderOptionsSetSLPVectorization');
   Pointer(LLVM.DisposePassOptions)   := Find('LLVMDisposePassBuilderOptions');
   Pointer(LLVM.RunPasses)            := Find('LLVMRunPasses');
   Pointer(LLVM.ErrorMessage)         := Find('LLVMGetErrorMessage');
@@ -242,6 +286,11 @@ begin
   Pointer(LLVM.CreateEngineBuilder)  := Find('LLVMOrcCreateLLJITBuilder');
   Pointer(LLVM.MachineBuilder)       := Find('LLVMOrcJITTargetMachineBuilderCreateFromTargetMachine');
   Pointer(LLVM.SetMachineBuilder)    := Find('LLVMOrcLLJITBuilderSetJITTargetMachineBuilder');
+  Pointer(LLVM.SetLayerCreator)      := Find('LLVMOrcLLJITBuilderSetObjectLinkingLayerCreator');
+  Pointer(LLVM.CreateLayer)          := Find('LLVMOrcCreateRTDyldObjectLinkingLayerWithMCJITMemoryManagerLikeCallbacks');
+  Pointer(LLVM.ObjectChanger)        := Find('LLVMOrcLLJITGetObjTransformLayer');
+  Pointer(LLVM.SetChange)            := Find('LLVMOrcObjectTransformLayerSetTransform');
+  Pointer(LLVM.BufferStart)          := Find('LLVMGetBufferStart');
   Pointer(LLVM.CreateEngine)         := Find('LLVMOrcCreateLLJIT');
   Pointer(LLVM.DisposeEngine)        := Find('LLVMOrcDisposeLLJIT');
   Pointer(LLVM.MainLibrary)          := Find('LLVMOrcLLJITGetMainJITDylib');
@@ -254,6 +303,17 @@ begin
   LLVM.InitTarget();
   LLVM.InitTargetMC();
   LLVM.InitAsmPrinter();
+  LLVM.InitAsmParser();
+  Options[0] := PChar('xprc');
+  Options[1] := PChar(OWN_SLOTS);
+  LLVM.ParseOptions(2, @Options[0], nil);
+
+  Windows.Lib := LoadLibrary('kernel32.dll');
+  Pointer(Windows.Take)        := GetProcAddress(Windows.Lib, 'VirtualAlloc');
+  Pointer(Windows.Release)     := GetProcAddress(Windows.Lib, 'VirtualFree');
+  Pointer(Windows.Protect)     := GetProcAddress(Windows.Lib, 'VirtualProtect');
+  Pointer(Windows.AddTable)    := GetProcAddress(Windows.Lib, 'RtlAddFunctionTable');
+  Pointer(Windows.RemoveTable) := GetProcAddress(Windows.Lib, 'RtlDeleteFunctionTable');
 end;
 
 // A program that comes with LLVM
@@ -313,8 +373,9 @@ begin
   Fresh := Result + '.' + IntToStr(GetProcessID());
   if Name = 'runtime.bc' then
     // no builtins are switched off, so that memcpy and the like are inlined. Unwind
-    // tables: Windows needs them to report a crash
+    // tables: Windows needs them to find who handles a fault
     RunTool('clang.exe', '--target=' + WINDOWS_X64 + ' -O2 -nostdlibinc -Xclang -funwind-tables=2' +
+            ' -fno-delete-null-pointer-checks' +
             ' -Wno-incompatible-library-redeclaration -c -emit-llvm ' + Quoted(Source) + ' -o ' + Quoted(Fresh))
   else
     RunTool('llvm-dlltool.exe', '-m i386:x86-64 -d ' + Quoted(Source) + ' -l ' + Quoted(Fresh));
@@ -324,13 +385,31 @@ end;
 
 // ---- modules ----------------------------------------------------------------
 
+function TextAt(P: PChar; Length: Int64): string;
+begin
+  Result := '';
+  if Length <= 0 then Exit;
+  SetLength(Result, Length);
+  Move(P^, Result[1], Length);
+end;
+
+// Up to the 0. For Express itself, string(P) says that there is one of its texts at P
+function TextOf(P: PChar): string;
+var n: Int64;
+begin
+  n := 0;
+  if P <> nil then
+    while (P + n)^ <> #0 do Inc(n);
+  Result := TextAt(P, n);
+end;
+
 procedure Refuse(const What: string; Message: PChar);
 var Text: string;
 begin
   Text := What;
   if Message <> nil then
   begin
-    Text := Text + ': ' + string(Message);
+    Text := Text + ': ' + TextOf(Message);
     LLVM.DisposeMessage(Message);
   end;
   raise EMachineError.Create(Text);
@@ -343,7 +422,7 @@ var
 begin
   if Error = nil then Exit;
   Message := LLVM.ErrorMessage(Error); // it frees the error
-  Text    := string(Message);
+  Text    := TextOf(Message);
   LLVM.DisposeErrorMessage(Message);
   raise EMachineError.Create('LLVM: ' + Text);
 end;
@@ -434,14 +513,6 @@ begin
 end;
 {$ENDIF}
 
-function TextAt(P: PChar; Length: Int64): string;
-begin
-  Result := '';
-  if Length <= 0 then Exit;
-  SetLength(Result, Length);
-  Move(P^, Result[1], Length);
-end;
-
 function HostCall(Data, Func: Pointer; Params: PParamArray; Res: Pointer): Int32; cdecl;
 var
   Give: procedure(Text: PChar; Length: Int64); cdecl;
@@ -487,10 +558,10 @@ begin
   Result := 1;
   try
     Where          := NoDocPos;
-    Where.Document := string(FileName);
+    Where.Document := TextOf(FileName);
     Where.Line     := Line;
     Where.Column   := Column - 1; // it is kept from 0
-    Event(TextAt(Text, Length), Where, string(Trace));
+    Event(TextAt(Text, Length), Where, TextOf(Trace));
   except
   end;
 end;
@@ -532,6 +603,143 @@ begin
 end;
 {$ENDIF}
 
+// ---- the memory of a program ----
+
+// LLVM asks here for the memory of each section of an object file. All of them have to
+// be near each other, and Windows is told where the functions are: without that it
+// finds no handler for a fault.
+
+const
+  SPACE = Int64($7FFF0000); // reserved, code reaches no further than 2 GB. It takes no memory
+
+  PAGE_WRITE   = 4;
+  PAGE_RUN     = $20;
+  MEM_COMMIT   = $1000;
+  MEM_RESERVE  = $2000;
+  MEM_RELEASE  = $8000;
+
+function TNativeProgram.TakeMemory(Size: PtrUInt; const Name: string; IsCode: Boolean): Pointer;
+var Place: TPlace;
+begin
+  if FSpace = nil then
+  begin
+    FSpace := Windows.Take(nil, SPACE, MEM_RESERVE, PAGE_WRITE);
+    FNext  := FSpace;
+  end;
+  if (FSpace = nil) or (Int64(Size) > SPACE - (FNext - FSpace) - 4096) then Exit(nil);
+  if FBase = nil then FBase := FNext;
+  Place.Start := FNext;
+  Place.Size  := Size;
+  FNext  := FNext + ((Int64(Size) + 4096) and not Int64(4095));
+  Result := Windows.Take(Place.Start, Size + 1, MEM_COMMIT, PAGE_WRITE);
+  if Name = '.pdata' then FTable := Place;
+  // .xdata has a jump to the routine that reads it
+  if IsCode or (Name = '.xdata') then
+  begin
+    SetLength(FSections, Length(FSections) + 1);
+    FSections[High(FSections)] := Place;
+  end;
+end;
+
+// The object file is in its place
+function TNativeProgram.FinishMemory(): Boolean;
+var
+  i: Int32;
+  Old: UInt32;
+  Count: Int64;
+  Entry: PUInt32;
+begin
+  Result := True;
+  for i := 0 to High(FSections) do
+    if Windows.Protect(FSections[i].Start, FSections[i].Size + 1, PAGE_RUN, Old) = 0 then Result := False;
+  // [start, end, unwind information] of each function, as distances. What is behind
+  // the last one is not theirs
+  Count := 0;
+  Entry := PUInt32(FTable.Start);
+  if Entry <> nil then
+    while (Int64(FTable.Size) >= (Count + 1) * 12) and ((Entry + 1)^ > Entry^) do
+    begin
+      Inc(Count);
+      Entry := Entry + 3;
+    end;
+  if Count > 0 then
+  begin
+    if Windows.AddTable(FTable.Start, Count, PtrUInt(FBase)) = 0 then Result := False;
+    SetLength(FTables, Length(FTables) + 1);
+    FTables[High(FTables)] := FTable;
+  end;
+  FTable.Start := nil;
+  FBase        := nil;
+  SetLength(FSections, 0);
+end;
+
+procedure TNativeProgram.FreeMemory();
+var i: Int32;
+begin
+  for i := 0 to High(FTables) do Windows.RemoveTable(FTables[i].Start);
+  SetLength(FTables, 0);
+  if FSpace <> nil then Windows.Release(FSpace, 0, MEM_RELEASE);
+  FSpace := nil;
+end;
+
+function TakeCode(Data: Pointer; Size: PtrUInt; Alignment, ID: UInt32; Name: PChar): Pointer; cdecl;
+begin
+  Result := TNativeProgram(Data).TakeMemory(Size, TextOf(Name), True);
+end;
+
+function TakeData(Data: Pointer; Size: PtrUInt; Alignment, ID: UInt32; Name: PChar; ReadOnly: Int32): Pointer; cdecl;
+begin
+  Result := TNativeProgram(Data).TakeMemory(Size, TextOf(Name), False);
+end;
+
+function FinishCode(Data: Pointer; Message: Pointer): Int32; cdecl;
+begin
+  Result := Ord(not TNativeProgram(Data).FinishMemory());
+end;
+
+function SameMemory(Data: Pointer): Pointer; cdecl;
+begin
+  Result := Data;
+end;
+
+procedure KeepMemory(Data: Pointer); cdecl;
+begin
+end;
+
+function CreateLayer(Data, Session: Pointer; Triple: PChar): Pointer; cdecl;
+begin
+  Result := LLVM.CreateLayer(Session, Data, @SameMemory, @KeepMemory, @TakeCode, @TakeData, @FinishCode, @KeepMemory);
+end;
+
+// The constants that code reads from memory have names that all object files share,
+// such as `__real@3ff0000000000000`. The layer above takes that for something that it
+// has to find elsewhere. There is only one object file: they are made its own.
+function OwnConstants(Data: Pointer; Buffer: PPointer): Pointer; cdecl;
+const
+  SYMBOL   = 18; // bytes of one: name 8, value 4, section 2, type 2, class 1, how many more belong to it 1
+  EXTERN   = 2;
+  PRIVATE_ = 3;
+var
+  Start, At, Name: PByte;
+  Count, i: Int64;
+begin
+  Result := nil;
+  Start  := LLVM.BufferStart(Buffer^);
+  At     := Start + PUInt32(Start + 8)^;
+  Count  := PUInt32(Start + 12)^;
+  i      := 0;
+  while i < Count do
+  begin
+    Name := At;
+    if PUInt32(At)^ = 0 then Name := Start + PUInt32(Start + 8)^ + Count * SYMBOL + PUInt32(At + 4)^;
+    // __xmm@, __ymm@, __zmm@, __real@
+    if ((At + 16)^ = EXTERN) and (Name^ = Ord('_')) and ((Name + 1)^ = Ord('_')) and
+       (((Name + 5)^ = Ord('@')) or ((Name + 6)^ = Ord('@'))) then (At + 16)^ := PRIVATE_;
+    i  := i + 1 + (At + 17)^;
+    At := At + SYMBOL * (1 + (At + 17)^);
+  end;
+end;
+
 constructor TNativeProgram.Create(const Module: TStringArray; Level: Int32; Hosted: Boolean);
 var
   Context, Code, Runtime, Target, Machine, Layout, Options, Builder, Lib, Symbols, Shared: Pointer;
@@ -572,12 +780,15 @@ begin
     if Hosted then Passes := Passes + ';preserve-gv=' + KEPT_HOSTED[i];
   Passes  := Passes + '>,globaldce,default<O' + IntToStr(Level) + '>';
   Options := LLVM.CreatePassOptions();
+  LLVM.PackStatements(Options, PACK_STATEMENTS);
   Check(LLVM.RunPasses(Code, PChar(Passes), Machine, Options));
   LLVM.DisposePassOptions(Options);
 
   Builder := LLVM.CreateEngineBuilder();
   LLVM.SetMachineBuilder(Builder, LLVM.MachineBuilder(Machine)); // the machine is its, now
+  LLVM.SetLayerCreator(Builder, @CreateLayer, Pointer(Self));
   Check(LLVM.CreateEngine(FEngine, Builder));
+  LLVM.SetChange(LLVM.ObjectChanger(FEngine), @OwnConstants, nil);
   Lib := LLVM.MainLibrary(FEngine);
   for i := 0 to 2 do
   begin
@@ -600,6 +811,7 @@ begin
     Close();
   end;
   if FEngine <> nil then Check(LLVM.DisposeEngine(FEngine));
+  FreeMemory();
   inherited;
 end;
 
@@ -758,9 +970,10 @@ begin
   LLVM.ContextDispose(Context);
 
   // the linker optimizes and compiles: the whole program with its runtime, in
-  // parts at the same time
+  // parts at the same time. safeicf: functions with the same code are not made one if
+  // something has their address, which says which function it is
   Arguments := '/nologo /Brepro /nodefaultlib /entry:xr_start /subsystem:console /stack:67108864' +
-               ' /opt:lldlto=' + IntToStr(Level) + ' /opt:lldltopartitions=16' +
+               ' /opt:safeicf /opt:lldlto=' + IntToStr(Level) + ' /opt:lldltopartitions=16 /mllvm:-vectorize-slp=false /mllvm:' + OWN_SLOTS +
                ' /out:' + Quoted(FileName) + ' ' + Quoted(Bitcode) + ' ' + Quoted(RuntimeFile('runtime.bc')) +
                ' ' + Quoted(RuntimeFile('kernel32.lib')) + ' ' + Quoted(RuntimeFile('ucrtbase.lib')) +
                ' ' + Quoted(RuntimeFile('ntdll.lib'));

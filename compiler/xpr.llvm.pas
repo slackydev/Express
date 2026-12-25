@@ -26,13 +26,18 @@ unit xpr.LLVM;
     one, the function gets its frame in one piece.
 
   Functions
-    `i32 @f(params)`: 0, or 1 when it raised, with the exception in the runtime.
-    There is no unwinding, every call is followed by a test. A parameter is what
-    the POP or POPH of the function's prologue takes: the value if that is 1, 2, 4
-    or 8 bytes, else an address.
-    What a variable of a routine type holds, and a class table, is the function's
-    thunk, `i32 @t(ptr args, i64 n, ptr refs)`: parameter j is at args[j], or at
-    refs[j - n], where a closure has the variables that it captured.
+    `@f(params)` returns two: the result, and 0, or 1 when it raised, with the
+    exception in the runtime. Every call is followed by a test of that. All go in
+    registers. A parameter is what the POP or POPH of the function's prologue takes:
+    the value if that is 1, 2, 4 or 8 bytes, else an address. So is the result: a
+    larger one goes where the first parameter says, and what is returned is an i32.
+    A class table has the functions themselves.
+    What a variable of a routine type holds is the function's entry, @v. That takes
+    the same, without the variables that a closure captured, and behind the others
+    the place where the addresses of those are.
+    The runtime finds the function's thunk in a table, by its entry: that is
+    `i32 @t(ptr args, i64 n, ptr refs)`, where parameter j is at args[j], or at
+    refs[j - n], and the result at args[0].
 
   Calls
     PUSH and PUSHREF put addresses on a stack that INVOKE and the like take them
@@ -40,8 +45,12 @@ unit xpr.LLVM;
     is known from the code (Flow), so it needs no memory.
 
   Errors
-    IncTry's handler is where a call that failed, or a check, goes on. Halt fails
-    the same way, but goes past the script's own handlers (PadText).
+    IncTry's handler is where a call that failed goes on. Halt fails the same way,
+    but goes past the script's own handlers (PadText).
+    Nothing is tested before it is used. A bad pointer, and a stack that is full, are
+    found by the processor: Windows then looks for the innermost handler, in tables
+    that LLVM makes of the `seh` regions around the code from IncTry to DecTry. What
+    those handlers read of the function's variables has to be in memory, see FindKept.
 
   The runtime (runtime/runtime.c) has all that is called xr_ (for the code made
   here), xn_ (natives a script calls by name), and starts the program: xm_ is what
@@ -67,12 +76,14 @@ type
     procedure AddAll(Other: TLLVMText);
   end;
 
-  // What the prologue of a function takes. In the order they are pushed.
+  // What the prologue of a function takes. In the order they are pushed. One for the
+  // result is the first.
   TLLVMParam = record
     Size: Int64;          // bytes of the value, -1: the address itself
     Typ: string;          // of the LLVM parameter
     BaseType: EExpressBaseType;
   end;
+  TLLVMParams = array of TLLVMParam;
 
   TLLVMFunc = record
     First, Last: Int32;   // its instructions. The program itself is the first one
@@ -81,9 +92,14 @@ type
     ClassID, VMTIndex: Int32;
     IsImport: Boolean;    // it only calls a C function
     Used: Boolean;        // the program can get there
-    Thunk: Boolean;       // something needs its thunk
+    IsValue: Boolean;     // a variable may hold it: it needs its entry and thunk
+    Endless: Boolean;     // there is no way through it without a call to itself
     Replaced: Boolean;    // its variable may be given another function: calls look there
-    Params: array of TLLVMParam;
+    Params: TLLVMParams;
+    Retains: array of Boolean; // of each: may the address that it gets be used after the call?
+    Changes: array of Boolean; // of each: may what is at that address be another value after the call?
+    Ret: string;          // type of the result, '' for none, or one that Params[0] is for
+    Captured: Int32;      // how many of the Params are variables that it captured
   end;
 
   // What is known at an instruction: a character per pushed address ('p', or 'c'
@@ -101,7 +117,12 @@ type
   TLLVMSlot = record
     Text: string;
     Stored: Boolean;
+    v: Int32;             // in what variable (index in Vars), RESULT_VAR, or -1
+    Offset: Int64;        // where in it
   end;
+
+  // What a handler needs of a variable, see FindKept
+  EKeep = (keepNot, keepCopy, keepPlace);
 
   // A method of the program that the host calls as its own, `procedure(..) of object`
   TEmitEvent = record
@@ -144,17 +165,18 @@ type
     Open: Boolean;                   // the current block has no end yet
     FailUsed: Boolean;
     Vars: array of TLLVMRange;       // of the frame, sorted
-    ParamSlots: array of Int64;      // frame offsets that hold a parameter's address
+    Kept: array of EKeep;            // of each
+    KeptResult: EKeep;
+    ResultSlot: Int64;               // frame offset of the result's address, when there is a Ret
+    HasRegions: Boolean;             // this function has handlers
+    AnyRegions: Boolean;             // some function does
     Slots: array of TLLVMSlot;
     ArgvSize, SlotCount: Int32;
-    GoodPtrs: array of Int64;        // frame offsets with a pointer that was tested
-    GoodCount: Int32;
 
     StringUsed: array of Boolean;
     Docs: TStringArray;
     LastDoc: Int32;
     Extras: TStringArray;            // more variables of the function
-    HasCalls: Boolean;               // it calls functions: is there stack left for it?
     Ranges: array of Int64;          // see StaticRangeHeader
     NativeCalls: TStringToIntDict;   // name to 1: a routine, 2: a variable
     NativeNames: TStringArray;
@@ -169,6 +191,9 @@ type
     procedure FindFunctions();
     procedure FindClassTables();
     procedure FindUsed();
+    function JumpTarget(Index: Int32): Int32;
+    function CalledByName(const Instr: TInstruction): Int32;
+    procedure FindRetained();
 
     // the stacks at each instruction
     function NewState(const S: TLLVMState): Int32;
@@ -178,6 +203,7 @@ type
 
     // the frame
     procedure FindVars();
+    procedure FindKept();
     function VarAt(Offset: Int64): Int32;
 
     // text
@@ -202,9 +228,17 @@ type
     procedure Store(const Arg: TInstructionData; const Typ, Value: string);
     function LoadInt64(const Arg: TInstructionData): string;
     procedure CopyBytes(const Dest, Source: string; Size: Int64);
+    function IsResult(const Arg: TInstructionData): Boolean;
     function LoadPointer(const Arg: TInstructionData): string;
-    procedure SetGood(const Arg: TInstructionData; Good: Boolean);
-    function IsGood(const Arg: TInstructionData): Boolean;
+    function Shadow(v: Int32; Offset: Int64): string;
+    procedure Sync(v: Int32);
+    procedure Fetch(v: Int32);
+    procedure SyncArg(const Arg: TInstructionData);
+    function Lend(const Arg: TInstructionData): string;
+    function LendPointer(const Arg: TInstructionData): string;
+    procedure TakeBack(const Arg: TInstructionData);
+    procedure TakePushed(const Params: TLLVMParams; First, Base: Int32);
+    function InHandledCode(): Boolean;
 
     // control
     function RaiseLabel(): string;
@@ -212,12 +246,21 @@ type
     procedure CheckFail(const Status: string);
     procedure Poll();
     procedure ColdBranch(const Condition, ColdCode: string);
+    function Region(): string;
+    procedure Return(Raised: Int32);
     procedure PadText();
 
+    // calls
+    function ReadSignature(const Text: string; out Ret: string): TLLVMParams;
+    function Signature(const Arg: TInstructionData; out Ret: string): TLLVMParams;
+    function Arguments(const Params: TLLVMParams; Base, First, Last: Int32): string;
+    procedure CallScript(const Func, Ret, Args: string; const Params: TLLVMParams; Base: Int32);
+
     // the pushed addresses
-    procedure Push(const Ptr: string);
+    procedure Push(const Ptr: string; const Arg: TInstructionData);
     procedure SaveSlots();
     function SlotPtr(Index: Int32): string;
+    function LentSlot(Index: Int32): string;
     procedure FillArgv(From, Count: Int32);
 
     // instructions
@@ -239,6 +282,7 @@ type
     procedure EmitInstruction(const Instr: TInstruction);
     procedure EmitFunction(Index: Int32);
     procedure EmitThunk(Index: Int32);
+    procedure EmitEntry(Index: Int32);
     procedure EmitCallbackStub(Index: Int32);
     procedure EmitEvent(Index: Int32);
     procedure EmitData();
@@ -257,12 +301,11 @@ const
   UNLIKELY = ', !prof !0';
   PIECE    = 32 * 1024;
 
-  // what is left of the stack when a call raises EStackOverflow: the runtime, and
-  // what C code calls, need some
-  STACK_RESERVE = 128 * 1024;
+  RESULT_VAR = -2; // for TLLVMSlot
+  KEEP_COPY  = 64; // bytes: a larger variable is kept in its place
 
   // what the code made here calls in the runtime
-  RUNTIME_DECLS: array[0..53] of string = (
+  RUNTIME_DECLS: array[0..51] of string = (
     'i32 @xr_is_stopped()',
     'void @xr_event(ptr, ptr, i64)',
     'i32 @xr_poll()',
@@ -286,9 +329,9 @@ const
     'i32 @xr_cast(ptr, ptr, i32, i64)',
     'i8 @xr_is(ptr, i32)',
     'void @xr_raise(ptr, i64)',
-    'void @xr_raise_nil(i64)',
-    'void @xr_raise_nilcall(i64)',
-    'void @xr_raise_abstract(i64)',
+    'void @xr_fault(i64)',
+    'void @xr_caught()',
+    'void @xr_abstract()',
     'void @xr_raise_div(i64)',
     'void @xr_raise_range(ptr, i64, i32, ptr, i64)',
     'void @xr_at(i64)',
@@ -303,20 +346,18 @@ const
     'i32 @xr_after_native(i64)',
     'ptr @xr_callback(ptr, ptr, i64, ptr)',
     'ptr @xr_shared_callback(ptr, ptr)',
-    'void @xr_callback_failed()',
+    'void @xr_run_callback(ptr, ptr, i64)',
     'i64 @xr_spawn(ptr, i64, ptr, i64, ptr)',
     'i32 @xr_is_halting()',
     'void @xr_unhandled()',
-    'void @xr_raise_stack(i64)',
     'void @xr_incref_ustr(ptr)',
     'void @xr_decref_ustr(ptr)',
     'void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)',
     'void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)',
     'void @llvm.memset.p0.i64(ptr, i8, i64, i1)',
-    'void @llvm.trap()',
-    'void @xr_enter_callback(ptr)',
-    'void @xr_leave_callback(ptr)',
-    'ptr @llvm.frameaddress.p0(i32)'
+    'void @llvm.seh.try.begin()',
+    'void @llvm.seh.try.end()',
+    'i32 @__CxxFrameHandler3(...)'
   );
 
 function Str(N: Int64): string; inline;
@@ -366,6 +407,27 @@ end;
 function IsPointerType(BaseType: EExpressBaseType): Boolean;
 begin
   Result := BaseType in XprPointerTypes;
+end;
+
+// Size: -1 for the address of a variable
+function MakeParam(Size: Int64; BaseType: EExpressBaseType): TLLVMParam;
+begin
+  Result.Size     := Size;
+  Result.BaseType := BaseType;
+  if Size < 0 then
+    Result.Typ := 'ptr'
+  else begin
+    Result.Typ := LLVMType(BaseType);
+    if (Result.Typ = '') or (TypeSize(Result.Typ) <> Size) then Result.Typ := IntType(Size);
+    if Result.Typ = '' then Result.Typ := 'ptr'; // where the value is
+  end;
+end;
+
+// What a function returns
+function ReturnType(const Ret: string): string;
+begin
+  if Ret = '' then Result := 'i32'
+  else             Result := '{ ' + Ret + ', i32 }';
 end;
 
 // what of a value of this type has to be counted, for the runtime
@@ -459,7 +521,62 @@ var
   i, k, n, Stop: Int32;
   Found: TIntArray;
   Instr: TInstruction;
-  Param: TLLVMParam;
+
+  // Every way from the start to a RET calls the function again: it can only end by
+  // running out of stack. LLVM would make a loop of it, that never does.
+  function IsEndless(f: Int32): Boolean;
+  var
+    Seen: array of Boolean;
+    Todo: TIntArray;
+    Count, p, j: Int32;
+    Code: EIntermediate;
+    CallsItself: Boolean;
+
+    procedure Go(Target: Int32);
+    begin
+      if (Target < Funcs[f].First) or (Target > Funcs[f].Last) or Seen[Target - Funcs[f].First] then Exit;
+      Seen[Target - Funcs[f].First] := True;
+      Todo[Count] := Target;
+      Inc(Count);
+    end;
+
+    function IsCall(Index: Int32): Boolean;
+    var Data: TInstruction;
+    begin
+      Data   := ctx.Intermediate.Code.Data[Index];
+      Result := (Data.Code = icINVOKE) and (Data.Args[0].Pos = mpGlobal) and (Data.Args[0].Addr = Funcs[f].DataLocation);
+    end;
+
+  begin
+    CallsItself := False;
+    for p := Funcs[f].First to Funcs[f].Last do
+      if IsCall(p) then CallsItself := True;
+    if not CallsItself then Exit(False);
+    SetLength(Seen, Funcs[f].Last - Funcs[f].First + 1);
+    SetLength(Todo, Length(Seen));
+    Count := 0;
+    Go(Funcs[f].First);
+    while Count > 0 do
+    begin
+      Dec(Count);
+      p := Todo[Count];
+      if IsCall(p) then Continue;
+      Code := ctx.Intermediate.Code.Data[p].Code;
+      case Code of
+        icRET: Exit(False);
+        icRET_RAISE, icRAISE: ;
+        icJMP: Go(ctx.Intermediate.Code.Data[p].Args[0].Arg + 1);
+        icRELJMP, icJFUNC, icJCONT, icJBREAK: Go(p + ctx.Intermediate.Code.Data[p].Args[0].Arg + 1);
+        icJTABLE:
+          for j := p + 1 to p + 1 + ctx.Intermediate.Code.Data[p].Args[2].Arg do Go(j);
+      else
+        Go(p + 1);
+        if Code in [icJZ, icJNZ, icJNIL] then Go(p + ctx.Intermediate.Code.Data[p].Args[1].Arg + 1);
+      end;
+    end;
+    Result := True;
+  end;
+
 begin
   n := Length(ctx.Intermediate.FunctionTable);
   SetLength(Funcs, n + 1);
@@ -525,22 +642,16 @@ begin
     begin
       ParamOf[Found[k]] := High(Found) - k;
       Instr := ctx.Intermediate.Code.Data[Found[k]];
+      if Instr.Args[2].Arg = 2 then Inc(Funcs[i].Captured);
       if Instr.Code = icPOPH then
       begin
-        Param.Size     := -1;
-        Param.Typ      := 'ptr';
-        Param.BaseType := xtPointer;
+        Funcs[i].Params[High(Found) - k] := MakeParam(-1, xtPointer);
+        if (Instr.Args[2].Arg = 1) and (IntType(Instr.Args[1].Arg) <> '') then
+          Funcs[i].Ret := MakeParam(Instr.Args[1].Arg, Instr.Args[0].BaseType).Typ;
       end else
-      begin
-        Param.Size     := Instr.Args[0].Arg;
-        Param.BaseType := Instr.Args[1].BaseType;
-        Param.Typ      := LLVMType(Param.BaseType);
-        if (Param.Typ = '') or (TypeSize(Param.Typ) <> Param.Size) then
-          Param.Typ := IntType(Param.Size);
-        if Param.Typ = '' then Param.Typ := 'ptr'; // of the value
-      end;
-      Funcs[i].Params[High(Found) - k] := Param;
+        Funcs[i].Params[High(Found) - k] := MakeParam(Instr.Args[0].Arg, Instr.Args[1].BaseType);
     end;
+    Funcs[i].Endless := IsEndless(i);
   end;
 end;
 
@@ -574,8 +685,8 @@ begin
 end;
 
 // Which functions the program can reach, from its own code on, and which of them
-// need a thunk: those in the table of a class that it makes objects of, and those
-// whose variable is used other than to call it. The rest is not written.
+// are used as a value: in a variable other than their own, or by the runtime. The
+// rest is not written.
 procedure TLLVMEmitter.FindUsed();
 var
   Todo: TIntArray;
@@ -583,9 +694,9 @@ var
   Index: SizeInt;
   Instr: TInstruction;
 
-  procedure Use(Func: Int32; Thunk: Boolean);
+  procedure Use(Func: Int32; IsValue: Boolean);
   begin
-    if Thunk then Funcs[Func].Thunk := True;
+    if IsValue then Funcs[Func].IsValue := True;
     if Funcs[Func].Used then Exit;
     Funcs[Func].Used := True;
     if Count >= Length(Todo) then SetLength(Todo, 64 + 2 * Length(Todo));
@@ -599,7 +710,7 @@ var
     if ClassUsed[ID] then Exit;
     ClassUsed[ID] := True;
     for m := 0 to MethodCount - 1 do
-      if Methods[ID][m] >= 0 then Use(Methods[ID][m], True);
+      if Methods[ID][m] >= 0 then Use(Methods[ID][m], False);
     if (ctx.Intermediate.ClassVMTs.Data[ID].FreeAddr <> -1) and
        FuncAt.Get(Str(ctx.Intermediate.ClassVMTs.Data[ID].FreeAddr), FreeFunc) then
       Use(FreeFunc, True);
@@ -637,7 +748,7 @@ begin
     end;
   end;
   for i := 1 to High(Funcs) do
-    if Funcs[i].Replaced then Funcs[i].Thunk := True;
+    if Funcs[i].Replaced then Funcs[i].IsValue := True;
 end;
 
 // ---------------------------------------------------------------------------
@@ -858,8 +969,7 @@ var
   end;
 
 begin
-  Vars       := nil;
-  ParamSlots := nil;
+  Vars := nil;
   if Cur = 0 then Exit;
 
   All := nil;
@@ -881,11 +991,6 @@ begin
   begin
     if StateAt[i] < 0 then Continue;
     Instr := ctx.Intermediate.Code.Data[i];
-    if Instr.Code = icPOPH then
-    begin
-      SetLength(ParamSlots, Length(ParamSlots) + 1);
-      ParamSlots[High(ParamSlots)] := Instr.Args[0].Addr;
-    end;
     for j := 0 to Instr.nArgs - 1 do
     begin
       if Instr.Args[j].Pos <> mpLocal then Continue;
@@ -926,6 +1031,399 @@ begin
     end;
   SetLength(Vars, k + 1);
   for i := 0 to k do Vars[i] := All[i];
+end;
+
+// Where the jump at Index goes, or -1
+function TLLVMEmitter.JumpTarget(Index: Int32): Int32;
+var Instr: TInstruction;
+begin
+  Instr := ctx.Intermediate.Code.Data[Index];
+  case Instr.Code of
+    icJMP: Result := Instr.Args[0].Arg + 1;
+    icRELJMP, icJFUNC, icJCONT, icJBREAK: Result := Index + Instr.Args[0].Arg + 1;
+    icJZ, icJNZ, icJNIL: Result := Index + Instr.Args[1].Arg + 1;
+    icIncTry: Result := Instr.Args[0].Arg;
+  else
+    Result := -1;
+  end;
+end;
+
+// The function that a call names, or -1
+function TLLVMEmitter.CalledByName(const Instr: TInstruction): Int32;
+var Index: SizeInt;
+begin
+  Result := -1;
+  if (Instr.Code <> icINVOKE) or not ((Instr.Args[0].Pos = mpGlobal) or ((Instr.Args[0].Pos = mpLocal) and (Cur = 0))) then Exit;
+  if FuncAt.Get(Str(Instr.Args[0].Addr), Index) then
+    if (Length(Funcs[Index].Params) = Instr.Args[2].Arg) and not Funcs[Index].Replaced then Result := Index;
+end;
+
+// Which functions may keep an address that they get, in a closure or a pointer. What
+// they do with the variable that it is in shows that: all but reading, writing and
+// giving it to a function that does not keep it, counts as such. And which may write
+// there: a caller has to read the variable again after a call to those (TakePushed).
+procedure TLLVMEmitter.FindRetained();
+type
+  TLink = record f, p, g, k: Int32; end; // f's parameter p goes to parameter k of g
+var
+  i, j, k, f, p, n, Base, Count, Links, Depth, Index: Int32;
+  Instr: TInstruction;
+  IsTarget: array of Boolean;
+  Pushed: TIntArray;         // which parameter's address, or -1
+  Slot: array of Int64;      // where the function has each
+  Link: array of TLink;
+  Again: Boolean;
+
+  function ParamIn(const Arg: TInstructionData): Int32;
+  var m: Int32;
+  begin
+    Result := -1;
+    if Arg.Pos <> mpLocal then Exit;
+    for m := 0 to High(Slot) do
+      if Slot[m] = Arg.Addr then Exit(m);
+  end;
+
+  procedure Keep(Param: Int32);
+  begin
+    if Param < 0 then Exit;
+    Funcs[f].Retains[Param] := True;
+    Funcs[f].Changes[Param] := True;
+  end;
+
+  procedure Forget();
+  begin
+    while Depth > 0 do
+    begin
+      Dec(Depth);
+      Keep(Pushed[Depth]);
+    end;
+  end;
+
+  procedure Put(Param: Int32);
+  begin
+    if Depth >= Length(Pushed) then SetLength(Pushed, 16 + 2 * Depth);
+    Pushed[Depth] := Param;
+    Inc(Depth);
+  end;
+
+begin
+  n := ctx.Intermediate.Code.Size;
+  SetLength(IsTarget, n + 1);
+  for i := 0 to n - 1 do
+  begin
+    j := JumpTarget(i);
+    if (j >= 0) and (j <= n) then IsTarget[j] := True;
+    if ctx.Intermediate.Code.Data[i].Code = icJTABLE then
+      for k := i + 1 to i + 1 + ctx.Intermediate.Code.Data[i].Args[2].Arg do IsTarget[k] := True;
+  end;
+
+  Links := 0;
+  Depth := 0;
+  for f := 1 to High(Funcs) do
+  begin
+    SetLength(Funcs[f].Retains, Length(Funcs[f].Params));
+    SetLength(Funcs[f].Changes, Length(Funcs[f].Params));
+    if not Funcs[f].Used then Continue;
+    if Funcs[f].IsImport then // C may keep it
+    begin
+      for k := 0 to High(Funcs[f].Retains) do
+      begin
+        Funcs[f].Retains[k] := True;
+        Funcs[f].Changes[k] := True;
+      end;
+      Continue;
+    end;
+    SetLength(Slot, Length(Funcs[f].Params));
+    for k := 0 to High(Slot) do Slot[k] := -1;
+    for i := Funcs[f].First to Funcs[f].Last do
+      if (ParamOf[i] >= 0) and (ctx.Intermediate.Code.Data[i].Code = icPOPH) then
+        Slot[ParamOf[i]] := ctx.Intermediate.Code.Data[i].Args[0].Addr;
+    Depth := 0;
+    for i := Funcs[f].First to Funcs[f].Last do
+    begin
+      if IsTarget[i] then Forget();
+      Instr := ctx.Intermediate.Code.Data[i];
+      if JumpTarget(i) >= 0 then Forget();
+      for j := 0 to Instr.nArgs - 1 do
+      begin
+        p := ParamIn(Instr.Args[j]);
+        if p < 0 then Continue;
+        case Instr.Code of
+          icPOPH, icPUSHREF: if j <> 0 then Keep(p);
+          icMOVH, icREFCNT, icUNIQUE_LIT:
+            if j <> 0 then Keep(p) else Funcs[f].Changes[p] := True;
+          icDREF: if j <> 1 then Keep(p);
+        else
+          Keep(p);
+        end;
+      end;
+      case Instr.Code of
+        icPUSH, icPUSH_CLOSURE: Put(-1);
+        icPUSHREF:              Put(ParamIn(Instr.Args[0]));
+        icINVOKE, icINVOKE_VIRTUAL, icINVOKEX, icFFICALL, icFFICALL_DYN, icSPAWN, icCREATE_CALLBACK:
+          begin
+            Count := Pops(Instr);
+            Base  := Depth - Count;
+            Index := CalledByName(Instr);
+            for k := 0 to Count - 1 do
+            begin
+              if (Base + k < 0) or (Pushed[Base + k] < 0) then Continue;
+              if Instr.Code = icINVOKEX then // the runtime does not keep any
+                Funcs[f].Changes[Pushed[Base + k]] := True
+              else if Index < 0 then
+                Keep(Pushed[Base + k])
+              else if Funcs[Index].Params[k].Size < 0 then
+              begin
+                if Links >= Length(Link) then SetLength(Link, 64 + 2 * Links);
+                Link[Links].f := f;
+                Link[Links].p := Pushed[Base + k];
+                Link[Links].g := Index;
+                Link[Links].k := k;
+                Inc(Links);
+              end;
+            end;
+            if Base > 0 then Depth := Base else Depth := 0;
+          end;
+      end;
+    end;
+    Forget();
+  end;
+  repeat
+    Again := False;
+    for i := 0 to Links - 1 do
+    begin
+      if Funcs[Link[i].g].Retains[Link[i].k] and not Funcs[Link[i].f].Retains[Link[i].p] then
+      begin
+        Funcs[Link[i].f].Retains[Link[i].p] := True;
+        Again := True;
+      end;
+      if Funcs[Link[i].g].Changes[Link[i].k] and not Funcs[Link[i].f].Changes[Link[i].p] then
+      begin
+        Funcs[Link[i].f].Changes[Link[i].p] := True;
+        Again := True;
+      end;
+    end;
+  until not Again;
+end;
+
+// A fault takes the program to a handler from anywhere in its region. LLVM does not
+// know that: for it, the variables are there as they were at the IncTry. So what
+// the handlers read is kept where they find it. A variable that is only written by the
+// function itself, and by those that it calls, is as fast as any other, and has a copy
+// in memory (keepCopy): each instruction writes that too, and a call is given its
+// address in place of the variable's (Lend). One whose address others may still have
+// after that stays in its place, which LLVM is told that they can see (keepPlace).
+procedure TLLVMEmitter.FindKept();
+var
+  i, j, k, n, v, w, f, First, Words, Count, Base: Int32;
+  Instr: TInstruction;
+  Params: TLLVMParams;
+  Ret: string;
+  Taken, ByHand, Again: Boolean;
+  Live, Needed: array of UInt64;
+  LiveAt: array of UInt64;       // Words of them for each leader
+  LeaderOf: TIntArray;           // from First on, its number, or -1
+  AddressTaken: array of Boolean;
+  SlotVar: TIntArray;
+
+  function LocalVar(const Arg: TInstructionData): Int32;
+  begin
+    if Arg.Pos = mpLocal then Result := VarAt(Arg.Addr) else Result := -1;
+  end;
+
+  // What is live where the code goes on at Target
+  procedure Join(Target: Int32);
+  var m, l: Int32;
+  begin
+    if (Target < First) or (Target > Funcs[Cur].Last) then Exit;
+    l := LeaderOf[Target - First];
+    if l < 0 then Exit;
+    for m := 0 to Words - 1 do Live[m] := Live[m] or LiveAt[l * Words + m];
+  end;
+
+  procedure Clear();
+  var m: Int32;
+  begin
+    for m := 0 to Words - 1 do Live[m] := 0;
+  end;
+
+  // The operand that the instruction gives a new value, or -1
+  function Written(const I_: TInstruction): Int32;
+  begin
+    case I_.Code of
+      icMOV, icFILL, icDREF, icADDR, icPOPH, icLOAD_GLOBAL, icCOPY_GLOBAL, icNEW, icDYNCAST, icIS: Result := 0;
+      icPOP, icSPAWN:                   Result := 1;
+      icCREATE_CALLBACK, icADD..icSAR:  Result := 2;
+      icFMA:                            Result := 3;
+    else
+      Result := -1;
+    end;
+  end;
+
+  procedure Take(Slot: Int32);
+  begin
+    if SlotVar[Slot] >= 0 then AddressTaken[SlotVar[Slot]] := True
+    else if SlotVar[Slot] = RESULT_VAR then Taken := True;
+  end;
+
+begin
+  HasRegions := False;
+  KeptResult := keepNot;
+  Kept       := nil;
+  SetLength(Kept, Length(Vars));
+  First  := -1;
+  ByHand := False;
+  for i := Funcs[Cur].First to Funcs[Cur].Last do
+    if (StateAt[i] >= 0) and (ctx.Intermediate.Code.Data[i].Code = icIncTry) then
+    begin
+      HasRegions := True;
+      j := ctx.Intermediate.Code.Data[i].Args[0].Arg;
+      if (First < 0) or (j < First) then First := j;
+      if ctx.Intermediate.Code.Data[j].Code = icGET_EXCEPTION then ByHand := True;
+    end;
+  if not HasRegions then Exit;
+  AnyRegions := True;
+  if (Length(Vars) = 0) and (Funcs[Cur].Ret = '') then Exit;
+
+  // all that the handlers can get to is from here on
+  repeat
+    Again := False;
+    for i := First to Funcs[Cur].Last do
+    begin
+      if StateAt[i] < 0 then Continue;
+      j := JumpTarget(i);
+      if (j >= Funcs[Cur].First) and (j < First) then
+      begin
+        First := j;
+        Again := True;
+      end;
+    end;
+  until not Again;
+
+  // which variables are read there before they are written
+  Words := (Length(Vars) + 63) div 64;
+  SetLength(Live, Words);
+  SetLength(Needed, Words);
+  SetLength(LeaderOf, Funcs[Cur].Last - First + 1);
+  n := 0;
+  for i := First to Funcs[Cur].Last do
+    if (StateAt[i] >= 0) and Leader[i] then
+    begin
+      LeaderOf[i - First] := n;
+      Inc(n);
+    end else
+      LeaderOf[i - First] := -1;
+  SetLength(LiveAt, n * Words);
+  if Words > 0 then
+  repeat
+    Again := False;
+    Clear();
+    for i := Funcs[Cur].Last downto First do
+    begin
+      if StateAt[i] < 0 then Continue;
+      Instr := ctx.Intermediate.Code.Data[i];
+      case Instr.Code of
+        icRET, icRET_RAISE, icRAISE: Clear();
+        icJMP: begin Clear(); Join(Instr.Args[0].Arg + 1); end;
+        icRELJMP, icJFUNC, icJCONT, icJBREAK: begin Clear(); Join(i + Instr.Args[0].Arg + 1); end;
+        icJZ, icJNZ, icJNIL: Join(i + Instr.Args[1].Arg + 1);
+        icJTABLE:
+          begin
+            Clear();
+            for k := i + 1 to i + 1 + Instr.Args[2].Arg do
+              Join(k + ctx.Intermediate.Code.Data[k].Args[0].Arg + 1);
+          end;
+      end;
+      w := Written(Instr);
+      if w >= 0 then
+      begin
+        v := LocalVar(Instr.Args[w]);
+        if (v >= 0) and (Instr.Args[w].Addr = Vars[v].Lo) and (OperandSize(Instr, w) = Vars[v].Hi - Vars[v].Lo) then
+          Live[v div 64] := Live[v div 64] and not (UInt64(1) shl (v mod 64));
+      end;
+      for j := 0 to Instr.nArgs - 1 do
+        if (j <> w) and (Instr.Args[j].Pos = mpLocal) then
+        begin
+          v := VarAt(Instr.Args[j].Addr + AddrShift(Instr, j));
+          Live[v div 64] := Live[v div 64] or (UInt64(1) shl (v mod 64));
+        end;
+      // it may raise, and go to the handler from here
+      n := Length(States[StateAt[i]].Tries);
+      if n > 0 then Join(ctx.Intermediate.Code.Data[States[StateAt[i]].Tries[n - 1]].Args[0].Arg);
+      if LeaderOf[i - First] >= 0 then
+      begin
+        k := LeaderOf[i - First] * Words;
+        for j := 0 to Words - 1 do
+          if LiveAt[k + j] <> Live[j] then
+          begin
+            LiveAt[k + j] := Live[j];
+            Again := True;
+          end;
+      end;
+    end;
+  until not Again;
+  for i := Funcs[Cur].First to Funcs[Cur].Last do
+    if (StateAt[i] >= 0) and (ctx.Intermediate.Code.Data[i].Code = icIncTry) then
+    begin
+      Clear();
+      Join(ctx.Intermediate.Code.Data[i].Args[0].Arg);
+      for j := 0 to Words - 1 do Needed[j] := Needed[j] or Live[j];
+    end;
+
+  // whose address is given away
+  Taken := False;
+  SetLength(AddressTaken, Length(Vars));
+  for i := Funcs[Cur].First to Funcs[Cur].Last do
+  begin
+    if StateAt[i] < 0 then Continue;
+    Instr := ctx.Intermediate.Code.Data[i];
+    n := Length(States[StateAt[i]].Pushed);
+    if n >= Length(SlotVar) then SetLength(SlotVar, 16 + 2 * n);
+    if Leader[i] then
+      for k := 0 to n - 1 do
+      begin
+        Take(k); // from here on it is only an address, see EmitFunction
+        SlotVar[k] := -1;
+      end;
+    for j := 0 to Instr.nArgs - 1 do
+      if IsResult(Instr.Args[j]) and
+         not ((Instr.Code in [icMOVH, icREFCNT, icPUSHREF, icPOPH]) and (j = 0)) and not ((Instr.Code = icDREF) and (j = 1)) then
+        Taken := True;
+    case Instr.Code of
+      icPUSH, icPUSH_CLOSURE: SlotVar[n] := LocalVar(Instr.Args[0]);
+      icPUSHREF:
+        if IsResult(Instr.Args[0]) then SlotVar[n] := RESULT_VAR else SlotVar[n] := -1;
+      icADDR:
+        if Instr.Args[1].Pos = mpLocal then AddressTaken[VarAt(Instr.Args[1].Addr + AddrShift(Instr, 1))] := True;
+      icFFICALL, icFFICALL_DYN, icSPAWN:
+        for k := n - Pops(Instr) to n - 1 do Take(k);
+      icINVOKE, icINVOKE_VIRTUAL:
+        begin
+          Count := Pops(Instr);
+          Base  := n - Count;
+          f     := CalledByName(Instr);
+          if f >= 0 then
+          begin
+            for k := 0 to High(Funcs[f].Params) do
+              if Funcs[f].Retains[k] then Take(Base + k);
+          end else
+          begin
+            Params := Signature(Instr.Args[3], Ret);
+            for k := Ord(Ret <> '') to High(Params) do
+              if (Params[k].Size < 0) and (k < Count) then Take(Base + k);
+          end;
+        end;
+    end;
+  end;
+
+  for v := 0 to High(Vars) do
+    if AddressTaken[v] and (ByHand or (Needed[v div 64] and (UInt64(1) shl (v mod 64)) <> 0)) then
+      Kept[v] := keepPlace
+    else if Needed[v div 64] and (UInt64(1) shl (v mod 64)) <> 0 then
+      if Vars[v].Hi - Vars[v].Lo > KEEP_COPY then Kept[v] := keepPlace
+      else                                        Kept[v] := keepCopy;
+  if Funcs[Cur].Ret <> '' then
+    if Taken then KeptResult := keepPlace else KeptResult := keepCopy;
 end;
 
 function TLLVMEmitter.VarAt(Offset: Int64): Int32;
@@ -1174,9 +1672,25 @@ begin
 end;
 
 procedure TLLVMEmitter.Store(const Arg: TInstructionData; const Typ, Value: string);
+var
+  Place: string;
+  v: Int32;
+  How: EKeep;
 begin
-  StoreTo(Address(Arg), Typ, Value);
-  SetGood(Arg, False);
+  Place := Address(Arg);
+  How   := keepNot;
+  v     := -1;
+  if (Arg.Pos = mpLocal) and (Cur <> 0) then
+  begin
+    v   := VarAt(Arg.Addr);
+    How := Kept[v];
+  end
+  else if InHandledCode() then
+    How := keepPlace;
+  if How = keepPlace then Line('store volatile ' + Typ + ' ' + Value + ', ptr ' + Place + ', align 1')
+  else                    StoreTo(Place, Typ, Value);
+  if How = keepCopy then
+    Line('store volatile ' + Typ + ' ' + Value + ', ptr ' + Shadow(v, Arg.Addr - Vars[v].Lo) + ', align 1');
 end;
 
 // An integer operand, widened
@@ -1206,47 +1720,147 @@ begin
   Line('call void @llvm.memmove.p0.p0.i64(ptr ' + Dest + ', ptr ' + Source + ', i64 ' + Str(Size) + ', i1 false)');
 end;
 
-// Pointers that need no test before they are used: those a parameter came as,
-// and those that were tested in this block
-procedure TLLVMEmitter.SetGood(const Arg: TInstructionData; Good: Boolean);
-var i: Int32;
+// Is it the variable with the address of the function's result?
+function TLLVMEmitter.IsResult(const Arg: TInstructionData): Boolean;
 begin
-  if Arg.Pos <> mpLocal then Exit;
-  for i := GoodCount - 1 downto 0 do
-    if GoodPtrs[i] = Arg.Addr then
-    begin
-      if Good then Exit;
-      GoodPtrs[i] := GoodPtrs[GoodCount - 1];
-      Dec(GoodCount);
-    end;
-  if not Good then Exit;
-  if GoodCount >= Length(GoodPtrs) then SetLength(GoodPtrs, 16 + 2 * Length(GoodPtrs));
-  GoodPtrs[GoodCount] := Arg.Addr;
-  Inc(GoodCount);
+  Result := (Arg.Pos = mpLocal) and (Cur <> 0) and (Funcs[Cur].Ret <> '') and (Arg.Addr = ResultSlot);
 end;
 
-function TLLVMEmitter.IsGood(const Arg: TInstructionData): Boolean;
+function TLLVMEmitter.LoadPointer(const Arg: TInstructionData): string;
+begin
+  if IsResult(Arg) then Result := '%a0'
+  else                  Result := Load(Arg, 'ptr');
+end;
+
+// Where the copy of a variable is (keepCopy)
+function TLLVMEmitter.Shadow(v: Int32; Offset: Int64): string;
+var Base: string;
+begin
+  if v = RESULT_VAR then Base := '%ha' else Base := '%h' + Str(v);
+  if Offset = 0 then Exit(Base);
+  Result := Temp();
+  Line(Result + ' = getelementptr i8, ptr ' + Base + ', i64 ' + Str(Offset));
+end;
+
+// After it was written by its address: brings the copy up to date
+procedure TLLVMEmitter.Sync(v: Int32);
+var
+  Offset, Size: Int64;
+  p, Typ, Place, Value: string;
+begin
+  if v = RESULT_VAR then
+  begin
+    if KeptResult <> keepCopy then Exit;
+    Value := LoadFrom('%a0', Funcs[Cur].Ret);
+    Line('store volatile ' + Funcs[Cur].Ret + ' ' + Value + ', ptr %ha, align 1');
+    Exit;
+  end;
+  if (v < 0) or (Kept[v] <> keepCopy) then Exit;
+  Offset := 0;
+  while Offset < Vars[v].Hi - Vars[v].Lo do
+  begin
+    Size := 8;
+    while Size > Vars[v].Hi - Vars[v].Lo - Offset do Size := Size div 2;
+    Typ   := IntType(Size);
+    Place := '%v' + Str(v);
+    if Offset > 0 then
+    begin
+      p := Temp();
+      Line(p + ' = getelementptr i8, ptr ' + Place + ', i64 ' + Str(Offset));
+      Place := p;
+    end;
+    Value := LoadFrom(Place, Typ);
+    Line('store volatile ' + Typ + ' ' + Value + ', ptr ' + Shadow(v, Offset) + ', align 1');
+    Offset += Size;
+  end;
+end;
+
+procedure TLLVMEmitter.SyncArg(const Arg: TInstructionData);
+begin
+  if (Arg.Pos = mpLocal) and (Cur <> 0) then Sync(VarAt(Arg.Addr));
+end;
+
+// The other way: the variable gets what its copy has
+procedure TLLVMEmitter.Fetch(v: Int32);
+var
+  Offset, Size: Int64;
+  p, Typ, Place, Value: string;
+begin
+  if v = RESULT_VAR then
+  begin
+    if KeptResult <> keepCopy then Exit;
+    Value := Temp();
+    Line(Value + ' = load volatile ' + Funcs[Cur].Ret + ', ptr %ha, align 1');
+    StoreTo('%a0', Funcs[Cur].Ret, Value);
+    Exit;
+  end;
+  if (v < 0) or (Kept[v] <> keepCopy) then Exit;
+  Offset := 0;
+  while Offset < Vars[v].Hi - Vars[v].Lo do
+  begin
+    Size := 8;
+    while Size > Vars[v].Hi - Vars[v].Lo - Offset do Size := Size div 2;
+    Typ   := IntType(Size);
+    Value := Temp();
+    Line(Value + ' = load volatile ' + Typ + ', ptr ' + Shadow(v, Offset) + ', align 1');
+    Place := '%v' + Str(v);
+    if Offset > 0 then
+    begin
+      p := Temp();
+      Line(p + ' = getelementptr i8, ptr ' + Place + ', i64 ' + Str(Offset));
+      Place := p;
+    end;
+    StoreTo(Place, Typ, Value);
+    Offset += Size;
+  end;
+end;
+
+// The address of a variable for a routine that may write it. Then TakeBack
+function TLLVMEmitter.Lend(const Arg: TInstructionData): string;
+var v: Int32;
+begin
+  if (Arg.Pos = mpLocal) and (Cur <> 0) then
+  begin
+    v := VarAt(Arg.Addr);
+    if Kept[v] = keepCopy then Exit(Shadow(v, Arg.Addr - Vars[v].Lo));
+  end;
+  Result := Address(Arg);
+end;
+
+// The same for what a variable points to: that can be the function's result
+function TLLVMEmitter.LendPointer(const Arg: TInstructionData): string;
+begin
+  if IsResult(Arg) and (KeptResult = keepCopy) then Result := '%ha'
+  else                                              Result := LoadPointer(Arg);
+end;
+
+procedure TLLVMEmitter.TakeBack(const Arg: TInstructionData);
+begin
+  if IsResult(Arg) then Fetch(RESULT_VAR)
+  else if (Arg.Pos = mpLocal) and (Cur <> 0) then Fetch(VarAt(Arg.Addr));
+end;
+
+// What the call here may have written, of its Params from First on. Params[0] was pushed at Base
+procedure TLLVMEmitter.TakePushed(const Params: TLLVMParams; First, Base: Int32);
+var k, f: Int32;
+begin
+  f := CalledByName(ctx.Intermediate.Code.Data[At]);
+  for k := First to High(Params) do
+    if (Params[k].Size < 0) and (Base + k < Length(States[StateAt[At]].Pushed)) and
+       ((f < 0) or Funcs[f].Changes[k]) then
+      Fetch(Slots[Base + k].v);
+end;
+
+// Is this in a `try` that the script has written? A global that is given one value
+// after another then gets each: the handler can look at it.
+function TLLVMEmitter.InHandledCode(): Boolean;
 var i: Int32;
 begin
   Result := False;
-  if Arg.Pos <> mpLocal then Exit;
-  for i := 0 to High(ParamSlots) do
-    if ParamSlots[i] = Arg.Addr then Exit(True);
-  for i := 0 to GoodCount - 1 do
-    if GoodPtrs[i] = Arg.Addr then Exit(True);
-end;
-
-// A pointer that is about to be used. nil, and what is a little above it (a field
-// of a nil object), raises EAccessViolation.
-function TLLVMEmitter.LoadPointer(const Arg: TInstructionData): string;
-var c: string;
-begin
-  Result := Load(Arg, 'ptr');
-  if IsGood(Arg) then Exit;
-  c := Temp();
-  Line(c + ' = icmp ult ptr ' + Result + ', inttoptr (i64 65536 to ptr)');
-  ColdBranch(c, 'call void @xr_raise_nil(' + Location() + ')');
-  SetGood(Arg, True);
+  if StateAt[At] < 0 then Exit;
+  for i := 0 to High(States[StateAt[At]].Tries) do
+    if ctx.Intermediate.Code.Data[ctx.Intermediate.Code.Data[States[StateAt[At]].Tries[i]].Args[0].Arg].Code = icGET_EXCEPTION then
+      Exit(True);
 end;
 
 // ---------------------------------------------------------------------------
@@ -1321,27 +1935,80 @@ begin
   Line(Next + ':');
 end;
 
-// In front of each handler: Halt passes the ones that the script has written,
-// which start with GET_EXCEPTION, but not a finally (IncTry with a 1)
+// Where a fault goes from here, in front of the handlers of this function. '': to
+// those of its callers
+function TLLVMEmitter.Region(): string;
+begin
+  Result := '';
+  if Length(States[StateAt[At]].Tries) > 0 then
+    Result := 'D' + Str(States[StateAt[At]].Tries[High(States[StateAt[At]].Tries)]);
+end;
+
+procedure TLLVMEmitter.Return(Raised: Int32);
+var v, r: string;
+begin
+  if Funcs[Cur].Ret = '' then
+  begin
+    Line('ret i32 ' + Str(Raised));
+    Exit;
+  end;
+  // also when it raised: a text or an array in it is the caller's to release
+  v := LoadFrom('%a0', Funcs[Cur].Ret);
+  r := Temp();
+  Line(r + ' = insertvalue ' + ReturnType(Funcs[Cur].Ret) + ' { ' + Funcs[Cur].Ret + ' poison, i32 ' + Str(Raised) + ' }, ' +
+       Funcs[Cur].Ret + ' ' + v + ', 0');
+  Line('ret ' + ReturnType(Funcs[Cur].Ret) + ' ' + r);
+end;
+
+// The ways to each handler. For the IncTry at i: P has the calls that failed, which
+// leave its region there, and D the faults, that go on at R. To Windows it is a
+// `catch (...)` of C++: what is between the catchpad and the catchret is a function
+// of its own. So LLVM knows that R finds nothing in registers. It would not with the
+// handlers of C (__C_specific_handler), and relies on what the code in the region
+// may have changed.
+// Both go to Q, where Halt passes the handlers that the script has written, which
+// start with GET_EXCEPTION, but not a finally (IncTry with a 1).
 procedure TLLVMEmitter.PadText();
 var
   i, h: Int32;
-  c, Outer: string;
+  c, n, Outer: string;
   Instr: TInstruction;
   IsFinally: Boolean;
 begin
-  // an inner one uses the one around it, which came first
   for i := Funcs[Cur].Last downto Funcs[Cur].First do
   begin
-    if (ctx.Intermediate.Code.Data[i].Code <> icIncTry) or not PadUsed[i] then Continue;
+    if (ctx.Intermediate.Code.Data[i].Code <> icIncTry) or (StateAt[i] < 0) then Continue;
     Instr := ctx.Intermediate.Code.Data[i];
     h     := Instr.Args[0].Arg;
-    Line('P' + Str(i) + ':');
+    n     := Str(i);
+    At    := i;
+    if PadUsed[i] then
+    begin
+      Line('P' + n + ':');
+      Line('invoke void @llvm.seh.try.end() to label %Q' + n + ' unwind label %D' + n);
+    end;
+    Outer := Region();
+    if Outer = '' then Outer := 'to caller' else Outer := 'label %' + Outer;
+    Line('D' + n + ':');
+    Line('%d' + n + ' = catchswitch within none [label %H' + n + '] unwind ' + Outer);
+    Line('H' + n + ':');
+    Line('%c' + n + ' = catchpad within %d' + n + ' [ptr null, i32 0, ptr null]');
+    Line('call void @xr_caught() ["funclet"(token %c' + n + ')]');
+    Line('catchret from %c' + n + ' to label %R' + n);
+    Line('R' + n + ':');
+    Line('call void @xr_fault(' + Location() + ')');
+    Line('br label %Q' + n);
+
+    // also for the calls that failed: else each would bring all the variables itself,
+    // which takes LLVM minutes in a large function
+    Line('Q' + n + ':');
+    for h := 0 to High(Vars) do Fetch(h);
+    Fetch(RESULT_VAR);
+    h := Instr.Args[0].Arg;
     IsFinally := (Instr.nArgs > 1) and (Instr.Args[1].Arg = 1);
     if (ctx.Intermediate.Code.Data[h].Code = icGET_EXCEPTION) and
        (Options.Interruptible or not IsFinally) then
     begin
-      At    := i;
       Outer := RaiseLabel();
       c     := Temp();
       if IsFinally then Line(c + ' = call i32 @xr_is_stopped()')
@@ -1359,21 +2026,119 @@ begin
   if FailUsed then
   begin
     Line('Fail:');
-    Line('ret i32 1');
+    Return(1);
   end;
+end;
+
+// ---------------------------------------------------------------------------
+// Calls
+// ---------------------------------------------------------------------------
+
+// What a routine of some type is called with, see XType_Method.Signature. The one for
+// the result is there as in TLLVMFunc
+function TLLVMEmitter.ReadSignature(const Text: string; out Ret: string): TLLVMParams;
+var
+  i, n, Size: Int32;
+  Base: EExpressBaseType;
+begin
+  Ret := '';
+  n   := (Length(Text) - 1) div 2;
+  Result := nil;
+  SetLength(Result, n);
+  for i := 0 to n - 1 do
+  begin
+    Size := Ord(Text[3 + 2 * i]) - Ord('0');
+    if Text[2 + 2 * i] in ['R', 'C'] then
+    begin
+      Result[i] := MakeParam(-1, xtPointer);
+      if Text[2 + 2 * i] = 'C' then Result[i].BaseType := xtMethod; // see EmitInvoke
+      Continue;
+    end;
+    Base := EExpressBaseType(Ord(Text[2 + 2 * i]) - Ord('a'));
+    Result[i] := MakeParam(Size, Base);
+    if (i = 0) and (Text[1] = '=') then
+    begin
+      if Size > 0 then Ret := Result[0].Typ;
+      Result[0] := MakeParam(-1, xtPointer);
+    end;
+  end;
+end;
+
+function TLLVMEmitter.Signature(const Arg: TInstructionData; out Ret: string): TLLVMParams;
+begin
+  if (Arg.Pos <> mpConst) or (Arg.BaseType <> xtAnsiString) then Fail('a call that does not say what it passes');
+  Result := ReadSignature(ctx.Intermediate.StringTable[Arg.Addr], Ret);
+end;
+
+// Those from First to Last, as LLVM takes them. The one for Params[0] was pushed at Base
+function TLLVMEmitter.Arguments(const Params: TLLVMParams; Base, First, Last: Int32): string;
+var
+  i: Int32;
+  p: string;
+begin
+  Result := '';
+  for i := First to Last do
+  begin
+    if (Params[i].Typ <> 'ptr') or (Params[i].Size = 8) then p := LoadFrom(SlotPtr(Base + i), Params[i].Typ)
+    else                                                     p := LentSlot(Base + i);
+    if Result <> '' then Result += ', ';
+    Result += Params[i].Typ + ' ' + p;
+  end;
+end;
+
+// Params: for what was pushed from Base on
+procedure TLLVMEmitter.CallScript(const Func, Ret, Args: string; const Params: TLLVMParams; Base: Int32);
+var r, v, Status, Next: string;
+begin
+  r := Temp();
+  if Region() <> '' then
+  begin
+    // so that its regions are inside this one when it is inlined
+    Next := NewLabel();
+    Line(r + ' = invoke ' + ReturnType(Ret) + ' ' + Func + '(' + Args + ') to label %' + Next + ' unwind label %' + Region());
+    Line(Next + ':');
+  end else
+    Line(r + ' = call ' + ReturnType(Ret) + ' ' + Func + '(' + Args + ')');
+  Status := r;
+  TakePushed(Params, Ord(Ret <> ''), Base);
+  if Ret <> '' then
+  begin
+    v := Temp();
+    Line(v + ' = extractvalue ' + ReturnType(Ret) + ' ' + r + ', 0');
+    Status := Temp();
+    Line(Status + ' = extractvalue ' + ReturnType(Ret) + ' ' + r + ', 1');
+    StoreTo(SlotPtr(Base), Ret, v);
+    if Slots[Base].v = RESULT_VAR then
+    begin
+      if KeptResult = keepCopy then Line('store volatile ' + Ret + ' ' + v + ', ptr %ha, align 1');
+    end
+    else if (Slots[Base].v >= 0) and (Kept[Slots[Base].v] = keepCopy) then
+      Line('store volatile ' + Ret + ' ' + v + ', ptr ' + Shadow(Slots[Base].v, Slots[Base].Offset) + ', align 1');
+  end;
+  CheckStatus(Status);
 end;
 
 // ---------------------------------------------------------------------------
 // The pushed addresses
 // ---------------------------------------------------------------------------
 
-procedure TLLVMEmitter.Push(const Ptr: string);
+// Arg: the variable that it is the address of
+procedure TLLVMEmitter.Push(const Ptr: string; const Arg: TInstructionData);
 var n: Int32;
 begin
   n := Length(States[StateAt[At]].Pushed);
   if n >= Length(Slots) then SetLength(Slots, 16 + 2 * n);
   Slots[n].Text   := Ptr;
   Slots[n].Stored := False;
+  Slots[n].v      := -1;
+  Slots[n].Offset := 0;
+  if IsResult(Arg) then
+    Slots[n].v := RESULT_VAR
+  else if (Arg.Pos = mpLocal) and (Cur <> 0) then
+  begin
+    Slots[n].v      := VarAt(Arg.Addr);
+    Slots[n].Offset := Arg.Addr - Vars[Slots[n].v].Lo;
+  end;
 end;
 
 // Before the block ends: another one may take them
@@ -1400,6 +2165,17 @@ begin
   Result := Slots[Index].Text;
 end;
 
+// For a routine that may write it, see Lend. Then TakePushed
+function TLLVMEmitter.LentSlot(Index: Int32): string;
+var v: Int32;
+begin
+  v := Slots[Index].v;
+  if ((v = RESULT_VAR) and (KeptResult = keepCopy)) or ((v >= 0) and (Kept[v] = keepCopy)) then
+    Result := Shadow(v, Slots[Index].Offset)
+  else
+    Result := SlotPtr(Index);
+end;
+
 // Puts Count of them where a thunk or a native looks for them
 procedure TLLVMEmitter.FillArgv(From, Count: Int32);
 var
@@ -1409,7 +2185,7 @@ begin
   if Count > ArgvSize then ArgvSize := Count;
   for i := 0 to Count - 1 do
   begin
-    p := SlotPtr(From + i);
+    p := LentSlot(From + i);
     a := '%argv';
     if i > 0 then
     begin
@@ -1437,6 +2213,13 @@ var
     else                        Result := Address(Instr.Args[0]);
   end;
 
+  // the same for the runtime
+  function Lent(): string;
+  begin
+    if Instr.Code = icMOVH then Result := LendPointer(Instr.Args[0])
+    else                        Result := Lend(Instr.Args[0]);
+  end;
+
 begin
   Dst := Instr.Args[0].BaseType;
   Src := Instr.Args[1].BaseType;
@@ -1444,37 +2227,43 @@ begin
   // text
   if (Dst = xtAnsiString) and (Src = xtAnsiString) and (Instr.Args[1].Pos = mpConst) then
   begin
-    Line('call void @xr_str_set(ptr ' + Dest() + ', ptr ' + UseString(Instr.Args[1].Addr) + ')');
+    Line('call void @xr_str_set(ptr ' + Lent() + ', ptr ' + UseString(Instr.Args[1].Addr) + ')');
+    TakeBack(Instr.Args[0]);
     Exit;
   end;
   if (Dst = xtUnicodeString) and (Src = xtUnicodeString) and (Instr.Args[1].Pos = mpConst) then
   begin
-    Line('call void @xr_ustr_set(ptr ' + Dest() + ', ptr ' + UseString(Instr.Args[1].Addr) + ')');
+    Line('call void @xr_ustr_set(ptr ' + Lent() + ', ptr ' + UseString(Instr.Args[1].Addr) + ')');
+    TakeBack(Instr.Args[0]);
     Exit;
   end;
   if (Dst = xtAnsiString) and (Src = xtAnsiChar) then
   begin
     v := Load(Instr.Args[1], 'i8');
-    Line('call void @xr_str_char(ptr ' + Dest() + ', i8 ' + v + ')');
+    Line('call void @xr_str_char(ptr ' + Lent() + ', i8 ' + v + ')');
+    TakeBack(Instr.Args[0]);
     Exit;
   end;
   if (Dst = xtUnicodeString) and (Src = xtUnicodeChar) then
   begin
     v := Load(Instr.Args[1], 'i16');
-    Line('call void @xr_ustr_char(ptr ' + Dest() + ', i16 ' + v + ')');
+    Line('call void @xr_ustr_char(ptr ' + Lent() + ', i16 ' + v + ')');
+    TakeBack(Instr.Args[0]);
     Exit;
   end;
   if (Dst = xtAnsiString) and (Src = xtUnicodeChar) then
   begin
     v := Load(Instr.Args[1], 'i16');
-    Line('call void @xr_str_uchar(ptr ' + Dest() + ', i16 ' + v + ')');
+    Line('call void @xr_str_uchar(ptr ' + Lent() + ', i16 ' + v + ')');
+    TakeBack(Instr.Args[0]);
     Exit;
   end;
   if (Dst = xtUnicodeString) and (Src = xtAnsiChar) then
   begin
     v := Temp();
     Line(v + ' = zext i8 ' + Load(Instr.Args[1], 'i8') + ' to i16');
-    Line('call void @xr_ustr_char(ptr ' + Dest() + ', i16 ' + v + ')');
+    Line('call void @xr_ustr_char(ptr ' + Lent() + ', i16 ' + v + ')');
+    TakeBack(Instr.Args[0]);
     Exit;
   end;
 
@@ -1484,6 +2273,8 @@ begin
   begin
     DestPtr := Dest();
     CopyBytes(DestPtr, Address(Instr.Args[1]), Instr.Args[2].Arg);
+    if Instr.Code = icMOV then SyncArg(Instr.Args[0])
+    else if IsResult(Instr.Args[0]) then Sync(RESULT_VAR);
     Exit;
   end;
   SrcSize := TypeSize(SrcTyp);
@@ -1522,8 +2313,15 @@ begin
     v := r;
   end;
 
-  if Instr.Code = icMOVH then StoreTo(Dest(), DstTyp, v)
-  else                        Store(Instr.Args[0], DstTyp, v);
+  if Instr.Code = icMOV then
+    Store(Instr.Args[0], DstTyp, v)
+  else if IsResult(Instr.Args[0]) then
+  begin
+    if KeptResult = keepPlace then Line('store volatile ' + DstTyp + ' ' + v + ', ptr %a0, align 1')
+    else                           StoreTo('%a0', DstTyp, v);
+    if KeptResult = keepCopy then Line('store volatile ' + DstTyp + ' ' + v + ', ptr %ha, align 1');
+  end else
+    StoreTo(Dest(), DstTyp, v);
 end;
 
 // a div b, a mod b: tested for zero, and for the one quotient that has no place
@@ -1622,8 +2420,8 @@ begin
       a := Load(Instr.Args[0], 'ptr');
       b := Load(Instr.Args[1], 'ptr');
       if Instr.Args[2].BaseType = xtAnsiString then Op := '@xr_str_cat' else Op := '@xr_ustr_cat';
-      Line('call void ' + Op + '(ptr ' + Address(Instr.Args[2]) + ', ptr ' + a + ', ptr ' + b + ')');
-      SetGood(Instr.Args[2], False);
+      Line('call void ' + Op + '(ptr ' + Lend(Instr.Args[2]) + ', ptr ' + a + ', ptr ' + b + ')');
+      TakeBack(Instr.Args[2]);
       Exit;
     end;
     if not IsPointerType(Instr.Args[0].BaseType) then
@@ -1803,47 +2601,29 @@ begin
   Cold.Line('br label %' + RaiseLabel());
 end;
 
-// [function, name, how many are pushed for it]
+// [function, name, how many are pushed for it, what they are]
 procedure TLLVMEmitter.EmitInvoke(const Instr: TInstruction);
 var
-  i, f, Count, Base: Int32;
-  Index: SizeInt;
-  c, r, p, Func, Args, Refs: string;
+  f, n, Count, Base: Int32;
+  Params: TLLVMParams;
+  Ret, Func, Args, Refs, p: string;
 begin
   Count := Instr.Args[2].Arg;
   Base  := Length(States[StateAt[At]].Pushed) - Count;
 
-  // a function by its name
-  f := -1;
-  if ((Instr.Args[0].Pos = mpGlobal) or ((Instr.Args[0].Pos = mpLocal) and (Cur = 0))) and
-     FuncAt.Get(Str(Instr.Args[0].Addr), Index) then
-    if (Length(Funcs[Index].Params) = Count) and not Funcs[Index].Replaced then f := Index;
+  f := CalledByName(Instr);
   if f >= 0 then
   begin
-    Args := '';
-    for i := 0 to Count - 1 do
-    begin
-      p := SlotPtr(Base + i);
-      if Funcs[f].Params[i].Typ <> 'ptr' then
-        p := LoadFrom(p, Funcs[f].Params[i].Typ)
-      else if (Funcs[f].Params[i].Size = 8) then
-        p := LoadFrom(p, 'ptr');
-      if i > 0 then Args += ', ';
-      Args += Funcs[f].Params[i].Typ + ' ' + p;
-    end;
-    r := Temp();
-    Line(r + ' = call i32 @f' + Str(f) + '(' + Args + ')');
-    GoodCount := 0;
-    HasCalls  := True;
-    CheckStatus(r);
+    Args := Arguments(Funcs[f].Params, Base, Ord(Funcs[f].Ret <> ''), Count - 1);
+    CallScript('@f' + Str(f), Funcs[f].Ret, Args, Funcs[f].Params, Base);
     Exit;
   end;
 
-  Func := Load(Instr.Args[0], 'ptr');
-  c := Temp();
-  Line(c + ' = icmp eq ptr ' + Func + ', null');
-  ColdBranch(c, 'call void @xr_raise_nilcall(' + Location() + ')');
-
+  // what a variable holds: see EmitEntry. nil faults
+  Func   := Load(Instr.Args[0], 'ptr');
+  Params := Signature(Instr.Args[3], Ret);
+  n      := Length(Params);
+  while (n > 0) and (Params[n - 1].BaseType = xtMethod) do Dec(n);
   Refs := 'null';
   if (Count > 0) and (States[StateAt[At]].Pushed[Base + Count] = 'c') then
   begin
@@ -1852,52 +2632,47 @@ begin
     Line(p + ' = getelementptr i8, ptr ' + SlotPtr(Base + Count - 1) + ', i64 16');
     Refs := LoadFrom(p, 'ptr');
     Dec(Count);
+  end
+  else if Count > n then
+  begin
+    // the variables that a nested function uses, one by one
+    FillArgv(Base + n, Count - n);
+    Refs  := '%argv';
+    Count := n;
   end;
-  FillArgv(Base, Count);
-  if ArgvSize = 0 then ArgvSize := 1;
-  r := Temp();
-  Line(r + ' = call i32 ' + Func + '(ptr %argv, i64 ' + Str(Count) + ', ptr ' + Refs + ')');
-  GoodCount := 0;
-  HasCalls  := True;
-  CheckStatus(r);
+  if n <> Count then Fail('a call with ' + Str(Count) + ' values, of a routine that takes ' + Str(n));
+  Args := Arguments(Params, Base, Ord(Ret <> ''), n - 1);
+  if Args <> '' then Args += ', ';
+  CallScript(Func, Ret, Args + 'ptr ' + Refs, Params, Base);
 end;
 
-// [method, how many are pushed, whether the first is for the result]
+// [method, how many are pushed, whether the first is for the result, what they are]
 procedure TLLVMEmitter.EmitInvokeVirtual(const Instr: TInstruction);
 var
   Count, Base: Int32;
-  Obj, c, p, Func, r: string;
+  Params: TLLVMParams;
+  Obj, c, p, Ret, Func, Args: string;
 begin
-  Count := Instr.Args[1].Arg;
-  Base  := Length(States[StateAt[At]].Pushed) - Count;
-  Obj   := LoadFrom(SlotPtr(Base + Instr.Args[2].Arg), 'ptr');
-  c := Temp();
-  Line(c + ' = icmp ult ptr ' + Obj + ', inttoptr (i64 65536 to ptr)');
-  ColdBranch(c, 'call void @xr_raise_nilcall(' + Location() + ')');
-
+  Count  := Instr.Args[1].Arg;
+  Base   := Length(States[StateAt[At]].Pushed) - Count;
+  Params := Signature(Instr.Args[3], Ret);
+  if Length(Params) <> Count then Fail('a method that is called with other values than it takes');
+  Obj := LoadFrom(SlotPtr(Base + Instr.Args[2].Arg), 'ptr');
   p := Temp();
   Line(p + ' = getelementptr i8, ptr ' + Obj + ', i64 -24');
   c := LoadFrom(p, 'i64');
   p := Temp();
   Line(p + ' = getelementptr [' + Str(MethodCount) + ' x ptr], ptr @VMT, i64 ' + c + ', i64 ' + Str(Instr.Args[0].Arg));
   Func := LoadFrom(p, 'ptr');
-  c := Temp();
-  Line(c + ' = icmp eq ptr ' + Func + ', null');
-  ColdBranch(c, 'call void @xr_raise_abstract(' + Location() + ')');
-
-  FillArgv(Base, Count);
-  r := Temp();
-  Line(r + ' = call i32 ' + Func + '(ptr %argv, i64 ' + Str(Count) + ', ptr null)');
-  GoodCount := 0;
-  HasCalls  := True;
-  CheckStatus(r);
+  Args := Arguments(Params, Base, Ord(Ret <> ''), Count - 1);
+  CallScript(Func, Ret, Args, Params, Base);
 end;
 
-// INVOKEX, a routine of the runtime: [routine, how many are pushed, has a result]
+// INVOKEX, a routine of the runtime: [routine, how many are pushed, has a result, what they are]
 procedure TLLVMEmitter.EmitNative(const Instr: TInstruction);
 var
   Count, Base: Int32;
-  Name, r, Params, Res: string;
+  Name, r, Params, Res, Ret: string;
 begin
   Count := Instr.Args[1].Arg;
   Base  := Length(States[StateAt[At]].Pushed) - Count;
@@ -1907,7 +2682,7 @@ begin
   Res    := 'null';
   if Instr.Args[2].Arg <> 0 then
   begin
-    Res := SlotPtr(Base);
+    Res := LentSlot(Base);
     Inc(Base);
     Dec(Count);
   end;
@@ -1921,7 +2696,7 @@ begin
     Line(r + ' = call i32 ' + UseNative(Name, False) + '(ptr ' + Params + ', ptr ' + Res + ')')
   else // the host's
     Line(r + ' = call i32 @xr_host_call(ptr inttoptr (i64 ' + Str(Instr.Args[0].Addr) + ' to ptr), ptr ' + Params + ', ptr ' + Res + ')');
-  GoodCount := 0;
+  TakePushed(Signature(Instr.Args[3], Ret), 0, Length(States[StateAt[At]].Pushed) - Instr.Args[1].Arg);
   CheckStatus(r);
 end;
 
@@ -2067,8 +2842,6 @@ begin
     StoreTo(Res, ResTyp, r);
   end else
     Line('call ' + ResTyp + ' ' + Func + '(' + Args + ')');
-  GoodCount := 0;
-  HasCalls  := True; // that may call the program
 
   // it may have called a function of the script that raised
   c := LoadFrom('@xr_callback_error', 'i32');
@@ -2101,9 +2874,6 @@ begin
   if Instr.Code = icFFICALL_DYN then
   begin
     Func := LoadFrom(SlotPtr(Length(States[StateAt[At]].Pushed) - 1), 'ptr');
-    c := Temp();
-    Line(c + ' = icmp eq ptr ' + Func + ', null');
-    ColdBranch(c, 'call void @xr_raise_nilcall(' + Location() + ')');
   end else
   begin
     // found the first time that it is called
@@ -2221,8 +2991,10 @@ begin
   if Instr.Code = icPOPH then
     Store(Instr.Args[0], 'ptr', '%a' + Str(p))
   else if (Funcs[Cur].Params[p].Typ = 'ptr') and (Funcs[Cur].Params[p].Size <> 8) then
-    CopyBytes(Address(Instr.Args[1]), '%a' + Str(p), Instr.Args[0].Arg)
-  else
+  begin
+    CopyBytes(Address(Instr.Args[1]), '%a' + Str(p), Instr.Args[0].Arg);
+    SyncArg(Instr.Args[1]);
+  end else
     Store(Instr.Args[1], Funcs[Cur].Params[p].Typ, '%a' + Str(p));
 end;
 
@@ -2249,9 +3021,21 @@ var
 
 begin
   case Instr.Code of
-    icNOOP, icERROR, icPASS, icNEWFRAME, icDecTry: ;
+    icNOOP, icERROR, icPASS, icNEWFRAME: ;
 
-    icIncTry: SaveSlots(); // the handler finds them in memory
+    icIncTry:
+      begin
+        SaveSlots(); // the handler finds them in memory
+        a := NewLabel();
+        Line('invoke void @llvm.seh.try.begin() to label %' + a + ' unwind label %D' + Str(At));
+        Line(a + ':');
+      end;
+    icDecTry:
+      begin
+        a := NewLabel();
+        Line('invoke void @llvm.seh.try.end() to label %' + a + ' unwind label %' + Region());
+        Line(a + ':');
+      end;
 
     icJMP:
       begin
@@ -2292,18 +3076,24 @@ begin
 
     icRET:
       begin
-        Line('ret i32 0');
+        Return(0);
         Open := False;
       end;
 
     icRET_RAISE:
       begin
-        Line('ret i32 1');
+        Return(1);
         Open := False;
       end;
 
-    icPUSH, icPUSH_CLOSURE: Push(Address(Instr.Args[0]));
-    icPUSHREF:              Push(Load(Instr.Args[0], 'ptr'));
+    icPUSH, icPUSH_CLOSURE: Push(Address(Instr.Args[0]), Instr.Args[0]);
+    icPUSHREF:
+      begin
+        Arg := Instr.Args[0];
+        a   := LoadPointer(Arg);
+        if not IsResult(Arg) then Arg.Pos := mpUnknown; // the variable is another
+        Push(a, Arg);
+      end;
     icPOP, icPOPH:          EmitPop(Instr);
 
     icINVOKE:         EmitInvoke(Instr);
@@ -2315,10 +3105,7 @@ begin
     icSPAWN:          EmitSpawn(Instr);
 
     icLOAD_GLOBAL:
-      begin
-        Store(Instr.Args[0], 'ptr', 'getelementptr (i8, ptr @G, i64 ' + Str(Instr.Args[1].Addr) + ')');
-        SetGood(Instr.Args[0], True);
-      end;
+      Store(Instr.Args[0], 'ptr', 'getelementptr (i8, ptr @G, i64 ' + Str(Instr.Args[1].Addr) + ')');
 
     icCOPY_GLOBAL:
       Store(Instr.Args[0], 'ptr', LoadFrom('getelementptr (i8, ptr @G, i64 ' + Str(Instr.Args[1].Addr) + ')', 'ptr'));
@@ -2328,11 +3115,13 @@ begin
         a := Address(Instr.Args[0]);
         if (Instr.Args[2].Arg = 0) and (IntType(Instr.Args[1].Arg) <> '') then
         begin
-          if Instr.Args[1].Arg = 8 then StoreTo(a, 'ptr', 'null')
-          else                          StoreTo(a, IntType(Instr.Args[1].Arg), '0');
+          if Instr.Args[1].Arg = 8 then Store(Instr.Args[0], 'ptr', 'null')
+          else                          Store(Instr.Args[0], IntType(Instr.Args[1].Arg), '0');
         end else
+        begin
           Line('call void @llvm.memset.p0.i64(ptr ' + a + ', i8 ' + Str(Instr.Args[2].Arg and $FF) + ', i64 ' + Str(Instr.Args[1].Arg) + ', i1 false)');
-        GoodCount := 0;
+          SyncArg(Instr.Args[0]);
+        end;
       end;
 
     icMOV, icMOVH: EmitMove(Instr);
@@ -2350,7 +3139,6 @@ begin
           a := b;
         end;
         Store(Instr.Args[0], 'ptr', a);
-        SetGood(Instr.Args[0], True);
       end;
 
     icDREF:
@@ -2362,7 +3150,7 @@ begin
           Store(Instr.Args[0], v, LoadFrom(a, v))
         else begin
           CopyBytes(Address(Instr.Args[0]), a, Instr.Args[2].Arg);
-          GoodCount := 0;
+          SyncArg(Instr.Args[0]);
         end;
       end;
 
@@ -2380,10 +3168,6 @@ begin
         r := Temp();
         Line(r + ' = getelementptr i8, ptr ' + a + ', i64 ' + v);
         Store(Instr.Args[3], 'ptr', r);
-        // the array has been found to have that item
-        if (At > 0) and (ctx.Intermediate.Code.Data[At - 1].Code = icBCHK) and (StateAt[At - 1] >= 0) and
-           (ctx.Intermediate.Code.Data[At - 1].Args[0].Addr = Instr.Args[2].Addr) then
-          SetGood(Instr.Args[3], True);
       end;
 
     icBCHK: EmitBoundsCheck(Instr);
@@ -2398,8 +3182,8 @@ begin
     icDECLOCK:
       begin
         Suffix := CountedSuffix();
-        Line('call void @xr_decref_' + Suffix + '(ptr ' + Address(Instr.Args[0]) + ')');
-        SetGood(Instr.Args[0], False);
+        Line('call void @xr_decref_' + Suffix + '(ptr ' + Lend(Instr.Args[0]) + ')');
+        TakeBack(Instr.Args[0]);
       end;
     icREFCNT:
       begin
@@ -2416,16 +3200,17 @@ begin
         Line('br i1 ' + r + ', label %' + a + ', label %' + b);
         Line(b + ':');
         Line('call void @xr_incref_' + Suffix + '(ptr ' + v + ')');
-        Line('call void @xr_decref_' + Suffix + '(ptr ' + Load(Instr.Args[0], 'ptr') + ')');
+        Line('call void @xr_decref_' + Suffix + '(ptr ' + LendPointer(Instr.Args[0]) + ')');
+        if IsResult(Instr.Args[0]) then Fetch(RESULT_VAR);
         Line('br label %' + a);
         Line(a + ':');
       end;
     icUNIQUE_LIT:
       begin
-        if Instr.Args[1].Arg = 0 then a := Address(Instr.Args[0])
-        else                          a := LoadPointer(Instr.Args[0]);
+        if Instr.Args[1].Arg = 0 then a := Lend(Instr.Args[0])
+        else                          a := LendPointer(Instr.Args[0]);
         Line('call void @xr_str_unique(ptr ' + a + ')');
-        SetGood(Instr.Args[0], False);
+        TakeBack(Instr.Args[0]);
       end;
 
     icNEW:
@@ -2433,17 +3218,19 @@ begin
         r := Temp();
         Line(r + ' = call ptr @xr_new(i64 ' + Str(Instr.Args[1].Arg) + ', i64 ' + Str(Instr.Args[2].Arg) + ')');
         Store(Instr.Args[0], 'ptr', r);
-        SetGood(Instr.Args[0], True);
       end;
     icRELEASE:
-      Line('call void @xr_release(ptr ' + Address(Instr.Args[0]) + ')');
+      begin
+        Line('call void @xr_release(ptr ' + Lend(Instr.Args[0]) + ')');
+        TakeBack(Instr.Args[0]);
+      end;
     icDYNCAST:
       begin
         r := Temp();
         v := Load(Instr.Args[1], 'ptr');
-        a := Address(Instr.Args[0]);
+        a := Lend(Instr.Args[0]);
         Line(r + ' = call i32 @xr_cast(ptr ' + a + ', ptr ' + v + ', i32 ' + Str(Instr.Args[2].i32) + ', ' + Location() + ')');
-        SetGood(Instr.Args[0], False);
+        TakeBack(Instr.Args[0]);
         CheckFail(r);
       end;
     icIS:
@@ -2463,8 +3250,8 @@ begin
       end;
     icGET_EXCEPTION:
       begin
-        Line('call void @xr_get_exception(ptr ' + Address(Instr.Args[0]) + ')');
-        SetGood(Instr.Args[0], False);
+        Line('call void @xr_get_exception(ptr ' + Lend(Instr.Args[0]) + ')');
+        TakeBack(Instr.Args[0]);
       end;
     icUNSET_EXCEPTION:
       Line('call void @xr_unset_exception()');
@@ -2486,7 +3273,14 @@ procedure TLLVMEmitter.EmitFunction(Index: Int32);
 var
   i, k: Int32;
   Size: Int64;
-  s, Header, Where: string;
+  s, Header: string;
+
+  // For LLVM it is used by code that it does not see, from here on
+  procedure ShowToOthers(const Name: string);
+  begin
+    Output.Line('call void asm sideeffect "", "r,~{memory}"(ptr ' + Name + ')');
+  end;
+
 begin
   Cur       := Index;
   Temps     := 0;
@@ -2495,14 +3289,16 @@ begin
   FailUsed  := False;
   ArgvSize  := 0;
   SlotCount := 0;
-  GoodCount := 0;
   Extras    := nil;
-  HasCalls  := False;
   Body.Clear();
   Cold.Clear();
 
   Flow();
   FindVars();
+  if Funcs[Index].Ret <> '' then
+    for i := Funcs[Index].First to Funcs[Index].Last do
+      if ParamOf[i] = 0 then ResultSlot := ctx.Intermediate.Code.Data[i].Args[0].Addr;
+  FindKept();
 
   if Funcs[Index].IsImport then
   begin
@@ -2511,6 +3307,7 @@ begin
     begin
       Slots[k].Text   := '%a' + Str(k);
       Slots[k].Stored := False;
+      Slots[k].v      := -1;
     end;
   end;
 
@@ -2522,13 +3319,13 @@ begin
     begin
       if Open then SaveSlots();
       StartBlock('L' + Str(i));
-      GoodCount := 0;
       k := Length(States[StateAt[i]].Pushed);
       if k > Length(Slots) then SetLength(Slots, k + 16);
       for k := 0 to Length(States[StateAt[i]].Pushed) - 1 do
       begin
         Slots[k].Text   := '';
         Slots[k].Stored := True;
+        Slots[k].v      := -1;
       end;
     end;
     EmitInstruction(ctx.Intermediate.Code.Data[i]);
@@ -2537,18 +3334,27 @@ begin
   PadText();
 
   // the start, now that it is known what it needs
-  At    := Funcs[Index].First;
-  Where := '';
-  if Funcs[Index].FrameSize > STACK_RESERVE div 4 then HasCalls := True;
-  if HasCalls then Where := Location(); // (it is written now)
   if Index = 0 then Header := 'define internal i32 @xm_body('
-  else              Header := 'define internal i32 @f' + Str(Index) + '(';
-  for k := 0 to High(Funcs[Index].Params) do
+  else              Header := 'define internal ' + ReturnType(Funcs[Index].Ret) + ' @f' + Str(Index) + '(';
+  for k := Ord(Funcs[Index].Ret <> '') to High(Funcs[Index].Params) do
   begin
-    if k > 0 then Header += ', ';
+    if k > Ord(Funcs[Index].Ret <> '') then Header += ', ';
     Header += Funcs[Index].Params[k].Typ + ' %a' + Str(k);
   end;
-  Output.Line(Header + ') #0 {');
+  if Funcs[Index].Endless then Header += ') #1' else Header += ') #0';
+  if HasRegions then Header += ' personality ptr @__CxxFrameHandler3';
+  Output.Line(Header + ' {');
+  if Funcs[Index].Ret <> '' then
+  begin
+    Output.Line('%a0 = alloca ' + Funcs[Index].Ret + ', align 8');
+    Output.Line('store ' + Funcs[Index].Ret + ' zeroinitializer, ptr %a0');
+    if KeptResult = keepCopy then
+    begin
+      Output.Line('%ha = alloca ' + Funcs[Index].Ret + ', align 8');
+      Output.Line('store volatile ' + Funcs[Index].Ret + ' zeroinitializer, ptr %ha');
+    end;
+    if KeptResult = keepPlace then ShowToOthers('%a0');
+  end;
   for i := 0 to High(Vars) do
   begin
     Size := Vars[i].Hi - Vars[i].Lo;
@@ -2562,36 +3368,30 @@ begin
       Output.Line(s + ' = alloca [' + Str(Size) + ' x i8], align 16');
       Output.Line('call void @llvm.memset.p0.i64(ptr align 16 ' + s + ', i8 0, i64 ' + Str(Size) + ', i1 false)');
     end;
+    if Kept[i] = keepPlace then ShowToOthers(s);
+    if Kept[i] <> keepCopy then Continue;
+    s := '%h' + Str(i);
+    Output.Line(s + ' = alloca [' + Str(Size) + ' x i8], align 8');
+    Output.Line('call void @llvm.memset.p0.i64(ptr align 8 ' + s + ', i8 0, i64 ' + Str(Size) + ', i1 true)');
   end;
   if ArgvSize > 0 then Output.Line('%argv = alloca [' + Str(ArgvSize) + ' x ptr], align 16');
   for i := 0 to SlotCount - 1 do
     Output.Line('%s' + Str(i) + ' = alloca ptr');
   for i := 0 to High(Extras) do Output.Line(Extras[i]);
-  if HasCalls then
-  begin
-    // [gs:$1478] is the end of this thread's stack
-    Output.Line('%sp = call ptr @llvm.frameaddress.p0(i32 0)');
-    Output.Line('%end = load ptr, ptr addrspace(256) inttoptr (i64 5240 to ptr addrspace(256))');
-    Output.Line('%low = getelementptr i8, ptr %end, i64 ' + Str(STACK_RESERVE + Funcs[Index].FrameSize * 2));
-    Output.Line('%over = icmp ult ptr %sp, %low');
-    Output.Line('br i1 %over, label %Over, label %Start' + UNLIKELY);
-    Output.Line('Over:');
-    Output.Line('call void @xr_raise_stack(' + Where + ')');
-    Output.Line('ret i32 1');
-    Output.Line('Start:');
-  end;
   Output.AddAll(Body);
   Output.AddAll(Cold);
   Output.Line('}');
 end;
 
-// The function as a value: it finds its arguments itself
+// For the runtime, which knows no more of a function than how many values it is given:
+// it finds its arguments itself
 procedure TLLVMEmitter.EmitThunk(Index: Int32);
 var
   k: Int32;
-  s, Args, Typ: string;
+  s, Args, Typ, Ret: string;
 begin
-  s := Str(Index);
+  s   := Str(Index);
+  Ret := Funcs[Index].Ret;
   Output.Line('define internal i32 @t' + s + '(ptr %args, i64 %n, ptr %refs) #0 {');
   Args := '';
   for k := 0 to High(Funcs[Index].Params) do
@@ -2604,6 +3404,7 @@ begin
     Output.Line('%y' + s + ' = getelementptr ptr, ptr %refs, i64 %i' + s);
     Output.Line('%z' + s + ' = select i1 %c' + s + ', ptr %x' + s + ', ptr %y' + s);
     Output.Line('%p' + s + ' = load ptr, ptr %z' + s);
+    if (k = 0) and (Ret <> '') then Continue;
     Typ := Funcs[Index].Params[k].Typ;
     if Args <> '' then Args += ', ';
     if (Typ <> 'ptr') or (Funcs[Index].Params[k].Size = 8) then
@@ -2613,12 +3414,81 @@ begin
     end else
       Args += 'ptr %p' + s;
   end;
-  Output.Line('%r = call i32 @f' + Str(Index) + '(' + Args + ')');
-  Output.Line('ret i32 %r');
+  Output.Line('%r = call ' + ReturnType(Ret) + ' @f' + Str(Index) + '(' + Args + ')');
+  if Ret <> '' then
+  begin
+    Output.Line('%v = extractvalue ' + ReturnType(Ret) + ' %r, 0');
+    Output.Line('%s = extractvalue ' + ReturnType(Ret) + ' %r, 1');
+    Output.Line('store ' + Ret + ' %v, ptr %p0, align 1');
+    Output.Line('ret i32 %s');
+  end else
+    Output.Line('ret i32 %r');
   Output.Line('}');
 end;
 
-// What C calls for one of the script's functions. ctx is [thunk, count, variables].
+// The function as a value. See the top of this file.
+procedure TLLVMEmitter.EmitEntry(Index: Int32);
+var
+  k, n, First: Int32;
+  s, f, Args, Given, Ret, Typ: string;
+  Params: TLLVMParams;
+  Call: TInstruction;
+begin
+  f      := Str(Index);
+  Ret    := Funcs[Index].Ret;
+  Params := Funcs[Index].Params;
+  if Funcs[Index].IsImport then
+  begin
+    // that takes the address of each, a call gives what the function was declared with
+    Call := ctx.Intermediate.Code.Data[Funcs[Index].First + 2];
+    Params := ReadSignature(XType_Method(ctx.NativeCalls[FindImport(Call)].Typ).Signature(), Ret);
+  end;
+  First := Ord(Ret <> '');
+  n     := Length(Params) - Funcs[Index].Captured;
+  Args  := '';
+  for k := First to n - 1 do
+    Args += Params[k].Typ + ' %a' + Str(k) + ', ';
+  Output.Line('define internal ' + ReturnType(Ret) + ' @v' + f + '(' + Args + 'ptr %refs) #0 {');
+  Given := '';
+  for k := First to High(Params) do
+  begin
+    s   := Str(k);
+    Typ := Params[k].Typ;
+    if k >= n then
+    begin
+      Output.Line('%x' + s + ' = getelementptr ptr, ptr %refs, i64 ' + Str(k - n));
+      if (Typ <> 'ptr') or (Params[k].Size = 8) then
+      begin
+        Output.Line('%y' + s + ' = load ptr, ptr %x' + s);
+        Output.Line('%a' + s + ' = load ' + Typ + ', ptr %y' + s + ', align 1');
+      end else
+        Output.Line('%a' + s + ' = load ptr, ptr %x' + s);
+    end;
+    if Given <> '' then Given += ', ';
+    if Funcs[Index].IsImport and ((Typ <> 'ptr') or (Params[k].Size = 8)) then
+    begin
+      Output.Line('%m' + s + ' = alloca ' + Typ);
+      Output.Line('store ' + Typ + ' %a' + s + ', ptr %m' + s);
+      Given += 'ptr %m' + s;
+    end else
+      Given += Typ + ' %a' + s;
+  end;
+  if Funcs[Index].IsImport and (Ret <> '') then
+  begin
+    Output.Line('%res = alloca ' + Ret);
+    Output.Line('store ' + Ret + ' zeroinitializer, ptr %res');
+    if Given <> '' then Given := ', ' + Given;
+    Output.Line('%s = call i32 @f' + f + '(ptr %res' + Given + ')');
+    Output.Line('%v = load ' + Ret + ', ptr %res');
+    Output.Line('%w = insertvalue ' + ReturnType(Ret) + ' poison, ' + Ret + ' %v, 0');
+    Output.Line('%r = insertvalue ' + ReturnType(Ret) + ' %w, i32 %s, 1');
+  end else
+    Output.Line('%r = call ' + ReturnType(Ret) + ' @f' + f + '(' + Given + ')');
+  Output.Line('ret ' + ReturnType(Ret) + ' %r');
+  Output.Line('}');
+end;
+
+// What C calls for one of the script's functions. ctx: Callback in the runtime
 procedure TLLVMEmitter.EmitCallbackStub(Index: Int32);
 var
   Info: PXprCallbackTypeInfo;
@@ -2660,19 +3530,7 @@ begin
     else
       Output.Line('store ptr %v' + s + ', ptr %x' + s);
   end;
-  Output.Line('%f = load ptr, ptr %ctx');
-  Output.Line('%qr = getelementptr i8, ptr %ctx, i64 16');
-  Output.Line('%refs = load ptr, ptr %qr');
-  Output.Line('%save = alloca [2 x ptr]');
-  Output.Line('call void @xr_enter_callback(ptr %save)');
-  Output.Line('%s = call i32 %f(ptr %argv, i64 ' + Str(n) + ', ptr %refs)');
-  Output.Line('%c = icmp ne i32 %s, 0');
-  Output.Line('br i1 %c, label %Bad, label %Done');
-  Output.Line('Bad:');
-  Output.Line('call void @xr_callback_failed()');
-  Output.Line('br label %Done');
-  Output.Line('Done:');
-  Output.Line('call void @xr_leave_callback(ptr %save)');
+  Output.Line('call void @xr_run_callback(ptr %ctx, ptr %argv, i64 ' + Str(n) + ')');
   if Info^.HasReturn then
   begin
     Output.Line('%r = load ' + Ret + ', ptr %res');
@@ -2861,8 +3719,8 @@ begin
       for k := 0 to MethodCount - 1 do
       begin
         if k > 0 then Row += ', ';
-        if (Methods[i][k] < 0) or not ClassUsed[i] then Row += 'ptr null'
-        else Row += 'ptr @t' + Str(Methods[i][k]);
+        if (Methods[i][k] < 0) or not ClassUsed[i] then Row += 'ptr @xr_abstract'
+        else Row += 'ptr @f' + Str(Methods[i][k]);
       end;
       if i < n - 1 then Output.Line(Row + '],') else Output.Line(Row + ']');
     end;
@@ -2877,7 +3735,7 @@ begin
       if Length(VMT.ManagedFields) > 0 then Row += ', ptr @CF' + Str(i)
       else                                  Row += ', ptr null';
       s := 'null';
-      if ClassUsed[i] and (VMT.FreeAddr <> -1) and FuncAt.Get(Str(VMT.FreeAddr), Index) then s := '@t' + Str(Index);
+      if ClassUsed[i] and (VMT.FreeAddr <> -1) and FuncAt.Get(Str(VMT.FreeAddr), Index) then s := '@v' + Str(Index);
       Row += ', ptr ' + s + ' }';
       if i < n - 1 then Output.Line(Row + ',') else Output.Line(Row);
     end;
@@ -2895,25 +3753,26 @@ begin
     Output.Line('@xm_events = constant [' + Str(Length(Options.Events) + 1) + ' x ptr] [' + Row + 'ptr null]');
   end;
 
-  // how a thread takes the arguments of a function it runs
+  // what the runtime has to know of a function to call it, and a thread of its arguments
   n := 0;
   Row := '';
-  if HasSpawn then
-    for i := 1 to High(Funcs) do
+  for i := 1 to High(Funcs) do
+  begin
+    if not Funcs[i].IsValue then Continue;
+    k := Length(Funcs[i].Params);
+    s := '';
+    for f := 0 to k - 1 do
     begin
-      if not Funcs[i].Thunk then Continue;
-      k := Length(Funcs[i].Params);
-      s := '';
-      for f := 0 to k - 1 do
-      begin
-        if f > 0 then s += ', ';
-        s += '%Param { i64 ' + Str(Funcs[i].Params[f].Size) + ', i64 ' + Str(ManagedKind(Funcs[i].Params[f].BaseType)) + ' }';
-      end;
-      Output.Line('@M' + Str(i) + ' = private constant [' + Str(k) + ' x %Param] [' + s + ']');
-      if n > 0 then Row += ', ';
-      Row += '%Entry { ptr @t' + Str(i) + ', i64 ' + Str(k) + ', ptr @M' + Str(i) + ' }';
-      Inc(n);
+      if f > 0 then s += ', ';
+      s += '%Param { i64 ' + Str(Funcs[i].Params[f].Size) + ', i64 ' + Str(ManagedKind(Funcs[i].Params[f].BaseType)) + ' }';
     end;
+    if HasSpawn then
+      Output.Line('@M' + Str(i) + ' = private constant [' + Str(k) + ' x %Param] [' + s + ']');
+    if n > 0 then Row += ', ';
+    Row += '%Entry { ptr @v' + Str(i) + ', ptr @t' + Str(i) + ', i64 ' + Str(k) + ', ptr ';
+    if HasSpawn then Row += '@M' + Str(i) + ' }' else Row += 'null }';
+    Inc(n);
+  end;
   Output.Line('@Entries = internal constant [' + Str(n) + ' x %Entry] [' + Row + ']');
   Output.Line('@xm_entries = constant ptr @Entries');
   Output.Line('@xm_entry_count = constant i64 ' + Str(n));
@@ -2921,8 +3780,10 @@ begin
   // the variables of the functions that are used as values
   Output.Line('define void @xm_init() #0 {');
   for i := 1 to High(Funcs) do
-    if Funcs[i].Thunk then
-      Output.Line('store ptr @t' + Str(i) + ', ptr getelementptr (i8, ptr @G, i64 ' + Str(Funcs[i].DataLocation) + ')');
+    if Funcs[i].IsValue then
+      Output.Line('store ptr @v' + Str(i) + ', ptr getelementptr (i8, ptr @G, i64 ' + Str(Funcs[i].DataLocation) + ')');
+  // a handler finds the globals as they are: LLVM is not to know what is in them
+  if AnyRegions then Output.Line('call void asm sideeffect "", "r,~{memory}"(ptr @G)');
   Output.Line('ret void');
   Output.Line('}');
   Output.Line('define i32 @xm_main() #0 {');
@@ -2945,6 +3806,8 @@ begin
   FindFunctions();
   FindClassTables();
   FindUsed();
+  Cur := -1;
+  FindRetained();
 
   SetLength(StateAt, ctx.Intermediate.Code.Size + 1);
   SetLength(Leader, ctx.Intermediate.Code.Size + 1);
@@ -2958,19 +3821,27 @@ begin
   Output.Line('%Class = type { i32, i32, ptr, i32, i32, ptr, ptr }');
   Output.Line('%Field = type { i64, i32, i32, i64, i64, i32, i32 }');
   Output.Line('%Param = type { i64, i64 }');
-  Output.Line('%Entry = type { ptr, i64, ptr }');
+  Output.Line('%Entry = type { ptr, ptr, i64, ptr }');
   Output.Line('@xr_callback_error = external global i32');
   Output.Line('@xr_ask = external global i32');
 
   for i := 0 to High(Funcs) do
     if Funcs[i].Used then EmitFunction(i);
   for i := 1 to High(Funcs) do
-    if Funcs[i].Thunk then EmitThunk(i);
+    if Funcs[i].IsValue then
+    begin
+      EmitThunk(i);
+      EmitEntry(i);
+    end;
   for i := 0 to High(Callbacks) do EmitCallbackStub(i);
   for i := 0 to High(Options.Events) do EmitEvent(i);
   EmitData();
 
-  Output.Line('attributes #0 = { nounwind uwtable }');
+  // nil can be read, as far as LLVM knows: the fault is not to be optimized away
+  Output.Line('attributes #0 = { nounwind uwtable null_pointer_is_valid }');
+  Output.Line('attributes #1 = { nounwind uwtable null_pointer_is_valid "disable-tail-calls"="true" }');
+  Output.Line('!llvm.module.flags = !{!1}');
+  Output.Line('!1 = !{i32 2, !"eh-asynch", i32 1}');
   Output.Line('!0 = !{!"branch_weights", i32 1, i32 100000}');
   Output.Flush();
 end;

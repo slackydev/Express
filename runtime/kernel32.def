@@ -1,6 +1,5 @@
 LIBRARY kernel32.dll
 EXPORTS
-AddVectoredExceptionHandler
 CloseHandle
 CreateDirectoryW
 CreateFileW
@@ -38,10 +37,12 @@ LoadLibraryW
 MoveFileExW
 QueryPerformanceCounter
 QueryPerformanceFrequency
+RaiseException
 ReadFile
 ResumeThread
 RtlCaptureStackBackTrace
 SetConsoleOutputCP
+SetThreadStackGuarantee
 SetUnhandledExceptionFilter
 Sleep
 SuspendThread
@@ -50,5 +51,6 @@ TlsFree
 TlsGetValue
 TlsSetValue
 VirtualAlloc
+VirtualProtect
 WaitForSingleObject
 WriteFile
