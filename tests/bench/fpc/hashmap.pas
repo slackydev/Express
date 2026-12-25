@@ -1,5 +1,6 @@
 program hashmap; {$mode objfpc}{$H+}
 uses SysUtils, btimer;
+procedure main;
 var cap,mask,n,i,key,h,found: Int64; keys,vals: array of Int64; t: Double;
 begin
   cap := 1 shl 21; mask := cap-1; SetLength(keys,cap); SetLength(vals,cap);
@@ -17,4 +18,5 @@ begin
     if keys[h] = key then found += vals[h] and 7;
   end;
   WriteLn('ms ', MarkTime-t:0:3); WriteLn('chk ', found);
-end.
+end;
+begin main; end.

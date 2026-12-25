@@ -30,6 +30,8 @@ procedure WriteFancy(Text: string); overload;
 procedure WriteFancy(Text: string; Args: array of const); overload;
 
 function LoadFileContents(fileName: string): string;
+// A file of these, one after the other
+procedure SaveFileContents(const FileName: string; const Parts: array of string);
 function MarkTime(): Double; inline;
 
 function NextPow2(n: Int32): Int32; inline;
@@ -169,12 +171,31 @@ begin
   begin
     f := TStringList.Create();
     f.LoadFromFile(fileName);
-    Result := f.Text;
+    // lines end the same on every platform: positions depend on it
+    Result := StringReplace(f.Text, #13#10, #10, [rfReplaceAll]);
     f.Free();
   end else
     raise Exception.CreateFmt('File `%s` not found!', [fileName]);
 end;
 
+procedure SaveFileContents(const FileName: string; const Parts: array of string);
+var
+  f: TMemoryStream;
+  s: string;
+  i: Int32;
+begin
+  f := TMemoryStream.Create();
+  try
+    for i := 0 to High(Parts) do
+    begin
+      s := Parts[i];
+      if Length(s) > 0 then f.WriteBuffer(s[1], Length(s));
+    end;
+    f.SaveToFile(FileName);
+  finally
+    f.Free();
+  end;
+end;
 
 function MarkTime(): Double;
 var

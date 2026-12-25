@@ -1,0 +1,50 @@
+// A connection of this process with itself, on the loopback address
+{$assertions on}
+
+type TSockAddr = record
+  family: UInt16
+  port: UInt16
+  address: UInt32
+  zero: Int64
+
+func Echo()
+  ref AF_INET, SOCK_STREAM, IPPROTO_TCP, INADDR_LOOPBACK, SHUT_WR
+  var here: TSockAddr
+  here.family  := UInt16(AF_INET)
+  here.address := htonl(UInt32(INADDR_LOOPBACK))
+
+  var server := fpSocket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+  assert(server != -1, 'a socket')
+  // the first port that is free
+  var port := 47613
+  repeat
+    port += 1
+    here.port := htons(UInt16(port))
+  until (fpBind(server, addr(here), 16) = 0) or (port = 47700)
+  assert(port < 47700, 'bind')
+  assert(fpListen(server, 1) = 0, 'listen')
+
+  var client := fpSocket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+  assert(fpConnect(client, addr(here), 16) = 0, 'connect')
+  var from: TSockAddr
+  var size: Int32 := 16
+  var peer := fpAccept(server, addr(from), size)
+  assert(peer != -1, 'accept')
+  assert(from.address = here.address, 'from here')
+
+  var text := 'over the wire'
+  assert(fpSend(client, addr(text[0]), Int32(text.Len()), 0) = text.Len(), 'send')
+  var got: String
+  got.SetLen(64)
+  var n := fpRecv(peer, addr(got[0]), 64, 0)
+  got.SetLen(n)
+  assert(got = text, 'what was sent')
+
+  assert(fpShutdown(client, SHUT_WR) = 0, 'shutdown')
+  assert(fpRecv(peer, addr(from), 1, 0) = 0, 'the end')
+  fpClose(peer)
+  fpClose(client)
+  fpClose(server)
+
+Echo()
+print 'sockets ok'

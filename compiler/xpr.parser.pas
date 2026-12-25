@@ -180,6 +180,7 @@ type
     function ParseExpressionList(Insensitive: Boolean; AllowEmpty: Boolean=False): XNodeArray;
     function ParseAnnotation(): XTree_ExprList;
     function ParseStatement(): XTree_Node;
+    function ParseStatementAsList(): XTree_ExprList;
     procedure KeepTemplates(Node: XTree_Node; First: Int32);
   end;
 
@@ -189,7 +190,7 @@ type
 implementation
 
 uses
-  xpr.Utils, xpr.Errors, xpr.Langdef, xpr.Vartypes, xpr.libffi, xpr.ffi;
+  xpr.Utils, xpr.Errors, xpr.Langdef, xpr.Vartypes, xpr.Native;
 
 function CompoundToBinaryOp(CompOp: EOperator): EOperator;
 begin
@@ -262,12 +263,14 @@ begin
 end;
 
 function TParser.Parse(): XTree_Node;
+var Pos: TDocPos;
 begin
   SkipTokens(SEPARATORS);
+  Pos := DocPos;
   // the root is always a statement list (CompileAST relies on it)
   if IsUnitHeader() then
-    Exit(XTree_ExprList.Create([ParseUnit()], FContext, DocPos));
-  Result := XTree_ExprList.Create(ParseBlock(-1), FContext, DocPos);
+    Exit(XTree_ExprList.Create([ParseUnit()], FContext, Pos));
+  Result := XTree_ExprList.Create(ParseBlock(-1), FContext, Pos);
 end;
 
 // -- Units ----------------------------------------------------------------------
@@ -661,8 +664,10 @@ begin
 end;
 
 function TParser.ParseBlockAsExprList(ParentIndent: Int32; EndSym:TTokenKindSet=[]): XTree_ExprList;
+var Pos: TDocPos;
 begin
-  Result := XTree_ExprList.Create(ParseBlock(ParentIndent, EndSym), FContext, DocPos);
+  Pos    := DocPos;
+  Result := XTree_ExprList.Create(ParseBlock(ParentIndent, EndSym), FContext, Pos);
 end;
 
 // -- ParseNSIdent -------------------------------------------------------------
@@ -1201,7 +1206,7 @@ var
       Result := ParseBlockAsExprList(myIndent)
     else
       // single-statement form: token already on this line
-      Result := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
+      Result := ParseStatementAsList();
   end;
 
 begin
@@ -1365,7 +1370,7 @@ begin
     if AtEndOfLine() then
       Body := ParseBlockAsExprList(myIndent)
     else
-      Body := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
+      Body := ParseStatementAsList();
   finally
     Dec(FLooping);
   end;
@@ -1449,7 +1454,7 @@ begin
     if AtEndOfLine() then
       Body := ParseBlockAsExprList(myIndent)
     else
-      Body := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
+      Body := ParseStatementAsList();
   finally
     Dec(FLooping);
   end;
@@ -1527,7 +1532,7 @@ begin
     if AtEndOfLine() then
       body := ParseBlockAsExprList(myIndent)
     else
-      body := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
+      body := ParseStatementAsList();
   finally
     Dec(FLooping);
   end;
@@ -2416,9 +2421,11 @@ end;
 // -- return -------------------------------------------------------------------
 
 function TParser.ParseReturn(): XTree_Return;
+var Pos: TDocPos;
 begin
   Consume(tkKW_RETURN);
-  Result := XTree_Return.Create(ParseExpression(False), FContext, DocPos);
+  Pos    := DocPos;
+  Result := XTree_Return.Create(ParseExpression(False), FContext, Pos);
 end;
 
 // -- Identifiers --------------------------------------------------------------
@@ -2638,8 +2645,9 @@ begin
   begin
     Next();
     Consume(tkLPARENTHESES);
+    _pos := DocPos;
     Result := XTree_InheritedCall.Create(
-      ParseExpressionList(True, True), FContext, DocPos);
+      ParseExpressionList(True, True), FContext, _pos);
     Consume(tkRPARENTHESES);
   end
   // specialize FuncName<ConcreteType1, ...>
@@ -2653,7 +2661,10 @@ begin
     Result := XTree_Specialize.Create(name, ExplicitTypes, FContext, _pos);
   end
   else if Current.Token = tkIDENT then
-    Result := XTree_Identifier.Create(ParseNSIdent(True).Value, FContext, DocPos)
+  begin
+    _pos   := DocPos;
+    Result := XTree_Identifier.Create(ParseNSIdent(True).Value, FContext, _pos);
+  end
   else if Current.Token = tkLSQUARE then
   begin
     if Peek().Token = tkKW_FOR then
@@ -3050,6 +3061,15 @@ begin
 end;
 
 // -- ParseStatement ------------------------------------------------------------
+
+// A statement as a block, at the place where it starts. (Its position is taken first:
+// the arguments of a call have no order that every compiler agrees on.)
+function TParser.ParseStatementAsList(): XTree_ExprList;
+var Pos: TDocPos;
+begin
+  Pos    := DocPos;
+  Result := XTree_ExprList.Create(ParseStatement(), FContext, Pos);
+end;
 
 function TParser.ParseStatement(): XTree_Node;
 var

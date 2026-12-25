@@ -1,4 +1,4 @@
-EXC: ExpressError: tests/diagnostics/unknown_field.xpr:4:3: error: Unrecognized field or property `yy` on type `TPoint`
+tests/diagnostics/unknown_field.xpr:4:3: error: Unrecognized field or property `yy` on type `TPoint`
   4 | p.yy := 1
     |   ^~
 --- stderr

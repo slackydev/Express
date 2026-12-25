@@ -1,0 +1,133 @@
+// A variable that a function gives away by reference, in one with a `try`: it is in a
+// register there, and is read again only after a call that may have written it
+var br_failed := 0
+func br_check(ok: Bool; lbl: String)
+  ref br_failed
+  if not ok then
+    br_failed += 1
+    raise Exception('test_byref failed: ' + lbl)
+
+type TBrArr = array of Int64
+type TBrRec = record a, b, c: Int64;
+
+func br_read(ref x: Int64): Int64
+  Result := x * 2
+func br_read_far(ref x: Int64): Int64
+  Result := br_read(x) + br_read(x)
+func br_write(ref x: Int64)
+  x := x + 1
+func br_write_far(ref x: Int64; n: Int64)
+  if n = 0 then
+    br_write(x)
+  else
+    br_write_far(x, n - 1)
+func br_both(ref x: Int64; ref y: Int64): Int64
+  y := y + 10
+  Result := x
+func br_swap(ref x: Int64; ref y: Int64)
+  var t := x
+  x := y
+  y := t
+
+func br_ints(fail: Bool): Int64
+  var x: Int64 := 5
+  var y: Int64 := 100
+  var none: TBrArr
+  try
+    br_check(br_read(x) = 10, 'read')
+    br_check(br_read_far(x) = 20, 'read further on')
+    br_write(x)
+    br_check(x = 6, 'write')
+    br_write_far(x, 3)
+    br_check(x = 7, 'write further on')
+    br_check((br_both(x, y) = 7) and (y = 110) and (x = 7), 'one of two')
+    br_check((br_both(x, x) = 17) and (x = 17), 'the same one twice')
+    br_swap(x, y)
+    br_check((x = 110) and (y = 17), 'swap')
+    if fail then x += none[3]
+    Result := x + y
+  except on E: EAccessViolation do
+    br_check((x = 110) and (y = 17), 'in the handler')
+    br_write(x)
+    Result := -(x + y)
+br_check(br_ints(False) = 127, 'result')
+br_check(br_ints(True) = -128, 'result of the handler')
+
+// -- arrays, text and records --
+func br_len(ref a: TBrArr): Int64
+  Result := a.Len()
+func br_grow(ref a: TBrArr; n: Int64)
+  for var i := 0; i < n; i += 1 do a.Append(i)
+func br_item(ref a: TBrArr; i, v: Int64)
+  a[i] := v
+func br_char(ref s: String)
+  s[0] := Chr(88)
+func br_join(ref s: String)
+  s := s + '.'
+func br_cut(ref s: String; ref a: TBrArr)
+  s.SetLen(2)
+  a.SetLen(5)
+func br_field(ref r: TBrRec)
+  r.b := r.a + 1
+func br_sum(ref r: TBrRec): Int64
+  Result := r.a + r.b + r.c
+
+func br_managed(): String
+  var a: TBrArr
+  var s := 'abc'
+  var r: TBrRec
+  r.a := 1; r.b := 0; r.c := 3
+  try
+    var sum: Int64 := 0
+    br_check(br_len(a) = 0, 'empty array')
+    br_grow(a, 100)
+    br_check((br_len(a) = 100) and (a.Len() = 100), 'grown')
+    for var i := 0; i < a.Len(); i += 1 do
+      sum += a[i]
+      if a.Len() < 200 then a.Append(1)
+    br_check((sum = 5050) and (a.Len() = 200), 'grown while it is read')
+    br_item(a, 3, 77)
+    br_check(a[3] = 77, 'an item')
+    br_char(s)
+    br_check(s = 'Xbc', 'a character')
+    br_join(s)
+    br_check(s = 'Xbc.', 'a text')
+    var u := 'abcdef' // of the program itself: it gets another place
+    var b: TBrArr
+    br_cut(u, b)
+    var v := u // the variable itself, a call would be given its address
+    br_check((v = 'ab') and (u.Len() = 2) and (b.Len() = 5), 'by the runtime')
+    br_field(r)
+    br_check((r.b = 2) and (br_sum(r) = 6), 'a field')
+  finally
+    br_join(s)
+  Result := s
+br_check(br_managed() = 'Xbc..', 'in the finally')
+
+// -- the result, and one that a closure keeps --
+func br_result(n: Int64): Int64
+  Result := n
+  try
+    br_write(Result)
+    if br_read(Result) != 2 * n + 2 then Result := 0
+    br_write_far(Result, 2)
+  finally
+    br_write(Result)
+br_check(br_result(7) = 10, 'the result')
+
+func br_closure(): Int64
+  var x: Int64 := 1
+  try
+    var add := lambda(): Int64
+      x += 5
+      Result := x
+    br_check(add() = 6, 'the closure')
+    br_check(br_read(x) = 12, 'read after the closure')
+    add()
+    br_check(x = 11, 'the closure again')
+  finally
+    x += 1
+  Result := x
+br_check(br_closure() = 12, 'a closure')
+
+if br_failed = 0 then print 'by reference ok'

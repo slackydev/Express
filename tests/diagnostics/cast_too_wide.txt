@@ -1,4 +1,4 @@
-EXC: ExpressError: tests/diagnostics/cast_too_wide.xpr:5:1: error: Cannot write a `Int64` (8 bytes) into a `Int8` (1 bytes)
+tests/diagnostics/cast_too_wide.xpr:5:1: error: Cannot write a `Int64` (8 bytes) into a `Int8` (1 bytes)
   5 | Int64(r.b) := 9
     | ^~~~~
 --- stderr

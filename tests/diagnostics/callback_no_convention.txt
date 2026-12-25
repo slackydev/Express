@@ -1,4 +1,4 @@
-EXC: ExpressError: tests/diagnostics/callback_no_convention.xpr:4:20: error: `Twice` has no calling convention, so native code cannot call it: declare it `cdecl`
+tests/diagnostics/callback_no_convention.xpr:4:20: error: `Twice` has no calling convention, so native code cannot call it: declare it `cdecl`
   4 | var h: THandler := Twice
     |                    ^~~~~
 --- stderr

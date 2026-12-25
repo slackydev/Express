@@ -1,4 +1,4 @@
-EXC: ExpressError: tests/diagnostics/field_protected.xpr:5:9: error: Field `limit` of `TBase` is protected: only methods of `TBase` and its descendants can use it
+tests/diagnostics/field_protected.xpr:5:9: error: Field `limit` of `TBase` is protected: only methods of `TBase` and its descendants can use it
   5 | print b.limit
     |         ^~~~~
 --- stderr

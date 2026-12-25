@@ -231,6 +231,7 @@ type
 
     function ParseBlock(): XTree_ExprList;
     function ParseStatement(): XTree_Node;
+    function ParseStatementAsList(): XTree_ExprList;
     function ParseListStatement(): XTree_Node;
 
     function ParseIf(): XTree_If;
@@ -4067,6 +4068,15 @@ begin
   Result := XTree_ExprList.Create(Nodes, FContext, DocPos);
 end;
 
+// A statement as a block, at the place where it starts. (Its position is taken first:
+// the arguments of a call have no order that every compiler agrees on.)
+function TPascalParser.ParseStatementAsList(): XTree_ExprList;
+var Pos: TDocPos;
+begin
+  Pos    := DocPos;
+  Result := XTree_ExprList.Create(ParseStatement(), FContext, Pos);
+end;
+
 function TPascalParser.ParseStatement(): XTree_Node;
 var
   S:         string;
@@ -4221,6 +4231,7 @@ var
   Doc: TDocPos;
   IsLn: Boolean;
   W: XTree_Write;
+  ToError: Boolean;
 begin
   Doc := DocPos;
   IsLn := XprCase(Current.Value) <> 'write';
@@ -4242,7 +4253,8 @@ begin
       until not NextIf(tkCOMMA);
     Consume(tkRPARENTHESES);
   end;
-  // WriteLn(StdErr, ..): Express has one output, so it goes to stdout
+  // WriteLn(StdErr, ..), WriteLn(Output, ..)
+  ToError := False;
   if (Length(Args) > 0) and (Args[0] is XTree_Identifier) and
      ((XprCase(XTree_Identifier(Args[0]).Name) = 'stderr') or
       (XprCase(XTree_Identifier(Args[0]).Name) = 'erroutput') or
@@ -4250,11 +4262,13 @@ begin
       (XprCase(XTree_Identifier(Args[0]).Name) = 'output')) and
      (FContext.TryGetVar(XTree_Identifier(Args[0]).Name).VarType = nil) then
   begin
+    ToError := (XprCase(XTree_Identifier(Args[0]).Name) = 'stderr') or (XprCase(XTree_Identifier(Args[0]).Name) = 'erroutput');
     Delete(Args, 0, 1); Delete(Widths, 0, 1); Delete(Decs, 0, 1);
   end;
   W := XTree_Write.Create(Args, IsLn, FContext, Doc);
   W.Widths   := Widths;
   W.Decimals := Decs;
+  W.ToError  := ToError;
   if FLape then W.ToText := '__lapestr__';
   Result := W;
 end;
@@ -4269,7 +4283,7 @@ begin
   ThenBody := ParseStatement();
   ElseBody := nil;
   if NextIf(tkKW_ELSE) then
-    ElseBody := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
+    ElseBody := ParseStatementAsList();
   Result := XTree_If.Create([Cond], [ThenBody], ElseBody, FContext, Doc);
 end;
 
@@ -4283,12 +4297,12 @@ begin
   Consume(tkKW_WHILE);
   Cond := XTree_Truthy.Create(ParseExpression(), FContext, Doc);
   Consume(tkKW_DO);
-  Body := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
+  Body := ParseStatementAsList();
   if Current.Token <> tkKW_ELSE then
     Exit(XTree_While.Create(Cond, Body, FContext, Doc));
 
   Next(); // else
-  ElseBody := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
+  ElseBody := ParseStatementAsList();
   Result := XTree_If.Create(
     [Cond],
     [XTree_Repeat.Create(XTree_DualNot.Create(Cond.Copy(), FContext, Doc), Body, FContext, Doc)],
@@ -4358,7 +4372,7 @@ begin
     Next(); // consume 'in'
     Collection := ParseExpression();
     Consume(tkKW_DO);
-    Body := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
+    Body := ParseStatementAsList();
     // DeclareIdent=0 means use existing var; 1 means declare it
     Result := XTree_ForIn.Create(IterIdent, Collection,
                                   Byte(DeclareIdent), Body, FContext, Doc);
@@ -4380,13 +4394,13 @@ begin
     StepExpr := ParseExpression();
 
   Consume(tkKW_DO);
-  Body := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
+  Body := ParseStatementAsList();
 
   ElseBody := nil;
   if (Current.Token = tkKW_ELSE) then
   begin
     Next();
-    ElseBody := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
+    ElseBody := ParseStatementAsList();
   end;
 
   if ElseBody = nil then
@@ -4451,7 +4465,7 @@ begin
       Cur.Labels.Add(Lbl);
     until not NextIf(tkCOMMA);
     Consume(tkCOLON);
-    Cur.Body := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
+    Cur.Body := ParseStatementAsList();
     Branches.Add(Cur);
     NextIf(tkSEMI);
   end;
@@ -4552,7 +4566,7 @@ begin
       end;
       Consume(tkKW_DO);
       // The tree expects a statement list as the handler body
-      CurHandler.Body := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
+      CurHandler.Body := ParseStatementAsList();
       Handlers.Add(CurHandler);
       NextIf(tkSEMI);
     end;
@@ -4636,7 +4650,7 @@ begin
   for i := 0 to High(Subjects) do
     FWithTypes += TypeNameOf(Subjects[i]);
   try
-    Body := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
+    Body := ParseStatementAsList();
   finally
     SetLength(FWithTypes, Saved);
   end;

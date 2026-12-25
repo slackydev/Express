@@ -1,0 +1,23 @@
+// A stack that is full, over and over: what one leaves behind must not stop the next
+{$assertions on}
+
+func so_plain(n: Int): Int
+  Result := so_plain(n + 1) + 1
+
+// with a handler in each call
+func so_text(n: Int; s: String): Int
+  var t := s + 'x'
+  Result := so_text(n + 1, s) + t.Len()
+
+func so_caught(rounds: Int): Int
+  for var i: Int := 0; i < rounds; i += 1 do
+    try
+      if i % 3 = 0 then
+        so_text(i, 'a')
+      else
+        so_plain(i)
+    except on e: EStackOverflow do
+      Result += 1
+
+assert(so_caught(12) = 12, 'each one is caught')
+print 'stack overflows ok'

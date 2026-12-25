@@ -1,4 +1,4 @@
-EXC: ExpressError: tests/diagnostics/unit_private.xpr:3:7: error: Function `G::Sq` is not defined: it is private to unit `Geometry` (declared outside its interface)
+tests/diagnostics/unit_private.xpr:3:7: error: Function `G::Sq` is not defined: it is private to unit `Geometry` (declared outside its interface)
   3 | print G::Sq(2.0)
     |       ^
 --- stderr

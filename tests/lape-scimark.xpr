@@ -359,6 +359,7 @@ type
   TScimark = class
     var r: TRandom
     var flops: TFloatArray
+    var area: Float  // kept, or the optimizer sees that nobody needs it
     
     constructor Create()
       self.r.Initialize(RANDOM_SEED)
@@ -403,7 +404,7 @@ type
       var q: TStopWatch; q.Reset()
       while (true) do
         q.Start()
-        MonteCarlo_integrate(cycles)
+        self.area := MonteCarlo_integrate(cycles)
         q.Stop()
         if (q.Read() >= p_min_time) then break
         cycles *= 2

@@ -1,4 +1,4 @@
-EXC: ExpressError: tests/diagnostics/callback_string.xpr:4:19: error: `Show` cannot be called from native code: parameter 1 is a `String`. Use a pointer or a ref parameter
+tests/diagnostics/callback_string.xpr:4:19: error: `Show` cannot be called from native code: parameter 1 is a `String`. Use a pointer or a ref parameter
   4 | var p: Pointer := Show
     |                   ^~~~
 --- stderr

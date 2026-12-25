@@ -43,8 +43,8 @@
       <Filename Value="runtests"/>
     </Target>
     <SearchPaths>
-      <IncludeFiles Value="..\..\compiler;..\..\compiler\imports;..\..\compiler\includes;$(ProjOutDir)"/>
-      <OtherUnitFiles Value="..\..\compiler;..\..\compiler\ffi;..\..\compiler\backends;..\..\compiler\extra;..\..\compiler\imports"/>
+      <IncludeFiles Value="..\..\compiler;..\..\compiler\imports;$(ProjOutDir)"/>
+      <OtherUnitFiles Value="..\..\compiler;..\..\compiler\extra;..\..\compiler\imports"/>
       <UnitOutputDirectory Value="lib\$(TargetCPU)-$(TargetOS)"/>
     </SearchPaths>
     <Linking>

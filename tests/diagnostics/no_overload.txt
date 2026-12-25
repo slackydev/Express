@@ -1,4 +1,4 @@
-EXC: ExpressError: tests/diagnostics/no_overload.xpr:3:7: error: No overload of `foo` takes (Int64, Int64)
+tests/diagnostics/no_overload.xpr:3:7: error: No overload of `foo` takes (Int64, Int64)
   3 | print foo(1, 2)
     |       ^~~
   candidate: foo(a: Int64): Int64

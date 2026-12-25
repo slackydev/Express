@@ -19,7 +19,7 @@ unit xpr.Langdef;
 interface
 
 uses
-  SysUtils, xpr.Dictionary, xpr.Types, xpr.Tokenizer, xpr.Intermediate, xpr.Bytecode;
+  SysUtils, xpr.Dictionary, xpr.Types, xpr.Tokenizer, xpr.Intermediate;
 
 type
   TOperatorPrecedence = record
@@ -122,9 +122,6 @@ var
 function OP2IC(OP: EOperator): EIntermediate;
 function GetEvalRes(OP: EOperator; Left, Right: EExpressBaseType): EExpressBaseType; inline;
 function AlignOffset(Offset, Alignment: SizeInt): SizeInt; inline;
-
-var
-  op2instruct: array [EOperator, EExpressBaseType, EExpressBaseType] of EByteCode;
 
 implementation
 
@@ -243,9 +240,6 @@ begin
     myOperator.Prec  := UnaryPrecedence[i].Prec;
     UnaryPrecedenceMap.Add(UnaryPrecedence[i].OP, myOperator);
   end;
-
-  (* load some arrays *)
-  {$I op2instr.inc}
 end;
 
 initialization

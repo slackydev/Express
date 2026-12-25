@@ -1,6 +1,6 @@
 # Benchmark kernels
 
-Small, self-contained kernels for checking the speed of the VM and the JIT. Each one exists in Express (`*.xpr`) and in Free Pascal (`fpc/*.pas`), and both versions use the same algorithm and sizes, so each one can be compared directly with native code.
+Small, self-contained kernels for checking the speed of the code that `xprc` makes. Each one exists in Express (`*.xpr`) and in Free Pascal (`fpc/*.pas`), and both versions use the same algorithm and sizes, so each one can be compared directly with native code.
 
 Each script prints two lines:
 
@@ -9,7 +9,7 @@ ms  <kernel time in milliseconds>
 chk <checksum>
 ```
 
-The checksum has to match the FPC version (and be the same at every JIT level). The scripts start with `{$jit max}`. Change it to `{$jit low}` or `{$jit off}` to measure the other tiers.
+The checksum has to match the FPC version. The `{$jit max}` that the scripts start with was for the old interpreter, and does nothing now.
 
 ## Kernels
 

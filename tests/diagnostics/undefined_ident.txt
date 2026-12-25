@@ -1,4 +1,4 @@
-EXC: ExpressError: tests/diagnostics/undefined_ident.xpr:2:7: error: Identifier `cuont` is not defined; did you mean `count`?
+tests/diagnostics/undefined_ident.xpr:2:7: error: Identifier `cuont` is not defined; did you mean `count`?
   2 | print cuont
     |       ^~~~~
 --- stderr

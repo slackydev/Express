@@ -15,14 +15,14 @@ unit xpr.Import.System;
   limitations under the License.
 }
 {
-  Language exports from Free Pascal.
+  Declares the system library: exports from Free Pascal, and the units in system/.
 }
 {$I header.inc}
 
 interface
 
 uses
-  SysUtils, DateUtils, classes, serial, sockets, StrUtils, xpr.Types, xpr.CompilerContext;
+  SysUtils, xpr.Types, xpr.CompilerContext;
 
 procedure ImportExternalMethods(ctx: TCompilerContext);
 procedure ImportSystemModules(ctx: TCompilerContext);
@@ -30,13 +30,9 @@ procedure ImportPascalCompatModules(ctx: TCompilerContext);
 
 implementation
 
-uses 
-  xpr.Tree, xpr.Utils, xpr.Tokenizer, Math, xpr.Interpreter, xpr.Bytecode,
-  xpr.Vartypes,
-  xpr.Parser,
-  xpr.ffi,
-  xpr.libffi, DynLibs
-  {$IFDEF UNIX},BaseUnix{$ENDIF};
+uses
+  Math, DateUtils, StrUtils, DynLibs, Serial, Sockets,
+  xpr.Tree, xpr.Tokenizer, xpr.Vartypes, xpr.Parser, xpr.Utils, xpr.Runtime;
 
 const
   SystemDocPos:TDocPos = (Document:'__system__'; Line:0; Column:0);
@@ -127,17 +123,7 @@ begin
      Bind('GetMemoryManager', @_GetMemoryManager)]
   );
 
-  {$IFNDEF EXPRESS} // compiled by Express they are bytecode
-  XprSetJITCallable([@_AtomicIncRef, @_AtomicDecRef, @_ArraySetLengthRaw,
-    @_AnsiSetLength, @_UnicodeSetLength, @_AnsiRefcount, @_UnicodeRefcount,
-    @_FreeMem, @_ReallocMem, @_AllocMem, @_GetMem, @_FillByte, @_Move,
-    @_AtomicAdd32, @_AtomicAdd64, @_AtomicLoad, @_AtomicExchange, @_AtomicCAS,
-    @_InterlockedIncrement32, @_InterlockedDecrement32, @_InterlockedExchange32,
-    @_InterlockedExchangeAdd32, @_InterlockedCompareExchange32,
-    @_InterlockedIncrement64, @_InterlockedDecrement64, @_InterlockedExchange64,
-    @_InterlockedExchangeAdd64, @_InterlockedCompareExchange64]);
   XprSetCasts([@_Ord, @_Chr]);
-  {$ENDIF}
 
   // pascal compatible wrapper using generics
   ctx.ParseNativeDecls(
@@ -286,10 +272,12 @@ begin
   // --- Text output helpers (used by XTree_Write) -
   ctx.ParseNativeDecls(
     'func __WriteNoLn(s: String)' + LineEnding +
+    'func __WriteError(s: String)' + LineEnding +
     'func __PadLeft(s: String; width: Int64): String' + LineEnding +
     'func __FormatFixed(x: Double; width, decimals: Int64): String' + LineEnding +
     'func __StrCompare(a, b: String): Int64' + LineEnding,
     [Bind('__WriteNoLn',   @_WriteNoLn),
+     Bind('__WriteError',  @_WriteError),
      Bind('__StrCompare',  @_StrCompare),
      Bind('__PadLeft',     @_PadLeft),
      Bind('__FormatFixed', @_FormatFixed)]
@@ -319,6 +307,14 @@ begin
      Bind('AppendFile',      @_AppendFile)]
   );
 
+  // --- The arguments of the program -------------
+  ctx.ParseNativeDecls(
+    'func ParamCount(): Int64' + LineEnding +
+    'func ParamStr(index: Int64): String' + LineEnding,
+    [Bind('ParamCount', @_ParamCount),
+     Bind('ParamStr',   @_ParamStr)]
+  );
+
   // --- String & Type Conversion ---
   ctx.AddExternalFunc(@_IntToStr,   'IntToStr',   [tInt],   [pbCopy], tString);
   ctx.AddExternalFunc(@_UIntToStr,  'UIntToStr',  [ctx.GetType(xtUInt64)], [pbCopy], tString);
@@ -330,6 +326,7 @@ begin
   ctx.AddExternalFunc(@_StrToIntDef, 'StrToInt64Def', [tString, tInt], [pbCopy, pbCopy], tInt);
   ctx.AddExternalFunc(@_StrToInt,   'StrToInt64', [tString], [pbCopy], tInt);
   ctx.AddExternalFunc(@_Halt, 'Halt', [], [], nil);
+  ctx.AddExternalFunc(@_HaltCode, 'Halt', [tInt], [pbCopy], nil);
   ctx.AddExternalFunc(@_StrToIntDef, 'StrToInt',  [tString, tInt], [pbCopy, pbCopy], tInt);
   ctx.AddExternalFunc(@_StrToFloat, 'StrToFloat', [tString], [pbCopy], tFloat64);
   ctx.AddExternalFunc(@_StrToFloatDef,'StrToFloat',[tString, tFloat64], [pbCopy, pbCopy], tFloat64);
@@ -473,7 +470,6 @@ procedure ImportSystemModules(ctx: TCompilerContext);
 var
   DocPos: TDocPos;
   oldFileContents: string;
-  oldJIT: Int8;
 begin
   DocPos := SystemDocPos;
 
@@ -482,8 +478,6 @@ begin
   // Critical, everything refcounted needs this
   // This is imported before exception handling exists, it will cause
   // internal kaboom on failure.
-  oldJIT := ctx.FSettings.JIT;
-  ctx.FSettings.JIT := JIT_AUTO;
   with XTree_ImportUnit.Create('system/internals.xpr', 'system', ctx, DocPos) do 
   try
     Compile(NullResVar, []);
@@ -524,8 +518,6 @@ begin
   try
     Compile(NullResVar, []);
   finally
-    // before Free: inside the with, ctx is the node's own (freed) field
-    ctx.FSettings.JIT := oldJIT;
     Free();
   end;
 
@@ -537,7 +529,6 @@ var
   DocPos: TDocPos;
   oldFileContents: string;
   oldNoHints: Boolean;
-  oldJIT: Int8;
 begin
   DocPos := SystemDocPos;
 
@@ -550,15 +541,12 @@ begin
   // script overrides a routine it calls
   oldNoHints := ctx.FSettings.NoHints;
   ctx.FSettings.NoHints := True;
-  oldJIT := ctx.FSettings.JIT;
-  ctx.FSettings.JIT := JIT_AUTO;
   with XTree_ImportUnit.Create('system/pascal.xpr', '', ctx, DocPos) do
   try
     Compile(NullResVar, []);
   finally
     // before Free: inside the with, ctx is the node's own (freed) field
     ctx.FSettings.NoHints := oldNoHints;
-    ctx.FSettings.JIT := oldJIT;
     Free();
   end;
 

@@ -160,7 +160,7 @@ begin
   FreeMem(temp);
 end;
 
-procedure _ExpressMergeSort(const Params: PParamArray);
+procedure _ExpressMergeSort(const Params: PParamArray); cdecl;
 begin
   ExpressMergeSort(Pointer(Params^[0]^), SizeInt(Params^[1]^), SizeInt(Params^[2]^), TComparator(Params^[3]^));
 end;

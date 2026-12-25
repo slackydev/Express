@@ -16,7 +16,7 @@ implementation
 uses
   SysUtils, Classes,
   {$IFDEF UNIX}dynlibs,{$ENDIF}
-  xpr.libffi,
+  xpr.Native,
   xpr.Types,
   xpr.Express,
   xpr.Lape;
@@ -240,7 +240,8 @@ end;
 procedure TPauser.Execute;
 var Before: Int32;
 begin
-  Sleep(100);
+  while Speed = 0 do Sleep(1); // until it runs
+  Sleep(50);
   Compiler.Pause();
   Sleep(50);
   Before := Speed;
@@ -272,7 +273,8 @@ end;
 
 procedure TStopper.Execute;
 begin
-  Sleep(200);
+  while Speed <> 1 do Sleep(1); // until it runs
+  Sleep(50);
   Compiler.Stop();
 end;
 
@@ -774,10 +776,6 @@ begin
     '  SetLength(a, 9); a := PluginReversed(a); WriteLn(a[8].X, '' '', a[7].Y);',
     'end.']),
     'from more, more.simba 2|lib test 42 -2|-100 99 True False 2.5|2 1|1 2 3|2.5 1.5|3 8|7 2 0|9 7 200|hello you 6|4 12 6 7|0 2|');
-  {$IF DEFINED(CPUX64) AND DEFINED(UNIX)}
-  Report('a record that libffi cannot pass', RunOutput(['{$packed x}', 'var r: TOdd;', 'begin', '  Odd(r);', 'end.']),
-    'Cannot call `Odd`: it takes or returns a packed record by value [packed x 2:1]|');
-  {$ENDIF}
   Report('plugins loaded', IntToStr(Host.Loaded), '1');
   FreeAndNil(Host.Plugin);
 end;
@@ -908,6 +906,7 @@ begin
     Report('hints', RunOutput(['{$hints on}', 'procedure P;', 'begin', '  Exit;', '  WriteLn(1);', 'end;', 'begin', 'end.']),
       'hint at 5|');
 
+    Speed   := 0;
     Stopper := TStopper.Create(True);
     Stopper.Compiler := Compiler;
     Stopper.Start();

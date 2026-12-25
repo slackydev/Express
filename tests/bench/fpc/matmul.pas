@@ -1,5 +1,6 @@
 program matmul; {$mode objfpc}{$H+}{$minfpconstprec 64}
 uses SysUtils, btimer;
+procedure main;
 var n,i,j,k: Int64; a,b,c: array of Double; aik,s: Double; t: Double;
 begin
   n := 300; SetLength(a,n*n); SetLength(b,n*n); SetLength(c,n*n);
@@ -11,4 +12,5 @@ begin
   end;
   s := 0; for i := 0 to n*n-1 do s := s + c[i];
   WriteLn('ms ', MarkTime-t:0:3); WriteLn('chk ', s:0:1);
-end.
+end;
+begin main; end.

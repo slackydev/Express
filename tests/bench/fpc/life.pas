@@ -1,6 +1,7 @@
 program life; {$mode objfpc}{$H+}
 uses SysUtils, btimer;
 type TGrid = array of array of Int8;
+procedure main;
 var n,i,j,gen,c,alive: Int64; g,g2,tmp: TGrid; t: Double;
 begin
   n := 400; SetLength(g,n,n); SetLength(g2,n,n);
@@ -15,4 +16,5 @@ begin
   end;
   alive := 0; for i := 0 to n-1 do for j := 0 to n-1 do alive += g[i][j];
   WriteLn('ms ', MarkTime-t:0:3); WriteLn('chk ', alive);
-end.
+end;
+begin main; end.

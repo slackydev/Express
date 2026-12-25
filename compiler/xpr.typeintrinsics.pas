@@ -40,9 +40,8 @@ uses
 
 // This is for functions that are safe by default
 // Where it's impossible to go out of range unless corrupted.
-// jit:full means it can use both jit tiers (super and x64) where x64 is preffered.
 const
-  JIT_RC_STATE = '@opt(''jit:full; rangechecks:off'')';
+  NO_RANGECHECKS = '@opt(''rangechecks:off'')';
 
 const
   // Pure Express source strings for Parse-based generators.
@@ -50,7 +49,7 @@ const
 
   SRC_CONTAINS =
     'var h := self.system::Len() - 1'                           + LineEnding +
-    JIT_RC_STATE                                     + LineEnding +
+    NO_RANGECHECKS + LineEnding +
     'for(var i := 0; i <= h; i += 1) do'             + LineEnding +
     '  if(self[i] = Value)then'                      + LineEnding +
     '    return True'                                + LineEnding +
@@ -58,7 +57,7 @@ const
 
   SRC_INDEXOF =
     'var h := self.system::Len() - 1'                           + LineEnding +
-    JIT_RC_STATE                                     + LineEnding +
+    NO_RANGECHECKS + LineEnding +
     'for(var i := 0; i <= h; i += 1) do'             + LineEnding +
     '  if(self[i] = Value)then'                      + LineEnding +
     '    return i'                                   + LineEnding +
@@ -70,7 +69,7 @@ const
     'self.system::SetLen(self.system::Len())  // its own items, if it is shared' + LineEnding +
     'Result := self[Index]'                             + LineEnding +
     'var h := self.system::Len() - 1'                              + LineEnding +
-    JIT_RC_STATE                                        + LineEnding +
+    NO_RANGECHECKS + LineEnding +
     'for(var j := Index; j < h; j += 1) do'             + LineEnding +
     '  self[j] := self[j + 1]'                          + LineEnding +
     'self.system::SetLen(self.system::Len() - 1)'                       + LineEnding;
@@ -82,7 +81,7 @@ const
     '  self[-1] := Value'                               + LineEnding +
     'self.system::SetLen(self.system::Len() + 1)'                       + LineEnding +
     'var h := self.system::Len() - 1'                              + LineEnding +
-    JIT_RC_STATE                                        + LineEnding +
+    NO_RANGECHECKS + LineEnding +
     'for(var j := h; j > Index; j -= 1) do'             + LineEnding +
     '  self[j] := self[j - 1]'                          + LineEnding +
     'self[Index] := Value'                              + LineEnding;
@@ -95,7 +94,7 @@ const
   SRC_REVERSE =
     'if(self = nil) then return'                        + LineEnding +
     'var l := self.system::Len()'                               + LineEnding +
-    JIT_RC_STATE                                        + LineEnding +
+    NO_RANGECHECKS + LineEnding +
     'for(var lo := 0; lo < l / 2; lo += 1) do'          + LineEnding +
     '  var hi := (l-1) - lo'                            + LineEnding +
     '  var tmp := self[lo]'                             + LineEnding +
@@ -103,7 +102,7 @@ const
     '  self[hi] := tmp'                                 + LineEnding;
 
   SRC_INSERTION_SORT =
-    JIT_RC_STATE                                                  + LineEnding +
+    NO_RANGECHECKS + LineEnding +
     'for (var i := left + 1; i <= right; i += 1) do             ' + LineEnding +
     '  var key := self[i]                                       ' + LineEnding +
     '  var j := i - 1                                           ' + LineEnding +
@@ -116,7 +115,7 @@ const
     'const RUN := 24                                           ' + LineEnding +
     'var loc := self;                                          ' + LineEnding +
     'var buf: TypeOf(self)                                     ' + LineEnding +
-    JIT_RC_STATE                                                 + LineEnding +
+    NO_RANGECHECKS + LineEnding +
     'func Merge(L, M, R: Int)                                  ' + LineEnding +
     '  var I := L;                                             ' + LineEnding +
     '  var J := M + 1;                                         ' + LineEnding +
@@ -143,7 +142,7 @@ const
     '                                                          ' + LineEnding +
     'buf.system::SetLen(N)                                             ' + LineEnding +
     'var width := RUN                                          ' + LineEnding +
-    JIT_RC_STATE                                                 + LineEnding +
+    NO_RANGECHECKS + LineEnding +
     'while width < N do                                        ' + LineEnding +
     '  L := 0                                                  ' + LineEnding +
     '  while L < N do                                          ' + LineEnding +
@@ -183,7 +182,7 @@ const
     'const RUN := 24'                                          + LineEnding +
     'var bufL: TypeOf(self)'                                   + LineEnding +
     'var bufW: TypeOf(weights)'                                + LineEnding +
-    JIT_RC_STATE                                               + LineEnding +
+    NO_RANGECHECKS + LineEnding +
     'func Merge(L, M, R: Int)'                                 + LineEnding +
     '  var I := L;'                                            + LineEnding +
     '  var J := M + 1;'                                        + LineEnding +
@@ -213,7 +212,7 @@ const
     '  system::Move(bufW[L], weights[L], (R - L + 1) * system::SizeOf(weights[0]))' + LineEnding +
     // insertion pre-pass
     'var L := 0;'                                              + LineEnding +
-    JIT_RC_STATE                                               + LineEnding +
+    NO_RANGECHECKS + LineEnding +
     'while L < N do'                                           + LineEnding +
     '  var R := L + RUN - 1'                                   + LineEnding +
     '  if R >= N then R := N - 1'                              + LineEnding +
@@ -234,7 +233,7 @@ const
     'bufL.system::SetLen(N)'                                           + LineEnding +
     'bufW.system::SetLen(N)'                                           + LineEnding +
     'var width := RUN'                                         + LineEnding +
-    JIT_RC_STATE                                               + LineEnding +
+    NO_RANGECHECKS + LineEnding +
     'while width < N do'                                       + LineEnding +
     '  L := 0'                                                 + LineEnding +
     '  while L < N do'                                         + LineEnding +
@@ -276,7 +275,7 @@ const
     'var lenB := Other.system::Len()'                                             + LineEnding +
     'if(lenA + lenB <= 0) then return nil'                                + LineEnding +
     'result.system::SetLen(lenA + lenB)'                                          + LineEnding +
-    JIT_RC_STATE                                                          + LineEnding +
+    NO_RANGECHECKS + LineEnding +
     'for(var i := 0; i < lenA; i += 1) do'                                + LineEnding +
     '  result[i] := self[i]'                                              + LineEnding +
     'for(var i := 0; i < lenB; i += 1) do'                                + LineEnding +
@@ -300,7 +299,7 @@ const
     '  return'                                                            + LineEnding +
     'var l := self.system::Len()'                                                 + LineEnding +
     'result.system::SetLen(l + 1)'                                                + LineEnding +
-    JIT_RC_STATE                                                          + LineEnding +
+    NO_RANGECHECKS + LineEnding +
     'for(var i := 0; i < l; i += 1) do'                                   + LineEnding +
     '  result[i] := self[i]'                                              + LineEnding +
     'result[l] := Item'                                                   + LineEnding;
@@ -309,7 +308,7 @@ const
     'if(self = nil) then return 0'           + LineEnding +
     'var s := self[0]'                       + LineEnding +
     'var h := self.system::Len() - 1'                   + LineEnding +
-    JIT_RC_STATE                             + LineEnding +
+    NO_RANGECHECKS + LineEnding +
     'for(var i := 1; i <= h; i += 1) do'     + LineEnding +
     '  s += self[i]'                         + LineEnding +
     'return s'                               + LineEnding;
@@ -318,7 +317,7 @@ const
     'if(self = nil) then return 0'           + LineEnding +
     'Result := self[0]'                      + LineEnding +
     'var h := self.system::Len() - 1'                   + LineEnding +
-    JIT_RC_STATE                             + LineEnding +
+    NO_RANGECHECKS + LineEnding +
     'for(var i := 1; i <= h; i += 1) do'     + LineEnding +
     '  if(self[i] < Result) then'            + LineEnding +
     '    Result := self[i]'                  + LineEnding +
@@ -328,7 +327,7 @@ const
     'if(self = nil) then return 0'           + LineEnding +
     'Result := self[0]'                      + LineEnding +
     'var h := self.system::Len() - 1'                   + LineEnding +
-    JIT_RC_STATE                             + LineEnding +
+    NO_RANGECHECKS + LineEnding +
     'for(var i := 1; i <= h; i += 1) do'     + LineEnding +
     '  if(self[i] > Result) then'            + LineEnding +
     '    Result := self[i]'                  + LineEnding +
@@ -340,7 +339,7 @@ const
     'if(self.system::Len() = 0) then return 0.0'                        + LineEnding +
     'var sum := 0.0'                                            + LineEnding +
     'var h := self.system::Len() - 1'                                      + LineEnding +
-    JIT_RC_STATE                                                + LineEnding +
+    NO_RANGECHECKS + LineEnding +
     'for(var i := 0; i <= h; i += 1) do'                        + LineEnding +
     '  sum += Double(self[i])'                                  + LineEnding +
     'return sum / Double(self.system::Len())'                           + LineEnding;
@@ -351,7 +350,7 @@ const
     'var mean := self.system::Mean()'                       + LineEnding +
     'var sum := 0.0'                                + LineEnding +
     'var h := self.system::Len() - 1'                          + LineEnding +
-    JIT_RC_STATE                                    + LineEnding +
+    NO_RANGECHECKS + LineEnding +
     'for(var i := 0; i <= h; i += 1) do'            + LineEnding +
     '  var d := Double(self[i]) - mean'             + LineEnding +
     '  sum += d * d'                                + LineEnding +
@@ -495,7 +494,7 @@ type
 implementation
 
 uses
-  xpr.Parser,
+  xpr.Utils, xpr.Parser,
   xpr.MagicIntrinsics;
 
 const
@@ -725,9 +724,6 @@ function TTypeIntrinsics.FunctionDef(FuncName: string; ArgNames: TStringArray; B
 begin
   Result := XTree_Function.Create(FuncName, ArgNames, ByRef, ArgTypes, ReturnType, Body, FContext, FDocPos);
   Result.InternalFlags += [cfNoCollect];
-  // a method made for code with the JIT off serves the rest of the program too
-  if FContext.FSettings.JIT = 0 then
-    Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
 end;
 
 { ============================================================ }
@@ -749,7 +745,6 @@ begin
   ]);
 
   Result := FunctionDef('_refcnt', [], nil, [], FContext.GetType(xtInt), Body);
-  Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
   Result.SelfType := SelfType;
 end;
 
@@ -774,7 +769,6 @@ begin
   ]);
 
   Result := FunctionDef('High', [], nil, [], FContext.GetType(xtInt), Body);
-  Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
   Result.SelfType := SelfType;
 end;
 
@@ -800,7 +794,6 @@ begin
   ]);
 
   Result := FunctionDef('Len', [], nil, [], FContext.GetType(xtInt), Body);
-  Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
   Result.SelfType := SelfType;
 end;
 
@@ -868,7 +861,6 @@ begin
         );
 
         Result := FunctionDef('ToStr', [], nil, [], StringType, Body);
-        Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
         Result.SelfType := SelfType;
         Result.InternalFlags := [];
         Exit;
@@ -910,7 +902,6 @@ begin
       Body.List += Assign(Id('!r'), BinOp(op_ADD, Id('!r'), StringLiteral(']')));
       Body.List += ReturnStmt(Id('!r'));
       Result := FunctionDef('ToStr', [], nil, [], StringType, Body);
-      Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
       Result.SelfType := SelfType;
       Result.InternalFlags := [];
       Exit;
@@ -1108,7 +1099,6 @@ begin
     Result := FunctionDef('__passign__', ['left','right'], [pbRef,pbRef], [PType,PType], nil, Body)
   else
     Result := FunctionDef(FuncName, ['left','right'], [pbRef,pbRef], [PType,PType], nil, Body);
-  Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
 end;
 
 function TTypeIntrinsics.GeneratePtrDispose(SelfType: XType; Args: array of XType; FuncName: string = ''): XTree_Function;
@@ -1132,7 +1122,6 @@ begin
   else
     Result := FunctionDef(FuncName, ['ptr'], [pbCopy], [PType], nil, Body);
   Result.InternalFlags -= [cfNoCollect];
-  Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
 end;
 
 function TTypeIntrinsics.GenerateCollect(SelfType: XType; Args: array of XType): XTree_Function;
@@ -1203,7 +1192,6 @@ begin
   end;
 
   Result := FunctionDef('Collect', [], nil, [], nil, Body);
-  Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
   Result.SelfType := SelfType;
 end;
 
@@ -1214,7 +1202,6 @@ begin
   if SelfType = nil then Exit(nil);
   Body := ExprList([XTree_Default.Create(nil, [SelfId()], FContext, FDocPos)]);
   Result := FunctionDef('Default', [], nil, [], nil, Body);
-  Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
   Result.SelfType := SelfType;
   Result.InternalFlags := [];
 end;
@@ -1294,7 +1281,6 @@ begin
   end;
 
   Result := FunctionDef('SetLen', [ArgName], [pbCopy], [FContext.GetType(xtInt)], nil, Body);
-  Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
   Result.SelfType := SelfType;
 end;
 
@@ -1350,7 +1336,6 @@ begin
   );
 
   Result := FunctionDef('SetLen', ArgNames, ArgPass, ArgTypes, nil, Body);
-  Result.Annotations := ExprList([Annotate('jit', JIT_AUTO)]);
   Result.SelfType := SelfType;
 end;
 
@@ -1389,7 +1374,7 @@ begin
   if not ((ItemType.BaseType in XprOrdinalTypes) and (Args[0].BaseType in XprOrdinalTypes) and
           (Args[1].BaseType in XprOrdinalTypes)) then Exit;
 
-  ItemName := '__rangeitem_' + IntToStr(PtrUInt(ItemType));
+  ItemName := '__rangeitem_' + UIntToStr(HashText(ItemType.Hash()));
   if FContext.GetType(ItemName) = nil then
     FContext.AddType(ItemName, ItemType);
   ItemOf := ItemName + '(k)';
@@ -1587,7 +1572,7 @@ begin
   Body.List += Parse('__internal__', FContext,
     'if(self.system::Len() != Other.system::Len()) then return False'  + LineEnding +
     'var h := self.system::Len() - 1'                             + LineEnding +
-    JIT_RC_STATE                                       + LineEnding +
+    NO_RANGECHECKS + LineEnding +
     'for(var i:=0; i<=h; i += 1) do'                   + LineEnding +
     '  if(self[i] != Other[i]) then'                   + LineEnding +
     '    return False'                                 + LineEnding +
@@ -1621,7 +1606,7 @@ begin
   Body.List += Parse('__internal__', FContext,
     'if(self.system::Len() != Other.system::Len()) then return True'  + LineEnding +
     'var h := self.system::Len() - 1'                             + LineEnding +
-    JIT_RC_STATE                                       + LineEnding +
+    NO_RANGECHECKS + LineEnding +
     'for(var i:=0; i<=h; i += 1) do'                   + LineEnding +
     '  if(self[i] != Other[i]) then'                   + LineEnding +
     '    return True'                                  + LineEnding +
@@ -1918,7 +1903,7 @@ begin
   n := LowerCase(Name);
 
   // the element type, under a name the source below can use
-  ElemName := '__setelem_' + IntToStr(PtrUInt(SetT.ElemType));
+  ElemName := '__setelem_' + UIntToStr(HashText(SetT.ElemType.Hash()));
   if FContext.GetType(ElemName) = nil then
     FContext.AddType(ElemName, SetT.ElemType);
   // an enum is made from an integer of its own size

@@ -81,8 +81,7 @@ implementation
 uses
   xpr.typeintrinsics,
   xpr.Intermediate,
-  xpr.ffi,
-  xpr.libffi;
+  xpr.Native;
 
 var
   // the classes default() is expanding the fields of, innermost last

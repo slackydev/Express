@@ -25,22 +25,39 @@ As a bonus an experimental Pascal parser exist, capable of parsing a subset of o
 
 ## Performance
 
-The interpreter is reasonably fast on its own, and there are two JIT tiers available via annotations. 
-The first tier copies native machine code to avoid dispatch overhead for x86 and x86-64
+Everything a script does is machine code, made by [LLVM](https://llvm.org). There is
+no interpreter: a program is compiled in memory and run. What it calls (memory, strings,
+files, the natives of `system/`) is Free Pascal code in the program that hosts it, be that
+`xprc` or your own.
 
-The second is an experimental x86-64 JIT that can produce faster native machinecode.
+`{$jit ..}` and `@jit`, which chose a tier of the old interpreter, are still accepted
+and do nothing.
 
-In practice, tight numeric loops with JIT enables run up to several times faster than many alternative scripting engines. 
+---
 
-However, even without JIT, the runtime is still comparable to for example JVM interpreted mode.
+## Building
 
-You can control JIT behavior per-function, and per-loop `max`, `low`, `off`:
+This runs on 64-bit Windows, and needs:
 
-```pascal
-@jit('max')
-func HeavyWork(n: Int)
-  // ...
+- LLVM 23: unpack `clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.zst` from
+  [its releases](https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.7) to
+  `C:\LLVM-23.1.7`, or anywhere, with `XPR_LLVM` set to its `bin` folder. Only
+  `LLVM-C.dll` is used, which can be in a folder `llvm` next to the program too.
+- Free Pascal 3.2, which compiles Express itself (Lazarus is not needed):
+
 ```
+mkdir bin
+fpc -O2 -Fucompiler -Fucompiler/extra -Fucompiler/imports -Ficompiler -FUbin -FEbin xprc.pas
+```
+
+`xprc` looks for `system/` in its own folder and the one above that, or in `XPR_HOME`.
+
+```
+xprc script.xpr       compile in memory and run
+xprc emit script.xpr  write its LLVM IR
+```
+
+`xprc` without anything lists the options.
 
 ---
 
@@ -191,7 +208,7 @@ what a script declares does not change how `Format`, `Sort` or `+=` work.
 
 #### Compiled units
 
-`main --unit-cache=<dir> script.xpr`, or `UnitCacheDir` of `TExpress` in a host,
+`xprc --unit-cache=<dir> script.xpr`, or `UnitCacheDir` of `TExpress` in a host,
 keeps each imported unit compiled in a file of its own (`.xpu`). The next compile
 that imports the unit reads that instead of parsing and compiling its source. A
 unit is compiled again when its source changes, when what an import of it
@@ -205,7 +222,7 @@ the units that import it. `UnitCache.Problems` lists them.
 
 #### Exported units
 
-`main --export=<dir> mylib.xpr`, or `ExportUnit` of `TExpress` in a host, writes
+`xprc export mylib.xpr -o <dir>`, or `ExportUnit` of `TExpress` in a host, writes
 `mylib.xpu`: one file with the unit and all it imports, to import without the
 source. `import 'mylib.xpr' as L` and `uses mylib` take it from the same places
 as the source, and only where that is not there.
@@ -251,7 +268,6 @@ You can add methods to any type, including built-in arrays.
 ```pascal
 type TIntArray = array of Int64
 
-@jit
 func TIntArray.Sum(): Int64
   for ref item in self do
     Result += item
@@ -312,7 +328,7 @@ qsort(addr(list[0]), list.Len(), SizeOf(Int32), Cmp)
 func Twice(x: Int32): Int32; cdecl => x * 2
 
 var temp := addr(Twice)  // func(Int32): Int32; cdecl. In Pascal: @Twice
-print temp(21)           // 42, through FFI
+print temp(21)           // 42, a call by C's convention
 print Twice(21)          // 42, an ordinary call
 ```
 
@@ -420,13 +436,17 @@ begin
   Script := TExpress.Create;
   try
     Script.Bind.AddVar('SharedVar', @MyVar, Script.Context.GetType(xtInt32));
-    Script.RunCode('SharedVar := SharedVar + 5');
+    Script.Compile('SharedVar := SharedVar + 5');
+    Script.Run();
     WriteLn(MyVar); // 15
   finally
     Script.Free;
   end;
 end.
 ```
+
+The host needs `LLVM-C.dll` (see Building), and the `system` folder next to its executable or in `XPR_HOME`.
+A native is called by C's convention.
 
 Global variables written by the script can be read back with `Script.GetVar('name')`. 
 Keep in mind arrays and strings are freed when the script context is destroyed, but this can be delayed.
@@ -438,7 +458,7 @@ Script.OnOutput       := @Form.ScriptOutput;  // procedure(const Text: string; N
 Script.OnRuntimeError := @Form.ScriptError;   // procedure(const Msg: string; const DocPos: TDocPos; const Trace: string) of object
 ```
 
-`Script.Stop()`, called from another thread, ends a running script. `Script.Pause()` holds it until `Script.Resume()`, and `Script.Call` works meanwhile. A script sees them at the next round of a loop, so not inside a native such as a long `Sleep`, and not in a loop under `{$jit max}` that makes no calls.
+`Script.Stop()`, called from another thread, ends a running script. `Script.Pause()` holds it until `Script.Resume()`, and `Script.Call` works meanwhile. A script sees them at the next round of a loop, so not inside a native such as a long `Sleep`. A stopped script runs none of its `finally` blocks.
 
 ### Hosts written for Lape
 
@@ -479,4 +499,5 @@ if Compiler.Compile() then
 
 - Tested and reviewed unicode strings
 - Memory managment may still have edge cases
-- JIT for x86-64 may have edgecases
+- Only 64-bit Windows for now
+- Sockets and serial ports (`system/serial.xpr`): their natives are not in the new runtime yet

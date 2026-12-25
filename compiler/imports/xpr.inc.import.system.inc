@@ -3,32 +3,55 @@
 { ============================================================================ }
 // File: xpr.inc.import.system.inc
 
-procedure _AtomicIncRef(const Params: PParamArray); cdecl;
-var p: PSizeInt;
+const
+  // Text of numbers and dates is the same everywhere, whatever the system is set to
+  Plain: TFormatSettings = (
+    CurrencyFormat: 1;
+    NegCurrFormat: 5;
+    ThousandSeparator: ',';
+    DecimalSeparator: '.';
+    CurrencyDecimals: 2;
+    DateSeparator: '-';
+    TimeSeparator: ':';
+    ListSeparator: ',';
+    CurrencyString: '$';
+    ShortDateFormat: 'd/m/y';
+    LongDateFormat: 'dd" "mmmm" "yyyy';
+    TimeAMString: 'AM';
+    TimePMString: 'PM';
+    ShortTimeFormat: 'hh:nn';
+    LongTimeFormat: 'hh:nn:ss';
+    ShortMonthNames: ('Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec');
+    LongMonthNames: ('January','February','March','April','May','June','July','August','September','October','November','December');
+    ShortDayNames: ('Sun','Mon','Tue','Wed','Thu','Fri','Sat');
+    LongDayNames: ('Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday');
+    TwoDigitYearCenturyWindow: 50;
+  );
+
+// A path, or other text for the system: the program's text is UTF-8
+function Wide(P: Pointer): UnicodeString;
 begin
-  p := PSizeInt(Pointer(Params^[0]^) - 2*SizeOf(SizeInt));
-  if p^ > 0 then  // skip rc=-1 (constants)
-    {$IFDEF CPU64}
-    InterlockedIncrement64(p^);
-    {$ELSE}
-    InterlockedIncrement(p^);
-    {$ENDIF}
+  Result := UTF8Decode(PRawByteString(P)^);
+end;
+
+procedure _AtomicIncRef(const Params: PParamArray); cdecl;
+begin
+  KeepValue(Pointer(Params^[0]^));
 end;
 
 // Frees an object that lost its last reference, and what it alone kept. Returns
 // an object whose Free has to run first: see __object_free (system/internals.xpr).
 procedure _ObjectRelease(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
-  Pointer(Result^) := XprReleaseObject(Pointer(Params^[0]^), Boolean(Params^[1]^));
+  Pointer(Result^) := ReleaseObject(Pointer(Params^[0]^), Boolean(Params^[1]^));
 end;
 
 procedure _ObjectFreeBody(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
-  PtrInt(Result^) := XprFreeBody(Pointer(Params^[0]^));
+  Pointer(Result^) := ClassOf(Pointer(Params^[0]^))^.FreeBody;
 end;
 
-// What SetLen calls for a length that no memory has room for. The routines that
-// do the work are called by compiled code, and must not raise (XprSetJITCallable).
+// What SetLen calls for a length that no memory has room for
 procedure _OutOfMemory(const Params: PParamArray); cdecl;
 begin
   raise EOutOfMemory.Create('Out of memory');
@@ -36,73 +59,59 @@ end;
 
 // SetLen of an array whose items need no disposal and no assign (no
 // managed items): __array_setlength (system/internals.xpr) for that case,
-// done natively. It was the most run code in the self-host, interpreted.
+// done natively.
 // (p: Pointer; NewLen, ElSize: Int): Pointer
 procedure _ArraySetLengthRaw(const Params: PParamArray; const Result: Pointer); cdecl;
-const
-  HeaderSize = 2 * SizeOf(SizeInt);
 var
   p, NewP: PByte;
-  NewLen, ElSize, OldLen, CopyLen, NewSz: SizeInt;
-  q: Pointer;
+  NewLen, ElSize, OldLen, Size: SizeInt;
 begin
   p      := PByte(Params^[0]^);
   NewLen := SizeInt(Params^[1]^);
   ElSize := SizeInt(Params^[2]^);
   if NewLen < 0 then NewLen := 0;
+  OldLen := 0;
+  if p <> nil then OldLen := PSizeInt(p)[-1] + 1;
+  Size := NewLen * ElSize + ARRAY_HEADER;
 
-  if p = nil then
+  // of others too, or a constant: a new array gets a copy
+  if (p = nil) or (PSizeInt(p)[-2] <> 1) then
   begin
-    if NewLen = 0 then begin PPointer(Result)^ := nil; Exit; end;
-    p := AllocMem(NewLen * ElSize + HeaderSize);
-    PSizeInt(p)[0] := 1;
-    PSizeInt(p)[1] := NewLen - 1;
-    PPointer(Result)^ := p + HeaderSize;
-    Exit;
-  end;
-
-  OldLen := PSizeInt(p)[-1] + 1;
-  p := p - HeaderSize;
-
-  // not owned (a constant, or a static array seen as an array), or shared:
-  // a new array gets a copy, an owner's reference is let go of
-  if (PSizeInt(p)^ < 0) or (PSizeInt(p)^ > 1) then
-  begin
-    if PSizeInt(p)^ > 1 then
-      {$IFDEF CPU64}InterlockedDecrement64(PSizeInt(p)^){$ELSE}InterlockedDecrement(PSizeInt(p)^){$ENDIF};
-    if NewLen = 0 then begin PPointer(Result)^ := nil; Exit; end;
-    NewP := AllocMem(NewLen * ElSize + HeaderSize);
-    PSizeInt(NewP)[0] := 1;
-    PSizeInt(NewP)[1] := NewLen - 1;
-    CopyLen := OldLen;
-    if NewLen < CopyLen then CopyLen := NewLen;
-    if CopyLen > 0 then Move((p + HeaderSize)^, (NewP + HeaderSize)^, CopyLen * ElSize);
-    PPointer(Result)^ := NewP + HeaderSize;
+    NewP := nil;
+    if NewLen > 0 then
+    begin
+      NewP := AllocMem(Size) + ARRAY_HEADER;
+      PSizeInt(NewP)[-2] := 1;
+      PSizeInt(NewP)[-1] := NewLen - 1;
+      if NewLen < OldLen then OldLen := NewLen;
+      if OldLen > 0 then Move(p^, NewP^, OldLen * ElSize);
+    end;
+    DropArray(p);
+    PPointer(Result)^ := NewP;
     Exit;
   end;
 
   // the last owner: in place
-  if NewLen = OldLen then begin PPointer(Result)^ := p + HeaderSize; Exit; end;
-  if NewLen = 0 then begin FreeMem(p); PPointer(Result)^ := nil; Exit; end;
-  q := p; NewSz := NewLen * ElSize + HeaderSize;
-  q := ReAllocMem(q, NewSz);
-  p := q;
-  PSizeInt(p)[0] := 1;
-  PSizeInt(p)[1] := NewLen - 1;
-  if NewLen > OldLen then FillByte((p + HeaderSize + OldLen * ElSize)^, (NewLen - OldLen) * ElSize, 0);
-  PPointer(Result)^ := p + HeaderSize;
+  p := p - ARRAY_HEADER;
+  if NewLen = 0 then
+  begin
+    FreeMem(p);
+    PPointer(Result)^ := nil;
+    Exit;
+  end;
+  if SizeInt(MemSize(p)) < Size then             p := ReallocMem(p, WithRoom(Size))
+  else if SizeInt(MemSize(p)) > 2 * Size + 64 then p := ReallocMem(p, Size);
+  p := p + ARRAY_HEADER;
+  PSizeInt(p)[-1] := NewLen - 1;
+  if NewLen > OldLen then FillChar(p[OldLen * ElSize], (NewLen - OldLen) * ElSize, 0);
+  PPointer(Result)^ := p;
 end;
 
 procedure _AtomicDecRef(const Params: PParamArray); cdecl;
 var p: PSizeInt;
 begin
-  p := PSizeInt(Pointer(Params^[0]^) - 2*SizeOf(SizeInt));
-  if p^ > 0 then  // skip rc=-1 (constants)
-    {$IFDEF CPU64}
-    InterlockedDecrement64(p^);
-    {$ELSE}
-    InterlockedDecrement(p^);
-    {$ENDIF}
+  p := PSizeInt(Pointer(Params^[0]^) - ARRAY_HEADER);
+  if p^ > 0 then InterlockedDecrement64(p^); // a constant keeps its -1
 end;
 
 
@@ -123,22 +132,11 @@ end;
 // The runtime class name of an object (TObject.ClassName): the header
 // before the fields holds the index of its class table, which carries the name.
 procedure _ClassNameOf(const Params: PParamArray; const Result: Pointer); cdecl;
-var
-  Obj, Interp, BC: Pointer;
-  ID: SizeInt;
+var Obj: Pointer;
 begin
   Obj := PPointer(Params^[0])^;
-  XprGetCurrentContext(Interp, BC);
-  if (Obj = nil) or (BC = nil) then
-  begin
-    PAnsiString(Result)^ := '';
-    Exit;
-  end;
-  ID := PSizeInt(Obj - 3*SizeOf(SizeInt))^;
-  if (ID < 0) or (ID > PBytecode(BC)^.ClassVMTs.High) then
-    PAnsiString(Result)^ := ''
-  else
-    PAnsiString(Result)^ := PBytecode(BC)^.ClassVMTs.Data[ID].Name;
+  if Obj = nil then PAnsiString(Result)^ := ''
+  else              PAnsiString(Result)^ := ClassOf(Obj)^.Name;
 end;
 
 procedure _AnsiRefcount(const Params: PParamArray; const Result: Pointer); cdecl;
@@ -227,12 +225,12 @@ end;
 
 procedure _FormatDateTime(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
-  AnsiString(Result^) := SysUtils.FormatDateTime(PAnsiString(Params^[0])^, Double(Params^[1]^));
+  AnsiString(Result^) := SysUtils.FormatDateTime(PAnsiString(Params^[0])^, Double(Params^[1]^), Plain);
 end;
 
 procedure _Sleep(const Params: PParamArray); cdecl;
 begin
-  Sleep(Int64(Params^[0]^));
+  if Int64(Params^[0]^) >= 0 then Sleep(Int64(Params^[0]^));
 end;
 
 // ------------------------------
@@ -250,7 +248,7 @@ end;
 
 procedure _FloatToStr(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
-  AnsiString(Result^) := FloatToStr(Double(Params^[0]^));
+  AnsiString(Result^) := FloatToStr(Double(Params^[0]^), Plain);
 end;
 
 procedure _PtrToStr(const Params: PParamArray; const Result: Pointer); cdecl;
@@ -265,7 +263,12 @@ end;
 
 procedure _Halt(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
-  raise EXprHalt.Create('Halt');
+  HaltProgram(0);
+end;
+
+procedure _HaltCode(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  HaltProgram(Int64(Params^[0]^));
 end;
 
 procedure _StrToIntDef(const Params: PParamArray; const Result: Pointer); cdecl;
@@ -280,12 +283,12 @@ end;
 
 procedure _StrToFloat(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
-  Double(Result^) := StrToFloatDef(PAnsiString(Params^[0])^, 0.0);
+  Double(Result^) := StrToFloatDef(PAnsiString(Params^[0])^, 0.0, Plain);
 end;
 
 procedure _StrToFloatDef(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
-  Double(Result^) := StrToFloatDef(PAnsiString(Params^[0])^, PDouble(Params^[1])^);
+  Double(Result^) := StrToFloatDef(PAnsiString(Params^[0])^, PDouble(Params^[1])^, Plain);
 end;
 
 // ------------------------------
@@ -324,7 +327,7 @@ end;
 // ------------------------------
 procedure _FormatInt(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
-  AnsiString(Result^) := Format(AnsiString(Params^[0]^), [Int64(Params^[1]^)]);
+  AnsiString(Result^) := Format(AnsiString(Params^[0]^), [Int64(Params^[1]^)], Plain);
 end;
 
 // A printf spec ('%.2f') goes to Format. Without a `%` the spec is a Pascal
@@ -332,14 +335,14 @@ end;
 procedure _FormatFloat(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
   if Pos('%', AnsiString(Params^[0]^)) > 0 then
-    AnsiString(Result^) := Format(AnsiString(Params^[0]^), [Double(Params^[1]^)])
+    AnsiString(Result^) := Format(AnsiString(Params^[0]^), [Double(Params^[1]^)], Plain)
   else
-    AnsiString(Result^) := FormatFloat(AnsiString(Params^[0]^), Double(Params^[1]^));
+    AnsiString(Result^) := FormatFloat(AnsiString(Params^[0]^), Double(Params^[1]^), Plain);
 end;
 
 procedure _FormatStr(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
-  AnsiString(Result^) := Format(AnsiString(Params^[0]^), [AnsiString(Params^[1]^)]);
+  AnsiString(Result^) := Format(AnsiString(Params^[0]^), [AnsiString(Params^[1]^)], Plain);
 end;
 
 // ------------------------------
@@ -395,12 +398,12 @@ end;
 
 procedure _Floor(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
-  Int64(Result^) := Floor(Double(Params^[0]^));
+  Int64(Result^) := Floor64(Double(Params^[0]^));
 end;
 
 procedure _Ceil(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
-  Int64(Result^) := Ceil(Double(Params^[0]^));
+  Int64(Result^) := Ceil64(Double(Params^[0]^));
 end;
 
 procedure _Round(const Params: PParamArray; const Result: Pointer); cdecl;
@@ -479,17 +482,17 @@ end;
 // -----------------------------------
 procedure _FileExists(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
-  Boolean(Result^) := SysUtils.FileExists(PAnsiString(Params^[0])^);
+  Boolean(Result^) := SysUtils.FileExists(Wide(Params^[0]));
 end;
 
 procedure _DirectoryExists(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
-  Boolean(Result^) := SysUtils.DirectoryExists(PAnsiString(Params^[0])^);
+  Boolean(Result^) := SysUtils.DirectoryExists(Wide(Params^[0]));
 end;
 
 procedure _DeleteFile(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
-  Boolean(Result^) := SysUtils.DeleteFile(PAnsiString(Params^[0])^);
+  Boolean(Result^) := SysUtils.DeleteFile(Wide(Params^[0]));
 end;
 
 procedure _ExtractFilePath(const Params: PParamArray; const Result: Pointer); cdecl;
@@ -504,13 +507,35 @@ end;
 
 // Text output without a line break, for Write-style statements (XTree_Write)
 procedure _WriteNoLn(const Params: PParamArray; const Result: Pointer); cdecl;
-var
-  Interp: ^TInterpreter;
-  Current, BC: Pointer;
 begin
-  XprGetCurrentContext(Current, BC);
-  Interp := Current;
-  Interp^.WriteOutput(PAnsiString(Params^[0])^, False);
+  CurrentThread()^.Owner.Write(PPChar(Params^[0])^, Length(PAnsiString(Params^[0])^), False);
+end;
+
+// The same, to stderr
+procedure _WriteError(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  CurrentThread()^.Owner.WriteError(PPChar(Params^[0])^, Length(PAnsiString(Params^[0])^));
+end;
+
+procedure _ParamCount(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int64(Result^) := High(CurrentThread()^.Owner.Arguments);
+  if Int64(Result^) < 0 then Int64(Result^) := System.ParamCount();
+end;
+
+procedure _ParamStr(const Params: PParamArray; const Result: Pointer); cdecl;
+var
+  Owner: TProgram;
+  i: Int64;
+begin
+  Owner := CurrentThread()^.Owner;
+  i     := Int64(Params^[0]^);
+  if (i = 0) or (Length(Owner.Arguments) = 0) then
+    AnsiString(Result^) := System.ParamStr(i)
+  else if (i > 0) and (i < Length(Owner.Arguments)) then
+    AnsiString(Result^) := Owner.Arguments[i]
+  else
+    AnsiString(Result^) := '';
 end;
 
 // Ordinal string comparison: <0, 0, >0
@@ -531,14 +556,12 @@ end;
 
 // Fixed-point float text with Decimals digits, right-aligned (Pascal `x:w:d`)
 procedure _FormatFixed(const Params: PParamArray; const Result: Pointer); cdecl;
-var S: AnsiString; W, D: Int64; FS: TFormatSettings;
+var S: AnsiString; W, D: Int64;
 begin
-  FS := DefaultFormatSettings;
-  FS.DecimalSeparator := '.';
   W := PInt64(Params^[1])^;
   D := PInt64(Params^[2])^;
   if D < 0 then D := 0;
-  S := FloatToStrF(PDouble(Params^[0])^, ffFixed, 18, D, FS);
+  S := FloatToStrF(PDouble(Params^[0])^, ffFixed, 18, D, Plain);
   if Length(S) < W then S := StringOfChar(' ', W - Length(S)) + S;
   PAnsiString(Result)^ := S;
 end;
@@ -553,7 +576,7 @@ var
   H: THandle;
 begin
   // read-only open, so read-only files work too
-  H := FileOpen(PAnsiString(Params^[0])^, fmOpenRead or fmShareDenyNone);
+  H := FileOpen(Wide(Params^[0]), fmOpenRead or fmShareDenyNone);
   if H = THandle(-1) then
     Int64(Result^) := -1
   else
@@ -565,68 +588,60 @@ end;
 
 procedure _ReadFile(const Params: PParamArray; const Result: Pointer); cdecl;
 var
-  Stream: TMemoryStream;
+  H: THandle;
   S: AnsiString;
+  Size, Done: Int64;
+  n: LongInt;
 begin
-  if SysUtils.FileExists(PAnsiString(Params^[0])^) then
+  S := '';
+  H := FileOpen(Wide(Params^[0]), fmOpenRead or fmShareDenyNone);
+  if H <> THandle(-1) then
   begin
-    Stream := TMemoryStream.Create;
-    try
-      Stream.LoadFromFile(PAnsiString(Params^[0])^);
-      SetLength(S, Stream.Size);
-      if Stream.Size > 0 then
-        Stream.ReadBuffer(S[1], Stream.Size);
-      AnsiString(Result^) := S;
-    finally
-      Stream.Free;
+    Size := FileSeek(H, Int64(0), fsFromEnd);
+    FileSeek(H, Int64(0), fsFromBeginning);
+    if Size > 0 then SetLength(S, Size);
+    Done := 0;
+    while Done < Size do
+    begin
+      n := FileRead(H, S[Done + 1], Min(Size - Done, 1 shl 30));
+      if n <= 0 then Break;
+      Inc(Done, n);
     end;
-  end else
-    AnsiString(Result^) := '';
+    SetLength(S, Done);
+    FileClose(H);
+  end;
+  AnsiString(Result^) := S;
+end;
+
+function PutFile(H: THandle; const S: AnsiString): Boolean;
+var
+  Done: Int64;
+  n: LongInt;
+begin
+  if H = THandle(-1) then Exit(False);
+  FileSeek(H, Int64(0), fsFromEnd);
+  Done := 0;
+  while Done < Length(S) do
+  begin
+    n := FileWrite(H, S[Done + 1], Min(Length(S) - Done, 1 shl 30));
+    if n <= 0 then Break;
+    Inc(Done, n);
+  end;
+  FileClose(H);
+  Result := Done = Length(S);
 end;
 
 procedure _WriteFile(const Params: PParamArray; const Result: Pointer); cdecl;
-var
-  Stream: TMemoryStream;
-  S: AnsiString;
 begin
-  Stream := TMemoryStream.Create;
-  try
-    S := PAnsiString(Params^[1])^;
-    if Length(S) > 0 then
-      Stream.WriteBuffer(S[1], Length(S));
-    try
-      Stream.SaveToFile(PAnsiString(Params^[0])^);
-      Boolean(Result^) := True;
-    except
-      Boolean(Result^) := False;
-    end;
-  finally
-    Stream.Free;
-  end;
+  Boolean(Result^) := PutFile(FileCreate(Wide(Params^[0])), PAnsiString(Params^[1])^);
 end;
 
 procedure _AppendFile(const Params: PParamArray; const Result: Pointer); cdecl;
-var
-  Stream: TMemoryStream;
-  S: AnsiString;
+var H: THandle;
 begin
-  Stream := TMemoryStream.Create;
-  try
-    if SysUtils.FileExists(PAnsiString(Params^[0])^) then
-      Stream.LoadFromFile(PAnsiString(Params^[0])^);
-    Stream.Position := Stream.Size;
-    S := PAnsiString(Params^[1])^;
-    if Length(S) > 0 then
-      Stream.WriteBuffer(S[1], Length(S));
-    try
-      Stream.SaveToFile(PAnsiString(Params^[0])^);
-      Boolean(Result^) := True;
-    except
-      Boolean(Result^) := False;
-    end;
-  finally
-    Stream.Free;
-  end;
+  H := FileOpen(Wide(Params^[0]), fmOpenWrite or fmShareDenyWrite);
+  if H = THandle(-1) then H := FileCreate(Wide(Params^[0]));
+  Boolean(Result^) := PutFile(H, PAnsiString(Params^[1])^);
 end;
 
 // -----------------------------------
@@ -725,7 +740,7 @@ end;
 
 procedure _LoadLib(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
-  Int64(Result^) := Int64(LoadLibrary(PAnsiString(Params^[0])^));
+  Int64(Result^) := Int64(LoadLibrary(Wide(Params^[0])));
 end;
 
 procedure _FreeLib(const Params: PParamArray); cdecl;
@@ -740,10 +755,8 @@ end;
 
 
 procedure _FreeCallback(const Params: PParamArray); cdecl;
-var FuncPtr: Pointer;
 begin
-  FuncPtr := Pointer(Params^[0]^);
-  XprUnregisterAndFreeClosure(FuncPtr);
+  FreeCallback(Pointer(Params^[0]^));
 end;
 
 

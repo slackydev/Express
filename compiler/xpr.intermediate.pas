@@ -16,7 +16,7 @@ unit xpr.Intermediate;
 }
 {
   Intermediate representation for Expr language
-  Simplified, generic operations before final bytecode lowering
+  Simplified, generic operations before LLVM's IR
 }
 {$I header.inc}
 

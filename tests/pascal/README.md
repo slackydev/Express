@@ -4,12 +4,9 @@ The Pascal frontend (`compiler/extra/xpr.pascalparser.pas`) aims to be close to
 [Lape](https://github.com/nielsAD/lape), with some Oxygene-inspired syntax, without
 changing the Express language. This folder measures that against Lape's own test suite.
 
-* `lape_conformance.sh <host> [outdir]` fetches Lape at a pinned commit (MPL-2.0, not
-  vendored), runs all 190 tests through `<host>`, and sorts them into PASS, WRONGOUT,
+* `lape_conformance.sh <xprc> [outdir]` fetches Lape at a pinned commit (MPL-2.0, not
+  vendored), runs all 190 tests through `<xprc>`, and sorts them into PASS, WRONGOUT,
   EXC, CRASH, TIMEOUT and SKIP.
-* `probe.lpr` is a minimal host for it: compile one file, run it, print `EXC: ...` on error.
-* `parseprobe.lpr` only parses: it prints PARSE-OK or the first error for each file given. All 25
-  units of `compiler/` parse (3 did before); compiling them is tracked in `tests/selfhost/`.
 * `lape_scope.txt` lists Lape tests left out by design, with the reason.
 * `regress/` holds our own Pascal regression tests (`name.pas` + expected `name.txt`);
   the runner includes them as `X_name`.

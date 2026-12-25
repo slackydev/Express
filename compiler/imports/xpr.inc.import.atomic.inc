@@ -27,7 +27,7 @@ var
 // FPC's Interlocked* order nothing on ARM. On x86 they do, and plain loads need no help.
 procedure AtomicFence(); inline;
 begin
-  {$IF not (defined(xpr_AtomicX86) or defined(EXPRESS))}
+  {$IFNDEF xpr_AtomicX86}
   ReadWriteBarrier();
   {$ENDIF}
 end;

@@ -526,7 +526,7 @@ begin
   Run('a method of a generic changed: its importer too',     MAIN, '101009610', 2, 2, 0, xlPascal);
 end;
 
-// The bytecode is the same as from the source, down to each operand
+// The LLVM IR is the same as from the source, down to each operand
 procedure TestSameCode();
 var
   Scripts: array[0..1] of TExpress;
@@ -547,15 +547,9 @@ begin
     Scripts[i].Compile('import ''code.xpr'' as C' + LineEnding + 'var Result := C::Fib(9)', Folder + 'program.xpr');
   end;
 
-  Same := (Scripts[1].UnitCache.Loaded = 1) and (Scripts[0].BC.Code.Size = Scripts[1].BC.Code.Size);
-  if Same then
-    for i := 0 to Scripts[0].BC.Code.High do
-    begin
-      Same := Same and (Scripts[0].BC.Code.Data[i].Code = Scripts[1].BC.Code.Data[i].Code);
-      for k := 0 to High(Scripts[0].BC.Code.Data[i].Args) do
-        Same := Same and (Scripts[0].BC.Code.Data[i].Args[k].Data.Arg = Scripts[1].BC.Code.Data[i].Args[k].Data.Arg);
-    end;
-  Check(Same, 'the same bytecode as from the source');
+  Same := (Scripts[1].UnitCache.Loaded = 1) and
+          (string.Join('', Scripts[0].LLVMText()) = string.Join('', Scripts[1].LLVMText()));
+  Check(Same, 'the same code as from the source');
   Scripts[0].Free();
   Scripts[1].Free();
 end;

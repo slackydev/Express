@@ -1,6 +1,6 @@
 unit testffi;
 // Calls between scripts and native code, with records of many sizes, arrays
-// and numbers: do both sides see the same? With the JIT off and on.
+// and numbers: do both sides see the same?
 
 {$i header.inc}
 
@@ -244,33 +244,29 @@ procedure Check(const What, Code, Want: string);
 var
   Script: TExpress;
   Good: Boolean;
-  JIT: string;
 begin
-  for JIT in ['off', 'max'] do
-  begin
-    Good   := False;
-    Script := TExpress.Create();
+  Good   := False;
+  Script := TExpress.Create();
+  try
     try
-      try
-        Script.Bind.AddVar('Good', @Good, Script.GetType(xtBool));
-        Script.Context.LibrarySearchPaths.Add('../../');
-        Script.Compile('{$jit ' + JIT + '}{$hints off}' + LineEnding + Code +
-                       'Good := got = ''' + Want + '''' + LineEnding +
-                       'if not Good then print got', 'ffi.xpr', xlExpress);
-        Script.Run();
-      except
-        on E: Exception do WriteLn(E.Message);
-      end;
-    finally
-      Script.Free();
+      Script.Bind.AddVar('Good', @Good, Script.GetType(xtBool));
+      Script.Context.LibrarySearchPaths.Add('../../');
+      Script.Compile('{$hints off}' + LineEnding + Code +
+                     'Good := got = ''' + Want + '''' + LineEnding +
+                     'if not Good then print got', 'ffi.xpr', xlExpress);
+      Script.Run();
+    except
+      on E: Exception do WriteLn(E.Message);
     end;
-    if Good then
-      WriteLn('passed: ', What, ', JIT ', JIT)
-    else
-    begin
-      WriteLn('FAIL: ', What, ', JIT ', JIT, ', not `', Want, '`');
-      Inc(Failed);
-    end;
+  finally
+    Script.Free();
+  end;
+  if Good then
+    WriteLn('passed: ', What)
+  else
+  begin
+    WriteLn('FAIL: ', What, ', not `', Want, '`');
+    Inc(Failed);
   end;
 end;
 

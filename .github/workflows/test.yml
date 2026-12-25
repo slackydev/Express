@@ -1,6 +1,6 @@
 name: test
 
-on: 
+on:
   push:
     branches:
       - '**'
@@ -8,79 +8,53 @@ on:
     branches:
       - '**'
 
+env:
+  LLVM: clang+llvm-23.1.7-x86_64-pc-windows-msvc
+  LLVM_SHA256: 525654af41500b4ead89a02f1657d23fc1351ffb3950a936155fd19bf77c5322
+
 jobs:
   build:
-    name: ${{ matrix.config.name }}
-    runs-on: ${{ matrix.config.runs-on }}
+    name: Win64
+    runs-on: windows-latest
     defaults:
       run:
         shell: bash
-    strategy:
-      fail-fast: false
-      matrix:
-        config:  
-          - name: Win64
-            runs-on: windows-latest
-            fpclazup-url: https://github.com/LongDirtyAnimAlf/Reiniero-fpcup/releases/download/v2.4.0g/fpclazup-x86_64-win64.exe
-            fpclazup-lazcommit: 98f9c7a7a102139e43b39050ebbb5c48d805f59f # 4.4
-            fpclazup-fpccommit: d3a5f442eeff766a60cd7177536a9db7cc54875c # 3.2.4
 
-          - name: Win32
-            runs-on: windows-latest
-            lazbuild-args: --cpu=i386 --os=win32
-            libffi: compiler/ffi/bin/win32/libffi.dll # the runner has a 64-bit one only
-            fpclazup-url: https://github.com/LongDirtyAnimAlf/Reiniero-fpcup/releases/download/v2.4.0g/fpclazup-x86_64-win64.exe
-            fpclazup-lazcommit: 98f9c7a7a102139e43b39050ebbb5c48d805f59f # 4.4
-            fpclazup-fpccommit: d3a5f442eeff766a60cd7177536a9db7cc54875c # 3.2.4
-
-          - name: Linux64
-            runs-on: ubuntu-24.04
-            fpclazup-url: https://github.com/LongDirtyAnimAlf/Reiniero-fpcup/releases/download/v2.4.0g/fpclazup-x86_64-linux
-            fpclazup-lazcommit: 98f9c7a7a102139e43b39050ebbb5c48d805f59f # 4.4
-            fpclazup-fpccommit: d3a5f442eeff766a60cd7177536a9db7cc54875c # 3.2.4
-
-          - name: Linux arm64
-            runs-on: ubuntu-22.04-arm
-            fpclazup-url: https://github.com/LongDirtyAnimAlf/Reiniero-fpcup/releases/download/v2.4.0g/fpclazup-aarch64-linux
-            fpclazup-lazcommit: 98f9c7a7a102139e43b39050ebbb5c48d805f59f # 4.4
-            fpclazup-fpccommit: d3a5f442eeff766a60cd7177536a9db7cc54875c # 3.2.4
-
-          - name: Linux64 (TRUNK)
-            runs-on: ubuntu-24.04
-            fpclazup-url: https://github.com/LongDirtyAnimAlf/Reiniero-fpcup/releases/download/v2.4.0g/fpclazup-x86_64-linux
-            fpclazup-lazcommit: 81a57f493bb83fb7109d121aaf71e8a2dae4d18f # 4.4
-            fpclazup-fpccommit: 148b153fae26321e36bd08649d6d5d13114de24c # trunk
-
-          # - name: Linux arm64 (TRUNK)
-          #   runs-on: ubuntu-24.04-arm
-          #   fpclazup-url: https://github.com/LongDirtyAnimAlf/Reiniero-fpcup/releases/download/v2.4.0g/fpclazup-aarch64-linux
-          #   fpclazup-lazcommit: 81a57f493bb83fb7109d121aaf71e8a2dae4d18f # 4.4
-          #   fpclazup-fpccommit: 148b153fae26321e36bd08649d6d5d13114de24c # trunk
-    
     steps:
       - uses: actions/checkout@v6.0.1
-        with: 
-          submodules: true
 
-      - name: Install Custom Lazarus
+      # Free Pascal makes xprc, and the hosts of tests/runtests
+      - name: Install Free Pascal
         uses: ollydev/setup-lazarus@v4
         with:
-          fpclazup-url: ${{ matrix.config.fpclazup-url }}
-          fpclazup-lazcommit: ${{ matrix.config.fpclazup-lazcommit }}
-          fpclazup-fpccommit: ${{ matrix.config.fpclazup-fpccommit }}
-          
-      - name: Build
-        run: |
-          cd tests/runtests/
-          lazbuild ${{ matrix.config.lazbuild-args }} runtests.lpi
-          lazbuild ${{ matrix.config.lazbuild-args }} plugin/testplugin.lpi
+          fpclazup-url: https://github.com/LongDirtyAnimAlf/Reiniero-fpcup/releases/download/v2.4.0g/fpclazup-x86_64-win64.exe
+          fpclazup-lazcommit: 98f9c7a7a102139e43b39050ebbb5c48d805f59f # 4.4
+          fpclazup-fpccommit: d3a5f442eeff766a60cd7177536a9db7cc54875c # 3.2.4
 
-      - name: Copy libffi
-        if: matrix.config.libffi
-        run: cp ${{ matrix.config.libffi }} tests/runtests/libffi-8.dll
+      - name: Install LLVM
+        run: |
+          curl -fsSL -o llvm.tar.zst "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/$LLVM.tar.zst"
+          echo "$LLVM_SHA256  llvm.tar.zst" | sha256sum -c
+          # it was packed with a window of 1 GB, more than zstd takes unasked
+          zstd -dc --long=30 llvm.tar.zst | tar -xf - -C "$(cygpath "$RUNNER_TEMP")"
+          echo "XPR_LLVM=$(cygpath -w "$RUNNER_TEMP/$LLVM/bin")" >> "$GITHUB_ENV"
+          echo "XPR_HOME=$(cygpath -w "$PWD")" >> "$GITHUB_ENV"
+
+      - name: Build xprc
+        run: |
+          mkdir -p bin
+          # setup-lazarus puts only lazbuild on the PATH
+          FPC="$(cygpath "$RUNNER_TEMP")/fpclazup/fpc/bin/x86_64-win64/fpc.exe"
+          "$FPC" -O2 -Fucompiler -Fucompiler/extra -Fucompiler/imports -Ficompiler -FUbin -FEbin xprc.pas
 
       - name: Test
-        continue-on-error: ${{ contains(matrix.runs-on, '-arm') }}
         run: |
-          cd tests/runtests/
-          ./runtests*
+          bin/xprc tests/run_tests.xpr
+          tests/diagnostics/check.sh bin/xprc.exe
+
+      - name: Test hosts
+        run: |
+          cd tests/runtests
+          lazbuild runtests.lpi
+          lazbuild plugin/testplugin.lpi
+          ./all.sh ./runtests

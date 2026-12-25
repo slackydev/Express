@@ -1083,6 +1083,7 @@ type
   // Strings and chars are written as they are, other values through ToStr.
   XTree_Write = class(XTree_Print)
     NewLine: Boolean;
+    ToError: Boolean;             // to stderr
     ToText: string;               // the method that makes a value a string
     Widths, Decimals: XNodeArray; // parallel to Args; nil entries = none
     Target: XTree_Node;           // WriteStr(Target, ...): the text goes there
@@ -1144,8 +1145,7 @@ uses
   xpr.Langdef,
   xpr.MagicIntrinsics,
   xpr.Dictionary,
-  xpr.ffi,
-  xpr.libffi,
+  xpr.Native,
   xpr.Linker,
   Math, Variants;
 
@@ -1895,6 +1895,7 @@ begin
   astnode.Compile(NullResVar, [cfRootBody]);
 
   // FINALLY ->
+  astnode.Emit(GetInstr(icDecTry, []), astnode.ctx.CurrentDocPos());
   astnode.ctx.PatchArg(tryFinallyPatch, ia1, astnode.ctx.CodeSize());
 
   // Units' finalization sections, the last imported first. This is where
@@ -2294,24 +2295,6 @@ var
 begin
   setting := ctx.CurrentSetting(Self.FSettings);
 
-  if Self.Values.Get('jit', value) then
-  begin
-    strval := XprCase(VarToStr(value));
-    if (strval = 'full') then
-      setting.JIT := 3;
-    if (strval = 'max') or (strval='true') or (strval = 'on') then
-      setting.JIT := 2;
-    if (strval = 'low') then
-      setting.JIT := 1;
-    if (strval = 'off') or (strval='false') then
-      setting.JIT := 0;
-
-    if (strval = 'auto') then
-      setting.JIT := JIT_AUTO;
-
-    if (Length(strval) = 1) and (strval[1] in ['0','1','2','3','4']) then  setting.JIT := StrToInt(strval);
-  end;
-
   if Self.Values.Get('r', value) or Self.Values.Get('rangechecks', value)  then
   begin
     strval := XprCase(VarToStr(value));
@@ -2331,12 +2314,6 @@ begin
     strval := XprCase(VarToStr(value));
     if (strval = 'on')  or (strval = 'true')  or (strval='1') then setting.InlineMarked:=True;
     if (strval = 'off') or (strval = 'false') or (strval='0') then setting.InlineMarked:=False;
-  end;
-
-  if Self.Values.Get('regcost', value)  then
-  begin
-    strval := VarToStr(value);
-    setting.JITPenalty:=StrToIntDef(strval,0);
   end;
 
   ctx.PushSettingOverride(setting);
@@ -2661,7 +2638,7 @@ begin
     // `!` cannot be written in a name, so no other code can reach these
     // (the number is of the unit, so it is the same in every compile)
     PrivNS := ctx.CurrentNamespace + '!' + XprCase(UnitIdent) +
-      IntToStr(HashText(ctx.Units[ctx.CurrentUnit].Name + '|' + ctx.Units[ctx.CurrentUnit].Key)) + '::';
+      UIntToStr(HashText(ctx.Units[ctx.CurrentUnit].Name + '|' + ctx.Units[ctx.CurrentUnit].Key)) + '::';
   end;
 
   MarkHeaders();
@@ -5124,9 +5101,67 @@ end;
     On any use except ASGN: emit a DEREF to Temp, use the Temp for the operation
     On store: emit a specialized store operation that dereferences
 *)
+{
+  A nested routine gets what it uses of the routines around it as parameters of
+  the same name, behind its own. A routine that calls it hands them on. It may
+  have a variable of that name itself:
+
+    function Outer(): Integer;
+      procedure Fail(); begin Result := -1; end;
+      function Part(): String; begin Result := 'x'; Fail(); end;
+
+  Part has the Result of Outer as another parameter then, by the name `result@2`:
+  that of the variable, and the scope of the routine that has it.
+}
+
+// Whose variable a captured name is, seen from the current routine
+function CaptureScope(const Name: string; ctx: TCompilerContext): Int32;
+var
+  i: Int32;
+  Current: XType_Method;
+begin
+  i := Pos('@', Name);
+  if i > 0 then Exit(StrToInt(Copy(Name, i + 1, Length(Name) - i)));
+
+  Result := ctx.Scope;
+  if not (ctx.GetCurrentMethod() is XType_Method) then Exit;
+  Current := XType_Method(ctx.GetCurrentMethod());
+  for i := 0 to High(Current.CaptureScopes) do
+    if (Current.RealParamcount + i <= High(Current.ParamNames)) and
+       (XprCase(Current.ParamNames[Current.RealParamcount + i]) = Name) then
+      Exit(Current.CaptureScopes[i]);
+end;
+
+function WithoutScope(const Name: string): string;
+begin
+  Result := XprCase(Name);
+  if Pos('@', Result) > 0 then Result := Copy(Result, 1, Pos('@', Result) - 1);
+end;
+
+// The variable of that name in the routine at Scope, as the current one calls it
+function CapturedName(const Name: string; Scope: Int32; ctx: TCompilerContext): string;
+var Other: string;
+begin
+  Result := WithoutScope(Name);
+  if Scope = ctx.Scope then Exit;
+  Other := Result + '@' + IntToStr(Scope);
+  if ctx.TryGetVar(Other) <> NullResVar then Result := Other;
+end;
+
+// What a call of M from the current routine has to give for a parameter behind
+// the real ones
+function HiddenArgument(M: XType_Method; Param: Int32; ctx: TCompilerContext): string;
+begin
+  Result := M.ParamNames[Param];
+  Param  := Param - M.RealParamcount;
+  if Param <= High(M.CaptureScopes) then
+    Result := CapturedName(Result, M.CaptureScopes[Param], ctx);
+end;
+
 function XTree_Function.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
   method: XType_Method;
+  captureScopes: array of Int32;
 
   procedure AddSelf();
   var
@@ -5270,10 +5305,12 @@ var
     SetLength(ArgTypes, oldLen + Length(capturedNames));
     SetLength(ArgNames, oldLen + Length(capturedNames));
     SetLength(ArgPass,  oldLen + Length(capturedNames));
+    SetLength(captureScopes, Length(capturedNames));
 
     for i := 0 to High(capturedNames) do
     begin
-      capturedVar := ctx.TryGetVar(capturedNames[i]);
+      captureScopes[i] := CaptureScope(capturedNames[i], ctx);
+      capturedVar := ctx.TryGetVar(CapturedName(capturedNames[i], captureScopes[i], ctx));
       ArgTypes[oldLen + i] := capturedVar.VarType;
       ArgNames[oldLen + i] := capturedNames[i];
 
@@ -5313,6 +5350,7 @@ var
 begin
   if PreCompiled then
     Exit(methodVar);
+  captureScopes := nil;
   Self.UnitID := ctx.CurrentUnit;
 
   Self.ProcessAnnotations();
@@ -5385,6 +5423,7 @@ begin
   if method.ClassMethod and not (SelfType is XType_Class) then
     ctx.RaiseException('`virtual` and `override` only apply to methods of a class', FDocPos);
   method.RealParamcount := numRealParameters;
+  method.CaptureScopes  := captureScopes;
   if not Self.FSettings.NoCallbacks or Self.Values.Contains('native') then
     method.CallingConvention := Self.CallingConvention;
   method.AccessStyle    := EMethodType.mtMethod;
@@ -5510,13 +5549,19 @@ var
       Result := SelfType.Name + '.' + Result;
   end;
 
+  // For POP and POPH, of the parameter i: 2 for a variable that it captured, else 0.
+  // The result's has a 1
+  function Kind(): TXprVar;
+  begin
+    Result := Immediate(2 * Ord(i >= XType_Method(Self.MethodVar.VarType).RealParamcount));
+  end;
+
   function FFICall(): TXprVar;
   var
     nativeStr, libName, symName: string;
     p, ABI: Int32;
     Consts: string;
-    Addr, Structs: Pointer;
-    Resolved: Boolean;
+    Addr: Pointer;
     Import: PXprNativeImport;
   begin
     // nativeVal already resolved in outer scope
@@ -5532,29 +5577,13 @@ var
       symName := Self.Name;
     end;
 
-    if not FFILoaded() then
-      ctx.RaiseException('FFI module is not loaded!');
-
+    // The program finds a library's function when it first calls it, on the
+    // machine it runs on
     Import := AllocMem(SizeOf(TXprNativeImport));
     if libName = HOST_FFI_LIBRARY then
     begin
-      Addr     := ctx.HostImport(symName, FDocPos, ABI, Consts);
-      Resolved := XprBuildHostImport(Import^, Addr, XType_Method(Self.MethodVar.VarType), TFFIABI(ABI), Consts, Structs);
-    end else
-      Resolved := XprResolveImport(Import^, libName, symName,
-                                   XType_Method(Self.MethodVar.VarType),
-                                   StrToABI(XType_Method(Self.MethodVar.VarType).CallingConvention),
-                                   Structs);
-    if Structs <> nil then
-      ctx.Intermediate.AddNativeImport(Structs); // freed with the others
-    if not Resolved then
-    begin
-      Addr := Import^.Func; // it was found
-      FreeMem(Import);
-      if Addr <> nil then
-        ctx.RaiseExceptionFmt('Cannot call `%s`: it takes or returns a packed record by value', [Self.Name], FDocPos);
-      ctx.RaiseExceptionFmt('Could not load "%s" from "%s"',
-                            [symName, libName], FDocPos);
+      Addr := ctx.HostImport(symName, FDocPos, ABI, Consts);
+      XprHostImport(Import^, Addr, Consts);
     end;
 
     ctx.Intermediate.AddNativeImport(Import);
@@ -5625,7 +5654,7 @@ begin
         ctx.Variables.Data[ptrIdx].Reference := True;
         ctx.Variables.Data[ptrIdx].VarType   := ArgTypes[i];
         ptrVar := ctx.Variables.Data[ptrIdx];
-        Self.Emit(GetInstr(icPOPH, [ptrVar, Immediate(ptrVar.VarType.Size)]), Self.FDocPos); // the size: for the JIT
+        Self.Emit(GetInstr(icPOPH, [ptrVar, Immediate(ptrVar.VarType.Size), Kind()]), Self.FDocPos);
       end else
       begin
         // Note: Trigger IncRef here by using a temp, then assigning to var
@@ -5634,7 +5663,7 @@ begin
         if arg.IsManaged(ctx) then
         begin
           tmpVar := ctx.GetTempVar(arg.VarType);
-          Self.Emit(GetInstr(icPOP, [Immediate(arg.VarType.Size), tmpVar]), FDocPos);
+          Self.Emit(GetInstr(icPOP, [Immediate(arg.VarType.Size), tmpVar, Kind()]), FDocPos);
 
           // Assign triggers refcounting and cleanup, we disable cleanup though
           with XTree_Assign.Create(op_Asgn, nil, nil, ctx, FDocPos) do
@@ -5648,7 +5677,7 @@ begin
           end;
         end else
         begin
-          Self.Emit(GetInstr(icPOP, [Immediate(arg.VarType.Size), arg]), FDocPos);
+          Self.Emit(GetInstr(icPOP, [Immediate(arg.VarType.Size), arg, Kind()]), FDocPos);
         end;
         InitStaticSlot(Self, arg);
       end;
@@ -5661,7 +5690,7 @@ begin
       ctx.Variables.Data[ptrIdx].Reference := True;
       ctx.Variables.Data[ptrIdx].VarType   := Self.ResType();
       ptrVar := ctx.Variables.Data[ptrIdx];
-      Self.Emit(GetInstr(icPOPH, [ptrVar, Immediate(ptrVar.VarType.Size)]), Self.FDocPos);
+      Self.Emit(GetInstr(icPOPH, [ptrVar, Immediate(ptrVar.VarType.Size), Immediate(1)]), Self.FDocPos);
     end;
 
     tryExceptPatch := Self.Emit(GetInstr(icIncTry, [NullVar]), Self.FDocPos);
@@ -6136,6 +6165,7 @@ var
         XType_Method(Result).AccessStyle     := TM.AccessStyle;
         XType_Method(Result).IsNested        := TM.IsNested;
         XType_Method(Result).NestingLevel    := TM.NestingLevel;
+        XType_Method(Result).CaptureScopes   := TM.CaptureScopes;
         XType_Method(Result).IsAutocast      := TM.IsAutocast;
         ctx.AddManagedType(Result);
         Exit;
@@ -6804,7 +6834,7 @@ begin
     // C. Loop through the captured variables and assign their addresses to the array elements.
     for i := 0 to NumCaptured - 1 do
     begin
-      argName := method.ParamNames[method.RealParamcount + i];
+      argName := HiddenArgument(method, method.RealParamcount + i, ctx);
 
       // Create and compile the assignment.
       with XTree_Assign.Create(op_Asgn, nil, nil, ctx, FDocPos) do
@@ -8230,6 +8260,7 @@ var
   Func: TXprVar;
   FuncType: XType_Method;
   SelfVar: TXprVar;
+  Pushed: Int32;
 
   // If this is reached, we KNOW the overload MUST exist.
   // The method has been resolved, it would not resolve otherwise.
@@ -8295,6 +8326,7 @@ var
       end;
       if SelfVar.Reference then Self.Emit(GetInstr(icPUSHREF, [SelfVar]), FDocPos)
       else                      Self.Emit(GetInstr(icPUSH,    [SelfVar]), FDocPos);
+      Inc(Pushed);
     end;
 
     // -- Pass 1: build resolvedArgs[0..RealParamcount-1] -------------------
@@ -8413,6 +8445,7 @@ var
 
       if finalArg.Reference then Self.Emit(GetInstr(icPUSHREF, [finalArg]), FDocPos)
       else                        Self.Emit(GetInstr(icPUSH,    [finalArg]), FDocPos);
+      Inc(Pushed);
     end;
 
     if not (func.VarType is XType_Lambda) then
@@ -8420,7 +8453,7 @@ var
       // implicit captured args
       for i := FuncType.RealParamcount to High(FuncType.Params) do
       begin
-        with XTree_Identifier.Create(FuncType.ParamNames[i], FContext, FDocPos) do
+        with XTree_Identifier.Create(HiddenArgument(FuncType, i, ctx), FContext, FDocPos) do
         try
           FSettings := ctx.CurrentSetting(Self.FSettings);
           finalArg := Compile(NullResVar, Flags);
@@ -8429,9 +8462,11 @@ var
         end;
         if finalArg.Reference then Self.Emit(GetInstr(icPUSHREF, [finalArg]), FDocPos)
         else                       Self.Emit(GetInstr(icPUSH,    [finalArg]), FDocPos);
+        Inc(Pushed);
       end;
     end else
     begin
+      Inc(Pushed); // the closure: it stands for all that it captured
       if Func <> NullResVar then
         Self.Emit(GetInstr(icPUSH_CLOSURE, [Func]), FDocPos)
       else
@@ -8559,7 +8594,6 @@ var
   err_str: string;
   i: Int32;
   Import: PXprNativeImport;
-  Structs: Pointer;
   paramOffset, expectedArgs: Int32;
 begin
   if StaticRewrite() then
@@ -8568,6 +8602,7 @@ begin
   Result := NullResVar;
   Func   := NullResVar;
   SelfVar := NullVar;
+  Pushed  := 0;
 
   // --- Might be a type cast or a magic intrinsic
   // --- These must take priority
@@ -8726,6 +8761,7 @@ begin
       ctx.VarToDefault(Result);
 
     Self.Emit(GetInstr(icPUSH, [Result]), FDocPos);
+    Inc(Pushed);
   end;
 
   PushArgsToStack();
@@ -8741,21 +8777,12 @@ begin
   begin
     // Dynamic FFI path.
     // PushArgsToStack() already did the right thing:
-    // Now push the function pointer itself last, so the interpreter
-    // can pop it before dispatching to XprCallImport.
+    // Now push the function pointer itself last
     // (a global routine variable, read inside a function: from the globals)
     if Func.IsGlobal then Func.MemPos := mpGlobal;
     Self.Emit(GetInstr(icPUSH, [Func]), FDocPos);
 
     Import := AllocMem(SizeOf(TXprNativeImport));
-    if not XprBuildImportCIF(Import^, FuncType, StrToABI(FuncType.CallingConvention), Structs) then
-    begin
-      FreeMem(Import);
-      if Structs <> nil then FreeMem(Structs);
-      ctx.RaiseException('Cannot call it: it takes or returns a packed record by value', FDocPos);
-    end;
-    if Structs <> nil then
-      ctx.Intermediate.AddNativeImport(Structs); // freed with the others
     ctx.Intermediate.AddNativeImport(Import);
     ctx.NoteNativeImport(Import, '', '', FuncType);
 
@@ -8767,13 +8794,16 @@ begin
   end
   else if FuncType.ClassMethod then
   begin
-    Self.Emit(GetInstr(icINVOKE_VIRTUAL, [Immediate(FuncType.GetVMTIndex()), Immediate(totalSlots), Immediate(Ord(FuncType.ReturnType <> nil))]), FDocPos);
+    Self.Emit(GetInstr(icINVOKE_VIRTUAL, [Immediate(FuncType.GetVMTIndex()), Immediate(totalSlots), Immediate(Ord(FuncType.ReturnType <> nil)),
+      ctx.RegConst(FuncType.Signature())]), FDocPos);
   end else if Func.MemPos = mpHeap then
-    Self.Emit(GetInstr(icINVOKEX, [Func, Immediate(totalSlots), Immediate(Ord(FuncType.ReturnType <> nil))]), FDocPos)
+    Self.Emit(GetInstr(icINVOKEX, [Func, Immediate(totalSlots), Immediate(Ord(FuncType.ReturnType <> nil)),
+      ctx.RegConst(FuncType.Signature())]), FDocPos)
   else
   begin
     if Func.IsGlobal then Func.MemPos := mpGlobal;
-    Self.Emit(GetInstr(icINVOKE, [Func, debug_name_id]), FDocPos);
+    // how many values were pushed for it, and what they are (see xpr.llvm)
+    Self.Emit(GetInstr(icINVOKE, [Func, debug_name_id, Immediate(Pushed), ctx.RegConst(FuncType.Signature())]), FDocPos);
   end;
 
 end;
@@ -11087,7 +11117,7 @@ begin
 end;
 
 (*
-  It doesn't emit bytecode directly.
+  It doesn't emit code directly.
   Instead, it builds an equivalent C-style XTree_For node and then compiles that.
   This is the "desugaring" process.
 *)
@@ -11759,7 +11789,7 @@ begin
 
   case op of
     op_Add:
-      Exit(Left.Compile(Dest, Flags)); // Unary plus is a no-op at bytecode level
+      Exit(Left.Compile(Dest, Flags)); // Unary plus is a no-op
 
     op_Addr:
       begin
@@ -13737,7 +13767,7 @@ begin
     Exit(NullResVar);
   end;
 
-  // optimize by rewriting the bytecode a tad
+  // optimize by rewriting the code a tad
   if TryNoMOV() then
     Exit;
 
@@ -13803,6 +13833,11 @@ end;
   Compiles the print statement, generating intermediate code to print the first argument.
   Note: This implementation only prints the first argument.
 *)
+const
+  // of the system that the program is for. LineEnding is that of the one this
+  // compiler was made by: #10 when that is Express
+  OUTPUT_LINE_END = {$IFDEF WINDOWS}#13#10{$ELSE}#10{$ENDIF};
+
 function XTree_Print.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
   i: Int32;
@@ -15562,7 +15597,9 @@ begin
 
   if combined = nil then
   begin
-    if Self.NewLine then
+    if Self.ToError and Self.NewLine then
+      Call(SYSTEM_NS + '__WriteError', [XTree_String.Create(OUTPUT_LINE_END, ctx, FDocPos)]).Compile(NullResVar, Flags)
+    else if Self.NewLine then
       Self.Emit(GetInstr(icPRINT, [NullResVar, Immediate(0)]), FDocPos);
     Exit(NullVar);
   end;
@@ -15573,7 +15610,12 @@ begin
 
   if Self.Target <> nil then
     XTree_Assign.Create(op_Asgn, Self.Target, combined, ctx, FDocPos).Compile(NullResVar, Flags)
-  else if Self.NewLine then
+  else if Self.ToError then
+  begin
+    if Self.NewLine then
+      combined := XTree_BinaryOp.Create(op_Add, combined, XTree_String.Create(OUTPUT_LINE_END, ctx, FDocPos), ctx, FDocPos);
+    Call(SYSTEM_NS + '__WriteError', [combined]).Compile(NullResVar, Flags);
+  end else if Self.NewLine then
   begin
     combinedVar := combined.Compile(NullResVar, Flags);
     if combinedVar.Reference then
@@ -15589,6 +15631,7 @@ function XTree_Write.Copy(): XTree_Node;
 begin
   Result := XTree_Write.Create(CopyNodeArray(Self.Args), Self.NewLine, FContext, FDocPos);
   XTree_Write(Result).ToText   := Self.ToText;
+  XTree_Write(Result).ToError  := Self.ToError;
   XTree_Write(Result).Widths   := CopyNodeArray(Self.Widths);
   XTree_Write(Result).Decimals := CopyNodeArray(Self.Decimals);
   if Self.Target <> nil then XTree_Write(Result).Target := Self.Target.Copy();
@@ -15638,6 +15681,32 @@ var
   Declared: TCaptureNameSet;
   Captured: TCaptureNameSet;
 
+  // What a nested routine that Func calls needs
+  procedure IncludeHidden(M: XType_Method; Param: Int32);
+  var
+    Name: string;
+    n: Int32;
+  begin
+    Name := WithoutScope(M.ParamNames[Param]);
+    n    := Param - M.RealParamcount;
+    if n > High(M.CaptureScopes) then
+    begin
+      if not Declared.Contains(Name) then Captured.Include(Name);
+    end
+    else if Declared.Contains(Name) or (CaptureScope(Name, ctx) <> M.CaptureScopes[n]) then
+      Captured.Include(Name + '@' + IntToStr(M.CaptureScopes[n]))
+    else
+      Captured.Include(Name);
+  end;
+
+  // What a routine inside Func needs: not what it has from Func itself
+  procedure IncludeInner(const Names: TStringArray);
+  var i: Int32;
+  begin
+    for i := 0 to High(Names) do
+      if not Declared.Contains(Names[i]) then Captured.Include(Names[i]);
+  end;
+
   procedure Scan(Node: XTree_Node);
   var
     i, j, l: Int32;
@@ -15671,8 +15740,7 @@ var
             TM := XType_Method(found.VarType);
             if TM.RealParamcount < Length(TM.Params) then
               for j := TM.RealParamcount to High(TM.Params) do
-                if not Declared.Contains(XprCase(TM.ParamNames[j])) then
-                  Captured.Include(XprCase(TM.ParamNames[j]));
+                IncludeHidden(TM, j);
             if (not found.IsGlobal) and
                (not (found.MemPos in [mpUnknown, mpHeap, mpConst, mpGlobal])) then
               Captured.Include(cased);
@@ -15706,11 +15774,7 @@ var
         DeepList := ScanFunctionCaptures(XTree_ClosureFunction(Node).ClosureFunction, ctx)
       else
         DeepList := ScanFunctionCaptures(XTree_Function(Node), ctx);
-
-      l := Length(Captured.Items);
-      SetLength(Captured.Items, Length(Captured.Items)+Length(DeepList));
-      for i:=0 to High(DeepList) do
-        Captured.Items[i+l] := DeepList[i];
+      IncludeInner(DeepList);
     end;
 
 
@@ -15739,11 +15803,7 @@ var
       for i:=0 to High(XTree_ClassDecl(Node).Methods) do
       begin
         DeepList := ScanFunctionCaptures(XTree_Function(XTree_ClassDecl(Node).Methods[i]), ctx);
-
-        l := Length(Captured.Items);
-        SetLength(Captured.Items, Length(Captured.Items)+Length(DeepList));
-        for j:=0 to High(DeepList) do
-          Captured.Items[j+l] := DeepList[j];
+        IncludeInner(DeepList);
       end;
     end;
 

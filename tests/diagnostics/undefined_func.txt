@@ -1,4 +1,4 @@
-EXC: ExpressError: tests/diagnostics/undefined_func.xpr:3:7: error: Function `Compte` is not defined; did you mean `Compute`?
+tests/diagnostics/undefined_func.xpr:3:7: error: Function `Compte` is not defined; did you mean `Compute`?
   3 | print Compte(1)
     |       ^~~~~~
 --- stderr
