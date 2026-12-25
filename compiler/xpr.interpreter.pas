@@ -176,6 +176,13 @@ type
     hoReraise   // RET_RAISE, of a native body
   );
 
+  PCallbackError = ^TCallbackError; // see TInterpreter.KeepCallbackError
+  TCallbackError = record
+    Obj: Pointer; // the exception, with the callback's reference to it
+    Trace: array[0..MAX_ERROR_TRACE-1] of PBytecodeInstruction;
+    TraceCount: Int32;
+  end;
+
   TInterpreter = record
     MemBases: array[EMemPos] of PByte;
     ArgStack: TArgStack;
@@ -261,6 +268,13 @@ type
     OnOutput: TOutputEvent;
     OnRuntimeError: TRuntimeErrorEvent;
 
+    // An error in a callback can't unwind through the C function that called
+    // it. It waits at the interpreter that called C, and is raised there when
+    // the C function has returned.
+    IsCallback: Boolean;            // runs a callback, nothing else
+    InNativeCall: Boolean;          // it is in a native function now
+    CallbackError: PCallbackError;  // what waits, nil for none
+
     procedure StackInit(Stack: TStackArray; StackPos: SizeInt);
     function GetProgramCounter(): Int32;
     procedure SetProgramCounter(pc: Int32);
@@ -310,7 +324,10 @@ type
 
     // error handling
     function BuildStackTraceString(const BC: TBytecode): string;
-    procedure TranslateNativeException(const FpcException: Exception);
+    procedure TranslateNativeException(const FpcException: Exception; Loc: PBytecodeInstruction);
+    procedure KeepCallbackError(var Callback: TInterpreter);
+    procedure RaiseCallbackError(Loc: PBytecodeInstruction);
+    procedure DropCallbackError();
     procedure RaiseFromTemplate(Template: Pointer; const Message: string);
     procedure ReleaseException(var Obj: Pointer);
     function GetCurrentExceptionString(): string;
@@ -849,6 +866,9 @@ begin
   OnOutput := nil;
   OnRuntimeError := nil;
   PauseRequested := False;
+  IsCallback     := False;
+  InNativeCall   := False;
+  CallbackError  := nil;
 
   IsThread := False;
 
@@ -884,6 +904,9 @@ begin
   OnOutput        := MainInterp.OnOutput;
   OnRuntimeError  := MainInterp.OnRuntimeError;
   PauseRequested  := False;
+  IsCallback      := False;
+  InNativeCall    := False;
+  CallbackError   := nil;
 
   ProgramStart := EntryPC;
   ProgramBase  := MainInterp.ProgramBase;
@@ -1317,6 +1340,7 @@ begin
   for i := CallStack.Top downto 1 do
   begin
     Frame := CallStack.Frames[i];
+    if Frame.ReturnAddress = nil then Exit; // a callback: called by native code
 
     // The function name is directly available from the stored header PC.
     FuncName := BC.StringTable[BC.Code.Data[CallStack.Frames[i-1].FunctionHeaderPC].Args[0].Data.Addr];
@@ -1440,12 +1464,21 @@ end;
   becomes a script exception of the matching class: EDivByZero,
   EAccessViolation, ... (all ENativeError), or ERangeError. A kind whose
   template is not declared falls back to ENativeError.
+  When it left a native function (at Loc) in which a callback failed, the
+  callback's own exception is raised instead.
 *)
-procedure TInterpreter.TranslateNativeException(const FpcException: Exception);
+procedure TInterpreter.TranslateNativeException(const FpcException: Exception; Loc: PBytecodeInstruction);
 var
   Kind: ENativeErrorKind;
   Template: Pointer;
 begin
+  InNativeCall := False;
+  if CallbackError <> nil then
+  begin
+    RaiseCallbackError(Loc);
+    Exit;
+  end;
+
   if FpcException is EDivByZero then                 Kind := nekDivByZero
   else if FpcException is EAccessViolation then      Kind := nekAccessViolation
   else if FpcException is EXprNilCall then           Kind := nekAccessViolation
@@ -1465,6 +1498,48 @@ begin
   if Template = nil then
     Template := Self.NativeTemplates[nekGeneric];
   RaiseFromTemplate(Template, FpcException.Message);
+end;
+
+// Callback has failed inside the native function this interpreter is in. The
+// function goes on, and may call back again: the first error is the one kept.
+procedure TInterpreter.KeepCallbackError(var Callback: TInterpreter);
+var i: Int32;
+begin
+  if CallbackError <> nil then
+    Callback.ReleaseException(Callback.CurrentException)
+  else
+  begin
+    CallbackError := GetMem(SizeOf(TCallbackError));
+    CallbackError^.Obj        := Callback.CurrentException;
+    CallbackError^.TraceCount := Callback.ErrorTraceCount;
+    for i := 0 to High(ErrorTrace) do
+      CallbackError^.Trace[i] := Callback.ErrorTrace[i];
+  end;
+  Callback.CurrentException := nil;
+  Callback.ErrorTraceOf     := nil;
+end;
+
+// Makes it the current exception, with its trace. Loc: the native call
+procedure TInterpreter.RaiseCallbackError(Loc: PBytecodeInstruction);
+var i: Int32;
+begin
+  if CurrentException <> nil then
+    ReleaseException(CurrentException);
+  CurrentException := CallbackError^.Obj;
+  ErrorTraceOf     := CurrentException;
+  ErrorTraceCount  := CallbackError^.TraceCount;
+  for i := 0 to High(ErrorTrace) do
+    ErrorTrace[i] := CallbackError^.Trace[i];
+  FreeMem(CallbackError);
+  CallbackError := nil;
+  TraceCall(Loc);
+end;
+
+procedure TInterpreter.DropCallbackError();
+begin
+  ReleaseException(CallbackError^.Obj);
+  FreeMem(CallbackError);
+  CallbackError := nil;
 end;
 
 (*
@@ -1963,6 +2038,7 @@ procedure TInterpreter.RunSafe(var BC: TBytecode; ResetExceptions:Boolean=True);
 var
   TryFrame: TCallFrame;
   IsFatal, WasSoftStop, HasReport: Boolean;
+  KeepError: Boolean; // not reported, but raised in the caller of the callback
 
   // For the host, which gets the first one when the run is over
   procedure KeepReport(const Msg: string);
@@ -1999,6 +2075,18 @@ var
       end;
 
       Self.UnhandledError := True;
+      if KeepError then
+      begin
+        i := CallStack.Top;
+        while (i >= 0) and (CallStack.Frames[i].ReturnAddress <> nil) do
+        begin
+          TraceCall(CallStack.Frames[i].ReturnAddress);
+          Dec(i);
+        end;
+        Self.RunCode := VM_HALTED;
+        Exit(True);
+      end;
+
       if Assigned(OnRuntimeError) then
         KeepReport(Self.GetCurrentExceptionString())
       else
@@ -2074,7 +2162,7 @@ var
     // returns), so this is always a native error. CurrentException may
     // still hold the exception of an enclosing except-block; replace it,
     // otherwise e.g. `1 div 0` inside a handler re-raises the old one.
-    TranslateNativeException(E);
+    TranslateNativeException(E, Self.ProgramRawLocation);
     TraceRaise(Self.ProgramRawLocation);
 
     Result := UnhandledException();
@@ -2112,7 +2200,9 @@ var
     // Any leftover exception? release
     // This feels a little bit risky
     // NativeTemplates are borrowed pointers to the global templates (no ref held).
-    FillChar(Self.NativeTemplates, SizeOf(Self.NativeTemplates), 0);
+    // A callback may be called again, and needs them then.
+    if not Self.IsCallback then
+      FillChar(Self.NativeTemplates, SizeOf(Self.NativeTemplates), 0);
 
     if (Self.CurrentException <> nil) then
       Self.ReleaseException(Self.CurrentException);
@@ -2124,8 +2214,11 @@ const
 var
   OldMask: TFPUExceptionMask;
   PrevCtxInterp, PrevCtxBC: Pointer;
+  Caller: ^TInterpreter; // of the callback, when there is one
   SavedHostStack: PtrUInt;
   SavedAltStack: PByte;
+  PrevRunning, SavedInNativeCall: Boolean;
+  SavedCallbackError: PCallbackError;
 begin
   XprEnterVM();
   SavedHostStack := Self.JitCtx.HostStack;
@@ -2135,7 +2228,19 @@ begin
   // callbacks against the inner, short-lived interpreter.
   PrevCtxInterp := @Self;
   PrevCtxBC     := @BC;
-  XprSwapCurrentContext(PrevCtxInterp, PrevCtxBC);
+  PrevRunning   := True;
+  XprSwapCurrentContext(PrevCtxInterp, PrevCtxBC, PrevRunning);
+
+  Caller := PrevCtxInterp;
+  // (the exception of another script has a class that this one does not know)
+  KeepError := Self.IsCallback and PrevRunning and (PrevCtxBC = Pointer(@BC)) and
+               Caller^.InNativeCall;
+  // it may be this same interpreter that is in a native call
+  SavedInNativeCall  := Self.InNativeCall;
+  SavedCallbackError := Self.CallbackError;
+  Self.InNativeCall  := False;
+  Self.CallbackError := nil;
+
   Self.UnhandledError := False;
   Self.ErrorTraceCount := 0;
   Self.ErrorTraceOf := nil;
@@ -2186,13 +2291,18 @@ begin
     end;
   until False;
 
-  if (not WasSoftStop) and (IsFatal and (ErrorTraceCount <> 0)) then
+  if (not WasSoftStop) and (IsFatal and (ErrorTraceCount <> 0)) and not KeepError then
     FatalError();
 
   if OldMask <> ALL_MASKED then
     SetExceptionMask(OldMask);
-  if PrevCtxInterp <> nil then
-    XprRestoreCurrentContext(PrevCtxInterp, PrevCtxBC);
+  XprRestoreCurrentContext(PrevCtxInterp, PrevCtxBC, PrevRunning);
+
+  if Self.CallbackError <> nil then Self.DropCallbackError(); // Halt left the native call
+  Self.InNativeCall  := SavedInNativeCall;
+  Self.CallbackError := SavedCallbackError;
+  if KeepError and Self.UnhandledError then
+    Caller^.KeepCallbackError(Self);
   XprLeaveVM();
 
   if HasReport then
@@ -3422,6 +3532,7 @@ begin
             // sentinel: execution with no caller
             if frame.ReturnAddress = nil then
             begin
+              Self.UnhandledError := not Self.SoftStopPending;
               Self.RunCode := VM_HALTED;
               Exit;
             end;

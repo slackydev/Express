@@ -1,0 +1,7 @@
+cleanup
+=== Fatal RuntimeError ====================
+boom
+from check (tests/diagnostics/callback_error.xpr:9:17)
+  at cmp (tests/diagnostics/callback_error.xpr:12:3)
+  at sort (tests/diagnostics/callback_error.xpr:17:5)
+  at (tests/diagnostics/callback_error.xpr:22:1)

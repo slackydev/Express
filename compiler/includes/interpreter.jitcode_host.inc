@@ -67,7 +67,7 @@ begin
   end else
   begin
     if I^.RunCode <> VM_SOFT_STOP then I^.RunCode := VM_EXCEPTION;
-    I^.TranslateNativeException(E);
+    I^.TranslateNativeException(E, Loc);
   end;
   Result := JitRaisedAt(I, Loc);
 end;

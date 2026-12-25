@@ -1,0 +1,236 @@
+// An exception that a callback does not handle: C goes on with a zero result,
+// and it is raised where the script called C, once C has returned.
+{$assertions on}
+
+type PInt32 = ^Int32
+type TCmp   = func(PInt32, PInt32): Int32; cdecl
+type TSort  = func(Pointer, Int, Int, Pointer); cdecl
+type TFold  = func(Int32): Int; cdecl
+type EMine  = class(Exception)
+  var code: Int
+
+var lib := LoadLib('libc.so.6')
+if lib = 0 then lib := LoadLib('msvcrt.dll')
+assert(lib != 0, 'no C library')
+var sort: TSort := Pointer(PtrInt(GetProc(lib, 'qsort')))
+
+var calls := 0
+func Numbers(): array of Int32
+  return [5, 3, 9, 1, 7, -4]
+
+// what qsort raises with this callback, '' for nothing
+func Sorting(cmp: Pointer): String
+  ref sort
+  var a := Numbers()
+  try
+    sort(addr(a[0]), a.Len(), 4, cmp)
+  except on E: Exception do
+    return E.ClassName() + ' ' + E.Message
+  return ''
+
+func Up(a, b: PInt32): Int32; cdecl => a^ - b^
+
+func Boom(a, b: PInt32): Int32; cdecl
+  raise Exception('boom')
+
+func First(a, b: PInt32): Int32; cdecl   // each call fails: the first one counts
+  ref calls
+  calls += 1
+  var text := 'call ' + calls.ToStr()    // something to clean up
+  var list: array of String := [text, text]
+  raise Exception(list[1])
+
+func Own(a, b: PInt32): Int32; cdecl
+  var e := new EMine('mine')
+  e.code := 42
+  raise e
+
+func Division(a, b: PInt32): Int32; cdecl
+  var zero := 0
+  return a^ div zero
+
+func Deeper(n: Int): Int
+  if n = 0 then raise Exception('deep')
+  return Deeper(n - 1) + 1
+
+func Deep(a, b: PInt32): Int32; cdecl => Deeper(5)
+
+func Handled(a, b: PInt32): Int32; cdecl
+  try
+    raise Exception('inside')
+  except on E: Exception do
+    assert(E.Message = 'inside')
+  return a^ - b^
+
+var finals := 0
+func Finally1(a, b: PInt32): Int32; cdecl
+  ref finals
+  try
+    raise Exception('past a finally')
+  finally
+    finals += 1
+
+func TestKinds()
+  ref calls, finals
+  for(var k := 0; k < 3; k += 1) do    // each time the same
+    assert(Sorting(Boom) = 'Exception boom')
+    calls := 0
+    assert(Sorting(First) = 'Exception call 1')
+    assert(calls > 0)
+    assert(Sorting(Division) = 'EDivByZero Division by zero')
+    assert(Sorting(Deep) = 'Exception deep')
+    assert(Sorting(Handled) = '')
+    assert(Sorting(Up) = '')
+    finals := 0
+    assert(Sorting(Finally1) = 'Exception past a finally')
+    assert(finals > 0)
+
+  var cb := create_callback(Boom)
+  assert(Sorting(cb) = 'Exception boom', 'create_callback')
+  free_callback(cb)
+
+func TestOwnClass()
+  ref sort
+  var a := Numbers()
+  var got := 0
+  try
+    sort(addr(a[0]), a.Len(), 4, Own)
+  except on E: EMine do
+    got := E.code
+  assert(got = 42, 'the object itself')
+
+// the result is zero, also when it was set before
+func Half(n: Int32): Int; cdecl
+  Result := 77
+  if n > 0 then raise Exception('half')
+
+func TestResult()
+  var f: TFold := Half
+  var r: Int := 5
+  assert(f(0) = 77)
+  try
+    r := f(1)
+  except
+    r := r + 1
+  assert(r = 6, 'not assigned')
+  assert(f(0) = 77, 'works after that')
+
+// C calls a callback, which calls C, which calls a callback ...
+func Outer(n: Int32): Int; cdecl
+  ref calls
+  var inner: TFold := Half
+  try
+    Result := inner(n)
+  except on E: Exception do
+    calls += 1
+    if n = 2 then raise Exception('outer after ' + E.Message)
+    Result := -1
+
+// the same callback inside itself
+func Down(n: Int32): Int; cdecl
+  if n = 0 then raise Exception('bottom')
+  var me: TFold := Down
+  return me(n - 1) + 1
+
+func Handles(n: Int32): Int; cdecl    // ... with an exception in hand
+  var me: TFold := Handles
+  if n = 0 then raise Exception('zero')
+  try
+    raise Exception('level ' + n.ToStr())
+  except on E: Exception do
+    var below := ''
+    try
+      me(n - 1)
+    except on F: Exception do
+      below := F.Message
+    raise Exception(E.Message + ', ' + below)
+
+func Endless(n: Int32): Int; cdecl
+  var room: array[0..4095] of Int
+  room[n % 4096] := n
+  var me: TFold := Endless
+  return me(n + 1) + room[n % 4096]
+
+func Folding(f: TFold; n: Int32): String
+  try
+    return f(n).ToStr()
+  except on E: Exception do
+    return E.Message
+
+func TestNested()
+  ref calls
+  calls := 0
+  assert(Folding(Outer, 0) = '77')
+  assert(Folding(Outer, 1) = '-1')
+  assert(Folding(Outer, 2) = 'outer after half')
+  assert(calls = 2)
+  assert(Folding(Down, 10) = 'bottom')
+  assert(Folding(Handles, 3) = 'level 3, level 2, level 1, zero')
+
+  var overflow := False
+  var f: TFold := Endless
+  try
+    f(1)
+  except on E: EStackOverflow do
+    overflow := True
+  assert(overflow, 'too deep')
+  assert(Folding(Down, 3) = 'bottom', 'works after that')
+
+// the script's threads each get their own
+var right: Int32 := 0
+func Worker(id: Int)
+  ref right
+  var f: TFold := Half
+  for(var i := 1; i <= 500; i += 1) do
+    var want := '77'
+    if i % 2 = 1 then want := 'half'
+    if Folding(f, i % 2) = want then AtomicAdd(right, 1)
+
+func TestThreads()
+  ref right
+  var hs: array of Int
+  for(var k := 1; k <= 4; k += 1) do hs.Append(ThreadSpawn(Worker, k))
+  for(var i := 0; i < hs.Len(); i += 1) do ThreadJoin(hs[i])
+  assert(right = 4 * 500, 'threads')
+
+// compiled as a whole, called without the interpreter until it fails
+{$jit max}{$rangechecks on}
+type TGrid = array[0..9] of Int32
+func Range(n: Int32): Int; cdecl
+  var g: TGrid
+  Result := 5
+  g[n] := n
+  return g[n] + 1
+
+func FoldingMax(f: TFold; n: Int32): String
+  try
+    return f(n).ToStr()
+  except on E: ERangeError do
+    return 'range'
+{$rangechecks off}{$jit auto}
+
+func TestMax()
+  for(var k := 0; k < 2; k += 1) do
+    assert(FoldingMax(Range, 4) = '5')
+    assert(FoldingMax(Range, 12) = 'range')
+    assert(Folding(Range, 12) != '0')
+  var cb := create_callback(Range)
+  assert(FoldingMax(cb, 12) = 'range')
+  free_callback(cb)
+
+TestKinds()
+TestOwnClass()
+TestResult()
+TestNested()
+TestThreads()
+TestMax()
+
+var caught := ''
+var a := Numbers()
+try
+  sort(addr(a[0]), a.Len(), 4, Boom)   // from the program itself, not a function
+except on E: Exception do
+  caught := E.Message
+assert(caught = 'boom')
+FreeLib(lib)
+print 'test_callback_errors OK'

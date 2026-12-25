@@ -318,6 +318,20 @@ print Twice(21)          // 42, an ordinary call
 
 Each such function has one pointer, made at its first use and freed with the script. A function without a convention, or with another one than the type has, is a compile error there, but not where a plain `Pointer` is wanted: that takes any address. A function that uses variables of the one around it still needs `create_callback`.
 
+An exception that a callback does not handle can't leave through the C function that called it. C gets a zero result and goes on, and may call back again. Once the C function returns, the first such exception is raised where the script called it:
+
+```pascal
+func Fails(a, b: PInt32): Int32; cdecl
+  raise Exception('cannot compare')
+
+try
+  qsort(addr(list[0]), list.Len(), SizeOf(Int32), Fails)
+except on E: Exception do
+  print E.Message        // cannot compare
+```
+
+A callback that no script is waiting for, such as one on a thread that C started, reports the exception instead.
+
 
 ### Records and destructuring
 
