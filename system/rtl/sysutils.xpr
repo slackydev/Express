@@ -86,8 +86,6 @@ type
     FNext: Int32
 
 type EIntError    = class(EExternal)
-type EInOutError  = class(Exception)
-  var ErrorCode: Int32
 type EOSError     = class(Exception)
   var ErrorCode: Int32
 type EHeapMemoryError = class(Exception)
@@ -371,12 +369,7 @@ func IsValidIdent(ident: String; allowDots: Bool = False; strictDots: Bool = Fal
 func LastDelimiter(delimiters, s: String): Int32
 func IsDelimiter(delimiters, s: String; index: Int32): Bool
 func CharInSet(c: Char; chars: TSysCharSet): Bool
-func Pos(sub, s: String): Int32
-func Pos(sub, s: String; offset: Int32): Int32
-func Concat(a, b: String): String
-func Concat(a, b, c: String): String
 func AppendStr(ref dest: String; s: String)
-func UniqueString(ref s: String)
 func StringRefCount(s: String): Int
 func ByteType(s: String; index: Int32): TMbcsByteType
 func UTF8Encode(s: String): String
@@ -384,8 +377,6 @@ func UTF8Decode(s: String): String
 func UTF8ToString(s: String): String
 func UTF8ToAnsi(s: String): String
 func AnsiToUtf8(s: String): String
-func UpCase(c: Char): Char
-func UpCase(s: String): String
 func LowerCase(c: Char): Char
 func LowerCase(s: String): String
 func UpperCase(s: String): String
@@ -444,9 +435,6 @@ func StrToUIntDef(s: String; def: UInt32): UInt32
 func StrToDWordDef(s: String; def: UInt32): UInt32
 func StrToUInt64Def(s: String; def: UInt64): UInt64
 func StrToQWordDef(s: String; def: UInt64): UInt64
-func Val(s: String; ref v: Int64; ref code: Int32)
-func Val(s: String; ref v: Int32; ref code: Int32)
-func Val(s: String; ref v: Double; ref code: Int32)
 func BoolToStr(b: Bool; useBoolStrs: Bool = False): String
 func BoolToStr(b: Bool; trueS, falseS: String): String
 func TryStrToBool(s: String; ref v: Bool): Bool
@@ -481,10 +469,6 @@ func TryStrToCurr(s: String; ref v: Double): Bool
 func Format(fmt: String; args: array of TVarRec): String
 func Format(fmt: String; args: array of TVarRec; fs: TFormatSettings): String
 func FmtStr(ref s: String; fmt: String; args: array of TVarRec)
-func RolDWord(v: UInt32; n: Int32): UInt32
-func RorDWord(v: UInt32; n: Int32): UInt32
-func RolQWord(v: UInt64; n: Int32): UInt64
-func RorQWord(v: UInt64; n: Int32): UInt64
 
 // -- date and time -------------------------------------------------------------
 func IsLeapYear(year: Int32): Bool
@@ -604,8 +588,6 @@ func GetUserDir(): String
 
 // -- the program and its surroundings ------------------------------------------
 func GetEnvironmentVariable(name: String): String
-func ParamCount(): Int32
-func ParamStr(index: Int32): String
 func GetProcessID(): Int32
 func GetLastOSError(): Int32
 func SysErrorMessage(code: Int32): String
@@ -1162,13 +1144,6 @@ func UpperCase(s: String): String
 func LowerCase(s: String): String
   Result := system::Lowercase(s)
 
-func UpCase(c: Char): Char
-  Result := c
-  if (Ord(c) >= 97) and (Ord(c) <= 122) then Result := Chr(Ord(c) - 32)
-
-func UpCase(s: String): String
-  Result := system::Uppercase(s)
-
 func LowerCase(c: Char): Char
   Result := Chr(_Lower(c))
 
@@ -1229,12 +1204,6 @@ func _Find(ref sub, s: String; start: Int): Int
       while (k < n) and (s[i+k] = sub[k]) do k += 1
       if k = n then return i
   Result := -1
-
-func Pos(sub, s: String): Int32
-  Result := _Find(sub, s, 0) + 1
-
-func Pos(sub, s: String; offset: Int32): Int32
-  Result := _Find(sub, s, offset - 1) + 1
 
 func StringReplace(s, old, new_: String; flags: TReplaceFlags): String
   if old.Len() = 0 then return s
@@ -1336,18 +1305,8 @@ func IsDelimiter(delimiters, s: String; index: Int32): Bool
 func CharInSet(c: Char; chars: TSysCharSet): Bool
   Result := c in chars
 
-func Concat(a, b: String): String
-  Result := a + b
-
-func Concat(a, b, c: String): String
-  Result := a + b + c
-
 func AppendStr(ref dest: String; s: String)
   dest += s
-
-func UniqueString(ref s: String)
-  // a string that others hold as well becomes one of its own
-  if system::__astring_refcount(s) > 1 then s := s.Copy()
 
 // (the parameter is a reference itself)
 func StringRefCount(s: String): Int
@@ -1676,42 +1635,6 @@ func StrToUInt64Def(s: String; def: UInt64): UInt64
   if not TryStrToUInt64(s, Result) then Result := def
 func StrToQWordDef(s: String; def: UInt64): UInt64
   if not TryStrToUInt64(s, Result) then Result := def
-
-func Val(s: String; ref v: Int64; ref code: Int32)
-  var neg := False
-  var u: UInt64 := 0
-  code := _ParseInt(s, neg, u)
-  if code != 0 then v := 0
-  elif neg then v := -Int64(u)
-  else v := Int64(u)
-
-func Val(s: String; ref v: Int32; ref code: Int32)
-  var wide: Int64 := 0
-  Val(s, wide, code)
-  v := 0
-  if (code = 0) and ((wide < -2147483648) or (wide > 4294967295)) then code := s.Len()
-  if code = 0 then v := Int32(wide)
-
-func Val(s: String; ref v: Double; ref code: Int32)
-  code := 0
-  v := 0
-  if not TryStrToFloat(s, v) then
-    code := 1
-    // the place of the first character that is not one of a number
-    while (code < s.Len()) and (_Find('' + s[code-1], '0123456789+-.eE', 0) >= 0) do code += 1
-
-func RolDWord(v: UInt32; n: Int32): UInt32
-  n := n and 31
-  if n = 0 then return v
-  Result := UInt32((v shl n) or (v shr (32 - n)))
-func RorDWord(v: UInt32; n: Int32): UInt32
-  Result := RolDWord(v, 32 - (n and 31))
-func RolQWord(v: UInt64; n: Int32): UInt64
-  n := n and 63
-  if n = 0 then return v
-  Result := (v shl n) or (v shr (64 - n))
-func RorQWord(v: UInt64; n: Int32): UInt64
-  Result := RolQWord(v, 64 - (n and 63))
 
 // -- booleans ------------------------------------------------------------------
 func BoolToStr(b: Bool; trueS, falseS: String): String
@@ -2568,10 +2491,6 @@ func GetUserDir(): String
 // -- the program and its surroundings ------------------------------------------
 func GetEnvironmentVariable(name: String): String
   Result := system::__GetEnv(name)
-func ParamCount(): Int32
-  Result := Int32(system::__ArgCount())
-func ParamStr(index: Int32): String
-  Result := system::__Arg(index)
 func GetProcessID(): Int32
   Result := Int32(system::__GetProcessID())
 func GetLastOSError(): Int32

@@ -785,6 +785,28 @@ begin
           Continue;
         end;
 
+        // {$I %LINE%}: a text about where it is, or of the environment
+        if (SkipDepth = 0) and ((dir = 'i') or (dir = 'include')) and
+           (Length(arg) > 2) and (arg[1] = '%') and (arg[Length(arg)] = '%') then
+        begin
+          arg := Copy(arg, 2, Length(arg) - 2);
+          case XprCase(arg) of
+            'line':    arg := IntToStr(Result.DocPos.Line);
+            'linenum': begin Result.Append(tkINTEGER, IntToStr(Result.DocPos.Line)); Continue; end;
+            'file':    arg := ExtractFileName(filename);
+            'date':    arg := FormatDateTime('yyyy/mm/dd', Now());
+            'time':    arg := FormatDateTime('hh:nn:ss', Now());
+            'fpcversion':   arg := '3.2.2';
+            'fpctarget', 'fpctargetcpu': arg := {$I %FPCTARGETCPU%};
+            'fpctargetos':  arg := {$I %FPCTARGETOS%};
+            'currentroutine': arg := '';
+          else
+            arg := GetEnvironmentVariable(arg);
+          end;
+          Result.Append(tkSTRING, arg);
+          Continue;
+        end;
+
         // {$I file}: the file's tokens take the directive's place, read with
         // the defines and macros as they stand here; {$I %DATE%} and a file
         // that is not found stay a directive

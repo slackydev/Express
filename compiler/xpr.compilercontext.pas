@@ -6157,6 +6157,10 @@ begin
   AddType('SizeInt',   self.GetType(xtInt));
   AddType('NativeInt', self.GetType(xtInt));
   AddType('PtrInt',    self.GetType(xtInt));
+  AddType('UInt',       self.GetType(xtUInt));
+  AddType('SizeUInt',   self.GetType(xtUInt));
+  AddType('NativeUInt', self.GetType(xtUInt));
+  AddType('PtrUInt',    self.GetType(xtUInt));
 
   (* complex and special internals *)
   AddType('!ClosureArray',   XType_Array.Create(self.GetType(xtPointer)), True);

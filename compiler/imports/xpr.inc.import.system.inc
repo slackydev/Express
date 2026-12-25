@@ -1148,6 +1148,16 @@ begin
   Int64(Result^) := Int64(FileCreate(AnsiString(Params^[0]^)));
 end;
 
+procedure _StdHandle(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  case Int64(Params^[0]^) of
+    0: Int64(Result^) := Int64(StdInputHandle);
+    1: Int64(Result^) := Int64(StdOutputHandle);
+  else
+    Int64(Result^) := Int64(StdErrorHandle);
+  end;
+end;
+
 procedure _FileRead(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
   Int64(Result^) := FileRead(THandle(Int64(Params^[0]^)), PByte(Params^[1]^)^, Int64(Params^[2]^));

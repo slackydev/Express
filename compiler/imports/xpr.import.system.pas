@@ -348,6 +348,7 @@ begin
     'func __FileWrite(handle: Int64; buffer: Pointer; count: Int64): Int64' + LineEnding +
     'func __FileSeek(handle, offset, origin: Int64): Int64' + LineEnding +
     'func __FileClose(handle: Int64)' + LineEnding +
+    'func __StdHandle(which: Int64): Int64' + LineEnding +
     'func __FileTruncate(handle, size: Int64): Bool' + LineEnding +
     'func __RenameFile(old, new_: String): Bool' + LineEnding +
     'func __CreateDir(path: String): Bool' + LineEnding +
@@ -381,6 +382,7 @@ begin
      Bind('__FileOpen', @_FileOpen),
      Bind('__FileCreate', @_FileCreate),
      Bind('__FileRead', @_FileRead),
+     Bind('__StdHandle', @_StdHandle),
      Bind('__FileWrite', @_FileWrite),
      Bind('__FileSeek', @_FileSeek),
      Bind('__FileClose', @_FileClose),
@@ -638,8 +640,9 @@ end;
 // (It is one of these modules too, that needs the ones before it.)
 procedure ImportPascalCompatModules(ctx: TCompilerContext; const ForUnit: string = '');
 const
-  PASCAL_MODULES: array[0..3] of string = (
+  PASCAL_MODULES: array[0..4] of string = (
     'system/pascal.xpr',     // names and routines FPC's System unit has
+    'system/pascalsys.xpr',  // the rest of them: files, bits, memory
     'system/interfaces.pas', // TGUID, IInterface, TInterfacedObject
     'system/variant.pas',    // Variant, and TVarRec: what an `array of const` is made of
     'system/format.xpr');    // Format, as the units and a Variant need it

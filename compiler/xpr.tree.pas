@@ -318,6 +318,7 @@ type
     Items: XNodeArray; // The list of expressions inside the brackets
     TypedAs: XType;    // set when a call picked the list's type from its parameter
     MayBeShort: Boolean; // Lape: the fields of a record that it has no item for are zero
+    Names: TStringArray; // (A: 1; C: 2), a typed constant: the record's field of each item
 
     constructor Create(AItems: XNodeArray; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
     function ResType(): XType; override;
@@ -504,6 +505,7 @@ type
     SingleExpression: Boolean;
     isProperty: Boolean;
     isConstructor: Boolean;
+    isStatic: Boolean; // of a generic class: a routine of each specialization, no self
     isForwardDecl: Boolean;
     isImplementation: Boolean;
 
@@ -1104,6 +1106,8 @@ type
     ToText: string;               // the method that makes a value a string
     Widths, Decimals: XNodeArray; // parallel to Args; nil entries = none
     Target: XTree_Node;           // WriteStr(Target, ...): the text goes there
+    FileNode: XTree_Node;         // Write(f, ...): the Text it goes to
+    NoCheck: Boolean;             // under {$I-}
     constructor Create(ArgList: XNodeArray; ANewLine: Boolean; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
     function Copy(): XTree_Node; override;
@@ -3441,7 +3445,7 @@ begin
             not (Items[0] is XTree_InitializerList) and (Items[0].ResType() <> nil) and
             not (Items[0].ResType().BaseType in [xtRecord, xtArray]) then
       RecHint := XType_Record(XType_Array(FResTypeHint).ItemType);
-    if (RecHint <> nil) and (RecHint.FieldNames.Size = Length(Items)) then
+    if (RecHint <> nil) and ((RecHint.FieldNames.Size = Length(Items)) or (Names <> nil)) then
       Exit(RecHint);
   end;
 
@@ -3470,7 +3474,7 @@ end;
 
 function XTree_InitializerList.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
-  ItemCount,j: Int32;
+  ItemCount,i,j: Int32;
   Item: XTree_Node;
   ItemResult, TargetVar: TXprVar;
   TargetType: XType;
@@ -3646,6 +3650,33 @@ begin
       xtRecord:
       begin
         RecType := TargetType as XType_Record;
+        // by name: the other fields first, as those of a variant part overlap
+        if Names <> nil then
+        begin
+          for j := 0 to RecType.FieldNames.High do
+          begin
+            Item := nil;
+            for i := 0 to High(Names) do
+              if XprCase(Names[i]) = XprCase(RecType.FieldNames.Data[j]) then Item := Items[i];
+            if (Item <> nil) or (RecType.FieldTypes.Data[j].BaseType = xtRecord) or
+               (RecType.FieldTypes.Data[j] is XType_StaticArray) then Continue;
+            AssignNode := XTree_Assign.Create(op_Asgn,
+              XTree_Field.Create(TargetStub, XTree_Identifier.Create(RecType.FieldNames.Data[j], ctx, FDocPos), ctx, FDocPos),
+              ZeroFor(RecType.FieldTypes.Data[j]), ctx, FDocPos);
+            AssignNode.Compile(NullResVar, Flags);
+          end;
+          for i := 0 to High(Names) do
+          begin
+            Item := XTree_Field.Create(TargetStub, XTree_Identifier.Create(Names[i], ctx, FDocPos), ctx, FDocPos);
+            if Item.ResType() = nil then
+              ctx.RaiseExceptionFmt('Record `%s` has no field `%s`', [RecType.Name, Names[i]], FDocPos);
+            AssignNode := XTree_Assign.Create(op_Asgn, Item, Items[i], ctx, FDocPos);
+            AssignNode.Compile(NullResVar, Flags);
+          end;
+          Result := TargetVar;
+          Exit;
+        end;
+
         if (ItemCount <> RecType.FieldNames.Size) and not (MayBeShort and (ItemCount < RecType.FieldNames.Size)) then
           ctx.RaiseExceptionFmt('Incorrect number of initializers for record `%s`: expected %d, got %d.', [RecType.Name, RecType.FieldNames.Size, ItemCount], FDocPos);
 
@@ -4541,6 +4572,14 @@ begin
   begin
     MethodNode := XTree_Function(Methods[i]);
     MethodNode.ProcessAnnotations();
+    if MethodNode.isStatic then
+    begin
+      MethodNode.Name     := '!' + NewClassType.Name + '.' + MethodNode.Name;
+      MethodNode.SelfType := nil;
+      MethodNode.TypeName := '';
+      MethodNode.Compile(NullResVar, Flags);
+      Continue;
+    end;
     // `new` only calls a constructor, so a plain method named Create would
     // be skipped without a word.
     if (not MethodNode.isConstructor) and (XprCase(MethodNode.Name) = 'create') then
@@ -7868,8 +7907,10 @@ begin
   for pass := 0 to 2 do
   for c := 0 to Cands.High do
   begin
-    if not (Cands.Data[c].VarType is XType_Method) then Continue;
-    FT := XType_Method(Cands.Data[c].VarType);
+    P := Cands.Data[c].VarType;
+    if P is XType_Lambda then P := XType_Lambda(P).FieldType('method'); // a variable that holds a routine
+    if not (P is XType_Method) then Continue;
+    FT := XType_Method(P);
     off := 0;
     if SelfT <> nil then
     begin
@@ -8381,6 +8422,12 @@ var
   Changed: Boolean;
 begin
   Result := ResolveMethodInner(Func, FuncType);
+  // a call through a field: its lists are what the parameters are
+  if Result and (Func = NullResVar) and (FuncType is XType_Method) then
+    for i := 0 to Min(High(Args), High(XType_Method(FuncType).Params)) do
+      if (Args[i] is XTree_InitializerList) and (XType_Method(FuncType).Params[i] is XType_Array) and
+         (XTree_InitializerList(Args[i]).TypedAs = nil) then
+        XTree_InitializerList(Args[i]).TypedAs := XType_Method(FuncType).Params[i];
   if Result then Exit;
 
   // TRec.Make(...), of the type or on a value of it: a static method (and a
@@ -15474,6 +15521,7 @@ function XTree_InitializerList.Copy(): XTree_Node;
 begin
   Result := XTree_InitializerList.Create(CopyNodeArray(Self.Items), FContext, FDocPos);
   XTree_InitializerList(Result).MayBeShort := MayBeShort;
+  XTree_InitializerList(Result).Names := System.Copy(Names);
   Result.FSettings   := Self.FSettings;
 end;
 
@@ -15607,6 +15655,7 @@ begin
   NewNode.ArgDefaults    := CopyNodeArray(Self.ArgDefaults);
   NewNode.isProperty     := Self.isProperty;
   NewNode.isConstructor  := Self.isConstructor;
+  NewNode.isStatic       := Self.isStatic;
   NewNode.CallingConvention := Self.CallingConvention;
   NewNode.IsForwardDecl  := Self.IsForwardDecl;
   NewNode.IsImplementation := Self.IsImplementation;
@@ -16511,7 +16560,43 @@ var
     Result := XTree_Invoke.Create(XTree_Identifier.Create(Name, ctx, FDocPos), A, ctx, FDocPos);
   end;
 
+  // Write(f, a, b): f is a Text, or a file of what the others are
+  function IntoFile(): Boolean;
+  var
+    T: XType;
+    k: Int32;
+    Rest: XTree_Write;
+  begin
+    Result := False;
+    if (Self.Target <> nil) or (Self.FileNode <> nil) or (Length(Self.Args) = 0) or not (Self.Args[0] is XTree_Node) then Exit;
+    if not ((Self.Args[0] is XTree_Identifier) or (Self.Args[0] is XTree_Field) or
+            (Self.Args[0] is XTree_Index) or (Self.Args[0] is XTree_UnaryOp)) then Exit;
+    T := SafeResType(Self.Args[0]);
+    if not (T is XType_Record) then Exit;
+    if (XprCase(T.Name) = '__file') or (Pos('file of ', T.Name) = 1) then
+    begin
+      for k := 1 to High(Self.Args) do
+        Call('__filewrite', [Self.Args[0], Self.Args[k]]).Compile(NullResVar, Flags);
+      Result := True;
+    end
+    else if XprCase(T.Name) = 'text' then
+    begin
+      Rest := XTree_Write.Create(System.Copy(Self.Args, 1, Length(Self.Args)), Self.NewLine, ctx, FDocPos);
+      Rest.Widths    := System.Copy(Self.Widths, 1, Length(Self.Widths));
+      Rest.Decimals  := System.Copy(Self.Decimals, 1, Length(Self.Decimals));
+      Rest.ToText    := Self.ToText;
+      Rest.FileNode  := Self.Args[0];
+      Rest.FSettings := Self.FSettings;
+      Rest.Compile(NullResVar, Flags);
+      Result := True;
+    end;
+    if Result and not Self.NoCheck then
+      Call('__iocheck', nil).Compile(NullResVar, Flags);
+  end;
+
 begin
+  if IntoFile() then Exit(NullVar);
+
   combined := nil;
   for i := 0 to High(Self.Args) do
   begin
@@ -16549,7 +16634,7 @@ begin
     else combined := XTree_BinaryOp.Create(op_Add, combined, piece, ctx, FDocPos);
   end;
 
-  if (Self.Target <> nil) and (combined = nil) then
+  if ((Self.Target <> nil) or (Self.FileNode <> nil)) and (combined = nil) then
     combined := XTree_String.Create('', ctx, FDocPos);
 
   if combined = nil then
@@ -16563,7 +16648,12 @@ begin
   if not (combined.ResType().BaseType in [xtAnsiString, xtUnicodeString]) then
     combined := XTree_BinaryOp.Create(op_Add, XTree_String.Create('', ctx, FDocPos), combined, ctx, FDocPos);
 
-  if Self.Target <> nil then
+  if Self.FileNode <> nil then
+  begin
+    if Self.NewLine then Call('__textwriteln', [Self.FileNode, combined]).Compile(NullResVar, Flags)
+    else Call('__textwrite', [Self.FileNode, combined]).Compile(NullResVar, Flags);
+  end
+  else if Self.Target <> nil then
     XTree_Assign.Create(op_Asgn, Self.Target, combined, ctx, FDocPos).Compile(NullResVar, Flags)
   else if Self.NewLine then
   begin
@@ -16581,6 +16671,7 @@ function XTree_Write.Copy(): XTree_Node;
 begin
   Result := XTree_Write.Create(CopyNodeArray(Self.Args), Self.NewLine, FContext, FDocPos);
   XTree_Write(Result).ToText   := Self.ToText;
+  XTree_Write(Result).NoCheck  := Self.NoCheck;
   XTree_Write(Result).Widths   := CopyNodeArray(Self.Widths);
   XTree_Write(Result).Decimals := CopyNodeArray(Self.Decimals);
   if Self.Target <> nil then XTree_Write(Result).Target := Self.Target.Copy();
