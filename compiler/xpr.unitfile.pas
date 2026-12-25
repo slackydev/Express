@@ -75,7 +75,7 @@ uses
 
 const
   // Raise this when the format, or what the compiler puts in it, changes
-  UNIT_FILE_VERSION = 12;
+  UNIT_FILE_VERSION = 13;
   UNIT_FILE_MAGIC   = 'XPRUNIT';
   EXPORT_FILE_MAGIC = 'XPREXPORT';
   UNIT_FILE_EXT     = '.xpu';
@@ -191,7 +191,7 @@ function WriteUnits(ctx: TCompilerContext; const Group: TUnitImportArray; const 
 implementation
 
 uses
-  Classes, Math, xpr.Utils, xpr.Errors, xpr.Vartypes, xpr.Tree, xpr.Parser, xpr.PascalParser, xpr.PascalTokenizer, xpr.libffi, xpr.ffi;
+  Classes, Math, xpr.Utils, xpr.Errors, xpr.Vartypes, xpr.Tree, xpr.Parser, xpr.PascalParser, xpr.PascalTokenizer, xpr.Native;
 
 type
   TPointerToInt = specialize TDictionary<PtrUInt, Int64>;
@@ -533,10 +533,8 @@ begin
            (Ord(S.OneBasedStrings) shl 6) or (Ord(S.PascalInts) shl 7) or
            (Ord(S.NoCallbacks) shl 8);
   W.Put(Flags);
-  W.Put(S.JIT);
   W.Put(S.Optimizations);
   W.Put(S.LoopDepth);
-  W.Put(S.JITPenalty);
 end;
 
 function GetSettings(var R: TByteReader): TCompilerSettings;
@@ -553,10 +551,8 @@ begin
   Result.OneBasedStrings := (Flags and 64) <> 0;
   Result.PascalInts      := (Flags and 128) <> 0;
   Result.NoCallbacks     := (Flags and 256) <> 0;
-  Result.JIT           := Int8(R.Get());
   Result.Optimizations := Int32(R.Get());
   Result.LoopDepth     := Int32(R.Get());
-  Result.JITPenalty    := Int32(R.Get());
 end;
 
 // ----------------------------------------------------------------------------
@@ -1312,7 +1308,10 @@ var
   begin
     Out_.Put(Info^.ArgCount);
     for j := 0 to Info^.ArgCount - 1 do
+    begin
       Out_.PutByte(Ord(Info^.ArgTypes[j]));
+      Out_.PutBool(Info^.ArgIsRef[j]);
+    end;
     Out_.PutBool(Info^.HasReturn);
     Out_.PutByte(Ord(Info^.RetType));
     Out_.PutByte(Ord(Info^.ABI));
@@ -2307,27 +2306,12 @@ var
     Import: PXprNativeImport;
     Lib, Sym: string;
     Typ: XType;
-    OK: Boolean;
-    Structs: Pointer;
   begin
     Lib := List.GetStr();
     Sym := List.GetStr();
     Typ := GetType(List);
     if not (Typ is XType_Method) then Damaged();
-    if not FFILoaded() then
-      ctx.RaiseException('FFI module is not loaded!');
     Import := AllocMem(SizeOf(TXprNativeImport));
-    if Sym = '' then
-      OK := XprBuildImportCIF(Import^, XType_Method(Typ), StrToABI(XType_Method(Typ).CallingConvention), Structs)
-    else
-      OK := XprResolveImport(Import^, Lib, Sym, XType_Method(Typ), StrToABI(XType_Method(Typ).CallingConvention), Structs);
-    if Structs <> nil then
-      ctx.Intermediate.AddNativeImport(Structs); // freed with the others
-    if not OK then
-    begin
-      FreeMem(Import);
-      ctx.RaiseException(Format('Could not load "%s" from "%s"', [Sym, Lib]));
-    end;
     ctx.Intermediate.AddNativeImport(Import);
     ctx.NoteNativeImport(Import, Lib, Sym, Typ);
     Result := Import;
@@ -2346,6 +2330,7 @@ var
     begin
       Info^.ArgTypes[j] := EExpressBaseType(List.GetByte());
       Info^.ArgSizes[j] := XprTypeSize[Info^.ArgTypes[j]];
+      Info^.ArgIsRef[j] := List.GetBool();
     end;
     Info^.HasReturn := List.GetBool();
     Info^.RetType   := EExpressBaseType(List.GetByte());

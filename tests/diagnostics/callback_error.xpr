@@ -2,7 +2,7 @@
 // An error in a callback that nobody catches: raised where the script called
 // the C function, and traced through it
 type PInt32 = ^Int32
-@native('libc.so.6::qsort')
+@native('msvcrt.dll::qsort')
 func qsort(base: Pointer; count, size: Int; cmp: func(PInt32, PInt32): Int32; cdecl); cdecl
 
 func check(n: Int32)

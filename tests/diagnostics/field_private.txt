@@ -1,4 +1,4 @@
-EXC: ExpressError: tests/diagnostics/field_private.xpr:3:13: error: Field `balance` of `TVisAccount` is private: only methods of `TVisAccount` can use it
+tests/diagnostics/field_private.xpr:3:13: error: Field `balance` of `TVisAccount` is private: only methods of `TVisAccount` can use it
   3 | print V::va.balance
     |             ^~~~~~~
 --- stderr

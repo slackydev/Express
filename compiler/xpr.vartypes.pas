@@ -191,6 +191,9 @@ type
     IsNested: Boolean;
     NestingLevel: Int32;
     RealParamcount: Int32;
+    // Of a nested routine: whose variable each parameter behind the real ones is,
+    // as the scope of the routine that has it (HiddenArgument in xpr.tree)
+    CaptureScopes: array of Int32;
     CallingConvention: string;
     AccessStyle: EMethodType;
     IsAutocast: Boolean;

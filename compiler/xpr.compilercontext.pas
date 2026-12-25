@@ -661,10 +661,8 @@ type
     // value addition
     function AddVar(Value: Variant; Name: string; VarType:XType): TXprVar;
     function AddExternalVar(Addr: Pointer; Name: string; VarType:XType): TXprVar;
-    function AddExternalFunc(Addr: TExternalProc; Name: string; const Params: array of XType; const PassBy: array of EPassBy; ResType: XType): TXprVar;
-    function AddExternalFunc(Addr: TExternalFunc; Name: string; const Params: array of XType; const PassBy: array of EPassBy; ResType: XType): TXprVar; overload;
-    function AddExternalMethod(Addr: TExternalProc; Name: string; SelfType: XType; const Params: array of XType; const PassBy: array of EPassBy; ResType: XType): TXprVar;
-    function AddExternalMethod(Addr: TExternalFunc; Name: string; SelfType: XType; const Params: array of XType; const PassBy: array of EPassBy; ResType: XType): TXprVar;
+    function AddExternalFunc(Addr: Pointer; Name: string; const Params: array of XType; const PassBy: array of EPassBy; ResType: XType): TXprVar;
+    function AddExternalMethod(Addr: Pointer; Name: string; SelfType: XType; const Params: array of XType; const PassBy: array of EPassBy; ResType: XType): TXprVar;
     procedure ParseNativeDecls(const Source: string; const Bindings: array of TNativeBinding);
 
     // helper
@@ -779,11 +777,9 @@ function ExportedFile(const Path: string): string;
 implementation
 
 uses
-  Math,LazFileUtils,
+  Math,
   xpr.Vartypes,
-  xpr.FFI,
-  xpr.libFFI,
-  xpr.Cycles,
+  xpr.Native,
   xpr.Langdef,
   xpr.Tree,
   xpr.TypeIntrinsics,
@@ -910,6 +906,20 @@ begin
   inherited;
 end;
 
+function IsAbsolutePath(const Path: string): Boolean;
+begin
+  Result := (Length(Path) > 0) and (Path[1] in ['/', '\']) or
+            (Length(Path) > 1) and (Path[2] = ':');
+end;
+
+function PathIn(const Folder, Path: string): string;
+begin
+  if IsAbsolutePath(Path) or (Folder = '') then
+    Result := Path
+  else
+    Result := IncludeTrailingPathDelimiter(Folder) + Path;
+end;
+
 // The exported file that a source is in, or that is imported itself. '': it is
 // a source file.
 function ExportedFile(const Path: string): string;
@@ -936,7 +946,7 @@ var
   i: Int32;
 begin
   // Check if the path is already absolute.
-  if FilenameIsAbsolute(UnitPath) then
+  if IsAbsolutePath(UnitPath) then
   begin
     if FileExists(UnitPath) then
       Exit(ExpandFileName(UnitPath));
@@ -944,20 +954,20 @@ begin
   end;
 
   // Check relative to the directory of the file that is importing it.
-  TestPath := CreateAbsoluteSearchPath(UnitPath, ImportingFileDir);
+  TestPath := PathIn(ImportingFileDir, UnitPath);
   if FileExists(TestPath) then
     Exit(ExpandFileName(TestPath));
 
   // Check in each of the registered library search paths.
   for i := 0 to LibraryPaths.High do
   begin
-    TestPath := CreateAbsoluteSearchPath(UnitPath, LibraryPaths.Data[i]);
+    TestPath := PathIn(LibraryPaths.Data[i], UnitPath);
     if FileExists(TestPath) then
       Exit(ExpandFileName(TestPath));
   end;
 
   // Check relative to the current working directory.
-  TestPath := CreateAbsoluteSearchPath(UnitPath, GetCurrentDir());
+  TestPath := PathIn(GetCurrentDir(), UnitPath);
   if FileExists(TestPath) then
     Exit(ExpandFileName(TestPath));
 
@@ -1422,7 +1432,6 @@ end;
 procedure TCompilerContext.NoteNativeImport(Import: Pointer; const Lib, Sym: string; Typ: XType);
 var n: Int32;
 begin
-  if not RecordUnits then Exit;
   n := Length(NativeCalls);
   SetLength(NativeCalls, n + 1);
   NativeCalls[n].Import := Import;
@@ -1440,7 +1449,7 @@ begin
     Result += '@' + Units[CurrentUnit].Key
   // (the program's own are never in a file: no need to say whose they are)
   else if (CurrentUnit > 1) and (Generating = 0) then
-    Result += '@' + IntToStr(HashText(Units[CurrentUnit].Name + '|' + Units[CurrentUnit].Key) and $FFFFFFFF);
+    Result += '@' + UIntToStr(HashText(Units[CurrentUnit].Name + '|' + Units[CurrentUnit].Key) and $FFFFFFFF);
   n := ClassUIDs.GetDef(Result, 0) + 1;
   ClassUIDs[Result] := n;
   if n > 1 then Result += '#' + IntToStr(n);
@@ -1904,6 +1913,10 @@ begin
   end;
   Result += Name;
 end;
+{$ELSEIF Defined(EXPRESS)}
+begin
+  Result := RealFileName(Path);
+end;
 {$ELSE}
 begin
   Result := Path;
@@ -1984,7 +1997,7 @@ begin
   if FCompilingStack.High >= 0 then
     ImportingFileDir := ExtractFileDir(FCompilingStack.Data[FCompilingStack.High])
   else
-    if FilenameIsAbsolute(DocPos.Document) then
+    if IsAbsolutePath(DocPos.Document) then
       ImportingFileDir := ExtractFileDir(DocPos.Document)
     else
       ImportingFileDir := IncludeTrailingBackslash(GetCurrentDir) + ExtractFileDir(DocPos.Document);
@@ -3166,7 +3179,7 @@ begin
     Seen := nil;
     SetLength(Seen, Intermediate.ClassVMTs.Size);
     if not Reaches(i, i) then Continue;
-    if Intermediate.CycleHeap = nil then Intermediate.CycleHeap := TCycleHeap.Create();
+    if Intermediate.CycleHeap = nil then Intermediate.CycleHeap := TObject.Create();
     Table.Cycles := Intermediate.CycleHeap;
   end;
 end;
@@ -3304,7 +3317,7 @@ end;
 
 (*
   Heap allocate constants later on before runtime
-  We will update the bytecode to contain the address of the constant
+  We will update the code to contain the address of the constant
 
   Some constants can go into Immediate (fits 64 bits) for higher performance
 *)
@@ -3584,7 +3597,7 @@ begin
   Result := Self.Variables.Data[Index];
 end;
 
-function TCompilerContext.AddExternalFunc(Addr: TExternalProc; Name: string; const Params: array of XType; const PassBy: array of EPassBy; ResType: XType): TXprVar;
+function TCompilerContext.AddExternalFunc(Addr: Pointer; Name: string; const Params: array of XType; const PassBy: array of EPassBy; ResType: XType): TXprVar;
 var
   i, Index: Int32;
   argtypes: XTypeArray;
@@ -3622,12 +3635,7 @@ begin
   Self.TrackNameScope(scope, Xprcase(Name));
 end;
 
-function TCompilerContext.AddExternalFunc(Addr: TExternalFunc; Name: string; const Params: array of XType; const PassBy: array of EPassBy; ResType: XType): TXprVar;
-begin
-  Result := Self.AddExternalFunc(TExternalProc(Addr), Name, Params, PassBy, ResType);
-end;
-
-function TCompilerContext.AddExternalMethod(Addr: TExternalProc;
+function TCompilerContext.AddExternalMethod(Addr: Pointer;
   Name: string; SelfType: XType; const Params: array of XType;
   const PassBy: array of EPassBy; ResType: XType): TXprVar;
 var
@@ -3668,11 +3676,6 @@ begin
   Self.TrackNameScope(scope, XprCase(Name));
 end;
 
-function TCompilerContext.AddExternalMethod(Addr: TExternalFunc; Name: string; SelfType: XType; const Params: array of XType; const PassBy: array of EPassBy; ResType: XType): TXprVar;
-begin
-  Result := Self.AddExternalMethod(TExternalProc(Addr), Name, SelfType, Params, PassBy, ResType);
-end;
-
 
 function Bind(const Name: string; Ptr: Pointer): TNativeBinding;
 begin
@@ -3706,19 +3709,11 @@ var
   M:        XType_Method;
   foundIdx: Int32;
   matched:  Boolean;
-  oldJIT:   Int8;
 begin
-  // the ones with a body here (Abs, Move, ...) are the compiler's own code
-  oldJIT := FSettings.JIT;
-  FSettings.JIT := JIT_AUTO;
-  try
-    AST := Parse('__internal__', Self, Source);
+  AST := Parse('__internal__', Self, Source);
 
-    // Pass 1: register all types + function signatures + variables
-    AST.Compile(NullResVar, [cfRootBody]);
-  finally
-    FSettings.JIT := oldJIT;
-  end;
+  // Pass 1: register all types + function signatures + variables
+  AST.Compile(NullResVar, [cfRootBody]);
 
   // Patch: for each binding, find the exact registered var overload and overwrite
   // its Addr + MemPos. If it's a function, mark it as compiled.
@@ -3777,7 +3772,7 @@ begin
 
     if V.VarType is XType_Method then
     begin
-      // Prevent DelayedCompile from emitting wrapper bytecode for this exact method
+      // Prevent DelayedCompile from emitting wrapper code for this exact method
       for j := 0 to High(DelayedNodes) do
         if (DelayedNodes[j] is XTree_Function) and
            (XTree_Function(DelayedNodes[j]).MethodVar.VarType = V.VarType) then
@@ -4316,7 +4311,7 @@ end;
 
 // In the implementation section:
 // What native code passes to a function of type Sig that it calls. It lives as
-// long as the bytecode.
+// long as the program.
 function TCompilerContext.NewCallbackInfo(Sig: XType; ABI: Int32): Pointer;
 var
   Info: PXprCallbackTypeInfo;
@@ -4335,7 +4330,8 @@ begin
   for i := 0 to Info^.ArgCount - 1 do
   begin
     // a ref parameter comes as the address of the variable
-    if Method.Passing[First + i] = pbRef then
+    Info^.ArgIsRef[i] := Method.Passing[First + i] = pbRef;
+    if Info^.ArgIsRef[i] then
       Info^.ArgTypes[i] := xtPointer
     else
       Info^.ArgTypes[i] := Method.Params[First + i].BaseType;
@@ -4593,6 +4589,7 @@ begin
             xprVar := Self.Variables.Data[Decoded.Index];
             Owner := 1;
             if xprVar.MemPos in [mpLocal, mpGlobal] then Owner := UnitOfAddr(xprVar.Addr);
+            if xprVar.MemPos = mpHeap then Continue; // the host's own
             if (Owner = UnitID) and xprVar.VarType.IsManagedType(Self) then
               Result.Add(xprVar);
           end;
@@ -5575,6 +5572,7 @@ begin
           XType_Method(inner).AccessStyle       := oldM.AccessStyle;
           XType_Method(inner).IsNested          := oldM.IsNested;
           XType_Method(inner).NestingLevel      := oldM.NestingLevel;
+          XType_Method(inner).CaptureScopes     := oldM.CaptureScopes;
           XType_Method(inner).IsAutocast        := oldM.IsAutocast;
           XType_Method(inner).BaseType          := oldM.BaseType;
 
@@ -5967,17 +5965,7 @@ begin
       else
         RaiseException('Unknown inline setting', DocPos);
       end;
-    'jit':
-      case DirectiveValue of
-        'on':  FSettings.JIT := 2;
-        'off': FSettings.JIT := 0;
-        'low': FSettings.JIT := 1;
-        'max': FSettings.JIT := 2;
-        'full':FSettings.JIT := 3;
-        'auto':FSettings.JIT := JIT_AUTO;
-      else
-        RaiseException('Unknown JIT mode', DocPos);
-      end;
+    'jit': ; // of the old interpreter: everything is machine code now. So is @jit
     'hints':
       case DirectiveValue of
         'on', 'true':  FSettings.NoHints := False;
@@ -6693,6 +6681,7 @@ begin
       XType_Method(Result).AccessStyle       := TM.AccessStyle;
       XType_Method(Result).IsNested          := TM.IsNested;
       XType_Method(Result).NestingLevel      := TM.NestingLevel;
+      XType_Method(Result).CaptureScopes     := TM.CaptureScopes;
       XType_Method(Result).IsAutocast        := TM.IsAutocast;
       Self.AddManagedType(Result);
       Exit;

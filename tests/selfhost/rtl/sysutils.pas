@@ -71,6 +71,8 @@ operator := (v: Variant): Int64;
 operator := (v: Variant): Double;
 operator := (v: Variant): string;
 operator := (v: Variant): Boolean;
+operator := (v: Variant): AnsiChar;
+operator := (v: Variant): UnicodeChar;
 operator + (a, b: Variant): Variant;
 operator - (a, b: Variant): Variant;
 operator * (a, b: Variant): Variant;
@@ -132,7 +134,8 @@ function UTF8Decode(const S: string): string;
 function CompareMem(P1, P2: Pointer; Length: SizeInt): Boolean;
 
 procedure Flush(var F: TextFile);
-// each %.. spec takes the next item, already a string; %% is a %
+// each %.. spec takes the next item, already a string; %% is a %. Of the rest only
+// the width counts: %5s, %-5s, %.2d
 function Format(const Fmt: string; const Args: array of const): string;
 function FileExists(const FileName: string): Boolean;
 function FileAge(const FileName: string): Int64;
@@ -140,7 +143,6 @@ function RenameFile(const OldName, NewName: string): Boolean;
 function DeleteFile(const FileName: string): Boolean;
 function ForceDirectories(const Dir: string): Boolean;
 function GetProcessID: Int32;
-function ParamStr(Index: Int32): string;
 function RolDWord(Value: UInt32; N: Int32): UInt32;
 function GetCurrentDir: string;
 function string.StartsWith(const Value: string): Boolean;
@@ -234,38 +236,34 @@ end;
 
 function FileExists(const FileName: string): Boolean;
 begin
-  Result := False;
+  Result := System.FileExists(FileName);
 end;
 
-// (no file system here, so no unit files either: xpr.unitfile)
 function FileAge(const FileName: string): Int64;
 begin
-  Result := -1;
+  Result := System.FileAge(FileName);
 end;
 
 function RenameFile(const OldName, NewName: string): Boolean;
 begin
-  Result := False;
+  Result := System.RenameFile(OldName, NewName);
 end;
 
 function DeleteFile(const FileName: string): Boolean;
 begin
-  Result := False;
+  Result := System.DeleteFile(FileName);
 end;
 
 function ForceDirectories(const Dir: string): Boolean;
 begin
-  Result := False;
+  if (Dir = '') or DirectoryExists(Dir) then Exit(True);
+  ForceDirectories(ExtractFileDir(Dir));
+  Result := CreateDir(Dir);
 end;
 
 function GetProcessID: Int32;
 begin
-  Result := 0;
-end;
-
-function ParamStr(Index: Int32): string;
-begin
-  Result := '';
+  Result := System.GetProcessID();
 end;
 
 function FloatToStr(Value: Double; const FS: TFormatSettings): string;
@@ -294,7 +292,10 @@ end;
 
 
 function Format(const Fmt: string; const Args: array of const): string;
-var i, n: Int32;
+var
+  i, n, Width, Digits: Int32;
+  Left, Point: Boolean;
+  Item: string;
 begin
   Result := '';
   n := 0;
@@ -308,8 +309,30 @@ begin
         Result += '%'
       else
       begin
-        while (i < Length(Fmt)) and not (Fmt[i] in ['a'..'z', 'A'..'Z']) do Inc(i);
-        if n <= High(Args) then Result += Args[n];
+        Width  := 0;
+        Digits := 0;
+        Left   := False;
+        Point  := False;
+        while (i < Length(Fmt)) and not (Fmt[i] in ['a'..'z', 'A'..'Z']) do
+        begin
+          if Fmt[i] = '-' then Left := True
+          else if Fmt[i] = '.' then Point := True
+          else if Fmt[i] in ['0'..'9'] then
+          begin
+            if Point then Digits := Digits * 10 + Ord(Fmt[i]) - 48
+            else          Width  := Width * 10 + Ord(Fmt[i]) - 48;
+          end;
+          Inc(i);
+        end;
+        Item := '';
+        if n <= High(Args) then Item := Args[n];
+        if Fmt[i] in ['d', 'x', 'X'] then
+          while Length(Item) < Digits do Item := '0' + Item;
+        if Left then
+          while Length(Item) < Width do Item := Item + ' '
+        else
+          while Length(Item) < Width do Item := ' ' + Item;
+        Result += Item;
         Inc(n);
       end;
     end else
@@ -440,6 +463,20 @@ begin
   Result := v.VInt <> 0;
 end;
 
+operator := (v: Variant): AnsiChar;
+begin
+  if v.VType <> varString then Result := Chr(v.VInt)
+  else if v.VStr = '' then Result := #0
+  else Result := v.VStr[1];
+end;
+
+operator := (v: Variant): UnicodeChar;
+var c: AnsiChar;
+begin
+  c := v;
+  Result := c;
+end;
+
 function Null: Variant;
 begin
   Result.VType := varNull; Result.VInt := 0; Result.VFloat := 0; Result.VStr := '';
@@ -467,8 +504,10 @@ begin
   end;
 end;
 
+// Text of its own: in Express a string that is assigned is shared, also when it changes
 procedure UniqueString(var S: string);
 begin
+  if S <> '' then S := Copy(S, 1, Length(S));
 end;
 
 // FPC's header layout is not Express's: callers that probe it see it fail
@@ -604,20 +643,22 @@ function ExtractFileDir(const FileName: string): string;
 var i: Int32;
 begin
   i := Length(FileName);
-  while (i > 0) and (FileName[i] <> '/') do Dec(i);
-  if i > 1 then Result := Copy(FileName, 1, i - 1) else Result := Copy(FileName, 1, i);
+  while (i > 0) and not (FileName[i] in ['/', '\', ':']) do Dec(i);
+  // without the delimiter, but for that of the root
+  if (i > 1) and (FileName[i] <> ':') and not (FileName[i - 1] in ['/', '\', ':']) then Dec(i);
+  Result := Copy(FileName, 1, i);
 end;
 
 function ExpandFileName(const FileName: string): string;
 begin
-  Result := FileName;
+  Result := System.ExpandFileName(FileName);
 end;
 
 function ChangeFileExt(const FileName, Ext: string): string;
 var i: Int32;
 begin
   i := Length(FileName);
-  while (i > 0) and (FileName[i] <> '.') and (FileName[i] <> '/') do Dec(i);
+  while (i > 0) and not (FileName[i] in ['.', '/', '\', ':']) do Dec(i);
   if (i > 0) and (FileName[i] = '.') then
     Result := Copy(FileName, 1, i - 1) + Ext
   else
@@ -644,13 +685,13 @@ end;
 
 function GetCurrentDir: string;
 begin
-  Result := '.';
+  Result := System.GetCurrentDir();
 end;
 
 function IncludeTrailingPathDelimiter(const S: string): string;
 begin
   Result := S;
-  if (Length(S) = 0) or (S[Length(S)] <> '/') then Result := S + '/';
+  if (Length(S) = 0) or not (S[Length(S)] in ['/', '\']) then Result := S + {$IFDEF WINDOWS}'\'{$ELSE}'/'{$ENDIF};
 end;
 
 function IncludeTrailingBackslash(const S: string): string;

@@ -51,21 +51,13 @@ type
     xtClass
   );
 
-const
-  // jit level of the compiler's own helpers (SetLength, collecting, ...): max
-  // in a program that has code at max or full, else off (ResolveAutoJIT)
-  JIT_AUTO = 4;
-
 type
-  // used in context, and interpreter (JIT)
   TCompilerSettings = record
     RangeChecks: Boolean; //
     CanInline: Boolean;   // {$inline on}: calls here may be inlined
     InlineMarked: Boolean; // @inline on this function: it may be inlined where that is allowed
-    JIT: Int8;            // 0..3: off,low,max,full, or JIT_AUTO
     Optimizations: Int32; // maybe a set
     LoopDepth: Int32;     // later optimizations
-    JITPenalty: Int32;    // usercontrol over JIT allocator
     Assertions: Boolean;
     NoHints: Boolean;     // {$hints off}: suppress compiler hints
     NoWarnings: Boolean;  // {$warnings off}: suppress compiler warnings
@@ -190,12 +182,9 @@ const
   // the variable in place.
   XPR_STATIC_HEADER = 3 * SizeOf(SizeInt);
 
-  // Static arrays live inline on the VM stack (16MB, globals included; 2MB in
+  // Static arrays live inline on the stack (16MB, globals included; 2MB in
   // a thread): a variable may not be larger than this
   MAX_STATIC_VAR_SIZE = 1024 * 1024;
-
-  // what xpr_PoisonFrames (header.inc) fills a new frame with
-  XPR_FRAME_POISON = $A5;
 
   // Offset of the AnsiString reference count before the first char, as the
   // RTL lays it out: [CodePage, ElementSize, (Dummy), Ref, Len]. FPC 3.3+
@@ -285,7 +274,7 @@ type
 
   // The script classes a runtime error is raised as (see system/exception.xpr).
   // Each has a template object in a global of the name below, which the
-  // interpreter learns of from bcSET_ERRHANDLER.
+  // runtime learns of from icSET_ERRHANDLER.
   ENativeErrorKind = (nekGeneric, nekDivByZero, nekAccessViolation, nekInvalidCast,
                       nekIntOverflow, nekStackOverflow, nekOutOfMemory, nekConvert,
                       nekAbstract, nekRange);
@@ -342,13 +331,6 @@ var
 function XprStrIsConst(S: Pointer): Boolean; inline;
 procedure XprStrSetRef(S: Pointer; Ref: SizeInt);
 
-// The native routines compiled code may call itself (see FindHostCalls in
-// interpreter.jitcode.inc). They must not raise in ordinary use, must not
-// run script code, and must not look at the interpreter: compiled code has
-// no unwind tables on Win64, and does not keep the interpreter's state.
-procedure XprSetJITCallable(const Funcs: array of Pointer);
-function XprIsJITCallable(Func: Pointer): Boolean;
-
 // The native routines that do what a cast to their result type does: Ord and
 // Chr. A call of one is compiled as the cast (see XTree_Invoke.Compile).
 procedure XprSetCasts(const Funcs: array of Pointer);
@@ -359,27 +341,7 @@ implementation
 uses xpr.Errors, Math;
 
 var
-  JITCallable: array of Pointer;
   CastFuncs: array of Pointer;
-
-procedure XprSetJITCallable(const Funcs: array of Pointer);
-var i: Int32;
-begin
-  for i := 0 to High(Funcs) do
-    if not XprIsJITCallable(Funcs[i]) then
-    begin
-      SetLength(JITCallable, Length(JITCallable) + 1);
-      JITCallable[High(JITCallable)] := Funcs[i];
-    end;
-end;
-
-function XprIsJITCallable(Func: Pointer): Boolean;
-var i: Int32;
-begin
-  for i := 0 to High(JITCallable) do
-    if JITCallable[i] = Func then Exit(True);
-  Result := False;
-end;
 
 procedure XprSetCasts(const Funcs: array of Pointer);
 var i: Int32;
@@ -407,13 +369,21 @@ begin
 end;
 
 function Xprcase(const s: string): string;
-var i: SizeInt;
+var
+  i: SizeInt;
+  Own: Boolean;
 begin
   Result := s;
+  Own    := False;
   // most names are lowercase already: no new string for them
   for i := 1 to Length(s) do
     if (s[i] >= 'A') and (s[i] <= 'Z') then
+    begin
+      // (Express has one text for both until it is told otherwise)
+      if not Own then UniqueString(Result);
+      Own := True;
       Result[i] := Chr(Ord(s[i]) + 32);
+    end;
 end;
 
 // Xprcase(a) = Xprcase(b), without making either string

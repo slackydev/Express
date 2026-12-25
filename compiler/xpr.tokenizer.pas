@@ -774,6 +774,8 @@ begin
           end;
 
           // Now we have a standalone \n or \r. Treat it as a single newline token.
+          // Its position is that of the \r, if there is one: the same for every kind.
+          if (Current = #10) and (pos > 1) and (data[pos - 1] = #13) then Dec(DocPos.column);
           self.AppendInc(tkNewline, '', 1);
           Inc(DocPos.line);
           lineStart := pos;

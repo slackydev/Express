@@ -15,14 +15,15 @@ unit xpr.Import.System;
   limitations under the License.
 }
 {
-  Language exports from Free Pascal.
+  Declares the system library: the routines of the runtime (runtime/runtime.c),
+  by name, and the units in system/.
 }
 {$I header.inc}
 
 interface
 
 uses
-  SysUtils, DateUtils, classes, serial, sockets, StrUtils, xpr.Types, xpr.CompilerContext;
+  SysUtils, xpr.Types, xpr.CompilerContext;
 
 procedure ImportExternalMethods(ctx: TCompilerContext);
 procedure ImportSystemModules(ctx: TCompilerContext);
@@ -30,20 +31,83 @@ procedure ImportPascalCompatModules(ctx: TCompilerContext);
 
 implementation
 
-uses 
-  xpr.Tree, xpr.Utils, xpr.Tokenizer, Math, xpr.Interpreter, xpr.Bytecode,
-  xpr.Vartypes,
-  xpr.Parser,
-  xpr.ffi,
-  xpr.libffi, DynLibs
-  {$IFDEF UNIX},BaseUnix{$ENDIF};
+uses
+  xpr.Tree, xpr.Tokenizer, xpr.Vartypes, xpr.Parser, xpr.Native;
 
 const
   SystemDocPos:TDocPos = (Document:'__system__'; Line:0; Column:0);
 
-{$I xpr.inc.import.system.inc}
-{$I xpr.inc.import.sort.inc}
-{$I xpr.inc.import.atomic.inc}
+procedure ImportAtomics(ctx: TCompilerContext);
+var
+  Decls: string;
+  Bindings: array of TNativeBinding;
+
+  // FPC's five for a type
+  procedure AddInterlocked(const Suffix, T: string; IncFunc, DecFunc, ExchangeFunc, AddFunc, CompareFunc: Pointer);
+
+    procedure Add(const Name, Args: string; ArgCount: Int32; Func: Pointer);
+    var
+      Types: XTypeArray;
+      i: Int32;
+    begin
+      Decls := Decls + 'func ' + Name + Suffix + '(ref target: ' + T + Args + '): ' + T + LineEnding;
+      SetLength(Types, ArgCount);
+      for i := 0 to High(Types) do Types[i] := ctx.GetType(T);
+      SetLength(Bindings, Length(Bindings) + 1);
+      Bindings[High(Bindings)] := BindOverload(Name + Suffix, Func, Types);
+    end;
+
+  begin
+    Add('InterlockedIncrement',       '', 1, IncFunc);
+    Add('InterlockedDecrement',       '', 1, DecFunc);
+    Add('InterlockedExchange',        '; source: ' + T, 2, ExchangeFunc);
+    Add('InterlockedExchangeAdd',     '; source: ' + T, 2, AddFunc);
+    Add('InterlockedCompareExchange', '; newValue, comperand: ' + T, 3, CompareFunc);
+  end;
+
+  procedure AddInterlocked32(const T: string);
+  begin
+    AddInterlocked('', T, Native('InterlockedIncrement32'), Native('InterlockedDecrement32'), Native('InterlockedExchange32'),
+      Native('InterlockedExchangeAdd32'), Native('InterlockedCompareExchange32'));
+  end;
+
+  procedure AddInterlocked64(const Suffix, T: string);
+  begin
+    AddInterlocked(Suffix, T, Native('InterlockedIncrement64'), Native('InterlockedDecrement64'), Native('InterlockedExchange64'),
+      Native('InterlockedExchangeAdd64'), Native('InterlockedCompareExchange64'));
+  end;
+
+begin
+  Decls    := '';
+  Bindings := nil;
+  AddInterlocked32('Int32');
+  AddInterlocked32('UInt32');
+  AddInterlocked64('64', 'Int64');
+  AddInterlocked64('64', 'UInt64');
+  {$IFDEF CPU64}
+  AddInterlocked64('', 'Pointer');
+  {$ELSE}
+  AddInterlocked32('Pointer');
+  {$ENDIF}
+  ctx.ParseNativeDecls(Decls, Bindings);
+
+  ctx.ParseNativeDecls(
+    'func __atomic_load(p, res: Pointer; size: Int)'                         + LineEnding +
+    'func __atomic_exchange(p, value, res: Pointer; size: Int)'              + LineEnding +
+    'func __atomic_cas(p, expected, value: Pointer; size: Int): Bool'        + LineEnding +
+    'func AtomicAdd(ref x: Int32; n: Int32): Int32'                          + LineEnding +
+    'func AtomicAdd(ref x: UInt32; n: UInt32): UInt32'                       + LineEnding +
+    'func AtomicAdd(ref x: Int64; n: Int64): Int64'                          + LineEnding +
+    'func AtomicAdd(ref x: UInt64; n: UInt64): UInt64'                       + LineEnding,
+    [Bind('__atomic_load',     Native('AtomicLoad')),
+     Bind('__atomic_exchange', Native('AtomicExchange')),
+     Bind('__atomic_cas',      Native('AtomicCAS')),
+     BindOverload('AtomicAdd', Native('AtomicAdd32'), [ctx.GetType('Int32'),  ctx.GetType('Int32')]),
+     BindOverload('AtomicAdd', Native('AtomicAdd32'), [ctx.GetType('UInt32'), ctx.GetType('UInt32')]),
+     BindOverload('AtomicAdd', Native('AtomicAdd64'), [ctx.GetType('Int64'),  ctx.GetType('Int64')]),
+     BindOverload('AtomicAdd', Native('AtomicAdd64'), [ctx.GetType('UInt64'), ctx.GetType('UInt64')])]
+  );
+end;
 
 procedure ImportExternalMethods(ctx: TCompilerContext);
 var
@@ -97,17 +161,17 @@ begin
     'func __astring_refcount(ref p: ansistring): sizeint'        + LineEnding +
     'func __ustring_refcount(ref p: unicodestring): sizeint'     + LineEnding +
     'func __class_name_of(p: pointer): string'                   + LineEnding,
-    [Bind('__atomic_inc_ref',     @_AtomicIncRef),
-     Bind('__atomic_dec_ref',     @_AtomicDecRef),
-     Bind('__array_setlength_raw', @_ArraySetLengthRaw),
-     Bind('__out_of_memory',      @_OutOfMemory),
-     Bind('__object_release',     @_ObjectRelease),
-     Bind('__object_free_body',   @_ObjectFreeBody),
-     Bind('__astring_setlength',  @_AnsiSetLength),
-     Bind('__ustring_setlength',  @_UnicodeSetLength),
-     Bind('__astring_refcount',   @_Ansirefcount),
-     Bind('__ustring_refcount',   @_UnicodeRefcount),
-     Bind('__class_name_of',      @_ClassNameOf)]
+    [Bind('__atomic_inc_ref',     Native('AtomicIncRef')),
+     Bind('__atomic_dec_ref',     Native('AtomicDecRef')),
+     Bind('__array_setlength_raw', Native('ArraySetLengthRaw')),
+     Bind('__out_of_memory',      Native('OutOfMemory')),
+     Bind('__object_release',     Native('ObjectRelease')),
+     Bind('__object_free_body',   Native('ObjectFreeBody')),
+     Bind('__astring_setlength',  Native('AnsiSetLength')),
+     Bind('__ustring_setlength',  Native('UnicodeSetLength')),
+     Bind('__astring_refcount',   Native('Ansirefcount')),
+     Bind('__ustring_refcount',   Native('UnicodeRefcount')),
+     Bind('__class_name_of',      Native('ClassNameOf'))]
   );
 
   ctx.ParseNativeDecls(
@@ -118,26 +182,16 @@ begin
     'func FillByte(p:pointer; sz:sizeint; v:int8)'               + LineEnding +
     'func Memmove(src, dst:pointer; sz:sizeint)'                 + LineEnding +
     'func GetMemoryManager(): TMemoryManager'                    + LineEnding,
-    [Bind('FreeMem',    @_FreeMem),
-     Bind('ReAllocMem', @_ReallocMem),
-     Bind('AllocMem',   @_AllocMem),
-     Bind('GetMem',     @_GetMem),
-     Bind('FillByte',   @_FillByte),
-     Bind('Memmove',    @_Move),
-     Bind('GetMemoryManager', @_GetMemoryManager)]
+    [Bind('FreeMem',    Native('FreeMem')),
+     Bind('ReAllocMem', Native('ReallocMem')),
+     Bind('AllocMem',   Native('AllocMem')),
+     Bind('GetMem',     Native('GetMem')),
+     Bind('FillByte',   Native('FillByte')),
+     Bind('Memmove',    Native('Move')),
+     Bind('GetMemoryManager', Native('GetMemoryManager'))]
   );
 
-  {$IFNDEF EXPRESS} // compiled by Express they are bytecode
-  XprSetJITCallable([@_AtomicIncRef, @_AtomicDecRef, @_ArraySetLengthRaw,
-    @_AnsiSetLength, @_UnicodeSetLength, @_AnsiRefcount, @_UnicodeRefcount,
-    @_FreeMem, @_ReallocMem, @_AllocMem, @_GetMem, @_FillByte, @_Move,
-    @_AtomicAdd32, @_AtomicAdd64, @_AtomicLoad, @_AtomicExchange, @_AtomicCAS,
-    @_InterlockedIncrement32, @_InterlockedDecrement32, @_InterlockedExchange32,
-    @_InterlockedExchangeAdd32, @_InterlockedCompareExchange32,
-    @_InterlockedIncrement64, @_InterlockedDecrement64, @_InterlockedExchange64,
-    @_InterlockedExchangeAdd64, @_InterlockedCompareExchange64]);
-  XprSetCasts([@_Ord, @_Chr]);
-  {$ENDIF}
+  XprSetCasts([Native('Ord'), Native('Chr')]);
 
   // pascal compatible wrapper using generics
   ctx.ParseNativeDecls(
@@ -147,7 +201,7 @@ begin
 
   ctx.ParseNativeDecls(
     'func __MergeSort(base: Pointer; count, size: Int; cmp: Pointer)',
-    [Bind('__MergeSort', @_ExpressMergeSort)]
+    [Bind('__MergeSort', Native('ExpressMergeSort'))]
   );
 
 
@@ -168,20 +222,20 @@ begin
     'func FormatDateTime(fmt: String; d: Double): String' + LineEnding +
     'func Sleep(t: Int64)' + LineEnding,
 
-    [Bind('GetTickCount',   @_GetTickCount),
-     Bind('MarkTime',       @_MarkTime),
-     Bind('UnixTime',       @_UnixTime),
-     Bind('Now',            @_Now),
-     Bind('Date',           @_Date),
-     Bind('Time',           @_Time),
-     Bind('EncodeDate',     @_EncodeDate),
-     Bind('EncodeTime',     @_EncodeTime),
-     Bind('DecodeDate',     @_DecodeDate),
-     Bind('DecodeTime',     @_DecodeTime),
-     Bind('DateTimeToUnix', @_DateTimeToUnix),
-     Bind('UnixToDateTime', @_UnixToDateTime),
-     Bind('FormatDateTime', @_FormatDateTime),
-     Bind('Sleep',          @_Sleep)]
+    [Bind('GetTickCount',   Native('GetTickCount')),
+     Bind('MarkTime',       Native('MarkTime')),
+     Bind('UnixTime',       Native('UnixTime')),
+     Bind('Now',            Native('Now')),
+     Bind('Date',           Native('Date')),
+     Bind('Time',           Native('Time')),
+     Bind('EncodeDate',     Native('EncodeDate')),
+     Bind('EncodeTime',     Native('EncodeTime')),
+     Bind('DecodeDate',     Native('DecodeDate')),
+     Bind('DecodeTime',     Native('DecodeTime')),
+     Bind('DateTimeToUnix', Native('DateTimeToUnix')),
+     Bind('UnixToDateTime', Native('UnixToDateTime')),
+     Bind('FormatDateTime', Native('FormatDateTime')),
+     Bind('Sleep',          Native('Sleep'))]
   );
 
   // --- Random ------------------
@@ -191,10 +245,10 @@ begin
     'func Random(min, max: Int64): Int64' + LineEnding +
     'func Random(): Double' + LineEnding,
 
-    [Bind('RandSeed',  @RandSeed),
-     Bind('RandInt',   @_RandInt),
-     BindOverload('Random', @_RandInt,     [tInt64,   tInt64]),
-     BindOverload('Random', @_RandomFloat, [])]
+    [Bind('RandSeed',  Native('RandSeed')),
+     Bind('RandInt',   Native('RandInt')),
+     BindOverload('Random', Native('RandInt'),     [tInt64,   tInt64]),
+     BindOverload('Random', Native('RandomFloat'), [])]
   );
 
 
@@ -258,41 +312,43 @@ begin
     'func Round(v: Double): Int64'            + LineEnding +
     'func Round(v: Double; p: Int64): Double' + LineEnding,
 
-    [Bind('Sin',        @_Sin),
-     Bind('Cos',        @_Cos),
-     Bind('Tan',        @_Tan),
-     Bind('ArcTan',     @_ArcTan),
-     Bind('ArcSin',     @_ArcSin),
-     Bind('ArcCos',     @_ArcCos),
-     Bind('ArcTan2',    @_ArcTan2),
-     Bind('Sqrt',       @_Sqrt),
-     Bind('Ln',         @_Ln),
-     Bind('Exp',        @_Exp),
-     Bind('Frac',       @_Frac),
-     Bind('Power',      @_Power),
-     Bind('Trunc',      @_Trunc),
-     Bind('Floor',      @_Floor),
-     Bind('Ceil',       @_Ceil),
+    [Bind('Sin',        Native('Sin')),
+     Bind('Cos',        Native('Cos')),
+     Bind('Tan',        Native('Tan')),
+     Bind('ArcTan',     Native('ArcTan')),
+     Bind('ArcSin',     Native('ArcSin')),
+     Bind('ArcCos',     Native('ArcCos')),
+     Bind('ArcTan2',    Native('ArcTan2')),
+     Bind('Sqrt',       Native('Sqrt')),
+     Bind('Ln',         Native('Ln')),
+     Bind('Exp',        Native('Exp')),
+     Bind('Frac',       Native('Frac')),
+     Bind('Power',      Native('Power')),
+     Bind('Trunc',      Native('Trunc')),
+     Bind('Floor',      Native('Floor')),
+     Bind('Ceil',       Native('Ceil')),
 
-     BindOverload('Round', @_Round,    [tFloat64]),
-     BindOverload('Round', @_RoundTo,  [tFloat64, tInt64])]
-     //BindOverload('Abs',   @_AbsInt,   [tInt64]),
-     //BindOverload('Abs',   @_AbsFloat, [tFloat64]),
-     //BindOverload('Min',   @_MinInt,   [tInt64, tInt64]),
-     //BindOverload('Max',   @_MaxInt,   [tInt64, tInt64]),
+     BindOverload('Round', Native('Round'),    [tFloat64]),
+     BindOverload('Round', Native('RoundTo'),  [tFloat64, tInt64])]
+     //BindOverload('Abs',   Native('AbsInt'),   [tInt64]),
+     //BindOverload('Abs',   Native('AbsFloat'), [tFloat64]),
+     //BindOverload('Min',   Native('MinInt'),   [tInt64, tInt64]),
+     //BindOverload('Max',   Native('MaxInt'),   [tInt64, tInt64]),
   );
 
 
   // --- Text output helpers (used by XTree_Write) -
   ctx.ParseNativeDecls(
     'func __WriteNoLn(s: String)' + LineEnding +
+    'func __WriteError(s: String)' + LineEnding +
     'func __PadLeft(s: String; width: Int64): String' + LineEnding +
     'func __FormatFixed(x: Double; width, decimals: Int64): String' + LineEnding +
     'func __StrCompare(a, b: String): Int64' + LineEnding,
-    [Bind('__WriteNoLn',   @_WriteNoLn),
-     Bind('__StrCompare',  @_StrCompare),
-     Bind('__PadLeft',     @_PadLeft),
-     Bind('__FormatFixed', @_FormatFixed)]
+    [Bind('__WriteNoLn',   Native('WriteNoLn')),
+     Bind('__WriteError',  Native('WriteError')),
+     Bind('__StrCompare',  Native('StrCompare')),
+     Bind('__PadLeft',     Native('PadLeft')),
+     Bind('__FormatFixed', Native('FormatFixed'))]
   );
 
   // --- File & Directory -------------------------
@@ -306,68 +362,95 @@ begin
     'func GetFileSize(path: String): Int64' + LineEnding +
     'func ReadFile(path: String): String' + LineEnding +
     'func WriteFile(path, content: String): Bool' + LineEnding +
-    'func AppendFile(path, content: String): Bool' + LineEnding,
-    [Bind('FileExists',      @_FileExists),
-     Bind('DirectoryExists', @_DirectoryExists),
-     Bind('DeleteFile',      @_DeleteFile),
-     Bind('ExtractFilePath', @_ExtractFilePath),
-     Bind('ExtractFileName', @_ExtractFileName),
-     Bind('ExtractFileExt',  @_ExtractFileExt),
-     Bind('GetFileSize',     @_GetFileSize),
-     Bind('ReadFile',        @_ReadFile),
-     Bind('WriteFile',       @_WriteFile),
-     Bind('AppendFile',      @_AppendFile)]
+    'func AppendFile(path, content: String): Bool' + LineEnding +
+    'func RenameFile(path, newPath: String): Bool' + LineEnding +
+    'func CreateDir(path: String): Bool' + LineEnding +
+    'func FileAge(path: String): Int64' + LineEnding +
+    'func GetCurrentDir(): String' + LineEnding +
+    'func ExpandFileName(path: String): String' + LineEnding +
+    'func RealFileName(path: String): String' + LineEnding,
+    [Bind('FileExists',      Native('FileExists')),
+     Bind('DirectoryExists', Native('DirectoryExists')),
+     Bind('DeleteFile',      Native('DeleteFile')),
+     Bind('ExtractFilePath', Native('ExtractFilePath')),
+     Bind('ExtractFileName', Native('ExtractFileName')),
+     Bind('ExtractFileExt',  Native('ExtractFileExt')),
+     Bind('GetFileSize',     Native('GetFileSize')),
+     Bind('ReadFile',        Native('ReadFile')),
+     Bind('WriteFile',       Native('WriteFile')),
+     Bind('AppendFile',      Native('AppendFile')),
+     Bind('RenameFile',      Native('RenameFile')),
+     Bind('CreateDir',       Native('CreateDir')),
+     Bind('FileAge',         Native('FileAge')),
+     Bind('GetCurrentDir',   Native('GetCurrentDir')),
+     Bind('ExpandFileName',  Native('ExpandFileName')),
+     Bind('RealFileName',    Native('RealFileName'))]
+  );
+
+  // --- The program and other programs -----------
+  ctx.ParseNativeDecls(
+    'func ParamCount(): Int64' + LineEnding +
+    'func ParamStr(index: Int64): String' + LineEnding +
+    'func GetEnvironmentVariable(name: String): String' + LineEnding +
+    'func GetProcessID(): Int64' + LineEnding +
+    'func ExecuteProcess(path, arguments: String): Int64' + LineEnding,
+    [Bind('ParamCount',             Native('ParamCount')),
+     Bind('ParamStr',               Native('ParamStr')),
+     Bind('GetEnvironmentVariable', Native('GetEnvironmentVariable')),
+     Bind('GetProcessID',           Native('GetProcessID')),
+     Bind('ExecuteProcess',         Native('ExecuteProcess'))]
   );
 
   // --- String & Type Conversion ---
-  ctx.AddExternalFunc(@_IntToStr,   'IntToStr',   [tInt],   [pbCopy], tString);
-  ctx.AddExternalFunc(@_UIntToStr,  'UIntToStr',  [ctx.GetType(xtUInt64)], [pbCopy], tString);
-  ctx.AddExternalFunc(@_FloatToStr, 'FloatToStr', [tFloat], [pbCopy], tString);
-  ctx.AddExternalFunc(@_PtrToStr,   'PtrToStr',   [tPointer], [pbCopy], tString);
-  ctx.AddExternalFunc(@_StrToInt,   'StrToInt',   [tString], [pbCopy], tInt);
-  ctx.AddExternalFunc(@_IntToHex,   'IntToHex',   [tInt, tInt], [pbCopy, pbCopy], tString);
-  ctx.AddExternalFunc(@_StrToIntDef, 'StrToIntDef', [tString, tInt], [pbCopy, pbCopy], tInt);
-  ctx.AddExternalFunc(@_StrToIntDef, 'StrToInt64Def', [tString, tInt], [pbCopy, pbCopy], tInt);
-  ctx.AddExternalFunc(@_StrToInt,   'StrToInt64', [tString], [pbCopy], tInt);
-  ctx.AddExternalFunc(@_Halt, 'Halt', [], [], nil);
-  ctx.AddExternalFunc(@_StrToIntDef, 'StrToInt',  [tString, tInt], [pbCopy, pbCopy], tInt);
-  ctx.AddExternalFunc(@_StrToFloat, 'StrToFloat', [tString], [pbCopy], tFloat64);
-  ctx.AddExternalFunc(@_StrToFloatDef,'StrToFloat',[tString, tFloat64], [pbCopy, pbCopy], tFloat64);
-  ctx.AddExternalFunc(@_Ord,        'Ord',        [tChar], [pbCopy], tInt);
-  ctx.AddExternalFunc(@_Chr,        'Chr',        [tInt], [pbCopy], tChar);
-  ctx.AddExternalFunc(@_Lowercase,  'Lowercase',  [tString], [pbCopy], tString);
-  ctx.AddExternalFunc(@_Uppercase,  'Uppercase',  [tString], [pbCopy], tString);
-  ctx.AddExternalFunc(@_Capitalize, 'Capitalize', [tString], [pbCopy], tString);
+  ctx.AddExternalFunc(Native('IntToStr'),   'IntToStr',   [tInt],   [pbCopy], tString);
+  ctx.AddExternalFunc(Native('UIntToStr'),  'UIntToStr',  [ctx.GetType(xtUInt64)], [pbCopy], tString);
+  ctx.AddExternalFunc(Native('FloatToStr'), 'FloatToStr', [tFloat], [pbCopy], tString);
+  ctx.AddExternalFunc(Native('PtrToStr'),   'PtrToStr',   [tPointer], [pbCopy], tString);
+  ctx.AddExternalFunc(Native('StrToInt'),   'StrToInt',   [tString], [pbCopy], tInt);
+  ctx.AddExternalFunc(Native('IntToHex'),   'IntToHex',   [tInt, tInt], [pbCopy, pbCopy], tString);
+  ctx.AddExternalFunc(Native('StrToIntDef'), 'StrToIntDef', [tString, tInt], [pbCopy, pbCopy], tInt);
+  ctx.AddExternalFunc(Native('StrToIntDef'), 'StrToInt64Def', [tString, tInt], [pbCopy, pbCopy], tInt);
+  ctx.AddExternalFunc(Native('StrToInt'),   'StrToInt64', [tString], [pbCopy], tInt);
+  ctx.AddExternalFunc(Native('Halt'), 'Halt', [], [], nil);
+  ctx.AddExternalFunc(Native('HaltCode'), 'Halt', [tInt], [pbCopy], nil);
+  ctx.AddExternalFunc(Native('StrToIntDef'), 'StrToInt',  [tString, tInt], [pbCopy, pbCopy], tInt);
+  ctx.AddExternalFunc(Native('StrToFloat'), 'StrToFloat', [tString], [pbCopy], tFloat64);
+  ctx.AddExternalFunc(Native('StrToFloatDef'),'StrToFloat',[tString, tFloat64], [pbCopy, pbCopy], tFloat64);
+  ctx.AddExternalFunc(Native('Ord'),        'Ord',        [tChar], [pbCopy], tInt);
+  ctx.AddExternalFunc(Native('Chr'),        'Chr',        [tInt], [pbCopy], tChar);
+  ctx.AddExternalFunc(Native('Lowercase'),  'Lowercase',  [tString], [pbCopy], tString);
+  ctx.AddExternalFunc(Native('Uppercase'),  'Uppercase',  [tString], [pbCopy], tString);
+  ctx.AddExternalFunc(Native('Capitalize'), 'Capitalize', [tString], [pbCopy], tString);
 
   // Formating
-  ctx.AddExternalFunc(@_FormatInt,   'FormatInt',     [tString, tInt], [pbCopy, pbCopy], tString);
-  ctx.AddExternalFunc(@_FormatFloat, 'FormatFloat',   [tString, tFloat], [pbCopy, pbCopy], tString);
-  ctx.AddExternalFunc(@_FormatStr,   'FormatString',  [tString, tString], [pbCopy, pbCopy], tString);
+  ctx.AddExternalFunc(Native('FormatInt'),   'FormatInt',     [tString, tInt], [pbCopy, pbCopy], tString);
+  ctx.AddExternalFunc(Native('FormatFloat'), 'FormatFloat',   [tString, tFloat], [pbCopy, pbCopy], tString);
+  ctx.AddExternalFunc(Native('FormatStr'),   'FormatString',  [tString, tString], [pbCopy, pbCopy], tString);
 
   // --- Threading ---
-  ctx.AddExternalFunc(@_ThreadJoin,    'ThreadJoin',    [tInt], [pbCopy], tUInt32);
-  ctx.AddExternalFunc(@_ThreadSuspend, 'ThreadSuspend', [tInt], [pbCopy], tUInt32);
-  ctx.AddExternalFunc(@_ThreadResume,  'ThreadResume',  [tInt], [pbCopy], tUInt32);
-  ctx.AddExternalFunc(@_ThreadClose,   'ThreadClose',   [tInt], [pbCopy], tUInt32);
-  ctx.AddExternalFunc(@_ThreadID,      'GetThreadID',   [], [], tUInt64);
+  ctx.AddExternalFunc(Native('ThreadJoin'),    'ThreadJoin',    [tInt], [pbCopy], tUInt32);
+  ctx.AddExternalFunc(Native('ThreadSuspend'), 'ThreadSuspend', [tInt], [pbCopy], tUInt32);
+  ctx.AddExternalFunc(Native('ThreadResume'),  'ThreadResume',  [tInt], [pbCopy], tUInt32);
+  ctx.AddExternalFunc(Native('ThreadClose'),   'ThreadClose',   [tInt], [pbCopy], tUInt32);
+  ctx.AddExternalFunc(Native('ThreadID'),      'GetThreadID',   [], [], tUInt64);
 
   TCS := XType_Pointer.Create(nil);  // opaque pointer
   TCS.Name := 'TCriticalSection';
   ctx.AddType('TCriticalSection', TCS, True);
 
-  ctx.AddExternalMethod(@_CSInit,    'Create',  TCS, [], [], TCS);
-  ctx.AddExternalMethod(@_CSDestroy, 'Destroy', TCS, [], [], nil);
-  ctx.AddExternalMethod(@_CSLock,    'Lock',    TCS, [], [], nil);
-  ctx.AddExternalMethod(@_CSUnlock,  'Unlock',  TCS, [], [], nil);
+  ctx.AddExternalMethod(Native('CSInit'),    'Create',  TCS, [], [], TCS);
+  ctx.AddExternalMethod(Native('CSDestroy'), 'Destroy', TCS, [], [], nil);
+  ctx.AddExternalMethod(Native('CSLock'),    'Lock',    TCS, [], [], nil);
+  ctx.AddExternalMethod(Native('CSUnlock'),  'Unlock',  TCS, [], [], nil);
 
 
   ImportAtomics(ctx);
 
   // --- FFI / Dynamic Library ---
-  ctx.AddExternalFunc(@_LoadLib,        'LoadLib',        [tString],         [pbCopy],         tInt);
-  ctx.AddExternalFunc(@_FreeLib,        'FreeLib',        [tInt],            [pbCopy],         nil);
-  ctx.AddExternalFunc(@_GetProc,        'GetProc',        [tInt, tString],   [pbCopy, pbCopy], tInt);
-  ctx.AddExternalFunc(@_FreeCallback,   'free_callback',  [tPointer],        [pbCopy],         nil);
+  ctx.AddExternalFunc(Native('LoadLib'),        'LoadLib',        [tString],         [pbCopy],         tInt);
+  ctx.AddExternalFunc(Native('FreeLib'),        'FreeLib',        [tInt],            [pbCopy],         nil);
+  ctx.AddExternalFunc(Native('GetProc'),        'GetProc',        [tInt, tString],   [pbCopy, pbCopy], tInt);
+  ctx.AddExternalFunc(Native('FreeCallback'),   'free_callback',  [tPointer],        [pbCopy],         nil);
 
 
   // --- Sockets & Serial -------------------
@@ -438,33 +521,33 @@ begin
     'func SerSync(handle: Int32)' + LineEnding +
     'func SerFlushOutput(handle: Int32)' + LineEnding,
 
-    [Bind('fpSocket',        @_fpSocket),
-     Bind('fpConnect',       @_fpConnect),
-     Bind('fpBind',          @_fpBind),
-     Bind('fpListen',        @_fpListen),
-     Bind('fpAccept',        @_fpAccept),
-     Bind('fpRecv',          @_fpRecv),
-     Bind('fpRecvFrom',      @_fpRecvFrom),
-     Bind('fpSend',          @_fpSend),
-     Bind('fpSendTo',        @_fpSendTo),
-     Bind('fpClose',         @_fpClose),
-     Bind('fpSetSockOpt',    @_fpSetSockOpt),
-     Bind('fpGetSockOpt',    @_fpGetSockOpt),
-     Bind('fpSelect',        @_fpSelect),
-     Bind('fpShutdown',      @_fpShutdown),
+    [Bind('fpSocket',        Native('fpSocket')),
+     Bind('fpConnect',       Native('fpConnect')),
+     Bind('fpBind',          Native('fpBind')),
+     Bind('fpListen',        Native('fpListen')),
+     Bind('fpAccept',        Native('fpAccept')),
+     Bind('fpRecv',          Native('fpRecv')),
+     Bind('fpRecvFrom',      Native('fpRecvFrom')),
+     Bind('fpSend',          Native('fpSend')),
+     Bind('fpSendTo',        Native('fpSendTo')),
+     Bind('fpClose',         Native('fpClose')),
+     Bind('fpSetSockOpt',    Native('fpSetSockOpt')),
+     Bind('fpGetSockOpt',    Native('fpGetSockOpt')),
+     Bind('fpSelect',        Native('fpSelect')),
+     Bind('fpShutdown',      Native('fpShutdown')),
 
-     Bind('htons',           @_htons),
-     Bind('htonl',           @_htonl),
-     Bind('ntohs',           @_ntohs),
-     Bind('ntohl',           @_ntohl),
+     Bind('htons',           Native('htons')),
+     Bind('htonl',           Native('htonl')),
+     Bind('ntohs',           Native('ntohs')),
+     Bind('ntohl',           Native('ntohl')),
 
-     Bind('SerOpen',         @_SerOpen),
-     Bind('SerClose',        @_SerClose),
-     Bind('SerSetParams',    @_SerSetParams),
-     Bind('SerRead',         @_SerRead),
-     Bind('SerWrite',        @_SerWrite),
-     Bind('SerSync',         @_SerSync),
-     Bind('SerFlushOutput',  @_SerFlushOutput)]
+     Bind('SerOpen',         Native('SerOpen')),
+     Bind('SerClose',        Native('SerClose')),
+     Bind('SerSetParams',    Native('SerSetParams')),
+     Bind('SerRead',         Native('SerRead')),
+     Bind('SerWrite',        Native('SerWrite')),
+     Bind('SerSync',         Native('SerSync')),
+     Bind('SerFlushOutput',  Native('SerFlushOutput'))]
   );
 end;
 
@@ -473,7 +556,6 @@ procedure ImportSystemModules(ctx: TCompilerContext);
 var
   DocPos: TDocPos;
   oldFileContents: string;
-  oldJIT: Int8;
 begin
   DocPos := SystemDocPos;
 
@@ -482,8 +564,6 @@ begin
   // Critical, everything refcounted needs this
   // This is imported before exception handling exists, it will cause
   // internal kaboom on failure.
-  oldJIT := ctx.FSettings.JIT;
-  ctx.FSettings.JIT := JIT_AUTO;
   with XTree_ImportUnit.Create('system/internals.xpr', 'system', ctx, DocPos) do 
   try
     Compile(NullResVar, []);
@@ -524,8 +604,6 @@ begin
   try
     Compile(NullResVar, []);
   finally
-    // before Free: inside the with, ctx is the node's own (freed) field
-    ctx.FSettings.JIT := oldJIT;
     Free();
   end;
 
@@ -537,7 +615,6 @@ var
   DocPos: TDocPos;
   oldFileContents: string;
   oldNoHints: Boolean;
-  oldJIT: Int8;
 begin
   DocPos := SystemDocPos;
 
@@ -550,22 +627,17 @@ begin
   // script overrides a routine it calls
   oldNoHints := ctx.FSettings.NoHints;
   ctx.FSettings.NoHints := True;
-  oldJIT := ctx.FSettings.JIT;
-  ctx.FSettings.JIT := JIT_AUTO;
   with XTree_ImportUnit.Create('system/pascal.xpr', '', ctx, DocPos) do
   try
     Compile(NullResVar, []);
   finally
     // before Free: inside the with, ctx is the node's own (freed) field
     ctx.FSettings.NoHints := oldNoHints;
-    ctx.FSettings.JIT := oldJIT;
     Free();
   end;
 
   ctx.MainFileContents:=oldFileContents;
 end;
 
-initialization
-  InitCriticalSection(AtomicLock);
 
 end.

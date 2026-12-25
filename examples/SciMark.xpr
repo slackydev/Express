@@ -281,6 +281,7 @@ func LU_factor(M, N: Int; a: T2DFloatArray; pivot: TIntArray): Int
 type 
   TScimark = class
     var flops: TFloatArray
+    var area: Float  // kept, or the optimizer sees that nobody needs it
     
     constructor Create()
       self.flops.SetLen(6) // 0 for composite, 1-5 for tests
@@ -329,7 +330,7 @@ type
       
       while (true) do
         t := MarkTime();
-        MonteCarlo_integrate(cycles)
+        self.area := MonteCarlo_integrate(cycles)
         t_sum := (MarkTime() - t) / 1000;
         if (t_sum >= p_min_time) then break 
         cycles *= 2

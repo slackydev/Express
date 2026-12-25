@@ -1,29 +1,28 @@
 #!/bin/bash
-# Compiler diagnostics regression: every case.xpr is compiled and run by a host
-# (tests/pascal/probe.lpr works), and its output, stderr included, must match
-# case.txt: the program's output (errors come as "EXC: ..."), then the hints
-# and warnings, which go to stderr. The two are kept apart so the order in
-# which a terminal would interleave them does not matter.
+# Compiler diagnostics regression: every case.xpr is compiled and run by xprc,
+# and its output, stderr included, must match case.txt: the program's output or
+# the error, then the hints and warnings, which go to stderr. The two are kept
+# apart so the order in which a terminal would interleave them does not matter.
 #
-# usage: tests/diagnostics/check.sh <host-binary> [--update]
-HOST=$(realpath "$1")
+# usage: tests/diagnostics/check.sh <xprc> [--update]
+export HOST=$(realpath "$1") UPDATE=${2:-}
 DIR=$(cd "$(dirname "$0")" && pwd)
-ROOT=$(cd "$DIR/../.." && pwd)
-fail=0; n=0
-for f in "$DIR"/*.xpr; do
-  b=${f%.xpr}; n=$((n+1))
-  # run from the folder so positions read tests/diagnostics/... on any machine
-  err=$(mktemp)
-  out=$(cd "$ROOT" && timeout 10 "$HOST" "tests/diagnostics/$(basename "$f")" 2>"$err")
-  got="$out"$'\n''--- stderr'$'\n'"$(cat "$err")"; rm -f "$err"
-  # a runtime error: bytecode positions change with every change to the
-  # system units, and so does the state of the VM after it
-  got=$(echo "$got" | sed -e 's/ \[pc=[0-9]*\]$//' -e '/^=== Stacktrace/,/^$/d')
-  got=$(echo "$got")  # no trailing newlines, as $(cat case.txt) has none
-  if [ "$2" = "--update" ]; then echo "$got" > "$b.txt"; continue; fi
-  if [ "$got" != "$(cat "$b.txt")" ]; then
-    echo "FAIL $(basename "$b")"; diff <(echo "$got") "$b.txt" | head -20; fail=$((fail+1))
-  fi
-done
-echo "diagnostics: $((n-fail))/$n pass"
-[ $fail = 0 ]
+cd "$DIR/../.." || exit 1
+
+one() {
+  b=tests/diagnostics/$1; err=$(mktemp)
+  # from here, so positions read tests/diagnostics/... on any machine
+  out=$(timeout 20 "$HOST" "$b.xpr" 2>"$err")
+  got=$(printf '%s\n--- stderr\n%s\n' "$out" "$(cat "$err")" | tr -d '\r' | sed '/^[^ ]*:[0-9]*:[0-9]*: /s#\\#/#g'); rm -f "$err"
+  if [ "$UPDATE" = "--update" ]; then printf '%s\n' "$got" > "$b.txt"; echo "ok $1"; return; fi
+  if [ "$got" = "$(tr -d '\r' < "$b.txt")" ]; then echo "ok $1"
+  else echo "FAIL $1"; diff <(echo "$got") <(tr -d '\r' < "$b.txt") | head -20 | sed 's/^/  /'; fi
+}
+export -f one
+
+log=$(mktemp)
+for f in "$DIR"/*.xpr; do basename "$f" .xpr; done | xargs -P 8 -I{} bash -c 'one {}' > "$log"
+grep -v '^ok ' "$log"
+pass=$(grep -c '^ok ' "$log"); fail=$(grep -c '^FAIL ' "$log"); rm -f "$log"
+echo "diagnostics: $pass/$((pass+fail)) pass"
+[ "$fail" = 0 ]

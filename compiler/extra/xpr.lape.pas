@@ -47,7 +47,7 @@ uses
   xpr.CompilerContext,
   xpr.PascalTokenizer,
   xpr.Express,
-  xpr.libffi;
+  xpr.Native;
 
 type
   TExpressDocPos = record
@@ -117,7 +117,8 @@ type
       function Func(const Name, Arg: string; const DocPos: TDocPos; out Value: string): Boolean; override;
       function Directive(const Name, Arg: string; const DocPos: TDocPos; out TextName, Text: string): Boolean; override;
     end;
-    TEventType = record Name, Consts: string; ABI: TFFIABI; end;
+    TEventType = record Name, Consts: string; end;
+    TNativeEvent = record Method: PExpressMethod; EventType: Int32; end;
     TNamedFuncs = array of record Name: string; Func: TExpressPreprocessorFunc; end;
   protected
     FExpress: TExpress;
@@ -140,7 +141,7 @@ type
     FErrorMsg, FErrorTrace: string;
     FErrorPos: TDocPos;
     FEventTypes: array of TEventType;
-    FEvents: TList;          // of TNativeEvent
+    FEvents: array of TNativeEvent;
     FKept: array of PExpressMethod;
     FLock: TRTLCriticalSection;
 
@@ -193,9 +194,8 @@ type
     procedure addClassConstructor(Obj, Params: string; Func: Pointer; IsOverload: Boolean = False); virtual;
 
     procedure addGlobalFunc(Header: string; Value: Pointer); overload; virtual;
-    // A plain function of the host's or a plugin's, called through libffi.
-    // FFI_CDECL is C's convention on every platform; FFI_DEFAULT_ABI is
-    // Pascal's `register` on 32-bit x86
+    // A plain function of the host's or a plugin's, called as C does.
+    // On x64 there is one convention, whichever is named
     procedure addGlobalFunc(Header: string; Value: Pointer; ABI: TFFIABI); overload; virtual;
     procedure addGlobalFunc(Header: string; Body: TStringArray); overload; virtual;
     // ASelf is Params^[0], itself, as in Lape
@@ -284,9 +284,7 @@ implementation
 
 uses
   Math,
-  xpr.Interpreter,
-  xpr.Vartypes,
-  xpr.FFI;
+  xpr.Vartypes;
 
 type
   TExpressNative = procedure(const Params: PParamArray; const Result: Pointer); cdecl;
@@ -531,16 +529,12 @@ begin
   FHooks.Compiler := Self;
   FExpress.PascalHost := FHooks;
   FFirstDecl := -1;
-  FEvents    := TList.Create();
   InitCriticalSection(FLock);
 end;
 
 destructor TExpressCompiler.Destroy;
 var i: Int32;
 begin
-  for i := 0 to FEvents.Count - 1 do
-    TObject(FEvents[i]).Free();
-  FEvents.Free();
   for i := 0 to High(FKept) do
     Dispose(FKept[i]);
   DoneCriticalSection(FLock);
@@ -821,147 +815,6 @@ end;
 //  Methods of the script that the host calls
 // -----------------------------------------------------------------------------
 
-type
-  // The host's TMethod for a method of the script
-  TNativeEvent = class(TObject)
-    Compiler: TExpressCompiler;
-    Method:   TExpressMethod;
-    Runner:   TExpressRunner;
-    Import:   TXprNativeImport;  // the parameters, Self first
-    Structs:  Pointer;
-    ResSize:  SizeInt;
-    ResultLast: Boolean;
-    Closure:  PFFIClosure;
-    Code:     Pointer;
-    Lock:     TRTLCriticalSection;
-    constructor Create(ACompiler: TExpressCompiler; const AMethod: TExpressMethod; const Event: TExpressCompiler.TEventType);
-    destructor Destroy; override;
-    procedure Invoke(Ret: Pointer; Args: PPointerArray);
-  end;
-
-{$IFDEF EXPRESS}{$callbacks on}{$ENDIF} // C calls it
-procedure InvokeEvent(var Cif: TFFICif; Ret: Pointer; Args: PPointerArray; Event: Pointer); cdecl;
-begin
-  TNativeEvent(Event).Invoke(Ret, Args);
-end;
-{$IFDEF EXPRESS}{$callbacks off}{$ENDIF}
-
-constructor TNativeEvent.Create(ACompiler: TExpressCompiler; const AMethod: TExpressMethod; const Event: TExpressCompiler.TEventType);
-var
-  T: XType;
-  Sig, WithSelf: XType_Method;
-  Types: XTypeArray;
-  Passing: TPassArgsBy;
-  i: Int32;
-begin
-  inherited Create();
-  InitCriticalSection(Lock);
-  {$IF DEFINED(CPUI386) AND DEFINED(LINUX)}
-  // (as of 3.4.6: it loses the closure's address in position independent code)
-  if Event.ABI = FFI_REGISTER then
-    raise xpException.CreateFmt('`%s`: libffi has no working callbacks of the register convention on 32-bit Linux, use cdecl', [Event.Name]);
-  {$ENDIF}
-  Compiler := ACompiler;
-  Method   := AMethod;
-  Runner   := TExpressRunner.Create(Compiler.Express);
-
-  T := Compiler.Express.GetType(Event.Name);
-  if not (T is XType_Lambda) then
-    raise xpException.CreateFmt('`%s` is not a method type', [Event.Name]);
-  Sig := XType_Lambda(T).FieldType('method') as XType_Method;
-
-  Types   := nil;
-  Passing := nil;
-  SetLength(Types, Sig.RealParamcount + 1);
-  SetLength(Passing, Length(Types));
-  Types[0]   := Compiler.Express.GetType(xtPointer);
-  Passing[0] := pbCopy;
-  for i := 0 to Sig.RealParamcount - 1 do
-  begin
-    Types[i + 1]   := Sig.Params[i];
-    Passing[i + 1] := Sig.Passing[i];
-  end;
-  WithSelf := XType_Method.Create('', Types, Passing, Sig.ReturnType, False);
-  try
-    WithSelf.RealParamcount := Length(Types);
-    if not XprBuildHostImport(Import, nil, WithSelf, Event.ABI, Event.Consts, Structs) then
-      raise xpException.CreateFmt('The host cannot call a `%s`', [Event.Name]);
-    if Import.HasReturn then ResSize := Sig.ReturnType.Size();
-    {$IFDEF CPUI386}
-    // from left to right on the stack: the address of the result comes last
-    ResultLast := Import.FPCResult and (Event.ABI in [FFI_REGISTER, FFI_PASCAL]);
-    if ResultLast then
-    begin
-      for i := 1 to Import.ArgCount - 1 do
-        Import.ArgTypes[i - 1] := Import.ArgTypes[i];
-      Import.ArgTypes[Import.ArgCount - 1] := @ffi_type_pointer;
-      if ffi_prep_cif(Import.Cif, Event.ABI, Import.ArgCount, Import.RetType, @Import.ArgTypes[0]) <> FFI_OK then
-        raise xpException.CreateFmt('The host cannot call a `%s`', [Event.Name]);
-    end;
-    {$ENDIF}
-  finally
-    WithSelf.Free();
-  end;
-
-  Closure := ffi_closure_alloc(SizeOf(TFFIClosure), Code);
-  if (Closure = nil) or (ffi_prep_closure_loc(Closure^, Import.Cif, @InvokeEvent, Self, Code) <> FFI_OK) then
-    raise xpException.CreateFmt('Cannot make a callback for `%s`', [Event.Name]);
-end;
-
-destructor TNativeEvent.Destroy;
-begin
-  if Closure <> nil then ffi_closure_free(Closure);
-  if Structs <> nil then FreeMem(Structs);
-  Runner.Free();
-  DoneCriticalSection(Lock);
-  inherited Destroy();
-end;
-
-procedure TNativeEvent.Invoke(Ret: Pointer; Args: PPointerArray);
-var
-  All: array of Pointer;
-  Value: array[0..1] of Int64;
-  i, n, First: Int32;
-begin
-  Value[0] := 0;
-  Value[1] := 0;
-  All := nil;
-  SetLength(All, Import.ExpressArgCount - 1 + Ord(Import.HasReturn));
-  n := 0;
-  First := Ord(Import.FPCResult and not ResultLast);
-  if Import.FPCResult then
-  begin
-    // a method has Self before the address of the result
-    if ResultLast then All[0] := PPointer(Args^[Import.ArgCount - 1])^
-    else               All[0] := PPointer(Args^[1])^;
-    n := 1;
-  end
-  else if Import.HasReturn then
-  begin
-    All[0] := @Value;
-    n := 1;
-  end;
-  for i := 1 to Import.ExpressArgCount - 1 do
-  begin
-    if Import.IsRef[i] then All[n] := PPointer(Args^[First + i])^
-    else                    All[n] := Args^[First + i];
-    Inc(n);
-  end;
-
-  EnterCriticalSection(Lock);
-  try
-    // no exception goes through the host: the script ends with it
-    if not Runner.Call(Method, All) then
-      Compiler.Stop();
-  finally
-    LeaveCriticalSection(Lock);
-  end;
-
-  // (a whole register for a small integer)
-  if Import.HasReturn and not Import.FPCResult then
-    Move(Value, Ret^, Max(ResSize, SizeOf(Pointer)));
-end;
-
 procedure EventToMethod(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
   PMethod(Result)^ := TExpressCompiler(PPointer(Params^[1])^).EventToNative(PExpressMethod(Params^[0]), PInt32(Params^[2])^);
@@ -972,49 +825,50 @@ begin
   PExpressMethod(Result)^ := TExpressCompiler(PPointer(Params^[1])^).EventFromNative(PMethod(Params^[0])^);
 end;
 
+// The host's TMethod for a method of the script: the same one gives the same
 function TExpressCompiler.EventToNative(Method: PExpressMethod; EventType: Int32): TMethod;
 var
   i, k: Int32;
-  Event: TNativeEvent;
   Same: Boolean;
 begin
   Result.Code := nil;
   Result.Data := nil;
   if Method^.Entry = 0 then Exit;
+  Result.Code := FExpress.EventCode(EventType);
 
   EnterCriticalSection(FLock);
   try
-    Event := nil;
-    for i := 0 to FEvents.Count - 1 do
+    for i := 0 to High(FEvents) do
     begin
-      Event := TNativeEvent(FEvents[i]);
-      Same  := (Event.Method.Entry = Method^.Entry) and (Event.Method.Count = Method^.Count);
+      Same := (FEvents[i].EventType = EventType) and
+              (FEvents[i].Method^.Entry = Method^.Entry) and (FEvents[i].Method^.Count = Method^.Count);
       for k := 0 to Method^.Count - 1 do
-        Same := Same and (Event.Method.Bound[k] = Method^.Bound[k]);
-      if Same then Break;
-      Event := nil;
+        Same := Same and (FEvents[i].Method^.Bound[k] = Method^.Bound[k]);
+      if not Same then Continue;
+      Result.Data := FEvents[i].Method;
+      Exit;
     end;
-    if Event = nil then
-    begin
-      Event := TNativeEvent.Create(Self, KeepMethod(Method)^, FEventTypes[EventType]);
-      FEvents.Add(Event);
-    end;
-    Result.Code := Event.Code;
-    Result.Data := Event;
+    SetLength(FEvents, Length(FEvents) + 1);
+    FEvents[High(FEvents)].Method    := KeepMethod(Method);
+    FEvents[High(FEvents)].EventType := EventType;
+    Result.Data := FEvents[High(FEvents)].Method;
   finally
     LeaveCriticalSection(FLock);
   end;
 end;
 
 function TExpressCompiler.EventFromNative(const Method: TMethod): TExpressMethod;
+var i: Int32;
 begin
   Result := Default(TExpressMethod);
-  if FEvents.IndexOf(Method.Data) >= 0 then
-  begin
-    Result := TNativeEvent(Method.Data).Method;
-    if Result.Owner <> nil then
-      InterlockedIncrement(PLongInt(Result.Owner - 2 * SizeOf(SizeInt))^);
-  end;
+  for i := 0 to High(FEvents) do
+    if FEvents[i].Method = Method.Data then
+    begin
+      Result := FEvents[i].Method^;
+      if Result.Owner <> nil then
+        InterlockedIncrement(PLongInt(Result.Owner - 2 * SizeOf(SizeInt))^);
+      Exit;
+    end;
 end;
 
 function TExpressCompiler.KeepMethod(Method: Pointer): PExpressMethod;
@@ -1048,8 +902,8 @@ begin
   n := Length(FEventTypes);
   SetLength(FEventTypes, n + 1);
   FEventTypes[n].Name   := AName;
-  FEventTypes[n].ABI    := ABI;
   FEventTypes[n].Consts := ParseHeader(StringReplace(Trim(Str), '(', ' _(', [])).Consts;
+  FExpress.AddEventType(AName, FEventTypes[n].Consts);
   AddText('function _LapeTo' + AName + '(constref M: ' + AName + '; C: Pointer; T: Int32): ' + METHOD_NAME + ';' + NativeName(@EventToMethod));
   AddText('function _LapeFrom' + AName + '(constref M: ' + METHOD_NAME + '; C: Pointer): ' + AName + ';' + NativeName(@EventFromMethod));
 end;

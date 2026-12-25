@@ -2,7 +2,7 @@ program hello;
 {$zerobasedstrings off}
 {$jit max}
 
-// Express compiled by Express: this program, compiled by cprobe with RUN=1,
+// Express compiled by Express: this program, run by xprc,
 // builds Express's compiler and has it compile and run a tiny script.
 uses xpr.Dictionary, xpr.Express;
 var X: TExpress;

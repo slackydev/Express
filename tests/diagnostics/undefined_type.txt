@@ -1,4 +1,4 @@
-EXC: ExpressError: tests/diagnostics/undefined_type.xpr:3:5: error: Type `TPiont` is not defined; did you mean `TPoint`?
+tests/diagnostics/undefined_type.xpr:3:5: error: Type `TPiont` is not defined; did you mean `TPoint`?
   3 | var p: TPiont
     |     ^
 --- stderr

@@ -26,11 +26,9 @@ uses
   xpr.Tokenizer,
   xpr.CompilerContext,
   xpr.Vartypes,
-  xpr.BytecodeEmitter,
-  xpr.Interpreter,
   xpr.Intermediate,
-  xpr.Bytecode,
   xpr.PascalTokenizer,
+  xpr.Machine,
   xpr.UnitFile;
 
 type
@@ -78,14 +76,18 @@ type
   TExpress = class(TObject)
   private
     FContext: TCompilerContext;
-    FEmitter: TBytecodeEmitter;
-    FInterpreter: TInterpreter;
+    FProgram: TNativeProgram; // made when it is needed first
+    FHasRun: Boolean;         // it has: another run needs a new one
     FIsCompiled: Boolean;
+    FExitCode: Int32;
+    FOptimize: Int32;
+    FInterruptible: Boolean;
+    FStopAsked, FPauseAsked, FRunning: Boolean;
+    FEvents: array of record TypeName, Consts: string; end;
     FBinder: TExpressBinder;
     FSystemImported: Boolean;
     FContextUsed: Boolean;   // a compile has already gone into FContext
     FIntermediate: TIntermediateCode;
-    FBytecode: TBytecode;
     FTree: XTree_Node;
     FUnitCache: TUnitCache;  // precompiled units, nil: compile from source
     FOwnsUnitCache: Boolean;
@@ -99,15 +101,13 @@ type
     // --- Statistics ---
     FParseTimeMs: Double;
     FASTCompileTimeMs: Double;
-    FBytecodeEmitTimeMs: Double;
+    FMachineTimeMs: Double;
     FCompileMemUsed: Double;
     FRunMemorySpilled: SizeInt;
-    FJitMemoryUsed: SizeInt;
-    
+
     procedure EnsureSystemImported;
     function GetVarInfo(const AName: string; out Ptr: Pointer; out Typ: EExpressBaseType): Boolean;
     function XprTypeFromVariant(const AValue: Variant): XType;
-    procedure ReleaseRunState;
     procedure ClearCompilation;
     procedure CacheTypes;
     procedure RenewContext;
@@ -130,6 +130,15 @@ type
     procedure AddNative(const Name: string; Addr: Pointer);
     procedure ClearSources;
 
+    // Methods of the program that the host calls as its own: TypeName is a type of
+    // the program, `procedure(..) of object`, that the host has too. Consts has a
+    // 1 for each parameter that is const there, else 0. Returns a number for
+    // EventCode, which gives the Code of a TMethod once there is a program. Its
+    // Data is the address of the method (PExpressMethod), there as long as the
+    // host keeps it. An error in one is reported, and ends the program.
+    function AddEventType(const TypeName, Consts: string): Int32;
+    function EventCode(EventType: Int32): Pointer;
+
     // A new object of a class the compiled program has, its fields zero and
     // no constructor called: what a native returns as its result
     function NewObject(const AClass: string): Pointer;
@@ -150,28 +159,38 @@ type
     procedure CompileFile(const AFileName: string);
     function ExportUnit(const FileName, Dir: string): string;
     function CompileTime: Double;
-    procedure Run(FromPosition: PtrUInt = 0);
+    // Compiles it to machine code first, if that is not there yet
+    procedure Run();
 
     // From another thread: the program stops as soon as it can, releasing what it
     // holds, and Run returns. Its finally blocks do not run, no error is reported.
     procedure Stop();
 
-    // Also from another thread. The script waits from its next jump back on (a
-    // loop's next round), so not inside a native, a Sleep say, or in a loop
-    // that {$jit max} compiled and that calls nothing. Call works meanwhile.
-    // Threads the script has started go on.
+    // Also from another thread. The script, and the threads that it has started,
+    // wait from their next jump back on (a loop's next round), so not inside a
+    // native, a Sleep say. Call works meanwhile.
     procedure Pause();
     procedure Resume();
     function  IsPaused(): Boolean;
 
-    // Where output and unhandled errors go, from the next Run or SetupVM on
+    // False: Stop and Pause do nothing. The program does not look for them in its
+    // loops, so LLVM can do more with those
+    property Interruptible: Boolean read FInterruptible write FInterruptible;
+    // 0..3, as clang's -O. 2 unless set
+    property OptimizeLevel: Int32 read FOptimize write FOptimize;
+
+    // Where output and unhandled errors go, from the next Run or Prepare on
     // (see xpr.errors). Without one: to stdout.
     property OnOutput: TOutputEvent read FOnOutput write FOnOutput;
     property OnRuntimeError: TRuntimeErrorEvent read FOnRuntimeError write FOnRuntimeError;
 
     function RunCode(const ACode: string; const ASourceName: string = '__main__'; ALanguage: EExpressLanguage = xlExpress): Variant;
     function RunFile(const AFileName: string): Variant;
-    procedure SetupVM();
+    // Makes a program of what was compiled, to Call its routines without a Run
+    procedure Prepare();
+    // The LLVM IR of what was compiled, in pieces. Hosted: for a TNativeProgram
+    // that works with this program. One that does not can be an executable too
+    function LLVMText(Hosted: Boolean = False): TStringArray;
 
     function GetType(const ABaseType: EExpressBaseType): XType;
     function GetType(const AName: string): XType;
@@ -183,15 +202,15 @@ type
     // --- Diagnostic Properties ---
     property ParseTimeMs: Double read FParseTimeMs;
     property ASTCompileTimeMs: Double read FASTCompileTimeMs;
-    property BytecodeEmitTimeMs: Double read FBytecodeEmitTimeMs;
+    property MachineTimeMs: Double read FMachineTimeMs; // of LLVM, when Run or Prepare is there
     property TotalCompileTimeMs: Double read CompileTime;
     property CompileMemoryUsedMB: Double read FCompileMemUsed;
-    property MemorySpilled: SizeInt read FRunMemorySpilled; // without the JIT's own:
-    property JitMemoryUsed: SizeInt read FJitMemoryUsed;    // kept with the code until the script is freed
+    property MemorySpilled: SizeInt read FRunMemorySpilled; // what a run did not free
+    property ExitCode: Int32 read FExitCode;                // of the last run: 1 after an error, or Halt's
+    function UnhandledError(): Boolean;                     // an error ended the last run, or a call
     property AST: XTree_Node read FTree;
     property IR: TIntermediateCode read FIntermediate;
-    property BC: TBytecode read FEmitter.Bytecode;
-    property VM: TInterpreter read FInterpreter;
+    property NativeProgram: TNativeProgram read FProgram;
   end;
 
 var
@@ -208,7 +227,7 @@ type
   // A value of the script's type `procedure of object`, as it lies in memory
   PExpressMethod = ^TExpressMethod;
   TExpressMethod = record
-    Entry: PtrInt;             // 0 for nil
+    Entry: PtrInt;             // its code, 0 for nil
     Count: SizeInt;            // of Bound
     Bound: array of Pointer;   // the variables that it was made with
     Owner: Pointer;            // the object that has them, if it is one
@@ -220,7 +239,8 @@ type
   TExpressRunner = class
   private
     FOwner: TExpress;
-    FInterpreter: TInterpreter;
+    FThread: Pointer;          // while a call runs: what stops it
+    FOnRuntimeError: TRuntimeErrorEvent;
   public
     constructor Create(AOwner: TExpress);
     destructor Destroy; override;
@@ -239,8 +259,7 @@ uses
   xpr.PascalParser,    
   xpr.Import.System,
   xpr.Utils,
-  xpr.Cycles,
-  xpr.FFI,
+  xpr.LLVM,
   xpr.Tree;
 
 // --- TExpressBinder Implementation ---
@@ -402,6 +421,8 @@ begin
   FHostNatives := THostNatives.Create(@HashStr);
   FIsCompiled := False;
   FSystemImported := False;
+  FOptimize := 2;
+  FInterruptible := True;
   CacheTypes;
 end;
 
@@ -432,46 +453,22 @@ end;
 
 destructor TExpress.Destroy;
 begin
-  // while its class is still there
-  ReleaseRunState();
-
+  FProgram.Free;
   FBinder.Free;
   FContext.Free;
   if FOwnsUnitCache then FUnitCache.Free;
 
-  // no data, no free - inidactes compile failure
-  if Length(FInterpreter.Data) <> 0 then
-    FInterpreter.Free(FEmitter.Bytecode);
-
-  FEmitter := Default(TBytecodeEmitter);  // force-finalize internal arrays
   FTree := nil;  // owned by context, already freed
   inherited;
-end;
-
-// Drop what the previous run left behind before a new interpreter replaces
-// it. The JIT blocks stay: the bytecode's bcJIT ops still point at them, and
-// a re-run of the same script uses them. The native pointers to functions with
-// a calling convention go: they run on that interpreter's globals.
-procedure TExpress.ReleaseRunState;
-begin
-  XprFreeSharedCallbacks(@FEmitter.Bytecode);
-  if FInterpreter.CurrentException <> nil then
-  begin
-    FInterpreter.ReleaseException(FInterpreter.CurrentException);
-    FInterpreter.CurrentException := nil;
-  end;
 end;
 
 procedure TExpress.ClearCompilation;
 var i: Int32;
 begin
-  XprFreeSharedCallbacks(@FEmitter.Bytecode);
+  FProgram.Free();
+  FProgram := nil;
 
-  // the old bytecode goes away here, so its JIT blocks go with it
-  if Length(FInterpreter.Data) <> 0 then
-    FInterpreter.Free(FEmitter.Bytecode);
-
-  // the VMTs belong to the old bytecode; Init below would drop the list
+  // the VMTs belong to the old code; Init below would drop the list
   for i := 0 to FContext.Intermediate.ClassVMTs.High do
     FContext.Intermediate.ClassVMTs.Data[i].Free;
   FContext.Intermediate.CycleHeap.Free;
@@ -479,8 +476,6 @@ begin
 
   FContext.Intermediate.Init();
   FContext.DelayedNodes := [];
-  FEmitter := Default(TBytecodeEmitter);
-  FInterpreter := Default(TInterpreter);
 
   FIsCompiled := False;
 end;
@@ -638,13 +633,28 @@ begin
   FHostNatives.Clear();
 end;
 
+function TExpress.AddEventType(const TypeName, Consts: string): Int32;
+begin
+  Result := Length(FEvents);
+  SetLength(FEvents, Result + 1);
+  FEvents[Result].TypeName := TypeName;
+  FEvents[Result].Consts   := Consts;
+end;
+
+function TExpress.EventCode(EventType: Int32): Pointer;
+begin
+  Prepare();
+  Result := FProgram.EventCode(EventType);
+end;
+
 function TExpress.NewObject(const AClass: string): Pointer;
 var T: XType;
 begin
   T := FContext.GetType(AClass);
   if not FIsCompiled or not (T is XType_Class) then
     raise EExpressError.CreateFmt('The program has no class `%s`', [AClass]);
-  Result := FInterpreter.NewObject(FEmitter.Bytecode, XType_Class(T).ClassID, XType_Class(T).GetInstanceSize());
+  if FProgram = nil then Prepare();
+  Result := FProgram.NewObject(XType_Class(T).ClassID, XType_Class(T).GetInstanceSize());
 end;
 
 // By the extension
@@ -652,7 +662,7 @@ function LanguageOf(const FileName: string): EExpressLanguage;
 var Ext: string;
 begin
   Ext := LowerCase(ExtractFileExt(FileName));
-  if (Ext = '.pas') or (Ext = '.simba') or (Ext = '.pp') or (Ext = '.inc') then
+  if (Ext = '.pas') or (Ext = '.simba') or (Ext = '.pp') or (Ext = '.lpr') or (Ext = '.inc') then
     Result := xlPascal
   else
     Result := xlExpress;
@@ -705,7 +715,7 @@ end;
 procedure TExpress.Compile(const ACode: string; const ASourceName: string; ALanguage: EExpressLanguage);
 var
   tokens: TTokenizer;
-  t, ast_t, emit_t: Double;
+  t, ast_t: Double;
   StartHeapUsed: SizeInt;
   err: EExpressError;
 begin
@@ -743,12 +753,7 @@ begin
   ast_t := MarkTime();
   FIntermediate := CompileAST(FTree, False);
   FASTCompileTimeMs := MarkTime() - ast_t;
-
-
-  emit_t := MarkTime();
-  FEmitter := TBytecodeEmitter.New(FIntermediate);
-  FEmitter.Compile();
-  FBytecodeEmitTimeMs := MarkTime() - emit_t;
+  FMachineTimeMs    := 0;
 
   FIsCompiled := True;
 
@@ -762,69 +767,99 @@ end;
 
 function TExpress.CompileTime(): Double;
 begin
-  Result := Self.FASTCompileTimeMs + Self.FParseTimeMs + Self.FBytecodeEmitTimeMs;
+  Result := Self.FASTCompileTimeMs + Self.FParseTimeMs + Self.FMachineTimeMs;
 end;
 
-procedure TExpress.Run(FromPosition: PtrUInt = 0);
+function TExpress.LLVMText(Hosted: Boolean): TStringArray;
+var
+  Options: TEmitOptions;
+  i, k: Int32;
+  T: XType;
+begin
+  Options := Default(TEmitOptions);
+  if not FIsCompiled then
+    raise EExpressError.Create('No script has been compiled for execution.');
+  Options.KeepRoutines  := Hosted;
+  Options.Interruptible := Hosted and FInterruptible;
+  if Hosted then SetLength(Options.Events, Length(FEvents));
+  for i := 0 to High(Options.Events) do
+  begin
+    T := FContext.GetType(FEvents[i].TypeName);
+    if not (T is XType_Lambda) then
+      raise EExpressError.CreateFmt('`%s` is not a method type', [FEvents[i].TypeName]);
+    Options.Events[i].Sig := XType_Lambda(T).FieldType('method') as XType_Method;
+    for k := 1 to Length(FEvents[i].Consts) do
+      if FEvents[i].Consts[k] = '1' then
+        Options.Events[i].ConstArgs := Options.Events[i].ConstArgs or (UInt64(1) shl (k - 1));
+  end;
+  Result := ProgramToLLVM(FContext, Options);
+end;
+
+procedure TExpress.Prepare();
+var t: Double;
+begin
+  if (FProgram <> nil) and (FRunning or not FHasRun) then Exit;
+  FProgram.Free();
+  FProgram := nil;
+  t := MarkTime();
+  FProgram := TNativeProgram.Create(LLVMText(True), FOptimize, True);
+  FMachineTimeMs := MarkTime() - t;
+  FHasRun := False;
+  FProgram.OnOutput := FOnOutput;
+  FProgram.OnError  := FOnRuntimeError;
+  FProgram.Prepare();
+end;
+
+procedure TExpress.Run();
 var
   StartHeapUsed: SizeInt;
 begin
-  if not FIsCompiled then
-    raise EExpressError.Create('No script has been compiled for execution.');
+  FStopAsked  := False;
+  FPauseAsked := False;
+  Prepare();
+  FHasRun := True;
+  FProgram.OnOutput := FOnOutput;
+  FProgram.OnError  := FOnRuntimeError;
 
-  ReleaseRunState;
-  FInterpreter := TInterpreter.New(FEmitter, FromPosition, []);
-  FInterpreter.OnOutput       := FOnOutput;
-  FInterpreter.OnRuntimeError := FOnRuntimeError;
-  FInterpreter.HasCreatedJIT := False;
+  // meanwhile, by another thread
+  if FPauseAsked then FProgram.Ask(prPause, True);
+  if FStopAsked  then FProgram.Ask(prStop, True);
 
   StartHeapUsed := GetFPCHeapStatus().CurrHeapUsed;
-
-  try
-    FInterpreter.RunSafe(FEmitter.Bytecode);
-  finally
-    if FContext.Intermediate.CycleHeap <> nil then
-      // again after a find: it may have held more through objects not listed
-      while TCycleHeap(FContext.Intermediate.CycleHeap).Collect() > 0 do;
-    //FInterpreter.Free(FEmitter.Bytecode);
-    // The JIT is built on the first run, and its code lives as long as the
-    // program: that is no memory of the script's
-    FJitMemoryUsed    := FInterpreter.JitHeapUsed;
-    FRunMemorySpilled := GetFPCHeapStatus().CurrHeapUsed - StartHeapUsed - FJitMemoryUsed;
-  end;
+  FRunning  := True;
+  FExitCode := FProgram.Run();
+  FRunning  := False;
+  FRunMemorySpilled := GetFPCHeapStatus().CurrHeapUsed - StartHeapUsed;
+  FProgram.Ask(prStop, False); // its routines can still be called
+  FProgram.Ask(prPause, False);
 end;
 
 procedure TExpress.Stop();
 begin
-  FInterpreter.RunCode := VM_SOFT_STOP;
-  FInterpreter.PauseRequested := False;
+  FStopAsked := True;
+  if FProgram <> nil then FProgram.Ask(prStop, True);
 end;
 
 procedure TExpress.Pause();
 begin
-  FInterpreter.Pause();
+  FPauseAsked := True;
+  if FProgram <> nil then FProgram.Ask(prPause, True);
 end;
 
 procedure TExpress.Resume();
 begin
-  FInterpreter.Resume();
+  FPauseAsked := False;
+  if FProgram <> nil then FProgram.Ask(prPause, False);
 end;
 
 function TExpress.IsPaused(): Boolean;
 begin
-  Result := FInterpreter.PauseRequested;
+  Result := (FProgram <> nil) and FProgram.IsAsked(prPause);
 end;
 
-procedure TExpress.SetupVM();
+function TExpress.UnhandledError(): Boolean;
 begin
-  if not FIsCompiled then
-    raise EExpressError.Create('No script has been compiled for execution.');
-
-  ReleaseRunState;
-  FInterpreter := TInterpreter.New(FEmitter, 0, []);
-  FInterpreter.OnOutput       := FOnOutput;
-  FInterpreter.OnRuntimeError := FOnRuntimeError;
-  FInterpreter.HasCreatedJIT := False;
+  Result := (FProgram <> nil) and FProgram.Unhandled;
 end;
 
 function TExpress.RunCode(const ACode: string; const ASourceName: string; ALanguage: EExpressLanguage): Variant;
@@ -861,7 +896,8 @@ begin
   xprVar := FContext.TryGetGlobalVar(AName);
   if (xprVar <> NullVar) and (xprVar.MemPos in [mpLocal, mpGlobal]) then
   begin
-    Ptr := FInterpreter.Global(FContext.LinkedAddr(xprVar.Addr));
+    if FProgram = nil then Exit;
+    Ptr := FProgram.Globals() + FContext.LinkedAddr(xprVar.Addr);
     Typ := xprVar.VarType.BaseType;
     Result := True;
   end;
@@ -910,28 +946,17 @@ end;
 function TExpress.Call(FunctionName: string; Args: array of Pointer): Boolean;
 var
   Method: PtrInt;
-  Aside: TInterpreter;
 begin
   Result := False;
-  if Length(FInterpreter.Data) = 0 then
-    raise EExpressError.Create('Call needs a VM: use Run or SetupVM first.');
+  if FProgram = nil then
+    raise EExpressError.Create('Call needs a program: use Run or Prepare first.');
   Method := Self.GetMethod(FunctionName);
   if Method = -1 then Exit;
 
-  // the script is in the middle of something: a stack of its own for the call
-  if FInterpreter.PauseRequested then
-  begin
-    Aside := TInterpreter.NewForThread(FInterpreter, Method, FEmitter.Bytecode.Code.Size);
-    try
-      Result := Aside.CallFunction(Self.FEmitter.Bytecode, Method, Args) = VM_HALTED;
-      if Aside.CurrentException <> nil then Aside.ReleaseException(Aside.CurrentException);
-    finally
-      Aside.FreeJitStack();
-    end;
-  end else
-    // False when the function raised (or was stopped): the result
-    // arguments are then not meaningful
-    Result := Self.FInterpreter.CallFunction(Self.FEmitter.Bytecode, Method, Args) = VM_HALTED;
+  // False when the function raised (or was stopped): the result
+  // arguments are then not meaningful
+  if not FRunning then FProgram.Ask(prStop, False);
+  Result := FProgram.Call(Pointer(Method), Args, []);
 end;
 
 function TExpress.XprTypeFromVariant(const AValue: Variant): XType;
@@ -963,42 +988,29 @@ end;
 constructor TExpressRunner.Create(AOwner: TExpress);
 begin
   inherited Create();
-  if Length(AOwner.FInterpreter.Data) = 0 then
-    raise EExpressError.Create('A runner needs a VM: use Run or SetupVM first.');
-  FOwner       := AOwner;
-  FInterpreter := TInterpreter.NewForThread(AOwner.FInterpreter, 0, AOwner.FEmitter.Bytecode.Code.Size);
+  if AOwner.FProgram = nil then
+    raise EExpressError.Create('A runner needs a program: use Run or Prepare first.');
+  FOwner := AOwner;
 end;
 
 destructor TExpressRunner.Destroy;
 begin
-  if FInterpreter.CurrentException <> nil then
-    FInterpreter.ReleaseException(FInterpreter.CurrentException);
-  FInterpreter.FreeJitStack();
   inherited Destroy();
 end;
 
 function TExpressRunner.Call(const Method: TExpressMethod; const Args: array of Pointer): Boolean;
-var
-  All: array of Pointer;
-  i: Int32;
 begin
-  All := nil;
-  SetLength(All, Length(Args) + Method.Count);
-  for i := 0 to High(Args) do
-    All[i] := Args[i];
-  for i := 0 to Method.Count - 1 do
-    All[Length(Args) + i] := Method.Bound[i];
-  Result := FInterpreter.CallFunction(FOwner.FEmitter.Bytecode, Method.Entry, All) = VM_HALTED;
+  Result := FOwner.FProgram.Call(Pointer(Method.Entry), Args, Method.Bound, @FThread, FOnRuntimeError);
 end;
 
 procedure TExpressRunner.Stop();
 begin
-  FInterpreter.RunCode := VM_SOFT_STOP;
+  FOwner.FProgram.StopCall(@FThread);
 end;
 
 procedure TExpressRunner.SetOnRuntimeError(Event: TRuntimeErrorEvent);
 begin
-  FInterpreter.OnRuntimeError := Event;
+  FOnRuntimeError := Event;
 end;
 
 end.
