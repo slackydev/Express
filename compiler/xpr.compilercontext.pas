@@ -4924,6 +4924,8 @@ begin
 
     Result := GetConversionCost(XType_Pointer(FromType).ItemType,
                                 XType_Pointer(ToType).ItemType);
+    // (^Char is no ^UInt8, though a Char is a number)
+    if (Result > 0) and not ToType.CanAssign(FromType) then Result := -1;
     Exit;
   end;
 
@@ -4960,6 +4962,21 @@ begin
   // --- UInt64 → Int64: only a float loses digits ---
   if (FromType.BaseType = xtUInt64) and (ToType.BaseType = xtInt64) then
     Exit(90);
+
+  // --- Pascal: any whole number type comes before a float ---
+  if FSettings.PascalInts and (FromType.BaseType in XprIntTypes) and (ToType.BaseType in XprIntTypes) and
+     (FromType.Size > ToType.Size) then
+  begin
+    Result := 92;
+    i := ToType.Size;
+    while i < FromType.Size do
+    begin
+      i := i * 2;
+      Inc(Result);
+    end;
+    if (FromType.BaseType in XprSignedInts) <> (ToType.BaseType in XprSignedInts) then Inc(Result, 4);
+    Exit;
+  end;
 
   // --- Int → Float ---
   if (FromType.BaseType in XprIntTypes) and (ToType.BaseType in XprFloatTypes) then
@@ -5221,10 +5238,22 @@ const
     if Declared.DeclAs <> '' then Result := -1;
   end;
 
+  // of how many record arguments is the very type the parameter's
+  function SameRecords(F: XType_Method; const Given: XTypeArray): Int32;
+  var j: Int32;
+  begin
+    Result := 0;
+    for j := 0 to Min(High(Given), High(F.Params)) do
+      if (Given[j] is XType_Record) and (F.Params[j] is XType_Record) and
+         ((Given[j] = F.Params[j]) or
+          ((Given[j].Name <> '') and (Given[j].Name = F.Params[j].Name))) then
+        Inc(Result);
+  end;
+
   function Resolve(const CandidateList: TXprVarList; ForThisName: Boolean = False): TXprVar;
   var
     i, j: Int32;
-    BestScore, CurrentScore, TotalScore: Int32;
+    BestScore, BestSame, CurrentScore, TotalScore: Int32;
     FType: XType_Method;
     EffectiveArgs, CandArgs: XTypeArray;
     EffectiveNames: TStringArray;
@@ -5238,6 +5267,7 @@ const
     EffectiveArgs :=[];
     BestCandidate := NullVar;
     BestScore := MaxInt;
+    BestSame := 0;
 
     if (SelfType <> nil) then
     begin
@@ -5355,8 +5385,19 @@ const
       if TotalScore < BestScore then
       begin
         BestScore := TotalScore;
+        BestSame := SameRecords(FType, CandArgs);
         BestCandidate := CandidateVar;
         Ambiguous := False;
+      end
+      // two records with the same fields, TPoint and TSize: the one meant
+      else if (TotalScore = BestScore) and (SameRecords(FType, CandArgs) <> BestSame) then
+      begin
+        if SameRecords(FType, CandArgs) > BestSame then
+        begin
+          BestSame := SameRecords(FType, CandArgs);
+          BestCandidate := CandidateVar;
+          Ambiguous := False;
+        end;
       end
       else if TotalScore = BestScore then
       begin

@@ -383,6 +383,7 @@ type
     procedure FindClassExpr();
     procedure InitDefaults(const Obj, Ref: TXprVar);
     function RecordCtorName(): string;
+    function IsArrayCreate(T: XType): Boolean;
     procedure SpecializeClass();
 
     constructor Create(AClassTyp: XType; AArgs: XNodeArray; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
@@ -3725,6 +3726,84 @@ begin
 end;
 
 // 'a' where a set of chars wants an element: the char, not a string (Express)
+function SafeResType(Node: XTree_Node): XType; forward;
+
+// Pascal: an array of characters is also a text (a String), and a PChar
+function IsCharArray(Node: XTree_Node): Boolean;
+var T: XType;
+begin
+  Result := False;
+  if (Node = nil) or not Node.FSettings.PascalInts or (Node is XTree_InitializerList) or (Node is XTree_Const) then Exit;
+  T := SafeResType(Node);
+  Result := (T is XType_StaticArray) and (XType_StaticArray(T).ItemType <> nil) and
+            (XType_StaticArray(T).ItemType.BaseType = xtAnsiChar);
+end;
+
+function IsPCharNode(Node: XTree_Node): Boolean;
+var T: XType;
+begin
+  T := SafeResType(Node);
+  Result := Node.FSettings.PascalInts and (T is XType_Pointer) and not (T is XType_Array) and
+            (T.BaseType = xtPointer) and (XType_Pointer(T).ItemType <> nil) and
+            (XType_Pointer(T).ItemType.BaseType = xtAnsiChar);
+end;
+
+// @x in Pascal, of a variable
+function IsPlainAddress(Node: XTree_Node): Boolean;
+var T: XType;
+begin
+  Result := False;
+  if not (Node is XTree_UnaryOp) or (XTree_UnaryOp(Node).OP <> op_Addr) or not Node.FSettings.PascalInts then Exit;
+  T := SafeResType(Node);
+  Result := (T is XType_Pointer) and (T.BaseType = xtPointer) and (XType_Pointer(T).ItemType <> nil);
+end;
+
+function CharArrayAsPChar(Node: XTree_Node): XTree_Node;
+var ctx: TCompilerContext;
+begin
+  ctx := Node.FContext;
+  Result := XTree_UnaryOp.Create(op_Addr, Node, ctx, Node.FDocPos);
+  Result.FSettings := Node.FSettings;
+  Result := XTree_TypeCast.Create(ctx.GetType('PChar'), Result, ctx, Node.FDocPos);
+  Result.FSettings := Node.FSettings;
+end;
+
+function CharArrayAsText(Node: XTree_Node): XTree_Node;
+var ctx: TCompilerContext;
+begin
+  ctx := Node.FContext;
+  Result := XTree_Invoke.Create(XTree_Identifier.Create('__charstext', ctx, Node.FDocPos),
+    [CharArrayAsPChar(Node), XTree_Int.Create(IntToStr(XType_StaticArray(Node.ResType()).Count), ctx, Node.FDocPos)],
+    ctx, Node.FDocPos);
+  Result.FSettings := Node.FSettings;
+end;
+
+// Express: 'a' where a character is expected
+function OneCharText(Node: XTree_Node): Boolean;
+begin
+  Result := (Node is XTree_String) and (Length(XTree_String(Node).StrValue) = 1);
+end;
+
+// 'abc' as the items of an array of Count characters
+function TextAsChars(Node: XTree_Node; Count: SizeInt): XTree_Node;
+var
+  i: SizeInt;
+  Text: string;
+  Items: XNodeArray;
+begin
+  if Node is XTree_Char then Text := XTree_Char(Node).StrValue
+  else Text := XTree_String(Node).StrValue;
+  if Length(Text) > Count then
+    Node.FContext.RaiseExceptionFmt('The text has %d characters, the array holds %d', [Length(Text), Count], Node.FDocPos);
+  SetLength(Items, Count);
+  for i := 0 to Count - 1 do
+    if i < Length(Text) then
+      Items[i] := XTree_Char.Create(Text[i + 1], Node.FContext, Node.FDocPos)
+    else
+      Items[i] := XTree_Char.Create(#0, Node.FContext, Node.FDocPos);
+  Result := XTree_InitializerList.Create(Items, Node.FContext, Node.FDocPos);
+end;
+
 function AsSetElem(Node: XTree_Node; SetT: XType): XTree_Node;
 begin
   Result := Node;
@@ -4006,8 +4085,9 @@ begin
     Exit;
   end;
 
+  if (Self.ResType() is XType_String) and IsCharArray(Expression) then
+    Expression := CharArrayAsText(Expression);
   SourceVar := Expression.Compile(NullResVar, Flags).IfRefDeref(ctx);
-
 
   // Pascal's string(p), of a PChar: the text it points at
   if Self.FSettings.PascalInts and (Self.ResType() is XType_String) and (SourceVar.VarType is XType_Pointer) and
@@ -4638,8 +4718,16 @@ begin
   // Create of any type that is no class: a call, its result is the T
   if not (Result is XType_Class) and (ctx.TryGetVar('!' + Self.ClassIdent + '.' + RecordCtorName()).VarType <> nil) then
     Exit;
+  if IsArrayCreate(Result) then Exit;
   if not (Result is XType_Class) then
     ctx.RaiseExceptionFmt('`new` needs a class type, but `%s` is of kind %s', [Self.ClassIdent, BT2S(Result.BaseType)], FDocPos);
+end;
+
+// Pascal's TIntegerDynArray.Create(1, 2, 3): an array of those items
+function XTree_ClassCreate.IsArrayCreate(T: XType): Boolean;
+begin
+  Result := Self.FSettings.PascalInts and (T is XType_Array) and not (T is XType_String) and
+            (XprCase(RecordCtorName()) = 'create');
 end;
 
 function XTree_ClassCreate.RecordCtorName(): string;
@@ -4660,6 +4748,20 @@ begin
 
   if Self.ClassTyp = nil then
     ctx.RaiseExceptionFmt('Undefined class type `%s`', [Self.ClassIdent], FDocPos);
+  if IsArrayCreate(Self.ClassTyp) then
+  begin
+    with XTree_InitializerList.Create(Self.Args, ctx, FDocPos) do
+    try
+      FSettings := Self.FSettings;
+      SetResTypeHint(Self.ClassTyp);
+      TypedAs := Self.ClassTyp;
+      Result := Compile(Dest, Flags);
+    finally
+      Items := nil;
+      Free();
+    end;
+    Exit;
+  end;
   if not (Self.ClassTyp is XType_Class) and (ctx.TryGetVar('!' + Self.ClassIdent + '.' + RecordCtorName()).VarType <> nil) then
   begin
     with XTree_Invoke.Create(XTree_Identifier.Create('!' + Self.ClassIdent + '.' + RecordCtorName(), ctx, FDocPos),
@@ -8025,6 +8127,29 @@ begin
       Exit(True);
     end;
 
+    // Low(x), High(x) of an enum variable x, as of its type
+    if (Length(Args) = 1) and (SelfExpr = nil) and ((Name = 'high') or (Name = 'low')) and
+       not ((Args[0] is XTree_Identifier) and (ctx.TryGetVar(XTree_Identifier(Args[0]).Name).VarType = nil)) and
+       (SafeResType(Args[0]) is XType_Enum) and (Length(XType_Enum(SafeResType(Args[0])).MemberValues) > 0) then
+    begin
+      ET := SafeResType(Args[0]);
+      if ET.SubOf <> nil then
+      begin
+        Bound := ET.RangeHi;
+        if Name = 'low' then Bound := ET.RangeLo;
+      end else
+      begin
+        Bound := XType_Enum(ET).MemberValues[0];
+        for i := 1 to High(XType_Enum(ET).MemberValues) do
+          if ((Name = 'high') and (XType_Enum(ET).MemberValues[i] > Bound)) or
+             ((Name = 'low') and (XType_Enum(ET).MemberValues[i] < Bound)) then
+            Bound := XType_Enum(ET).MemberValues[i];
+      end;
+      FStaticNode := XTree_TypeCast.Create(ET, XTree_Int.Create(IntToStr(Bound), ctx, FDocPos), ctx, FDocPos);
+      FStaticNode.FSettings := Self.FSettings;
+      Exit(True);
+    end;
+
     // Low(TColor), High(TColor), for TColor = Int32: a constant of the type
     if (SelfExpr = nil) and (Length(Args) = 1) and (Args[0] is XTree_Identifier) and
        ((Name = 'high') or (Name = 'low')) and
@@ -8133,39 +8258,79 @@ begin
   Result := FStaticNode <> nil;
 end;
 
-// Pascal: a literal is a PChar where only that fits, StrLen('text'). Which of
-// them is one shows by trying: 'l' in StrScan('hello', 'l') stays a Char.
+// Another try for arguments that can be more than one type: in Pascal a
+// literal and an array of characters are a PChar where only that fits,
+// StrLen('text'), and the array is a String after that. In Express 'a' is a
+// Char where only that fits. Which of them is what shows by trying: 'l' in
+// StrScan('hello', 'l') stays a Char.
 function XTree_Invoke.ResolveWithPChars(out Func: TXprVar; out FuncType: XType): Boolean;
 const
   MOST = 4;
 var
-  Saved: XNodeArray;
-  Literals: array[0..MOST-1] of Int32;
-  i, n, Mask: Int32;
-begin
-  Result := False;
-  n := 0;
-  for i := 0 to High(Args) do
-    if ((Args[i] is XTree_String) or (Args[i] is XTree_Char)) and (n < MOST) then
+  Which: array[0..MOST-1] of Int32;
+  n: Int32;
+
+  function Candidate(Arg: XTree_Node): Boolean;
+  begin
+    if Self.FSettings.PascalInts then
+      Result := (Arg is XTree_String) or (Arg is XTree_Char) or IsCharArray(Arg) or IsPlainAddress(Arg)
+    else
+      Result := OneCharText(Arg);
+  end;
+
+  function Changed(Arg: XTree_Node; ArraysAsText: Boolean): XTree_Node;
+  begin
+    if not Self.FSettings.PascalInts then
+      Exit(XTree_Char.Create(XTree_String(Arg).StrValue, ctx, Arg.FDocPos));
+    if IsCharArray(Arg) then
     begin
-      Literals[n] := i;
+      if ArraysAsText then Exit(CharArrayAsText(Arg));
+      Exit(CharArrayAsPChar(Arg));
+    end;
+    if IsPlainAddress(Arg) then
+    begin
+      Result := XTree_TypeCast.Create(ctx.GetType('Pointer'), Arg, ctx, Arg.FDocPos);
+      Result.FSettings := Self.FSettings;
+      Exit;
+    end;
+    Result := XTree_Invoke.Create(XTree_Identifier.Create('PChar', ctx, FDocPos),
+      [XTree_String.Create(XTree_Const(Arg).StrValue, ctx, FDocPos)], ctx, Arg.FDocPos);
+    Result.FSettings := Self.FSettings;
+  end;
+
+  function TryAll(ArraysAsText: Boolean): Boolean;
+  var
+    Saved: XNodeArray;
+    i, Mask: Int32;
+  begin
+    Result := False;
+    for Mask := 1 to (1 shl n) - 1 do
+    begin
+      Saved := System.Copy(Args);
+      for i := 0 to n - 1 do
+        if Mask and (1 shl i) <> 0 then
+          Args[Which[i]] := Changed(Saved[Which[i]], ArraysAsText);
+      Result := ResolveMethodInner(Func, FuncType);
+      if Result then Exit;
+      Args := Saved;
+    end;
+  end;
+
+var
+  i: Int32;
+  HasArray: Boolean;
+begin
+  n := 0;
+  HasArray := False;
+  for i := 0 to High(Args) do
+    if (n < MOST) and Candidate(Args[i]) then
+    begin
+      if IsCharArray(Args[i]) then HasArray := True;
+      Which[n] := i;
       Inc(n);
     end;
-
-  for Mask := 1 to (1 shl n) - 1 do
-  begin
-    Saved := System.Copy(Args);
-    for i := 0 to n - 1 do
-      if Mask and (1 shl i) <> 0 then
-      begin
-        Args[Literals[i]] := XTree_Invoke.Create(XTree_Identifier.Create('PChar', ctx, FDocPos),
-          [XTree_String.Create(XTree_Const(Saved[Literals[i]]).StrValue, ctx, FDocPos)], ctx, Saved[Literals[i]].FDocPos);
-        Args[Literals[i]].FSettings := Self.FSettings;
-      end;
-    Result := ResolveMethodInner(Func, FuncType);
-    if Result then Exit;
-    Args := Saved;
-  end;
+  if n = 0 then Exit(False);
+  Result := TryAll(False) or (HasArray and TryAll(True));
 end;
 
 (*
@@ -8252,7 +8417,7 @@ begin
     end;
   end;
   if not Changed then
-    Exit(Self.FSettings.PascalInts and ResolveWithPChars(Func, FuncType));
+    Exit(ResolveWithPChars(Func, FuncType));
 
   Result := ResolveMethodInner(Func, FuncType);
   if not Result then
@@ -8261,6 +8426,7 @@ begin
     for i := 0 to High(Args) do
       if SavedNamed[i] <> nil then
         XTree_NamedArg(Args[i]).Value := SavedNamed[i];
+    Result := ResolveWithPChars(Func, FuncType);
   end;
 end;
 
@@ -12566,6 +12732,7 @@ function XTree_BinaryOp.ResType(): XType;
 var
   leftType, rightType: XType;
   divisor: Int64;
+  Size: SizeInt;
 
   function TryBinaryOverload(OP: EOperator; const Left, Right: XType): XType;
   var
@@ -12579,6 +12746,10 @@ var
 
   procedure TypeEmptyList(List, Other: XTree_Node);
   begin
+    if (List is XTree_InitializerList) and (Length(XTree_InitializerList(List).Items) = 0) and
+       not (Other is XTree_InitializerList) and
+       (Other.ResType() is XType_Set) then
+      XTree_InitializerList(List).TypedAs := Other.ResType();
     if (List is XTree_InitializerList) and (Length(XTree_InitializerList(List).Items) = 0) and
        not (Other is XTree_InitializerList) and
        (Other.ResType() is XType_Array) and not (Other.ResType() is XType_String) then
@@ -12646,6 +12817,34 @@ begin
 
   if (FResType = nil) then
   begin
+    // Pascal: p - q is how many items they are apart
+    if (OP = op_SUB) and Self.FSettings.PascalInts and
+       (Left.ResType()  is XType_Pointer) and (Left.ResType().BaseType  = xtPointer) and
+       (Right.ResType() is XType_Pointer) and (Right.ResType().BaseType = xtPointer) then
+    begin
+      Size := 1;
+      if XType_Pointer(Left.ResType()).ItemType <> nil then Size := XType_Pointer(Left.ResType()).ItemType.Size();
+      Left  := XTree_TypeCast.Create(ctx.GetType(xtInt), Left, ctx, Left.FDocPos);
+      Right := XTree_TypeCast.Create(ctx.GetType(xtInt), Right, ctx, Right.FDocPos);
+      Left.FSettings  := Self.FSettings;
+      Right.FSettings := Self.FSettings;
+      if Size > 1 then
+      begin
+        Left := XTree_BinaryOp.Create(op_SUB, Left, Right, ctx, FDocPos);
+        Left.FSettings := Self.FSettings;
+        Right := XTree_Int.Create(IntToStr(Size), ctx, FDocPos);
+        OP := op_DIV;
+        WordDiv := True;
+      end;
+    end;
+
+    // Pascal: an array of characters, compared or added as text
+    if OP in [op_ADD, op_EQ, op_NEQ, op_LT, op_GT, op_LTE, op_GTE] then
+    begin
+      if IsCharArray(Left)  then Left  := CharArrayAsText(Left);
+      if IsCharArray(Right) then Right := CharArrayAsText(Right);
+    end;
+
     // arr = []: an empty array of arr's type
     if OP in [op_EQ, op_NEQ] then
     begin
@@ -14143,6 +14342,36 @@ begin
 
   if (OP = op_Asgn) and ((Right is XTree_Int) or (Right is XTree_UnaryOp)) then
     FitVariantLiteral(Right, Left.ResType());
+
+  // Pascal: p := 'text' of a PChar
+  if (OP = op_Asgn) and Self.FSettings.PascalInts and ((Right is XTree_String) or (Right is XTree_Char)) and
+     (Left.ResType() is XType_Pointer) and (XType_Pointer(Left.ResType()).ItemType <> nil) and
+     (XType_Pointer(Left.ResType()).ItemType.BaseType = xtAnsiChar) then
+  begin
+    Right := XTree_TypeCast.Create(Left.ResType(), Right, ctx, Right.FDocPos);
+    Right.FSettings := Self.FSettings;
+  end;
+
+  // Pascal: @x fits every pointer
+  if (OP = op_Asgn) and IsPlainAddress(Right) and (Left.ResType() is XType_Pointer) and
+     not (Left.ResType() is XType_Array) and not Left.ResType().Equals(Right.ResType()) then
+  begin
+    Right := XTree_TypeCast.Create(Left.ResType(), Right, ctx, Right.FDocPos);
+    Right.FSettings := Self.FSettings;
+  end;
+
+  if (OP = op_Asgn) and IsCharArray(Right) then
+    if Left.ResType() is XType_String then Right := CharArrayAsText(Right)
+    else if (Left.ResType() is XType_Pointer) and not (Left.ResType() is XType_Array) then Right := CharArrayAsPChar(Right);
+
+  if (OP = op_Asgn) and OneCharText(Right) and (Left.ResType() <> nil) and (Left.ResType().BaseType in XprCharTypes) then
+    Right := XTree_Char.Create(XTree_String(Right).StrValue, ctx, Right.FDocPos);
+
+  // Pascal: a text for an array of characters, zeroes after it
+  if (OP = op_Asgn) and Self.FSettings.PascalInts and ((Right is XTree_String) or (Right is XTree_Char)) and
+     (Left.ResType() is XType_StaticArray) and
+     (XType_StaticArray(Left.ResType()).ItemType.BaseType = xtAnsiChar) then
+    Right := TextAsChars(Right, XType_StaticArray(Left.ResType()).Count);
 
   // -- Destructure List Assignment --------------------------------------------
   if Left is XTree_Destructure then
@@ -15815,6 +16044,13 @@ var
     Result.FSettings := Self.FSettings;
   end;
 
+  function AsChar(Node: XTree_Node): XTree_Node;
+  begin
+    Result := Node;
+    if (Node is XTree_String) and (Length(XTree_String(Node).StrValue) = 1) then
+      Result := XTree_Char.Create(XTree_String(Node).StrValue, ctx, Node.FDocPos);
+  end;
+
 begin
   if Left = nil then
     ctx.RaiseException('A set with ranges is only supported on the right of `in`', FDocPos);
@@ -15824,6 +16060,14 @@ begin
   Subject := Left.Compile(NullResVar, Flags);
   if Subject = NullResVar then
     ctx.RaiseException('Left operand of `in` failed to compile', Left.FDocPos);
+
+  // Express: 'a' is a text, unless a character is expected
+  if Subject.VarType.BaseType in XprCharTypes then
+    for i := 0 to High(Lo) do
+    begin
+      Lo[i] := AsChar(Lo[i]);
+      Hi[i] := AsChar(Hi[i]);
+    end;
 
   Cond := nil;
   for i := 0 to High(Lo) do
@@ -15997,6 +16241,7 @@ begin
   for i := 0 to High(Lo) do
   begin
     Lo[i] := AsSetElem(Lo[i], T);
+    if (i <= High(Hi)) and (Hi[i] <> nil) then Hi[i] := AsSetElem(Hi[i], T);
     if (i <= High(Hi)) and (Hi[i] <> nil) then
       Call := XTree_Invoke.Create(XTree_Identifier.Create(SYSTEM_NS + 'IncludeRange', ctx, FDocPos), [Lo[i], Hi[i]], ctx, FDocPos)
     else
@@ -16126,6 +16371,13 @@ begin
   for i := 0 to High(Self.Args) do
   begin
     argNode := Self.Args[i];
+    if Self.ToText <> '__lapestr__' then
+    begin
+      if IsCharArray(argNode) then argNode := CharArrayAsText(argNode)
+      else if IsPCharNode(argNode) then
+        argNode := XTree_TypeCast.Create(ctx.GetType(xtAnsiString), argNode, ctx, FDocPos);
+      argNode.FSettings := Self.Args[i].FSettings;
+    end;
     argType := argNode.ResType();
 
     // Evaluate every argument in order, once, into a stable var

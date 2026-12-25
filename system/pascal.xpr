@@ -77,6 +77,14 @@ type
   TStringArray  = array of string;
   TDoubleArray  = array of Double;
 
+// Pascal: the text in an array of characters, which ends at a #0
+func __charstext(p: ^Char; count: Int): String
+  Result := ''
+  var n := 0
+  while (n < count) and (p[n] != #0) do n += 1
+  Result.SetLen(n)
+  if n > 0 then Move(p^, Result[0], n)
+
 // The pointer types of FPC's System unit. (Pascal's PChar and the like are
 // here too, so that all units have the same one.)
 type

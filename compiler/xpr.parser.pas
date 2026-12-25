@@ -834,6 +834,7 @@ begin
     Nodes += Import;
   until not NextIf(tkCOMMA);
   Result := XTree_ExprList.Create(Nodes, FContext, Doc);
+  XTree_ExprList(Result).NoScope := True;
 end;
 
 // -- ParseAddType --------------------------------------------------------------
@@ -2307,7 +2308,11 @@ var
   Expr:     XTree_Node;
   DocStart: TDocPos;
   StartExpr, EndExpr: XTree_Node;
+  Highs:    XNodeArray;
+  HasRange: Boolean;
 begin
+  HasRange := False;
+  Highs := nil;
   Consume(tkLSQUARE);
   SkipTokens(SEPARATORS);
   SetInsesitive();
@@ -2317,7 +2322,8 @@ begin
 
     // inclusive range array generation
     // 1) intarr := [0..100]
-    if (Current.Token = tkINTEGER) and (Peek(1).Token = tkDOTDOT) and (Peek(2).Token = tkINTEGER) then
+    if (Current.Token = tkINTEGER) and (Peek(1).Token = tkDOTDOT) and (Peek(2).Token = tkINTEGER) and
+       (Peek(3).Token = tkRSQUARE) then
     begin
       StartExpr := XTree_Int.Create(Current.Value, FContext, Current.DocPos);
       Consume(tkINTEGER);
@@ -2349,11 +2355,22 @@ begin
       Expr := ParseExpression(False, False);
       if Expr = nil then RaiseException('Expected an expression inside initializer list.');
       Items += Expr;
+      // a range as an item of a set: ['0'..'9', '_']
+      SetLength(Highs, Length(Items));
+      if NextIf(tkDOTDOT) then
+      begin
+        HasRange := True;
+        Highs[High(Highs)] := ParseExpression(False, False);
+        if Highs[High(Highs)] = nil then RaiseException('Expected the end of the range');
+      end;
       SkipNewline;
     until not NextIf(tkCOMMA);
 
     Consume(tkRSQUARE);
-    Result := XTree_InitializerList.Create(Items, FContext, DocStart);
+    if HasRange then
+      Result := XTree_RangeList.Create(Items, Highs, FContext, DocStart)
+    else
+      Result := XTree_InitializerList.Create(Items, FContext, DocStart);
   finally
     ResetInsesitive();
   end;
@@ -2971,7 +2988,14 @@ begin
         Right := RHSExpr(Right, precedence + OperatorAssoc());
     end;
     
-    if op.Token = tkKW_NOTIN then
+    // c in ['0'..'9', '_']: compared with each, no set is made
+    if (Right is XTree_RangeList) and (op.Token in [tkKW_IN, tkKW_NOTIN]) then
+    begin
+      Left := XTree_InRanges.Create(Left, XTree_RangeList(Right).Lo, XTree_RangeList(Right).Hi, FContext, op.DocPos);
+      if op.Token = tkKW_NOTIN then
+        Left := XTree_UnaryOp.Create(op_not, Left, FContext, op.DocPos);
+    end
+    else if op.Token = tkKW_NOTIN then
       Left := XTree_UnaryOp.Create(
         op_not,
         XTree_BinaryOp.Create(op_IN, Left, Right, FContext, op.DocPos),

@@ -1,0 +1,937 @@
+(*
+  FPC's StrUtils, in Express. Positions in a string count from 1, as Pascal
+  code expects, and 0 is `not found`.
+*)
+unit StrUtils
+
+interface
+{$scopedenums off}
+{$hints off}
+uses SysUtils, Types
+
+type
+  TStringSearchOption    = enum(soDown, soMatchCase, soWholeWord)
+  TStringSearchOptions   = set of TStringSearchOption
+  TStringSeachOption     = TStringSearchOption
+  TStringReplaceAlgorithm = enum(sraDefault, sraManySmall, sraBoyerMoore)
+  TRomanConversionStrictness = enum(rcsStrict, rcsRelaxed, rcsDontCare)
+  TSoundexLength    = Int32
+  TSoundexIntLength = Int32
+  TCompareTextProc  = func(String, String): Bool
+  SizeIntArray      = array of Int
+  TRawByteStringArray = array of String
+const SErrAmountStrings: String := "Amount of search and replace strings don't match"
+const SInvalidRomanNumeral: String := '%s is not a valid Roman numeral'
+const DigitChars: set of Char := ['0'..'9']
+const Brackets: set of Char := ['(', ')', '[', ']', '{', '}']
+const StdWordDelims: set of Char := [#0..' ', ',', '.', ';', '/', '\', ':', #39, '"', '`', '(', ')', '[', ']', '{', '}']
+const StdSwitchChars: set of Char := ['-', '/']
+const WordDelimiters: set of Char := [#0..'/', ':'..'@', '['..'`', '{'..#255]
+var AnsiResemblesProc: TCompareTextProc
+var ResemblesProc: TCompareTextProc
+const _SOUNDS: String := '01230120022455012623010202'
+
+// -- without regard to case ----------------------------------------------------------
+func AnsiContainsText(text, sub: String): Bool
+func ContainsText(text, sub: String): Bool
+func AnsiStartsText(sub, text: String): Bool
+func StartsText(sub, text: String): Bool
+func AnsiEndsText(sub, text: String): Bool
+func EndsText(sub, text: String): Bool
+func AnsiReplaceText(text, from_, to_: String): String
+func ReplaceText(text, from_, to_: String): String
+func AnsiIndexText(text: String; values: array of String): Int32
+func IndexText(text: String; values: array of String): Int32
+func AnsiMatchText(text: String; values: array of String): Bool
+func MatchText(text: String; values: array of String): Bool
+func AnsiResemblesText(text, other: String): Bool
+func ResemblesText(text, other: String): Bool
+
+// -- with regard to case ---------------------------------------------------------------
+func AnsiContainsStr(text, sub: String): Bool
+func ContainsStr(text, sub: String): Bool
+func AnsiStartsStr(sub, text: String): Bool
+func StartsStr(sub, text: String): Bool
+func AnsiEndsStr(sub, text: String): Bool
+func EndsStr(sub, text: String): Bool
+func AnsiReplaceStr(text, from_, to_: String): String
+func ReplaceStr(text, from_, to_: String): String
+func AnsiIndexStr(text: String; values: array of String): Int32
+func IndexStr(text: String; values: array of String): Int32
+func AnsiMatchStr(text: String; values: array of String): Bool
+func MatchStr(text: String; values: array of String): Bool
+
+// -- parts of a string -----------------------------------------------------------------------
+func LeftStr(s: String; count: Int): String
+func RightStr(s: String; count: Int): String
+func MidStr(s: String; start, count: Int): String
+func LeftBStr(s: String; count: Int): String
+func RightBStr(s: String; count: Int): String
+func MidBStr(s: String; start, count: Int): String
+func AnsiLeftStr(s: String; count: Int): String
+func AnsiRightStr(s: String; count: Int): String
+func AnsiMidStr(s: String; start, count: Int): String
+func DupeString(s: String; count: Int32): String
+func ReverseString(s: String): String
+func AnsiReverseString(s: String): String
+func StuffString(s: String; start, count: UInt32; sub: String): String
+func RandomFrom(values: array of String): String
+func IfThen(cond: Bool; a: String; b: String = ''): String
+func SplitString(s, delimiters: String): array of String
+func NaturalCompareText(a, b: String): Int32
+func NaturalCompareText(a, b: String; decSeparator, thousandSeparator: Char): Int32
+
+// -- search ---------------------------------------------------------------------------------------
+func PosEx(sub, s: String; offset: Int = 1): Int
+func PosEx(c: Char; s: String; offset: Int = 1): Int
+func RPosEx(sub, s: String; offs: Int): Int
+func RPosEx(c: Char; s: String; offs: Int): Int
+func RPos(sub, s: String): Int
+func RPos(c: Char; s: String): Int
+func NPos(sub, s: String; n: Int32): Int
+func PosSetEx(chars: set of Char; s: String; start: Int32): Int
+func PosSetEx(chars, s: String; start: Int32): Int
+func PosSet(chars: set of Char; s: String): Int
+func PosSet(chars, s: String): Int
+func SearchBuf(buf: PChar; size, selStart, selLength: Int; sub: String): PChar
+func SearchBuf(buf: PChar; size, selStart, selLength: Int; sub: String; options: TStringSearchOptions): PChar
+func FindMatchesBoyerMooreCaseSensitive(s, pattern: String; ref matches: SizeIntArray; matchAll: Bool): Bool
+func FindMatchesBoyerMooreCaseInSensitive(s, pattern: String; ref matches: SizeIntArray; matchAll: Bool): Bool
+
+// -- replace -----------------------------------------------------------------------------------------
+func StringReplace(s, old, new_: String; flags: TReplaceFlags; ref count: Int32; algorithm: TStringReplaceAlgorithm = sraDefault): String
+func StringReplace(s, old, new_: String; flags: TReplaceFlags; algorithm: TStringReplaceAlgorithm): String
+func StringsReplace(s: String; old, new_: array of String; flags: TReplaceFlags): String
+
+// -- space and other fill -------------------------------------------------------------------------------
+func IsEmptyStr(s: String; emptyChars: set of Char): Bool
+func DelChars(s: String; c: Char): String
+func DelSpace(s: String): String
+func DelSpace1(s: String): String
+func Tab2Space(s: String; n: UInt8): String
+func AddChar(c: Char; s: String; n: Int32): String
+func AddCharR(c: Char; s: String; n: Int32): String
+func PadLeft(s: String; n: Int32): String
+func PadRight(s: String; n: Int32): String
+func PadCenter(s: String; n: Int): String
+func RemoveLeadingChars(ref s: String; chars: set of Char)
+func RemoveTrailingChars(ref s: String; chars: set of Char)
+func RemovePadChars(ref s: String; chars: set of Char)
+func TrimLeftSet(s: String; chars: set of Char): String
+func TrimRightSet(s: String; chars: set of Char): String
+func TrimSet(s: String; chars: set of Char): String
+
+// -- words -------------------------------------------------------------------------------------------------
+func Copy2Symb(s: String; c: Char): String
+func Copy2SymbDel(ref s: String; c: Char): String
+func Copy2Space(s: String): String
+func Copy2SpaceDel(ref s: String): String
+func AnsiProperCase(s: String; delims: set of Char): String
+func WordCount(s: String; delims: set of Char): Int
+func WordPosition(n: Int32; s: String; delims: set of Char): Int
+func ExtractWordPos(n: Int32; s: String; delims: set of Char; ref idx: Int): String
+func ExtractWordPos(n: Int32; s: String; delims: set of Char; ref idx: Int32): String
+func ExtractWord(n: Int32; s: String; delims: set of Char): String
+func ExtractDelimited(n: Int32; s: String; delims: set of Char): String
+func ExtractSubstr(s: String; ref idx: Int; delims: set of Char): String
+func ExtractSubstr(s: String; ref idx: Int32; delims: set of Char): String
+func IsWordPresent(word, s: String; delims: set of Char): Bool
+func SplitCommandLine(s: String): TRawByteStringArray
+func FindPart(wilds, s: String): Int
+func IsWild(s, wilds: String; ignoreCase: Bool): Bool
+func GetCmdLineArg(switch_: String; switchChars: set of Char): String
+
+// -- encoding -------------------------------------------------------------------------------------------------
+func XorString(key, s: String): String
+func XorEncode(key, s: String): String
+func XorDecode(key, s: String): String
+func BinToHex(bin, hex: PChar; size: Int32)
+func BinToHex(bin: Pointer; hex: PChar; size: Int32)
+func BinToHex(bin: TBytes; binOffset: Int32; ref hex: TBytes; hexOffset, count: Int32)
+func HexToBin(hex, bin: PChar; size: Int32): Int32
+
+// -- numbers ----------------------------------------------------------------------------------------------------
+func Numb2USA(s: String): String
+func Hex2Dec(s: String): Int32
+func Hex2Dec64(s: String): Int64
+func Dec2Numb(n: Int32; len_, base: UInt8): String
+func Numb2Dec(s: String; base: UInt8): Int32
+func IntToBin(v: Int64; digits: Int32): String
+func IntToBin(v: Int32; digits: Int32): String
+func IntToBin(v: Int32; digits, spaces: Int32): String
+func IntToRoman(v: Int32): String
+func TryRomanToInt(s: String; ref n: Int32; strictness: TRomanConversionStrictness = rcsRelaxed): Bool
+func RomanToInt(s: String; strictness: TRomanConversionStrictness = rcsRelaxed): Int32
+func RomanToIntDef(s: String; def: Int32 = 0; strictness: TRomanConversionStrictness = rcsRelaxed): Int32
+
+// -- how a word sounds --------------------------------------------------------------------------------------------
+func Soundex(s: String; len_: TSoundexLength = 4): String
+func SoundexInt(s: String; len_: TSoundexIntLength = 4): Int32
+func DecodeSoundexInt(v: Int32): String
+func SoundexWord(s: String): UInt16
+func DecodeSoundexWord(v: UInt16): String
+func SoundexSimilar(a, b: String; len_: TSoundexLength = 4): Bool
+func SoundexCompare(a, b: String; len_: TSoundexLength = 4): Int32
+func SoundexProc(a, b: String): Bool
+
+implementation
+
+// -- without regard to case ----------------------------------------------------------
+func AnsiContainsText(text, sub: String): Bool
+  Result := (sub != '') and (Pos(AnsiUpperCase(sub), AnsiUpperCase(text)) > 0)
+
+func ContainsText(text, sub: String): Bool
+  Result := AnsiContainsText(text, sub)
+
+func AnsiStartsText(sub, text: String): Bool
+  Result := AnsiSameText(LeftStr(text, sub.Len()), sub)
+
+func StartsText(sub, text: String): Bool
+  Result := AnsiStartsText(sub, text)
+
+func AnsiEndsText(sub, text: String): Bool
+  Result := (sub = '') or ((text.Len() >= sub.Len()) and AnsiSameText(RightStr(text, sub.Len()), sub))
+
+func EndsText(sub, text: String): Bool
+  Result := AnsiEndsText(sub, text)
+
+func AnsiReplaceText(text, from_, to_: String): String
+  Result := StringReplace(text, from_, to_, [rfReplaceAll, rfIgnoreCase])
+
+func ReplaceText(text, from_, to_: String): String
+  Result := AnsiReplaceText(text, from_, to_)
+
+func AnsiIndexText(text: String; values: array of String): Int32
+  for (var i := 0; i <= values.Len()-1; i += 1) do
+    if AnsiSameText(values[i], text) then return Int32(i)
+  Result := -1
+
+func IndexText(text: String; values: array of String): Int32
+  Result := AnsiIndexText(text, values)
+
+func AnsiMatchText(text: String; values: array of String): Bool
+  Result := AnsiIndexText(text, values) >= 0
+
+func MatchText(text: String; values: array of String): Bool
+  Result := AnsiIndexText(text, values) >= 0
+
+func AnsiResemblesText(text, other: String): Bool
+  Result := AnsiResemblesProc(text, other)
+
+func ResemblesText(text, other: String): Bool
+  Result := ResemblesProc(text, other)
+
+// -- with regard to case ---------------------------------------------------------------
+func AnsiContainsStr(text, sub: String): Bool
+  Result := (sub != '') and (Pos(sub, text) > 0)
+
+func ContainsStr(text, sub: String): Bool
+  Result := AnsiContainsStr(text, sub)
+
+func AnsiStartsStr(sub, text: String): Bool
+  Result := LeftStr(text, sub.Len()) = sub
+
+func StartsStr(sub, text: String): Bool
+  Result := AnsiStartsStr(sub, text)
+
+func AnsiEndsStr(sub, text: String): Bool
+  Result := (sub = '') or ((text.Len() >= sub.Len()) and (RightStr(text, sub.Len()) = sub))
+
+func EndsStr(sub, text: String): Bool
+  Result := AnsiEndsStr(sub, text)
+
+func AnsiReplaceStr(text, from_, to_: String): String
+  Result := StringReplace(text, from_, to_, [rfReplaceAll])
+
+func ReplaceStr(text, from_, to_: String): String
+  Result := AnsiReplaceStr(text, from_, to_)
+
+func AnsiIndexStr(text: String; values: array of String): Int32
+  for (var i := 0; i <= values.Len()-1; i += 1) do
+    if values[i] = text then return Int32(i)
+  Result := -1
+
+func IndexStr(text: String; values: array of String): Int32
+  Result := AnsiIndexStr(text, values)
+
+func AnsiMatchStr(text: String; values: array of String): Bool
+  Result := AnsiIndexStr(text, values) >= 0
+
+func MatchStr(text: String; values: array of String): Bool
+  Result := AnsiIndexStr(text, values) >= 0
+
+// -- parts of a string -----------------------------------------------------------------------
+func _Part(s: String; start, count: Int): String
+  Result := ''
+  if start < 1 then start := 1
+  if (count <= 0) or (start > s.Len()) then return ''
+  if count > s.Len() - start + 1 then count := s.Len() - start + 1
+  Result := s.Slice(start-1, start-1 + count)
+
+func LeftStr(s: String; count: Int): String
+  Result := _Part(s, 1, count)
+
+func RightStr(s: String; count: Int): String
+  if count > s.Len() then count := s.Len()
+  Result := _Part(s, s.Len() - count + 1, count)
+
+func MidStr(s: String; start, count: Int): String
+  Result := _Part(s, start, count)
+
+func LeftBStr(s: String; count: Int): String
+  Result := LeftStr(s, count)
+
+func RightBStr(s: String; count: Int): String
+  Result := RightStr(s, count)
+
+func MidBStr(s: String; start, count: Int): String
+  Result := MidStr(s, start, count)
+
+func AnsiLeftStr(s: String; count: Int): String
+  Result := LeftStr(s, count)
+
+func AnsiRightStr(s: String; count: Int): String
+  Result := RightStr(s, count)
+
+func AnsiMidStr(s: String; start, count: Int): String
+  Result := MidStr(s, start, count)
+
+func DupeString(s: String; count: Int32): String
+  var n := s.Len()
+  Result := ''
+  if (count <= 0) or (n = 0) then return ''
+  Result.SetLen(count * n)
+  for (var i := 0; i <= count-1; i += 1) do Move(s[0], Result[i*n], n)
+
+func ReverseString(s: String): String
+  var n := s.Len()
+  Result := ''
+  Result.SetLen(n)
+  for (var i := 0; i <= n-1; i += 1) do Result[i] := s[n-1-i]
+
+func AnsiReverseString(s: String): String
+  Result := ReverseString(s)
+
+func StuffString(s: String; start, count: UInt32; sub: String): String
+  Result := _Part(s, 1, start - 1) + sub + _Part(s, Int64(start) + count, s.Len())
+
+func RandomFrom(values: array of String): String
+  Result := values[Random(values.Len())]
+
+func IfThen(cond: Bool; a: String; b: String): String
+  Result := (if(cond) a else b)
+
+func SplitString(s, delimiters: String): array of String
+  var from_ := 0
+  for (var i := 0; i <= s.Len()-1; i += 1) do
+    if Pos(s[i], delimiters) > 0 then
+      Result.Append(s.Slice(from_, i))
+      from_ := i + 1
+  if s != '' then Result.Append(s.Slice(from_))
+
+func NaturalCompareText(a, b: String): Int32
+  Result := NaturalCompareText(a, b, Char('.'), Char(','))
+
+// 2 comes before 10, and 01 before 001
+func NaturalCompareText(a, b: String; decSeparator, thousandSeparator: Char): Int32
+  var i := 0
+  var j := 0
+  while (i < a.Len()) and (j < b.Len()) do
+    var starta := i
+    var startb := j
+    while (i < a.Len()) and (a[i] = ' ') do i += 1
+    while (j < b.Len()) and (b[j] = ' ') do j += 1
+    if (i < a.Len()) and (j < b.Len()) and (a[i] in ['0'..'9']) and (b[j] in ['0'..'9']) then
+      var x := 0.0
+      var y := 0.0
+      while (i < a.Len()) and (a[i] in ['0'..'9']) do
+        x := x * 10 + (Ord(a[i]) - 48)
+        i += 1
+      while (j < b.Len()) and (b[j] in ['0'..'9']) do
+        y := y * 10 + (Ord(b[j]) - 48)
+        j += 1
+      if x < y then return -1
+      if x > y then return 1
+      if i - starta < j - startb then return -1
+      if i - starta > j - startb then return 1
+    else
+      starta := i
+      startb := j
+      while (i < a.Len()) and not (a[i] in ['0'..'9']) do i += 1
+      while (j < b.Len()) and not (b[j] in ['0'..'9']) do j += 1
+      Result := CompareText(a.Slice(starta, i), b.Slice(startb, j))
+      if Result != 0 then return Result
+  Result := (if(a.Len() < b.Len()) -1 else (if(a.Len() > b.Len()) 1 else 0))
+
+// -- search ---------------------------------------------------------------------------------------
+func PosEx(sub, s: String; offset: Int): Int
+  if (sub = '') or (offset < 1) then return 0
+  Result := Pos(sub, s, Int32(offset))
+
+func PosEx(c: Char; s: String; offset: Int): Int
+  if offset < 1 then return 0
+  for (var i := offset-1; i <= s.Len()-1; i += 1) do
+    if s[i] = c then return i + 1
+  Result := 0
+
+// the last one that ends at offs or before
+func RPosEx(sub, s: String; offs: Int): Int
+  Result := 0
+  var n := sub.Len()
+  if (n = 0) or (offs > s.Len()) then return 0
+  for (var i := offs - n; i >= 0; i -= 1) do
+    if (s[i] = sub[0]) and CompareMem(Addr(s[i]), Addr(sub[0]), n) then return i + 1
+
+func RPosEx(c: Char; s: String; offs: Int): Int
+  Result := 0
+  if offs > s.Len() then return 0
+  for (var i := offs - 1; i >= 0; i -= 1) do
+    if s[i] = c then return i + 1
+
+func RPos(sub, s: String): Int
+  Result := RPosEx(sub, s, s.Len())
+
+func RPos(c: Char; s: String): Int
+  Result := RPosEx(c, s, s.Len())
+
+func NPos(sub, s: String; n: Int32): Int
+  Result := 0
+  for (var i := 1; i <= n; i += 1) do
+    Result := PosEx(sub, s, Result + 1)
+    if Result = 0 then return 0
+
+func PosSetEx(chars: set of Char; s: String; start: Int32): Int
+  for (var i := _Max(start, 1) - 1; i <= s.Len()-1; i += 1) do
+    if s[i] in chars then return i + 1
+  Result := 0
+
+func PosSetEx(chars, s: String; start: Int32): Int
+  Result := PosSetEx(_CharsOf(chars), s, start)
+
+func PosSet(chars: set of Char; s: String): Int
+  Result := PosSetEx(chars, s, 1)
+
+func PosSet(chars, s: String): Int
+  Result := PosSetEx(chars, s, 1)
+
+func _CharsOf(s: String): TSysCharSet
+  Result := []
+  for var c in s do Result.Include(c)
+
+func _Max(a, b: Int): Int
+  Result := (if(a > b) a else b)
+
+func _WholeWord(buf: PChar; size, first, last: Int): Bool
+  Result := ((first <= 0) or (buf[first-1] in WordDelimiters)) and ((last >= size-1) or (buf[last+1] in WordDelimiters))
+
+func SearchBuf(buf: PChar; size, selStart, selLength: Int; sub: String): PChar
+  Result := SearchBuf(buf, size, selStart, selLength, sub, [soDown])
+
+func SearchBuf(buf: PChar; size, selStart, selLength: Int; sub: String; options: TStringSearchOptions): PChar
+  Result := nil
+  selStart += selLength
+  if (sub = '') or (selStart > size) or (selStart < 0) then return nil
+  var s: String := ''
+  s.SetLen(size)
+  if size > 0 then Move(buf[0], s[0], size)
+  if not (soMatchCase in options) then
+    s   := LowerCase(s)
+    sub := LowerCase(sub)
+  var idx := selStart + 1
+  if not (soDown in options) then
+    idx := RPosEx(sub, s, _Min(selStart + 1, size))
+  else
+    idx := PosEx(sub, s, idx)
+  while idx > 0 do
+    if not (soWholeWord in options) or _WholeWord(buf, size, idx - 1, idx + sub.Len() - 2) then return Addr(buf[idx-1])
+    if soDown in options then
+      idx := PosEx(sub, s, idx + 1)
+    else
+      idx := RPosEx(sub, s, idx + sub.Len() - 2)
+
+func _Min(a, b: Int): Int
+  Result := (if(a < b) a else b)
+
+func _FindMatches(s, pattern: String; ref matches: SizeIntArray; all_: Bool): Bool
+  matches.SetLen(0)
+  var idx := PosEx(pattern, s, 1)
+  while idx > 0 do
+    matches.Append(idx)
+    if not all_ then break
+    idx := PosEx(pattern, s, idx + 1)
+  Result := matches.Len() > 0
+
+func FindMatchesBoyerMooreCaseSensitive(s, pattern: String; ref matches: SizeIntArray; matchAll: Bool): Bool
+  Result := _FindMatches(s, pattern, matches, matchAll)
+
+func FindMatchesBoyerMooreCaseInSensitive(s, pattern: String; ref matches: SizeIntArray; matchAll: Bool): Bool
+  Result := _FindMatches(LowerCase(s), LowerCase(pattern), matches, matchAll)
+
+// -- replace -----------------------------------------------------------------------------------------
+func StringReplace(s, old, new_: String; flags: TReplaceFlags; ref count: Int32; algorithm: TStringReplaceAlgorithm): String
+  Result := SysUtils::StringReplace(s, old, new_, flags)
+  count := 0
+  if old = '' then return Result
+  var text := (if(rfIgnoreCase in flags) AnsiUpperCase(s) else s)
+  var part := (if(rfIgnoreCase in flags) AnsiUpperCase(old) else old)
+  var idx := PosEx(part, text, 1)
+  while idx > 0 do
+    count += 1
+    if not (rfReplaceAll in flags) then break
+    idx := PosEx(part, text, idx + part.Len())
+
+func StringReplace(s, old, new_: String; flags: TReplaceFlags; algorithm: TStringReplaceAlgorithm): String
+  Result := SysUtils::StringReplace(s, old, new_, flags)
+
+func StringsReplace(s: String; old, new_: array of String; flags: TReplaceFlags): String
+  if old.Len() != new_.Len() then raise new Exception(SErrAmountStrings)
+  var text := s
+  if rfIgnoreCase in flags then
+    text := AnsiUpperCase(s)
+    old  := old.Copy()
+    for (var k := 0; k <= old.Len()-1; k += 1) do old[k] := AnsiUpperCase(old[k])
+  Result := ''
+  var i := 0
+  while i < s.Len() do
+    var found := -1
+    for (var k := 0; k <= old.Len()-1; k += 1) do
+      var n := old[k].Len()
+      if (found < 0) and (n > 0) and (n <= s.Len() - i) and CompareMem(Addr(old[k][0]), Addr(text[i]), n) then found := k
+    if found < 0 then
+      Result += s[i]
+      i += 1
+    else
+      Result += new_[found]
+      i += old[found].Len()
+      if not (rfReplaceAll in flags) then return Result + s.Slice(i)
+
+// -- space and other fill -------------------------------------------------------------------------------
+func IsEmptyStr(s: String; emptyChars: set of Char): Bool
+  for var c in s do
+    if not (c in emptyChars) then return False
+  Result := True
+
+func DelChars(s: String; c: Char): String
+  Result := ''
+  for var x in s do
+    if x != c then Result += x
+
+func DelSpace(s: String): String
+  Result := DelChars(s, ' ')
+
+func DelSpace1(s: String): String
+  Result := ''
+  for (var i := 0; i <= s.Len()-1; i += 1) do
+    if (i = 0) or (s[i] != ' ') or (s[i-1] != ' ') then Result += s[i]
+
+func Tab2Space(s: String; n: UInt8): String
+  Result := ''
+  for var c in s do
+    if c = #9 then
+      Result += StringOfChar(' ', _Max(n, 1))
+    else
+      Result += c
+
+func AddChar(c: Char; s: String; n: Int32): String
+  Result := s
+  if s.Len() < n then Result := StringOfChar(c, n - s.Len()) + s
+
+func AddCharR(c: Char; s: String; n: Int32): String
+  Result := s
+  if s.Len() < n then Result := s + StringOfChar(c, n - s.Len())
+
+func PadLeft(s: String; n: Int32): String
+  Result := AddChar(' ', s, n)
+
+func PadRight(s: String; n: Int32): String
+  Result := AddCharR(' ', s, n)
+
+func PadCenter(s: String; n: Int): String
+  Result := s
+  if s.Len() < n then
+    Result := StringOfChar(' ', n div 2 - s.Len() div 2) + s
+    Result += StringOfChar(' ', n - Result.Len())
+
+func RemoveLeadingChars(ref s: String; chars: set of Char)
+  s := TrimLeftSet(s, chars)
+
+func RemoveTrailingChars(ref s: String; chars: set of Char)
+  s := TrimRightSet(s, chars)
+
+func RemovePadChars(ref s: String; chars: set of Char)
+  s := TrimSet(s, chars)
+
+func TrimLeftSet(s: String; chars: set of Char): String
+  var i := 0
+  while (i < s.Len()) and (s[i] in chars) do i += 1
+  Result := s.Slice(i)
+
+func TrimRightSet(s: String; chars: set of Char): String
+  var n := s.Len()
+  while (n > 0) and (s[n-1] in chars) do n -= 1
+  Result := s.Slice(0, n)
+
+func TrimSet(s: String; chars: set of Char): String
+  Result := TrimLeftSet(TrimRightSet(s, chars), chars)
+
+// -- words -------------------------------------------------------------------------------------------------
+func Copy2Symb(s: String; c: Char): String
+  var p := PosEx(c, s)
+  Result := (if(p = 0) s else s.Slice(0, p-1))
+
+func Copy2SymbDel(ref s: String; c: Char): String
+  var p := PosEx(c, s)
+  Result := Copy2Symb(s, c)
+  s := (if(p = 0) '' else s.Slice(p))
+
+func Copy2Space(s: String): String
+  Result := Copy2Symb(s, ' ')
+
+func Copy2SpaceDel(ref s: String): String
+  Result := Copy2SymbDel(s, ' ')
+
+func AnsiProperCase(s: String; delims: set of Char): String
+  Result := AnsiLowerCase(s)
+  var starts := True
+  for (var i := 0; i <= Result.Len()-1; i += 1) do
+    if Result[i] in delims then
+      starts := True
+    elif starts then
+      Result[i] := UpCase(Result[i])
+      starts := False
+
+func WordCount(s: String; delims: set of Char): Int
+  Result := 0
+  for (var i := 0; i <= s.Len()-1; i += 1) do
+    if not (s[i] in delims) and ((i = 0) or (s[i-1] in delims)) then Result += 1
+
+func WordPosition(n: Int32; s: String; delims: set of Char): Int
+  for (var i := 0; i <= s.Len()-1; i += 1) do
+    if not (s[i] in delims) and ((i = 0) or (s[i-1] in delims)) then
+      n -= 1
+      if n = 0 then return i + 1
+  Result := 0
+
+func ExtractWordPos(n: Int32; s: String; delims: set of Char; ref idx: Int): String
+  idx := WordPosition(n, s, delims)
+  if idx = 0 then return ''
+  var last := idx
+  while (last <= s.Len()) and not (s[last-1] in delims) do last += 1
+  Result := s.Slice(idx-1, last-1)
+
+func ExtractWordPos(n: Int32; s: String; delims: set of Char; ref idx: Int32): String
+  var p: Int
+  Result := ExtractWordPos(n, s, delims, p)
+  idx := Int32(p)
+
+func ExtractWord(n: Int32; s: String; delims: set of Char): String
+  var p: Int
+  Result := ExtractWordPos(n, s, delims, p)
+
+func ExtractDelimited(n: Int32; s: String; delims: set of Char): String
+  Result := ''
+  for var c in s do
+    if c in delims then
+      n -= 1
+      if n = 0 then return Result
+    elif n = 1 then
+      Result += c
+
+func ExtractSubstr(s: String; ref idx: Int; delims: set of Char): String
+  var i := idx
+  while (i <= s.Len()) and not (s[i-1] in delims) do i += 1
+  Result := _Part(s, idx, i - idx)
+  while (i <= s.Len()) and (s[i-1] in delims) do i += 1
+  idx := i
+
+func ExtractSubstr(s: String; ref idx: Int32; delims: set of Char): String
+  var p: Int := idx
+  Result := ExtractSubstr(s, p, delims)
+  idx := Int32(p)
+
+func IsWordPresent(word, s: String; delims: set of Char): Bool
+  for (var i := 1; i <= WordCount(s, delims); i += 1) do
+    if ExtractWord(Int32(i), s, delims) = word then return True
+  Result := False
+
+// the words of a command line: quotes keep spaces, and are not part of the word
+func SplitCommandLine(s: String): TRawByteStringArray
+  var word := ''
+  var inWord := False
+  var quote := #0
+  for var c in s do
+    if quote != #0 then
+      if c = quote then
+        quote := #0
+      else
+        word += c
+    elif (c = '"') or (c = #39) then
+      quote  := c
+      inWord := True
+    elif c in [' ', #9, #10, #13] then
+      if inWord then Result.Append(word)
+      word   := ''
+      inWord := False
+    else
+      word  += c
+      inWord := True
+  if inWord then Result.Append(word)
+
+func FindPart(wilds, s: String): Int
+  if PosEx('?', wilds) = 0 then return Pos(wilds, s)
+  for (var i := 0; i <= s.Len() - wilds.Len(); i += 1) do
+    var fits := True
+    for (var j := 0; j <= wilds.Len()-1; j += 1) do
+      if (wilds[j] != '?') and (wilds[j] != s[i+j]) then fits := False
+    if fits then return i + 1
+  Result := 0
+
+func IsWild(s, wilds: String; ignoreCase: Bool): Bool
+  if s = wilds then return True
+  if (s = '') and (wilds != '*') or (wilds = '') then return False
+  if ignoreCase then
+    s     := AnsiUpperCase(s)
+    wilds := AnsiUpperCase(wilds)
+  // where to go on after the last `*` when the rest does not fit
+  var i := 0
+  var j := 0
+  var star := -1
+  var from_ := 0
+  while i < s.Len() do
+    if (j < wilds.Len()) and (wilds[j] = '*') then
+      star := j
+      from_ := i
+      j += 1
+    elif (j < wilds.Len()) and ((wilds[j] = '?') or (wilds[j] = s[i])) then
+      i += 1
+      j += 1
+    elif star >= 0 then
+      from_ += 1
+      i := from_
+      j := star + 1
+    else
+      return False
+  while (j < wilds.Len()) and (wilds[j] = '*') do j += 1
+  Result := j = wilds.Len()
+
+func GetCmdLineArg(switch_: String; switchChars: set of Char): String
+  Result := ''
+  var i := 1
+  while (Result = '') and (i < ParamCount()) do
+    var s := ParamStr(i)
+    if (s.Len() > 1) and ((switchChars = []) or (s[0] in switchChars)) and AnsiSameText(s.Slice(1), switch_) then
+      i += 1
+      Result := ParamStr(i)
+    i += 1
+
+// -- encoding -------------------------------------------------------------------------------------------------
+func XorString(key, s: String): String
+  Result := s.Copy()
+  if key != '' then
+    for (var i := 0; i <= s.Len()-1; i += 1) do Result[i] := Chr(Ord(s[i]) xor Ord(key[i % key.Len()]))
+
+func XorEncode(key, s: String): String
+  Result := ''
+  for var c in XorString(key, s) do Result += LowerCase(IntToHex(Ord(c), 2))
+
+func XorDecode(key, s: String): String
+  Result := ''
+  for (var i := 0; i <= s.Len() div 2 - 1; i += 1) do Result += Chr(StrToIntDef('$' + s.Slice(2*i, 2*i + 2), 32))
+  Result := XorString(key, Result)
+
+func BinToHex(bin, hex: PChar; size: Int32)
+  const DIGITS: String := '0123456789ABCDEF'
+  for (var i := 0; i <= size-1; i += 1) do
+    hex[2*i]   := DIGITS[Ord(bin[i]) shr 4]
+    hex[2*i+1] := DIGITS[Ord(bin[i]) % 16]
+
+func BinToHex(bin: Pointer; hex: PChar; size: Int32)
+  BinToHex(PChar(bin), hex, size)
+
+func BinToHex(bin: TBytes; binOffset: Int32; ref hex: TBytes; hexOffset, count: Int32)
+  if count > 0 then BinToHex(PChar(Addr(bin[binOffset])), PChar(Addr(hex[hexOffset])), count)
+
+func _HexDigit(c: Char): Int
+  if c in ['0'..'9'] then return Ord(c) - 48
+  if c in ['A'..'F'] then return Ord(c) - 55
+  if c in ['a'..'f'] then return Ord(c) - 87
+  Result := -1
+
+func HexToBin(hex, bin: PChar; size: Int32): Int32
+  Result := 0
+  while Result < size do
+    var hi := _HexDigit(hex[2*Result])
+    if hi < 0 then return Result
+    var lo := _HexDigit(hex[2*Result + 1])
+    if lo < 0 then return Result
+    bin[Result] := Chr(hi*16 + lo)
+    Result += 1
+
+// -- numbers ----------------------------------------------------------------------------------------------------
+func Numb2USA(s: String): String
+  Result := ''
+  for (var i := 0; i <= s.Len()-1; i += 1) do
+    if (i > 0) and ((s.Len() - i) % 3 = 0) then Result += ','
+    Result += s[i]
+
+func Hex2Dec(s: String): Int32
+  Result := StrToInt((if(PosEx('$', s) = 0) '$' + s else s))
+
+func Hex2Dec64(s: String): Int64
+  Result := StrToInt64((if(PosEx('$', s) = 0) '$' + s else s))
+
+func Dec2Numb(n: Int32; len_, base: UInt8): String
+  const DIGITS: String := '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+  Result := (if(n = 0) '0' else '')
+  while n > 0 do
+    Result := DIGITS[n % base] + Result
+    n := n div base
+  if Result != '' then Result := AddChar('0', Result, len_)
+
+func Numb2Dec(s: String; base: UInt8): Int32
+  Result := 0
+  for var c in UpperCase(s) do Result := Result * base + Int32(Ord(c) - (if(c > '@') 55 else 48))
+
+func IntToBin(v: Int64; digits: Int32): String
+  Result := ''
+  Result.SetLen(_Max(digits, 0))
+  for (var i := digits-1; i >= 0; i -= 1) do
+    Result[i] := Chr(48 + (v % 2 + 2) % 2)
+    v := v sar 1
+
+func IntToBin(v: Int32; digits: Int32): String
+  Result := IntToBin(Int64(UInt32(v)), Int32(_Min(digits, 32)))
+
+// a space between each so many digits, from the right
+func IntToBin(v: Int32; digits, spaces: Int32): String
+  var s := IntToBin(v, digits)
+  if spaces = 0 then return s
+  Result := ''
+  for (var i := 0; i <= s.Len()-1; i += 1) do
+    if (i > 0) and ((s.Len() - i) % spaces = 0) then Result += ' '
+    Result += s[i]
+
+func IntToRoman(v: Int32): String
+  Result := ''
+  var numbers := [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
+  var texts := ['M', 'CM', 'D', 'CD', 'C', 'XC', 'L', 'XL', 'X', 'IX', 'V', 'IV', 'I']
+  for (var i := 0; i <= 12; i += 1) do
+    while v >= numbers[i] do
+      Result += texts[i]
+      v -= numbers[i]
+
+func _RomanDigit(c: Char): Int32
+  switch c of
+    case 'I': return 1
+    case 'V': return 5
+    case 'X': return 10
+    case 'L': return 50
+    case 'C': return 100
+    case 'D': return 500
+    case 'M': return 1000
+  Result := 0
+
+// one decimal digit, of `one`, `five` and `ten`: IX, IV, or V and then I's
+func _TakeRoman(s: String; ref i: Int; one, five, ten: Char; most: Int): Int32
+  Result := 0
+  if (i + 1 < s.Len()) and (s[i] = one) and ((s[i+1] = ten) or (s[i+1] = five)) then
+    Result := (if(s[i+1] = ten) 9 else 4)
+    i += 2
+    // (as FPC reads them: only a unit ends there)
+    if one = 'I' then return Result
+  if (i < s.Len()) and (s[i] = five) and (Result = 0) then
+    Result += 5
+    i += 1
+  while (most > 0) and (i < s.Len()) and (s[i] = one) do
+    Result += 1
+    i += 1
+    most -= 1
+
+func TryRomanToInt(s: String; ref n: Int32; strictness: TRomanConversionStrictness): Bool
+  s := UpperCase(s)
+  n := 0
+  if strictness = rcsDontCare then
+    var last := 0
+    for (var k := s.Len()-1; k >= 0; k -= 1) do
+      var d := _RomanDigit(s[k])
+      if d = 0 then
+        n := 0
+        return False
+      if d < last then
+        n -= d
+      else
+        n += d
+        last := d
+    return (n != 0) or (s = '')
+  var most := (if(strictness = rcsStrict) 3 else 4)
+  var i := 0
+  while (i < s.Len()) and (s[i] = 'M') and ((strictness != rcsStrict) or (i < 3)) do
+    n += 1000
+    i += 1
+  n += 100 * _TakeRoman(s, i, 'C', 'D', 'M', most)
+  n += 10 * _TakeRoman(s, i, 'X', 'L', 'C', most)
+  n += _TakeRoman(s, i, 'I', 'V', 'X', most)
+  Result := i >= s.Len()
+
+func RomanToInt(s: String; strictness: TRomanConversionStrictness): Int32
+  if not TryRomanToInt(s, Result, strictness) then raise new EConvertError(Format(SInvalidRomanNumeral, [s]))
+
+func RomanToIntDef(s: String; def: Int32; strictness: TRomanConversionStrictness): Int32
+  if not TryRomanToInt(s, Result, strictness) then Result := def
+
+// -- how a word sounds --------------------------------------------------------------------------------------------
+// H and W ('i') do not part two letters of one sound, vowels ('0') do
+func Soundex(s: String; len_: TSoundexLength): String
+  Result := ''
+  var last := #0
+  for var c in UpperCase(s) do
+    if Result = '' then
+      Result := c
+    elif Result.Len() < len_ then
+      var sound := '0'
+      if c in ['A'..'Z'] then sound := _SOUNDS[Ord(c) - 65]
+      if (c = 'H') or (c = 'W') then sound := 'i'
+      if not (sound in ['0', 'i', last]) then Result += sound
+      if sound != 'i' then last := sound
+  if Result.Len() < len_ then Result += StringOfChar('0', len_ - Result.Len())
+
+func SoundexInt(s: String; len_: TSoundexIntLength): Int32
+  var code := Soundex(s, len_)
+  if code = '' then return -1
+  Result := Ord(code[0]) - 65
+  if len_ > 1 then
+    Result := Result * 26 + (Ord(code[1]) - 48)
+    for (var i := 2; i <= len_-1; i += 1) do Result := Result * 7 + (Ord(code[i]) - 48)
+  Result := len_ + Result * 9
+
+func DecodeSoundexInt(v: Int32): String
+  Result := ''
+  var n := v % 9
+  v := v div 9
+  for (var i := n; i >= 3; i -= 1) do
+    Result := Chr(48 + v % 7) + Result
+    v := v div 7
+  if n > 1 then
+    Result := Chr(48 + v % 26) + Result
+    v := v div 26
+  Result := Chr(65 + v) + Result
+
+func SoundexWord(s: String): UInt16
+  var code := Soundex(s, 4)
+  Result := UInt16((((Ord(code[0]) - 65) * 26 + Ord(code[1]) - 48) * 7 + Ord(code[2]) - 48) * 7 + Ord(code[3]) - 48)
+
+func DecodeSoundexWord(v: UInt16): String
+  Result := Chr(65 + v div 1274) + IntToStr(v div 49 % 26) + Chr(48 + v div 7 % 7) + Chr(48 + v % 7)
+
+func SoundexSimilar(a, b: String; len_: TSoundexLength): Bool
+  Result := Soundex(a, len_) = Soundex(b, len_)
+
+func SoundexCompare(a, b: String; len_: TSoundexLength): Int32
+  Result := AnsiCompareStr(Soundex(a, len_), Soundex(b, len_))
+
+func SoundexProc(a, b: String): Bool
+  Result := SoundexSimilar(a, b)
+
+initialization
+AnsiResemblesProc := SoundexProc
+ResemblesProc     := SoundexProc
