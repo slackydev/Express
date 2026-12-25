@@ -15,6 +15,7 @@ and rich lists. Showing web pages is not a goal, and neither is a phone.
 - controls are nested where they are created
 - desktop only
 - a window can block the script, or run beside it
+- lambdas work as handlers, and own what they use
 
 The rest is a proposal. The choices that shape the most work are listed under
 [Open choices](#open-choices).
@@ -549,15 +550,14 @@ The crashes and wrong results have scripts that show them, in the project's `for
 | **F3** | **Cycles are not collected while another thread is inside a native wait.** 200,000 small cycles peaked at 27 MB alone, and at 396 MB with one thread asleep. A UI thread is always asleep. | Any program with `Start()` would leak its own cycles. The wait of F2 should leave the VM (`XprLeaveVM`) and enter it again after. | before threads |
 | **F4** | `Script.Stop()` wakes a thread that waits in F2. | Otherwise Stop in Simba does nothing while a form is idle. | before use in a host |
 | **F5** | UTF-8 to UTF-16 and back. A literal can't be assigned to a `UnicodeString` now. | Every text call on Windows. | before Windows |
-| **F6** | A lambda that outlives its function reads a dead stack. `self` is lost too. | `Button('x').OnClick(lambda() ...)` is what people will write first, and it crashes. | see below |
+| **F6** | A lambda that outlives its function reads a dead stack. `self` is lost too. | `Button('x').OnClick(lambda() ...)` is what people will write first, and it crashes. | before step 2 |
 | **F7** | `@self.DoRun` as a short form of `addr(self.DoRun)` | Only nicer to read. | any time |
 | **F8** | Smaller: `addr(rec.Method)` on a record doesn't compile, and `tests/test_boundmethod.xpr` fails on it. A property and a method of the same name crash the compiler. A property with only a setter isn't found. Of two generic extension methods with the same name, the last one is always taken. | Can be avoided. | any time |
 
-**About F6.** It was decided earlier to leave escaping closures alone, and this design works without
-them: handlers are methods or plain functions. But forms are where lambdas get stored all the time.
-The least that should be done is a compile error when a lambda with captured variables is stored
-or returned. Better is to let such a lambda own a copy of `self` and of what it captures, as
-`addr(obj.Method)` already does for its object.
+**About F6.** Decided: a lambda that is stored or returned owns what it uses. It keeps `self` alive, and
+the variables it captures, as `addr(obj.Method)` already does for its object. A lambda that is only called
+while its function runs can stay as it is, sharing the function's variables. What has to be settled when it is built is how
+a stored lambda and its function share a variable that both still change.
 
 The work on the RTL for Lape is not in the way. The toolkit needs no more from it than F2 and F5, and would
 be a folder of its own next to it.
@@ -571,7 +571,7 @@ done together from step 1, because a layer made for one system alone gets its sh
 
 | | Step | Done when |
 |---|---|---|
-| **0** | F1, F2, F3 and F5, and a decision on F6 | their scripts pass and are in the tests |
+| **0** | F1, F2, F3, F5 and F6 | their scripts pass and are in the tests |
 | **1** | Window, canvas, loop, `Run`/`Start`/`Sync`/`Post`, timers, scale, drawing without a screen | A window redraws at 60 Hz while the main body calculates, and uses no CPU when idle. |
 | **2** | Widget, layout, style with live reload, inspector, `Text`, `Button`, `Check`, `Slider`, both themes | A settings form looks good without any style of its own. |
 | **3** | Text engine, `Input`, `Editor` with highlighter, marks, undo and input methods | A file of 100,000 lines scrolls and types without a hitch. |
@@ -606,9 +606,8 @@ shaped for it from step 1, mainly in who owns the main thread.
 | 1 | Who draws the controls | we do | the system's own controls: free text input and accessibility, hard to style |
 | 2 | What draws the shapes and text | the system's libraries | our own rasteriser: the same pixels everywhere, much more work, slow without the JIT |
 | 3 | Themes | a text format | Express code: no parser, no live reload |
-| 4 | Lambdas as handlers (F6) | let a stored lambda own what it uses | only methods and functions, with a compile error for the rest |
-| 5 | A setting changed from another thread | hops over by itself | always an error, so the author has to write `Sync` |
-| 6 | macOS | last | from the start, which needs a Mac to test on |
+| 4 | A setting changed from another thread | hops over by itself | always an error, so the author has to write `Sync` |
+| 5 | macOS | last | from the start, which needs a Mac to test on |
 
 ---
 
