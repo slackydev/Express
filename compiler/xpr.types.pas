@@ -72,6 +72,7 @@ type
     OneBasedStrings: Boolean; // {$zerobasedstrings off}: s[1] is the first char (Pascal frontend)
     PascalInts: Boolean;      // Pascal source: a signed and an unsigned int compare as Int64
     NoCallbacks: Boolean;     // {$callbacks off}: a routine's calling convention is ignored
+    UnscopedEnums: Boolean;   // {$scopedenums off}: the members of an Express enum are constants too
   end;
   PCompilerSettings = ^TCompilerSettings;
 
@@ -134,6 +135,9 @@ type
   // cdecl routine type is a C routine, called through the FFI
   TExternalProc = procedure(const Params: PParamArray){$IFNDEF EXPRESS}; cdecl{$ENDIF};
   TExternalFunc = procedure(const Params: PParamArray; const Result: Pointer){$IFNDEF EXPRESS}; cdecl{$ENDIF};
+
+type
+  TBaseTypeSet = set of EExpressBaseType;
 
 const
   XprTypeSize : array[EExpressBaseType] of SizeInt = (
@@ -261,16 +265,36 @@ type
   end;
   TManagedFields = array of TManagedField;
 
+const
+  // the last slots of a method table: `!init_defaults` (the initializers of
+  // the fields), and from there down the methods of interfaces
+  VMT_SLOTS     = 512;
+  VMT_INIT_SLOT = VMT_SLOTS - 1;
+
+type
+  // What a class puts in a slot that belongs to a method of an interface:
+  // what it has in another slot, or a function (its data location until
+  // emitted, then its code)
+  TIntfMethod = record
+    Slot, FromSlot: Int32;
+    Addr: PtrInt;
+  end;
+  TIntfMethods = array of TIntfMethod;
+
   TVirtualMethodTable = class(TObject)
     ParentID: Int32;
     SelfID: Int32;
     Name: string; // the class name as declared, for TObject.ClassName
     {nMethods: Int32}
-    Methods: array [0..511] of PtrInt;
+    Methods: array [0..VMT_SLOTS-1] of PtrInt;
     ManagedFields: TManagedFields; // its own fields, then the parts of array items
     ManagedCount: Int32;           // how many are its own
     DeclType: TObject; // the XType_Class
     Cycles: TObject;   // the program's TCycleHeap if objects can form cycles, else nil
+    ObjectSize: SizeInt;           // of an object, with its header
+    Interfaces: TIntArray;    // those it implements, their parents included (class numbers)
+    IntfMethods: TIntfMethods;
+    GUID: string;      // of an interface
     FreeAddr: PtrInt;  // the class's Free: its data location until emitted, then its code; -1 none
 
     constructor Create(ASelfID, AParentID: Int32);

@@ -77,6 +77,55 @@ type
   TStringArray  = array of string;
   TDoubleArray  = array of Double;
 
+// The pointer types of FPC's System unit. (Pascal's PChar and the like are
+// here too, so that all units have the same one.)
+type
+  PChar = ^Char
+  PAnsiChar = ^Char
+  PString = ^String
+  PAnsiString = ^String
+  PUnicodeString = ^UnicodeString
+  PWideString = ^UnicodeString
+  PInt8    = ^Int8
+  PInt16   = ^Int16
+  PInt32   = ^Int32
+  PInt64   = ^Int64
+  PUInt8   = ^UInt8
+  PUInt16  = ^UInt16
+  PUInt32  = ^UInt32
+  PUInt64  = ^UInt64
+  PByte    = ^UInt8
+  PShortInt = ^Int8
+  PSmallInt = ^Int16
+  PWord     = ^UInt16
+  PInteger  = ^Int32
+  PLongInt  = ^Int32
+  PCardinal = ^UInt32
+  PLongWord = ^UInt32
+  PDWord    = ^UInt32
+  PQWord    = ^UInt64
+  PSingle   = ^Single
+  PDouble   = ^Double
+  PExtended = ^Double
+  PCurrency = ^Double
+  PBoolean  = ^Bool
+  PByteBool = ^Bool
+  PWordBool = ^Bool
+  PLongBool = ^Bool
+  PPointer  = ^Pointer
+  PPChar    = ^PChar
+  PPAnsiChar = ^PChar
+  PSizeInt  = ^Int
+  PSizeUInt = ^UInt
+  PPtrInt   = ^Int
+  PPtrUInt  = ^UInt
+  PNativeInt  = ^Int
+  PNativeUInt = ^UInt
+  PUnicodeChar = ^WideChar
+  PWideChar    = ^WideChar
+  PShortString = ^String
+  PDateTime    = ^Double
+
 // --- Operators Pascal code expects ------------------------------------------
 // String ordering
 @inline

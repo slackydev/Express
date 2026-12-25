@@ -1,0 +1,171 @@
+// FPC's Format, there for all Pascal source without asking: with it goes
+// Exception.CreateFmt. SysUtils has the forms that take a TFormatSettings.
+
+func __FormatError(msg, spec: String)
+  raise new EConvertError(msg + ' "' + spec + '"')
+
+// The item as an integer, for %d %u %x and the widths that are a *
+func __VarRecInt(ref r: TVarRec; fmt: String): Int64
+  switch r.VType of
+    case vtInteger: return r.VInteger
+    case vtInt64, vtQWord: return r.VInt64^
+    case vtVariant: return system::Trunc(Double(r.VVariant^))
+  __FormatError('Invalid argument index in format', fmt)
+
+func __VarRecFloat(ref r: TVarRec; fmt: String): Double
+  switch r.VType of
+    case vtExtended, vtCurrency: return r.VExtended^
+    case vtInteger: return r.VInteger
+    case vtInt64, vtQWord: return r.VInt64^
+    case vtVariant: return r.VVariant^
+  __FormatError('Invalid argument index in format', fmt)
+
+func __VarRecText(ref r: TVarRec; fmt: String): String
+  switch r.VType of
+    case vtAnsiString, vtString, vtWideString, vtUnicodeString: return r.FHoldText[0]
+    case vtChar: return '' + r.VChar
+    case vtWideChar: return '' + r.VWideChar
+    case vtPChar, vtPWideChar:
+      var p := r.VPChar
+      while (p != nil) and (p^ != #0) do
+        Result += p^
+        p += 1
+      return Result
+    case vtVariant: return __VarText(r.VVariant^)
+    case vtInteger, vtInt64, vtQWord, vtExtended, vtCurrency:
+      __FormatError('Invalid argument index in format', fmt)
+    case vtBoolean:
+      if r.VBoolean then return 'True'
+      return 'False'
+    case vtObject:
+      if r.VObject = nil then return 'nil'
+      return r.VObject.ClassName()
+    case vtClass: return __class_ref_name(r.VClass)
+  Result := IntToHex(Int(r.VPointer), 16)
+
+// digits left of the point in groups of three
+func __Grouped(s: String; dec, group: String): String
+  var point := 0
+  while (point < s.Len()) and (s[point] != '.') and (s[point] != 'E') do point += 1
+  var first := 0
+  if (s.Len() > 0) and (s[0] = '-') then first := 1
+  for (var i := 0; i < s.Len(); i += 1) do
+    if (i > first) and (i < point) and ((point - i) % 3 = 0) and (group != '') then Result += group
+    if s[i] = '.' then Result += dec
+    else Result += s[i]
+
+func __FloatText(v: Double; kind, prec, digits: Int; dec, group: String): String
+  var s := system::__FloatToStrF(v, kind, prec, digits)
+  if kind = 3 then
+    // ffNumber: the host's groups are made again, with this separator
+    s := system::__FloatToStrF(v, 2, prec, digits)
+    return __Grouped(s, dec, group)
+  if dec = '.' then return s
+  Result := __Grouped(s, dec, '')
+
+func __FormatInt(v: Int64; prec: Int): String
+  if v < 0 then
+    Result := IntToStr(v)
+    while Result.Len() - 1 < prec do Result := '-0' + Result.Slice(1)
+    return Result
+  Result := IntToStr(v)
+  while Result.Len() < prec do Result := '0' + Result
+
+func __FormatWith(fmt: String; args: array of TVarRec; dec, group: String): String
+  var i := 0
+  var next := 0
+  var n := fmt.Len()
+  while i < n do
+    if fmt[i] != '%' then
+      var start := i
+      while (i < n) and (fmt[i] != '%') do i += 1
+      Result += fmt.Slice(start, i)
+      continue
+    i += 1
+    if i >= n then __FormatError('Invalid format specifier :', fmt)
+    if fmt[i] = '%' then
+      Result += '%'
+      i += 1
+      continue
+
+    // %[index:][-][width][.precision]kind
+    var left := False
+    var width := -1
+    var prec := -1
+    var value := -1
+    if fmt[i] = '-' then
+      left := True
+      i += 1
+    for (var part := 0; part < 2; part += 1) do
+      value := -1
+      if (i < n) and (fmt[i] = '*') then
+        if next >= args.Len() then __FormatError('Invalid argument index in format', fmt)
+        value := __VarRecInt(args[next], fmt)
+        next += 1
+        i += 1
+      else
+        while (i < n) and (fmt[i] >= '0') and (fmt[i] <= '9') do
+          if value < 0 then value := 0
+          value := value * 10 + Ord(fmt[i]) - 48
+          i += 1
+      if (part = 0) and (i < n) and (fmt[i] = ':') then
+        if value < 0 then value := 0
+        next := value
+        i += 1
+        if (i < n) and (fmt[i] = '-') then
+          left := True
+          i += 1
+        part -= 1
+        continue
+      if part = 0 then
+        width := value
+        if width < 0 then width := 0
+        if (i >= n) or (fmt[i] != '.') then break
+        i += 1
+      else
+        prec := value
+        if prec < 0 then prec := 0
+    if i >= n then __FormatError('Invalid format specifier :', fmt)
+
+    var kind := fmt[i]
+    i += 1
+    if (kind >= 'A') and (kind <= 'Z') then kind := Chr(Ord(kind) + 32)
+    if next >= args.Len() then __FormatError('Invalid argument index in format', fmt)
+    var s := ''
+    switch kind of
+      case 'd':
+        s := __FormatInt(__VarRecInt(args[next], fmt), prec)
+      case 'u':
+        if args[next].VType = vtInteger then s := UIntToStr(UInt32(args[next].VInteger))
+        else s := UIntToStr(UInt64(__VarRecInt(args[next], fmt)))
+        while s.Len() < prec do s := '0' + s
+      case 'x':
+        var bits := __VarRecInt(args[next], fmt)
+        if args[next].VType = vtInteger then bits := bits and $FFFFFFFF
+        s := IntToHex(bits, 1)
+        while s.Len() < prec do s := '0' + s
+      case 'e':
+        if prec < 0 then prec := 9999
+        s := __FloatText(__VarRecFloat(args[next], fmt), 1, prec, 3, dec, '')
+      case 'f', 'n', 'm':
+        if prec < 0 then prec := 2
+        s := __FloatText(__VarRecFloat(args[next], fmt), if(kind = 'f') 2 else 3, 9999, prec, dec, group)
+      case 'g':
+        if prec < 0 then prec := 15
+        s := __FloatText(__VarRecFloat(args[next], fmt), 0, prec, 3, dec, '')
+      case 's':
+        s := __VarRecText(args[next], fmt)
+        if (prec >= 0) and (s.Len() > prec) then s := s.Slice(0, prec)
+      case 'p':
+        s := IntToHex(Int(args[next].VPointer), 16)
+    else
+      __FormatError('Invalid format specifier :', fmt)
+    next += 1
+    if left then
+      while s.Len() < width do s += ' '
+    else
+      while s.Len() < width do s := ' ' + s
+    Result += s
+
+func Format(fmt: String; args: array of TVarRec): String
+  Result := __FormatWith(fmt, args, '.', ',')

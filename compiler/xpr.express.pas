@@ -552,9 +552,8 @@ begin
   EnsureSystemImported;
   if ALanguage = xlPascal then
   begin
-    FContext.SystemDecl := True;
+    FContext.HasPascal := True;
     ImportPascalCompatModules(FContext);
-    FContext.SystemDecl := False;
   end;
   if FUnitCache = nil then SetUnitCacheDir('');
   FContext.OnLoadUnit := @FUnitCache.Load;

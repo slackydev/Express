@@ -174,6 +174,7 @@ begin
       icNEW:             BCInstr.Code := bcNEW;
       icRELEASE:         BCInstr.Code := bcRELEASE;
       icDYNCAST:         BCInstr.Code := bcDYNCAST;
+      icCLASSREF:        BCInstr.Code := bcCLASSREF;
       icIS:              BCInstr.Code := bcIS;
       icFILL:            BCInstr.Code := bcFILL;
 
@@ -306,6 +307,16 @@ begin
         if (ClassVMTs.Data[i].Methods[j] = -1) and (PMethods[j] <> -1) then
           ClassVMTs.Data[i].Methods[j] := PMethods[j];
     end;
+
+    // the methods of the interfaces a class has: where an override in a
+    // descendant is already in its slot
+    for i := 0 to ClassVMTs.High do
+      for j := 0 to High(ClassVMTs.Data[i].IntfMethods) do
+        with ClassVMTs.Data[i].IntfMethods[j] do
+          if FromSlot >= 0 then
+            ClassVMTs.Data[i].Methods[Slot] := ClassVMTs.Data[i].Methods[FromSlot]
+          else
+            ClassVMTs.Data[i].Methods[Slot] := PPtrInt(BasePtr + Addr)^;
 
     for i := 0 to ClassVMTs.High do
       if ClassVMTs.Data[i].FreeAddr <> -1 then

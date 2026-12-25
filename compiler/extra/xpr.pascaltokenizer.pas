@@ -63,6 +63,8 @@ var
   // where {$I file} looks after the including file's folder and the current
   // folder (FPC's -Fi)
   PascalIncludePaths: TStringArray;
+  // more names for {$IFDEF}, as FPC's -d. A source written for FPC wants 'FPC'
+  PascalDefines: TStringArray;
 
 implementation
 
@@ -236,6 +238,7 @@ begin
   {$IFDEF UNIX}     Result := Result + ['UNIX']; {$ENDIF}                  // OS generic unix
   {$IFDEF LINUX}    Result := Result + ['LINUX']; {$ENDIF}                 // Linux
   {$IFDEF DARWIN}   Result := Result + ['DARWIN', 'MACOS']; {$ENDIF}       // MACOS
+  Result := Result + PascalDefines;
 end;
 
 procedure InitSource(out Source: TPascalSource; const SearchPaths: TStringArray; Host: TPascalHost);
@@ -410,6 +413,7 @@ var
   MacName, MacVal: string;
   IncPath, HostText: string;
   MacroExpansions: Int32;
+  InAsm: Boolean;
   Taken: array of Boolean;
   Cond: Boolean;
   Seen: Boolean;
@@ -579,6 +583,7 @@ var
   end;
 
 begin
+  InAsm := False;
   MacroExpansions := 0;
   Result.Data     := script + #0#0#0;
   Result.Pos      := 1;
@@ -853,6 +858,22 @@ begin
       Continue;
     end;
 
+    // -- asm .. end: nothing of what is between them is kept --
+    if InAsm then
+    begin
+      startPos := Result.Pos;
+      while Result.Current in ['a'..'z', 'A'..'Z', '0'..'9', '_', '.', '@', '%', '$'] do
+        Inc(Result.Pos);
+      if Result.Pos = startPos then
+        Inc(Result.Pos)
+      else if XprCase(Copy(Result.Data, startPos, Result.Pos - startPos)) = 'end' then
+      begin
+        Result.Append(tkKW_END, 'end');
+        InAsm := False;
+      end;
+      Continue;
+    end;
+
     // -- standard token evaluation --
     case c of
       #1..#9, #11..#12, #14..#32:
@@ -1018,7 +1039,15 @@ begin
             Result.Append(tok, identStr);
           end
           else
+          begin
+            InAsm := (XprCase(identStr) = 'asm') and (Result.FArrHigh > 0) and
+                     (Result.Tokens[Result.FArrHigh - 1].Token in [tkNEWLINE, tkSEMI, tkKW_BEGIN]);
+            // (a variable of that name, which Lape allows)
+            P := Result.Pos;
+            while Result.Data[P] = ' ' do Inc(P);
+            if Result.Data[P] in [':', '=', '.', ',', '[', '(', ')', ';', '^'] then InAsm := False;
             Result.Append(tkIDENT, identStr);
+          end;
         end;
 
       #0: Break;

@@ -26,12 +26,12 @@ uses
 
 procedure ImportExternalMethods(ctx: TCompilerContext);
 procedure ImportSystemModules(ctx: TCompilerContext);
-procedure ImportPascalCompatModules(ctx: TCompilerContext);
+procedure ImportPascalCompatModules(ctx: TCompilerContext; const ForUnit: string = '');
 
 implementation
 
 uses 
-  xpr.Tree, xpr.Utils, xpr.Tokenizer, Math, xpr.Interpreter, xpr.Bytecode,
+  xpr.Tree, xpr.Utils, xpr.Errors, xpr.Tokenizer, Math, xpr.Interpreter, xpr.Bytecode,
   xpr.Vartypes,
   xpr.Parser,
   xpr.ffi,
@@ -96,7 +96,17 @@ begin
     'func __ustring_setlength(ref s:unicodestring; sz:sizeint)'  + LineEnding +
     'func __astring_refcount(ref p: ansistring): sizeint'        + LineEnding +
     'func __ustring_refcount(ref p: unicodestring): sizeint'     + LineEnding +
-    'func __class_name_of(p: pointer): string'                   + LineEnding,
+    'func __class_name_of(p: pointer): string'                   + LineEnding +
+    'func __class_ref_of(p: pointer): pointer'                   + LineEnding +
+    'func __class_ref_name(c: pointer): string'                  + LineEnding +
+    'func __class_ref_parent(c: pointer): pointer'               + LineEnding +
+    'func __class_ref_inherits(c, other: pointer): bool'         + LineEnding +
+    'func __class_ref_size(c: pointer): int'                     + LineEnding +
+    'func __class_ref_guid(c: pointer): string'                  + LineEnding +
+    'func __class_is(p, c: pointer): bool'                       + LineEnding +
+    'func __class_new(c: pointer): pointer'                      + LineEnding +
+    'func __class_has_init(c: pointer): bool'                    + LineEnding +
+    'func __class_has_guid(p: pointer; guid: string): bool'      + LineEnding,
     [Bind('__atomic_inc_ref',     @_AtomicIncRef),
      Bind('__atomic_dec_ref',     @_AtomicDecRef),
      Bind('__array_setlength_raw', @_ArraySetLengthRaw),
@@ -107,7 +117,17 @@ begin
      Bind('__ustring_setlength',  @_UnicodeSetLength),
      Bind('__astring_refcount',   @_Ansirefcount),
      Bind('__ustring_refcount',   @_UnicodeRefcount),
-     Bind('__class_name_of',      @_ClassNameOf)]
+     Bind('__class_name_of',      @_ClassNameOf),
+     Bind('__class_ref_of',       @_ClassRefOf),
+     Bind('__class_ref_name',     @_ClassRefName),
+     Bind('__class_ref_parent',   @_ClassRefParent),
+     Bind('__class_ref_inherits', @_ClassRefInherits),
+     Bind('__class_ref_size',     @_ClassRefSize),
+     Bind('__class_ref_guid',     @_ClassRefGUID),
+     Bind('__class_is',           @_ClassIs),
+     Bind('__class_new',          @_ClassNew),
+     Bind('__class_has_init',     @_ClassHasInit),
+     Bind('__class_has_guid',     @_ClassHasGUID)]
   );
 
   ctx.ParseNativeDecls(
@@ -317,6 +337,82 @@ begin
      Bind('ReadFile',        @_ReadFile),
      Bind('WriteFile',       @_WriteFile),
      Bind('AppendFile',      @_AppendFile)]
+  );
+
+  // --- What system/rtl is made of ---
+  ctx.ParseNativeDecls(
+    'func __FloatToStrF(v: Double; fmt, precision, digits: Int64): String' + LineEnding +
+    'func __FileOpen(name: String; mode: Int64): Int64' + LineEnding +
+    'func __FileCreate(name: String): Int64' + LineEnding +
+    'func __FileRead(handle: Int64; buffer: Pointer; count: Int64): Int64' + LineEnding +
+    'func __FileWrite(handle: Int64; buffer: Pointer; count: Int64): Int64' + LineEnding +
+    'func __FileSeek(handle, offset, origin: Int64): Int64' + LineEnding +
+    'func __FileClose(handle: Int64)' + LineEnding +
+    'func __FileTruncate(handle, size: Int64): Bool' + LineEnding +
+    'func __RenameFile(old, new_: String): Bool' + LineEnding +
+    'func __CreateDir(path: String): Bool' + LineEnding +
+    'func __RemoveDir(path: String): Bool' + LineEnding +
+    'func __GetCurrentDir(): String' + LineEnding +
+    'func __SetCurrentDir(path: String): Bool' + LineEnding +
+    'func __FileAge(path: String): Int64' + LineEnding +
+    'func __FileSetDate(path: String; age: Int64): Int64' + LineEnding +
+    'func __FileDateToDateTime(age: Int64): Double' + LineEnding +
+    'func __DateTimeToFileDate(d: Double): Int64' + LineEnding +
+    'func __ListDir(mask: String): String' + LineEnding +
+    'func __GetEnv(name: String): String' + LineEnding +
+    'func __ArgCount(): Int64' + LineEnding +
+    'func __Arg(index: Int64): String' + LineEnding +
+    'func __GetProcessID(): Int64' + LineEnding +
+    'func __GetLastOSError(): Int64' + LineEnding +
+    'func __SysErrorMessage(code: Int64): String' + LineEnding +
+    'func __LocalTimeOffset(): Int64' + LineEnding +
+    'func __ToWide(s: String): UnicodeString' + LineEnding +
+    'func __ToUTF8(s: UnicodeString): String' + LineEnding +
+    'func __WideAdd(a, b: UnicodeString): UnicodeString' + LineEnding +
+    'func __WideCompare(a, b: UnicodeString): Int64' + LineEnding +
+    'func __EnvCount(): Int64' + LineEnding +
+    'func __EnvString(index: Int64): String' + LineEnding +
+    'func __Execute(path, args: String): Int64' + LineEnding +
+    'func __DiskFree(drive: Int64): Int64' + LineEnding +
+    'func __DiskSize(drive: Int64): Int64' + LineEnding +
+    'func __FileSetAttr(path: String; attr: Int64): Int64' + LineEnding +
+    'func __ReadLink(path: String): String' + LineEnding,
+    [Bind('__FloatToStrF', @_FloatToStrF),
+     Bind('__FileOpen', @_FileOpen),
+     Bind('__FileCreate', @_FileCreate),
+     Bind('__FileRead', @_FileRead),
+     Bind('__FileWrite', @_FileWrite),
+     Bind('__FileSeek', @_FileSeek),
+     Bind('__FileClose', @_FileClose),
+     Bind('__FileTruncate', @_FileTruncate),
+     Bind('__RenameFile', @_RenameFile),
+     Bind('__CreateDir', @_CreateDir),
+     Bind('__RemoveDir', @_RemoveDir),
+     Bind('__GetCurrentDir', @_GetCurrentDir),
+     Bind('__SetCurrentDir', @_SetCurrentDir),
+     Bind('__FileAge', @_FileAge),
+     Bind('__FileSetDate', @_FileSetDate),
+     Bind('__FileDateToDateTime', @_FileDateToDateTime),
+     Bind('__DateTimeToFileDate', @_DateTimeToFileDate),
+     Bind('__ListDir', @_ListDir),
+     Bind('__GetEnv', @_GetEnv),
+     Bind('__ArgCount', @_ProgramArgCount),
+     Bind('__Arg', @_ProgramArg),
+     Bind('__GetProcessID', @_GetProcessID),
+     Bind('__GetLastOSError', @_GetLastOSError),
+     Bind('__SysErrorMessage', @_SysErrorMessage),
+     Bind('__LocalTimeOffset', @_LocalTimeOffset),
+     Bind('__ToWide', @_ToWide),
+     Bind('__ToUTF8', @_ToUTF8),
+     Bind('__WideAdd', @_WideAdd),
+     Bind('__WideCompare', @_WideCompare),
+     Bind('__EnvCount', @_EnvCount),
+     Bind('__EnvString', @_EnvString),
+     Bind('__Execute', @_Execute),
+     Bind('__DiskFree', @_DiskFree),
+     Bind('__DiskSize', @_DiskSize),
+     Bind('__FileSetAttr', @_FileSetAttr),
+     Bind('__ReadLink', @_ReadLink)]
   );
 
   // --- String & Type Conversion ---
@@ -532,40 +628,61 @@ begin
   ctx.MainFileContents:=oldFileContents;
 end;
 
-procedure ImportPascalCompatModules(ctx: TCompilerContext);
+// What all Pascal source has without a `uses`. ForUnit is the file that needs
+// it, where the program itself is Express: a Pascal unit or one of system/rtl.
+// (It is one of these modules too, that needs the ones before it.)
+procedure ImportPascalCompatModules(ctx: TCompilerContext; const ForUnit: string = '');
+const
+  PASCAL_MODULES: array[0..3] of string = (
+    'system/pascal.xpr',     // names and routines FPC's System unit has
+    'system/interfaces.pas', // TGUID, IInterface, TInterfacedObject
+    'system/variant.pas',    // Variant, and TVarRec: what an `array of const` is made of
+    'system/format.xpr');    // Format, as the units and a Variant need it
 var
+  i, Count: Int32;
+  Module: XTree_ImportUnit;
   DocPos: TDocPos;
-  oldFileContents: string;
-  oldNoHints: Boolean;
-  oldJIT: Int8;
+  oldFileContents, FileName: string;
+  Settings: TCompilerSettings;
+  oldSystem: Boolean;
 begin
+  Count := Length(PASCAL_MODULES);
+  FileName := StringReplace(ForUnit, '\', '/', [rfReplaceAll]);
+  for i := High(PASCAL_MODULES) downto 0 do
+    if FileName.EndsWith(PASCAL_MODULES[i], True) then Count := i;
+
   DocPos := SystemDocPos;
-
   oldFileContents := ctx.MainFileContents;
-
-  // priority 1, everything refcounted needs this
-  // This is imported before exception handling exists, it will cause
-  // internal kaboom on failure.
-  // the compat unit is the compiler's own code: no hints from it, also when a
-  // script overrides a routine it calls
-  oldNoHints := ctx.FSettings.NoHints;
-  ctx.FSettings.NoHints := True;
-  oldJIT := ctx.FSettings.JIT;
-  ctx.FSettings.JIT := JIT_AUTO;
-  with XTree_ImportUnit.Create('system/pascal.xpr', '', ctx, DocPos) do
+  oldSystem := ctx.SystemDecl;
+  Settings  := ctx.FSettings;
+  ctx.SystemDecl := True;
+  ctx.FNamespaceStack.Add(''); // for all to see, whatever unit asked
   try
-    Compile(NullResVar, []);
+    for i := 0 to Count - 1 do
+    begin
+      // the modules are the compiler's own code: no hints from them, also when
+      // a script overrides a routine they call
+      ctx.FSettings := Settings;
+      ctx.FSettings.NoHints := True;
+      ctx.FSettings.JIT := JIT_AUTO;
+      ctx.FSettings.OneBasedStrings := False;
+      Module := XTree_ImportUnit.Create(PASCAL_MODULES[i], '', ctx, DocPos);
+      try
+        Module.Compile(NullResVar, []);
+      finally
+        Module.Free();
+      end;
+    end;
   finally
-    // before Free: inside the with, ctx is the node's own (freed) field
-    ctx.FSettings.NoHints := oldNoHints;
-    ctx.FSettings.JIT := oldJIT;
-    Free();
+    ctx.FNamespaceStack.Pop();
+    ctx.FSettings  := Settings; // a module's directives are its own
+    ctx.SystemDecl := oldSystem;
   end;
-
-  ctx.MainFileContents:=oldFileContents;
+  ctx.MainFileContents := oldFileContents;
 end;
 
 initialization
+  OnNeedPascal := @ImportPascalCompatModules;
   InitCriticalSection(AtomicLock);
 
 end.

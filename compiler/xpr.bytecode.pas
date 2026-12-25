@@ -40,6 +40,7 @@ type
     bcNEW,
     bcRELEASE,
     bcDYNCAST,
+    bcCLASSREF,
     bcIS,
 
     // functions

@@ -157,10 +157,10 @@ type
   end;
 
   XType_Array = class(XType_Pointer)
-    // Pascal's `array of const`: an array of strings that takes a list of
-    // items of any type, each turned into a string with ToStr
-    AnyItems: Boolean;
     constructor Create(AType: XType); reintroduce; virtual;
+    // Pascal's `array of const`, an array of TVarRec: a list for it holds items
+    // of any type, each turned into one with __VarRec (system/variant.pas)
+    function TakesAny(): Boolean;
     function CanAssign(Other: XType): Boolean; override;
     function ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType; override;
     function Equals(Other: XType): Boolean; override;
@@ -263,6 +263,17 @@ type
     // a class declared in Pascal source, or a descendant of one: its Destroy
     // runs when the last reference goes, as the Free of an Express class does
     IsPascal: Boolean;
+    // an interface: no object is made of it. Its methods have slots of their
+    // own at the end of the method tables, and a class that has it in
+    // Interfaces puts its methods there (see TCompilerContext.FinishClasses)
+    IsInterface: Boolean;
+    VirtualCount: Int32;               // the slots its virtual methods take
+    GUID: string;                      // {XXXXXXXX-...}, or ''
+    Interfaces: array of XType_Class;  // those this class itself names
+    NestedNames: TStringArray;         // the types declared in its body
+    NestedTypes: XTypeArray;
+    IntfMethods: TIntfMethods;         // and what it has for their methods
+    FClassRef: XType;                  // `class of` this, once made
 
     constructor Create(AParent: XType_Class; AFieldNames: XStringList; AFieldTypes: XTypeList;AFieldInfo: XFieldInfoList); reintroduce; virtual;
     destructor Destroy; override;
@@ -272,6 +283,8 @@ type
     function Equals(Other: XType): Boolean; override;
     function CanAssign(Other: XType): Boolean; override;
     function IsOrInherits(AClassID: SizeInt): Boolean;
+    // is it, or does it descend from or implement, Other?
+    function IsA(Other: XType_Class): Boolean;
 
     function ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType; override;
     function IsWritable(FieldName: string): Boolean;
@@ -284,11 +297,58 @@ type
     function Hash(): string; override;
   end;
 
+  // `class of T`: a class as a value, T or a descendant of it. What is stored
+  // is the class's number + 1, nil is no class. ItemType is T.
+  XType_ClassRef = class(XType_Pointer)
+    function ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType; override;
+    function CanAssign(Other: XType): Boolean; override;
+    function Equals(Other: XType): Boolean; override;
+    function ToString(): string; override;
+    function Hash(): string; override;
+  end;
+
+
+// The least and the greatest value of an ordinal type, as an index has them
+function OrdinalBounds(T: XType; out Lo, Hi: Int64): Boolean;
 
 implementation
 
 uses
   xpr.Langdef, xpr.Utils;
+
+function OrdinalBounds(T: XType; out Lo, Hi: Int64): Boolean;
+var i: Int32;
+begin
+  Lo := 0;
+  Hi := -1;
+  Result := T <> nil;
+  if not Result then Exit;
+  if T.SubOf <> nil then
+  begin
+    Lo := T.RangeLo;
+    Hi := T.RangeHi;
+  end
+  else if T is XType_Enum then
+  begin
+    Lo := High(Int64);
+    Hi := Low(Int64);
+    for i := 0 to High(XType_Enum(T).MemberValues) do
+    begin
+      if XType_Enum(T).MemberValues[i] < Lo then Lo := XType_Enum(T).MemberValues[i];
+      if XType_Enum(T).MemberValues[i] > Hi then Hi := XType_Enum(T).MemberValues[i];
+    end;
+  end
+  else
+    case T.BaseType of
+      xtBool:       Hi := 1;
+      xtInt8:       begin Lo := Low(Int8);  Hi := High(Int8);  end;
+      xtInt16:      begin Lo := Low(Int16); Hi := High(Int16); end;
+      xtUInt8, xtAnsiChar:     Hi := High(UInt8);
+      xtUInt16, xtUnicodeChar: Hi := High(UInt16);
+    else
+      Result := False;
+    end;
+end;
 
 function XType_Numeric.CanAssign(Other: XType): Boolean;
 begin
@@ -383,7 +443,10 @@ end;
 function XType_Char.ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType;
 begin
   if (OP = op_ADD) and (other is XType_String) then
-    Result := other
+  begin
+    if (XType_String(other).ItemType <> nil) and (XType_String(other).ItemType.Size <> Self.Size) then Exit(nil);
+    Result := other;
+  end
   // char + char concatenates (the code generator already builds a string)
   else if (OP = op_ADD) and (other is XType_Char) then
   begin
@@ -925,7 +988,7 @@ end;
 
 function XType_Pointer.Equals(Other: XType): Boolean;
 begin
-  if not (Other is XType_Pointer) then Exit(False);
+  if not (Other is XType_Pointer) or (Other is XType_ClassRef) then Exit(False);
 
   //  reject non-xtPointer types so ^T does not equal array of T and Pointer does not equal XType_Class
   if (Self.BaseType <> xtPointer) or (Other.BaseType <> xtPointer) then Exit(False);
@@ -988,6 +1051,11 @@ constructor XType_Array.Create(AType: XType);
 begin
   Self.BaseType := xtArray;
   Self.ItemType := AType;
+end;
+
+function XType_Array.TakesAny(): Boolean;
+begin
+  Result := (ItemType is XType_Record) and (ItemType.Name = 'TVarRec');
 end;
 
 function XType_Array.CanAssign(Other: XType): Boolean;
@@ -1075,13 +1143,21 @@ begin
 
   Result := (Other is XType_String) and (XType_String(Other).ItemType = Self.ItemType);
   Result := Result or ((Other.BaseType = xtPointer) and (XType_Pointer(Other).ItemType = nil));
-  Result := Result or (Other is XType_Char);   // we can assign char to string through dynamic cast
+  // we can assign char to string through dynamic cast
+  Result := Result or ((Other is XType_Char) and ((Self.ItemType = nil) or (Other.Size = Self.ItemType.Size)));
 end;
 
 function XType_String.ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType;
 begin
   if (OP = op_Index) and (Other is XType_Ordinal) then
     Exit(Self.ItemType); // common type?
+
+  // String and UnicodeString hold different characters: not without a conversion
+  if ((Other is XType_String) or (Other is XType_Char)) and (Self.ItemType <> nil) then
+  begin
+    if (Other is XType_String) and (Other.BaseType <> Self.BaseType) then Exit(nil);
+    if (Other is XType_Char) and (Other.Size <> Self.ItemType.Size) then Exit(nil);
+  end;
 
   // we should compare to basetype - always, this allows tricks.
   // ... XXX
@@ -1466,13 +1542,16 @@ var
 begin
   // A class variable can be assigned 'nil' (a pointer).
   if (Other.BaseType = xtPointer) then
-    Exit(True);
+    Exit(not (Other is XType_ClassRef));
 
   // It can only be assigned from other class types.
   if not (Other is XType_Class) then
     Exit(False);
 
   OtherClass := Other as XType_Class;
+  if Self.IsInterface or OtherClass.IsInterface then
+    Exit(OtherClass.IsA(Self));
+
   // Walk up the inheritance chain of the 'Other' class. If we find 'Self'
   // anywhere in its ancestry, the assignment is valid.
   // Example: Can a TShape variable hold a TCircle?
@@ -1496,6 +1575,25 @@ begin
   C := Self;
   while (C <> nil) and (C.ClassID <> AClassID) do C := C.Parent;
   Result := C <> nil;
+end;
+
+function XType_Class.IsA(Other: XType_Class): Boolean;
+var
+  C: XType_Class;
+  i: Int32;
+begin
+  Result := True;
+  C := Self;
+  while C <> nil do
+  begin
+    if C.Equals(Other) then Exit;
+    // what an interface refers to is an object: a TObject at least
+    if C.IsInterface and (Other.Parent = nil) and not Other.IsInterface then Exit;
+    for i := 0 to High(C.Interfaces) do
+      if C.Interfaces[i].IsA(Other) then Exit;
+    C := C.Parent;
+  end;
+  Result := False;
 end;
 
 function XType_Class.ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType;
@@ -1661,6 +1759,39 @@ begin
     Result := 'class{' + IntToStr(Self.ClassID) + '}';
 end;
 
+function XType_ClassRef.ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType;
+begin
+  if (Other = nil) or (OP in ArithOps) then Exit(nil);
+  Result := inherited;
+end;
+
+function XType_ClassRef.CanAssign(Other: XType): Boolean;
+begin
+  if Other is XType_ClassRef then
+    Exit((XType_ClassRef(Other).ItemType is XType_Class) and (Self.ItemType is XType_Class) and
+         XType_Class(XType_ClassRef(Other).ItemType).IsA(XType_Class(Self.ItemType)));
+  // nil, or a plain pointer
+  Result := (Other.BaseType = xtPointer) and (Other is XType_Pointer) and (XType_Pointer(Other).ItemType = nil);
+end;
+
+function XType_ClassRef.Equals(Other: XType): Boolean;
+begin
+  Result := (Other is XType_ClassRef) and (Self.ItemType <> nil) and (XType_ClassRef(Other).ItemType <> nil) and
+            Self.ItemType.Equals(XType_ClassRef(Other).ItemType);
+end;
+
+function XType_ClassRef.ToString(): string;
+begin
+  if Self.Name <> '' then Result := Self.Name
+  else if ItemType <> nil then Result := 'class of ' + ItemType.ToString()
+  else Result := 'class of ?';
+end;
+
+function XType_ClassRef.Hash(): string;
+begin
+  if ItemType = nil then Result := 'classref' else Result := 'classref{' + ItemType.Hash() + '}';
+end;
+
 
 { XType_Enum }
 
@@ -1699,14 +1830,19 @@ end;
 // Only same-enum-type assignment is implicit.
 function XType_Enum.CanAssign(Other: XType): Boolean;
 begin
-  Result := (Other = Self)//Other is XType_Ordinal;
+  Result := Self.Equals(Other);//Other is XType_Ordinal;
 end;
 
 // Type identity only - two distinct enum declarations are never equal,
 // even if they share the same member names and values.
+// (a subrange of an enum has its values)
 function XType_Enum.Equals(Other: XType): Boolean;
+var Mine: XType;
 begin
-  Result := (Other = Self);
+  Mine := Self;
+  if Mine.SubOf <> nil then Mine := Mine.SubOf;
+  if (Other <> nil) and (Other.SubOf <> nil) then Other := Other.SubOf;
+  Result := Other = Mine;
 end;
 
 function XType_Enum.ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType;
@@ -1727,6 +1863,7 @@ var
   H: UInt64;
   S: string;
 begin
+  if SubOf <> nil then Exit(SubOf.Hash());
   // the members too: units may have different enums of one name
   S := '';
   for i := 0 to High(MemberNames) do

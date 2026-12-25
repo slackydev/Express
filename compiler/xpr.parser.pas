@@ -159,6 +159,8 @@ type
     function ParseClassDecl(ClassDeclName: string; ParentIndent: Int32;
                              ATypeParams: TStringArray = nil;
                              ATypeConstraints: TStringArray = nil): XTree_ClassDecl;
+    procedure NameType(Typ: XType; const Name: string);
+    function EnumConstants(const Name: string; Typ: XType): XNodeArray;
     function ParseTypeDecl(): XTree_Node;
     function ParseRaise(): XTree_Raise;
     function ParseIfExpr(): XTree_IfExpr;
@@ -179,6 +181,7 @@ type
     function ParseExpression(ExpectSeparator: Boolean=True; PostParse: Boolean=True): XTree_Node;
     function ParseExpressionList(Insensitive: Boolean; AllowEmpty: Boolean=False): XNodeArray;
     function ParseAnnotation(): XTree_ExprList;
+    procedure MakeStatic(Func: XTree_Function; Annotation: XTree_ExprList);
     function ParseStatement(): XTree_Node;
     procedure KeepTemplates(Node: XTree_Node; First: Int32);
   end;
@@ -903,6 +906,14 @@ begin
   if NextIf(tkDEREF) then
     Result := XType_Pointer.Create(ParseAddType('', False))
   else case Current.Token of
+
+    // class of TFoo: TFoo or a descendant, as a value
+    tkKW_CLASS:
+      begin
+        Next();
+        Consume(tkKW_OF);
+        Result := FContext.ClassRefOf(ParseAddType('', False));
+      end;
 
     tkKW_TYPE:
       begin
@@ -1753,8 +1764,8 @@ begin
     tkKW_OPERATOR:    begin Consume(tkKW_OPERATOR);    isOperator    := True; end;
   end;
 
-  if isLambda then
-    myIndent := LineStartIndent(myLine);
+  // (`@static func ...` on one line too: the body is indented past the line)
+  myIndent := LineStartIndent(myLine);
 
   TypeMethod := nil;
   if not isLambda then
@@ -2068,6 +2079,28 @@ end;
 //           var x: Int
 //           func Create() ...
 //
+// A type without a name gets that of its declaration, for messages. Not Pointer:
+// all share the one there is, and `nil` is of it.
+procedure TParser.NameType(Typ: XType; const Name: string);
+begin
+  if (Typ.Name = '') and not ((Typ is XType_Pointer) and not (Typ is XType_Array) and (XType_Pointer(Typ).ItemType = nil)) then
+    Typ.Name := Name;
+end;
+
+// {$scopedenums off}: const Red = TColor.Red for each member of the enum
+function TParser.EnumConstants(const Name: string; Typ: XType): XNodeArray;
+var i: Int32;
+begin
+  Result := nil;
+  if not (Typ is XType_Enum) or not FContext.FSettings.UnscopedEnums then Exit;
+  for i := 0 to High(XType_Enum(Typ).MemberNames) do
+    Result += XTree_VarDecl.Create(XType_Enum(Typ).MemberNames[i],
+      XTree_Field.Create(
+        XTree_Identifier.Create(Name, FContext, DocPos),
+        XTree_Identifier.Create(XType_Enum(Typ).MemberNames[i], FContext, DocPos), FContext, DocPos),
+      Typ, True, FContext, DocPos);
+end;
+
 function TParser.ParseTypeDecl(): XTree_Node;
 var
   myIndent, declIndent: Int32;
@@ -2080,9 +2113,12 @@ var
   Constraints: TStringArray;
   TypeDecl:    XTree_TypeDecl;
   ExplicitTypes: XTypeArray;
+  enumConst:   XTree_Node;
+  hasConsts:   Boolean;
 begin
   _pos     := DocPos;
   myIndent := DocPos.Column;
+  hasConsts := False;
   Consume(tkKW_TYPE);
 
   // -- Block form: 'type' alone on line --------------------------------------
@@ -2116,7 +2152,7 @@ begin
         ExplicitTypes := ParseTypeParams_Concrete();
         nodes += XTree_Specialize.CreateTypeSpec(Name, SourceName, ExplicitTypes, FContext, DocPos);
       end
-      else if Current.Token = tkKW_CLASS then
+      else if (Current.Token = tkKW_CLASS) and (Peek(1).Token <> tkKW_OF) then
       begin
         nodes += ParseClassDecl(Name, declIndent, TypeParams, Constraints);
       end
@@ -2124,12 +2160,17 @@ begin
       begin
         SetInsesitive();
         Typ := ParseAddType('', True, Length(TypeParams) > 0, declIndent);
-        if Typ.Name = '' then Typ.Name := Name;
+        NameType(Typ, Name);
         ResetInsesitive();
         TypeDecl := XTree_TypeDecl.Create(Name, Typ, FContext, DocPos);
         TypeDecl.TypeParams      := TypeParams;
         TypeDecl.TypeConstraints := Constraints;
         nodes += TypeDecl;
+        for enumConst in EnumConstants(Name, Typ) do
+        begin
+          nodes += enumConst;
+          hasConsts := True;
+        end;
       end;
       SkipTokens(SEPARATORS);
     end;
@@ -2141,6 +2182,7 @@ begin
       Result := nodes[0]
     else
       Result := XTree_ExprList.Create(nodes, FContext, _pos);
+    if hasConsts then XTree_ExprList(Result).NoScope := True;
 
     Exit;
   end;
@@ -2165,7 +2207,7 @@ begin
     ExplicitTypes := ParseTypeParams_Concrete();
     Result := XTree_Specialize.CreateTypeSpec(Name, SourceName, ExplicitTypes, FContext, DocPos);
   end
-  else if Current.Token = tkKW_CLASS then
+  else if (Current.Token = tkKW_CLASS) and (Peek(1).Token <> tkKW_OF) then
   begin
     Result := ParseClassDecl(Name, myIndent, TypeParams, Constraints);
   end
@@ -2173,12 +2215,19 @@ begin
   begin
     SetInsesitive();
     Typ := ParseAddType('', True, Length(TypeParams) > 0, myIndent);
-    if Typ.Name = '' then Typ.Name := Name;
+    NameType(Typ, Name);
     ResetInsesitive();
     TypeDecl := XTree_TypeDecl.Create(Name, Typ, FContext, DocPos);
     TypeDecl.TypeParams      := TypeParams;
     TypeDecl.TypeConstraints := Constraints;
     Result := TypeDecl;
+    nodes := EnumConstants(Name, Typ);
+    if nodes <> nil then
+    begin
+      Insert(XTree_Node(TypeDecl), nodes, 0);
+      Result := XTree_ExprList.Create(nodes, FContext, _pos);
+      XTree_ExprList(Result).NoScope := True;
+    end;
   end;
 end;
 
@@ -3049,6 +3098,28 @@ begin
   end;
 end;
 
+// @static func T.Name(): called on the type, T.Name(), and it has no self. It is
+// a plain function by the name `!T.Name` (see TCompilerContext.FindStatic).
+procedure TParser.MakeStatic(Func: XTree_Function; Annotation: XTree_ExprList);
+var
+  i: Int32;
+  IsStatic: Boolean;
+  Owner: string;
+begin
+  IsStatic := False;
+  for i := 0 to High(Annotation.List) do
+    IsStatic := IsStatic or (XprCase(XTree_Identifier(XTree_Annotation(Annotation.List[i]).Identifier).Name) = 'static');
+  if not IsStatic then Exit;
+  Owner := '';
+  if Func.SelfType <> nil then Owner := Func.SelfType.Name;
+  if (Func.SelfType <> nil) and (Func.SelfType.Name = '') and (Func.SelfType.BaseType in XprSimpleTypes + XprStringTypes) then
+    Owner := BT2S(Func.SelfType.BaseType);
+  if Owner = '' then
+    FContext.RaiseException('`@static` needs a function of a named type: @static func TFoo.Name()', Func.FDocPos);
+  Func.Name     := FContext.StaticName(Owner, Func.Name);
+  Func.SelfType := nil;
+end;
+
 // -- ParseStatement ------------------------------------------------------------
 
 function TParser.ParseStatement(): XTree_Node;
@@ -3083,7 +3154,7 @@ begin
     tkKW_REF:      Result := ParseRefdecl();
     tkKW_VAR:      Result := ParseVardecl();
     tkKW_CONST:    Result := ParseVardecl();
-    tkKW_FUNC:     Result := ParseFunction();
+    tkKW_FUNC, tkKW_CONSTRUCTOR: Result := ParseFunction();
     tkKW_PROPERTY: Result := ParseFunction();
     tkKW_OPERATOR: Result := ParseFunction();
     tkKW_PRINT:    Result := ParsePrint();
@@ -3103,7 +3174,11 @@ begin
   end;
 
   if (Result is XTree_Annotating) and (Annotation <> nil) then
-    XTree_Annotating(Result).Annotations := Annotation
+  begin
+    XTree_Annotating(Result).Annotations := Annotation;
+    if Result is XTree_Function then
+      MakeStatic(XTree_Function(Result), Annotation);
+  end
   else if (Result is XTree_GenericFunction) and (Annotation <> nil) then
     XTree_GenericFunction(Result).GenericFunction.Annotations := Annotation
   else if Annotation <> nil then

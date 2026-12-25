@@ -1103,7 +1103,12 @@ end;
 // =============================================================================
 
 function TInterpreter.IsA(const ClassVMTs: TVMTList; CurrentID, TargetID: Int32): Boolean;
+var
+  i: Int32;
 begin
+  for i := 0 to High(ClassVMTs.Data[CurrentID].Interfaces) do
+    if ClassVMTs.Data[CurrentID].Interfaces[i] = TargetID then Exit(True);
+
   // This loop walks up the inheritance chain using the ParentID from the VMT.
   while CurrentID <> -1 do // -1 indicates no parent (base class)
   begin
@@ -2437,6 +2442,7 @@ begin
 
     bcNEW:     Self.NewClassOpcode(pc, BC);
     bcDYNCAST: Self.DynCastOpcode(BC.ClassVMTs, pc);
+    bcCLASSREF: PPtrInt(MEMBASE_0)^ := PtrInt(pc^.Args[1].Data.i32) + 1;
     bcRELEASE:
       begin
         FreeMem(PPointer(MEMBASE_0)^ - SizeOf(Pointer)*3);
@@ -3380,6 +3386,7 @@ begin
 
       bcNEW:     Self.NewClassOpcode(pc,bc);
       bcDYNCAST: Self.DynCastOpcode(BC.ClassVMTs,pc);
+      bcCLASSREF: PPtrInt(MEMBASE_0)^ := PtrInt(pc^.Args[1].Data.i32) + 1;
 
       bcRELEASE:
         begin
