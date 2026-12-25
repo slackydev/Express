@@ -1759,10 +1759,15 @@ var
     begin
       SetLength(Idents, 0);
       Idents := ParseIdentListRaw(True);
-      Consume(tkCOLON);
-
-      // AllowUntyped=True so param types named T/U/etc. (xtUnknown) are accepted
-      DType := ParseAddType('', True, True);
+      // `ref buffer` without a type: any variable, its memory is given
+      if isRef and (Current.Token in [tkSEMI, tkRPARENTHESES]) then
+        DType := FContext.UntypedVar()
+      else
+      begin
+        Consume(tkCOLON);
+        // AllowUntyped=True so param types named T/U/etc. (xtUnknown) are accepted
+        DType := ParseAddType('', True, True);
+      end;
 
       // Optional default value:  param: Type = expr
       defaultExpr := nil;

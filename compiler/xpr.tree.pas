@@ -2656,29 +2656,51 @@ var
 
   // A routine without a body in the interface, whose body the implementation
   // has, is only its header (a forward declaration).
+  function TypeNameOf(F: XTree_Function): string;
+  begin
+    Result := F.TypeName;
+    if (Result = '') and (F.SelfType <> nil) then Result := F.SelfType.Name;
+    Result := XprCase(Result);
+  end;
+
+  procedure MarkHeader(Node: XTree_Node; const InClass: string);
+  var
+    j: Int32;
+    F, G: XTree_Function;
+    Owner: string;
+  begin
+    if not (Node is XTree_Function) then Exit;
+    F := XTree_Function(Node);
+    if F.isForwardDecl then Exit;
+    if (F.ProgramBlock <> nil) and (Length(F.ProgramBlock.List) > 0) then Exit;
+    Owner := InClass;
+    if Owner = '' then Owner := TypeNameOf(F);
+    for j := 0 to High(ImplementationBody.List) do
+      if ImplementationBody.List[j] is XTree_Function then
+      begin
+        G := XTree_Function(ImplementationBody.List[j]);
+        if (XprCase(G.Name) = XprCase(F.Name)) and (TypeNameOf(G) = Owner) then
+        begin
+          F.isForwardDecl := True;
+          Exit;
+        end;
+      end;
+  end;
+
   procedure MarkHeaders();
   var
     i, j: Int32;
-    F, G: XTree_Function;
+    C: XTree_ClassDecl;
   begin
     if (InterfaceBody = nil) or (ImplementationBody = nil) then Exit;
     for i := 0 to High(InterfaceBody.List) do
-    begin
-      if not (InterfaceBody.List[i] is XTree_Function) then Continue;
-      F := XTree_Function(InterfaceBody.List[i]);
-      if F.isForwardDecl or (F.TypeName <> '') or (F.SelfType <> nil) then Continue;
-      if (F.ProgramBlock <> nil) and (Length(F.ProgramBlock.List) > 0) then Continue;
-      for j := 0 to High(ImplementationBody.List) do
-        if ImplementationBody.List[j] is XTree_Function then
-        begin
-          G := XTree_Function(ImplementationBody.List[j]);
-          if (G.TypeName = '') and (G.SelfType = nil) and (XprCase(G.Name) = XprCase(F.Name)) then
-          begin
-            F.isForwardDecl := True;
-            Break;
-          end;
-        end;
-    end;
+      if InterfaceBody.List[i] is XTree_ClassDecl then
+      begin
+        C := XTree_ClassDecl(InterfaceBody.List[i]);
+        for j := 0 to High(C.Methods) do
+          MarkHeader(C.Methods[j], XprCase(C.ClassDeclName));
+      end else
+        MarkHeader(InterfaceBody.List[i], '');
   end;
 
 begin
@@ -4845,6 +4867,18 @@ begin
     // Class has no 'create' method. This is only an error if arguments were provided.
     if Length(Args) > 0 then
       ctx.RaiseExceptionFmt('Class `%s` has no "create" method that accepts arguments.', [ClassTyp.Name], FDocPos);
+  end;
+
+  // Pascal: the whole object is made now, also what its class adds to Create
+  if XType_Class(ClassTyp).VMT.Contains('afterconstruction') then
+  begin
+    initInvoke := XTree_Invoke.Create(XTree_Identifier.Create('AfterConstruction', ctx, FDocPos), [], ctx, FDocPos);
+    initInvoke.SelfExpr := XTree_VarStub.Create(Result, ctx, FDocPos);
+    try
+      initInvoke.Compile(NullResVar, Flags);
+    finally
+      initInvoke.Free;
+    end;
   end;
 end;
 
@@ -8984,6 +9018,16 @@ var
           Free;
         end;
       end;
+      // x.Item.Leave(), TFoo(x.Data).Leave(): `self` is not the field that the
+      // object was read from, the method may well set that to nil
+      if SelfVar.Reference and not (SelfExpr is XTree_Identifier) and (SelfExpr.ResType() is XType_Class) then
+      begin
+        tempVal := ctx.GetTempVar(ctx.GetType(xtPointer));
+        SelfVar.VarType := tempVal.VarType;
+        Self.Emit(GetInstr(icMOV, [tempVal, SelfVar.IfRefDeref(ctx)]), FDocPos);
+        SelfVar := tempVal;
+        SelfVar.VarType := SelfExpr.ResType();
+      end;
       if SelfVar.Reference then Self.Emit(GetInstr(icPUSHREF, [SelfVar]), FDocPos)
       else                      Self.Emit(GetInstr(icPUSH,    [SelfVar]), FDocPos);
     end;
@@ -9213,6 +9257,8 @@ var
     SelfType: XType;
     Target: XTree_Node;
     IsPascal: Boolean;
+    LetGo: XTree_Invoke;
+    Check: XTree_Node;
   begin
     Result := False;
     if (Length(Args) > 0) or not (Method is XTree_Identifier) then Exit;
@@ -9233,6 +9279,18 @@ var
     if IsPascal then Target := WithoutCasts(SelfExpr);
     if IsSelf(SelfExpr) then
       ctx.RaiseException('`self` holds no reference to give up: call `Free` on the variable or field that refers to the object', FDocPos);
+
+    // a class whose objects belong to another one leaves its owner here
+    if XType_Class(SelfType).VMT.Contains('__letgo__') then
+    begin
+      LetGo := XTree_Invoke.Create(XTree_Identifier.Create('__letgo__', ctx, FDocPos), [], ctx, FDocPos);
+      LetGo.SelfExpr  := SelfExpr;
+      LetGo.FSettings := ctx.CurrentSetting(Self.FSettings);
+      Check := XTree_If.Create([XTree_BinaryOp.Create(op_NEQ, SelfExpr, XTree_Pointer.Create('nil', ctx, FDocPos), ctx, FDocPos)],
+                               [LetGo], nil, ctx, FDocPos);
+      Check.FSettings := LetGo.FSettings;
+      Check.Compile(NullResVar, Flags);
+    end;
 
     if (Target is XTree_Identifier) or (Target is XTree_Field) or (Target is XTree_Index) then
       with XTree_Assign.Create(op_Asgn, Target, XTree_Pointer.Create('nil', ctx, FDocPos), ctx, FDocPos) do
@@ -9568,6 +9626,9 @@ begin
 
       if InhMethod = '' then InhMethod := CurrentMethod.Name;
       Self.ResolvedParentMethod := ctx.ResolveMethod(InhMethod, ArgList, CurrentClass.Parent, nil, [], FDocPos);
+      // Destroy of a Pascal class goes on with the Free of its Express ancestor
+      if (Self.ResolvedParentMethod = NullVar) and (XprCase(InhMethod) = 'destroy') and (Length(ArgList) = 0) then
+        Self.ResolvedParentMethod := ctx.ResolveMethod('Free', [], CurrentClass.Parent, nil, [], FDocPos);
 
       // (an ancestor's Create with parameters is not TObject's Create without)
       if (Self.ResolvedParentMethod = NullVar) and
@@ -9791,6 +9852,7 @@ var
   IsArrayProp: Boolean;
   FunctionName: string;
   PropSelfType: XType;
+  OfSubject: XTree_Node;
 begin
   if (Self.FResType <> nil) then
     Exit(inherited);
@@ -9801,6 +9863,13 @@ begin
   IsArrayProp := False;
   FunctionName := '';
   PropSelfType := nil;
+
+  if (Self.Expr is XTree_Identifier) and
+     ctx.TryResolveWithIndexed(XTree_Identifier(Self.Expr).Name, GetIndicesTypes(), FDocPos, OfSubject) then
+  begin
+    OfSubject.FSettings := Self.Expr.FSettings;
+    Self.Expr := OfSubject;
+  end;
 
   if Self.Expr is XTree_Identifier then
   begin
@@ -11807,6 +11876,27 @@ var
   _ptrIdx, i: Int32;
   uniqueSuffix: string;
   members: XNodeArray;
+  enumFunc: TXprVar;
+  enumType: XType;
+  enumerated: XTree_Invoke; // !col := x.GetEnumerator()
+
+  function CallOf(Target: XTree_Node; const Name: string): XTree_Invoke;
+  begin
+    Result := XTree_Invoke.Create(XTree_Identifier.Create(Name, ctx, FDocPos), [], ctx, FDocPos);
+    Result.SelfExpr  := Target;
+    Result.FSettings := Self.FSettings;
+  end;
+
+  function ItemExpr(): XTree_Node;
+  begin
+    Result := XTree_Identifier.Create(colVarName, ctx, Self.Collection.FDocPos);
+    if enumerated <> nil then
+      Result := XTree_Field.Create(Result, XTree_Identifier.Create('Current', ctx, FDocPos), ctx, FDocPos)
+    else
+      Result := XTree_Index.Create(Result, XTree_Identifier.Create(indexVarName, ctx, FDocPos), ctx, FDocPos);
+    Result.FSettings := Self.FSettings;
+  end;
+
 begin
   Self.ProcessAnnotations();
   Self.PushCompilerSetting();
@@ -11844,12 +11934,22 @@ begin
     collectionType := Self.Collection.ResType();
   end;
 
-  if not((collectionType is XType_Array) or (collectionType is XType_Class)) then // Also covers XType_String
+  // for x in obj: what its GetEnumerator returns has MoveNext and Current
+  enumerated := nil;
+  if (collectionType is XType_Class) or ((collectionType is XType_Record) and not (collectionType is XType_Set)) then
+  begin
+    enumerated := CallOf(Self.Collection, 'GetEnumerator');
+    if not enumerated.ResolveMethod(enumFunc, enumType) then enumerated := nil;
+  end;
+
+  if (enumerated = nil) and not((collectionType is XType_Array) or (collectionType is XType_Class)) then // Also covers XType_String
     ctx.RaiseExceptionFmt('Cannot iterate over non-array type `%s` in a for-in loop.',
       [collectionType.ToString()], Self.Collection.FDocPos);
 
   // resolve the vartype of the item
-  if collectionType is XType_Array then
+  if enumerated <> nil then
+    itemType := nil
+  else if collectionType is XType_Array then
     itemType := (collectionType as XType_Array).ItemType
   else if collectionType is XType_Class then
   begin
@@ -11873,6 +11973,21 @@ begin
 
   ctx.PushNameScope();
   try
+    if enumerated <> nil then
+    begin
+      Self.Collection := enumerated;
+      colVarDecl := XTree_VarDecl.Create(colVarName, enumerated, nil, False, ctx, FDocPos);
+      colVarDecl.Compile(NullResVar, Flags);
+      colVarDecl.Free;
+      itemType := ItemExpr().ResType();
+      if itemType = nil then
+        ctx.RaiseExceptionFmt('`%s` is no enumerator: it has no Current', [enumerated.ResType().ToString()], Self.Collection.FDocPos);
+      forLoopCondition := CallOf(XTree_Identifier.Create(colVarName, ctx, Self.Collection.FDocPos), 'MoveNext');
+      forLoopIncrement := nil;
+      indexVarDecl     := nil;
+    end else
+    begin
+
     // Evaluate collection expression ONCE into !col_N
     colVarDecl := XTree_VarDecl.Create(colVarName, Self.Collection, nil, False, ctx, FDocPos);
 
@@ -11914,6 +12029,8 @@ begin
       ctx, FDocPos
     );
 
+    end;
+
     // `var expr := !col[!i]`
     if DeclareIdent = 1 then
     begin
@@ -11921,11 +12038,7 @@ begin
       begin
         itemAssignment := XTree_VarDecl.Create(
           XTree_Identifier(Self.ItemVar).Name,
-          XTree_Index.Create(
-            XTree_Identifier.Create(colVarName, ctx, Self.Collection.FDocPos),
-            XTree_Identifier.Create(indexVarName, ctx, FDocPos),
-            ctx, FDocPos
-          ),
+          ItemExpr(),
           itemType,
           False, ctx, Self.ItemVar.FDocPos
         );
@@ -11933,11 +12046,7 @@ begin
       begin
         itemAssignment := XTree_DestructureDecl.Create(
           XTree_Destructure(Self.ItemVar),
-          XTree_Index.Create(
-            XTree_Identifier.Create(colVarName, ctx, Self.Collection.FDocPos),
-            XTree_Identifier.Create(indexVarName, ctx, FDocPos),
-            ctx, FDocPos
-          ),
+          ItemExpr(),
           ctx, Self.ItemVar.FDocPos
         );
       end else
@@ -11953,11 +12062,7 @@ begin
       itemAssignment := XTree_Assign.Create(op_Asgn,
         XTree_VarStub.Create(refItemVar, ctx, FDocPos),
         XTree_UnaryOp.Create(op_Addr,
-          XTree_Index.Create(
-            XTree_Identifier.Create(colVarName, ctx, Self.Collection.FDocPos),
-            XTree_Identifier.Create(indexVarName, ctx, FDocPos),
-            ctx, FDocPos
-          ),
+          ItemExpr(),
           ctx, FDocPos
         ),
         ctx, FDocPos
@@ -11970,11 +12075,7 @@ begin
     begin
       itemAssignment := XTree_Assign.Create(op_asgn,
         Self.ItemVar,
-        XTree_Index.Create(
-          XTree_Identifier.Create(colVarName, ctx, Self.Collection.FDocPos),
-          XTree_Identifier.Create(indexVarName, ctx, FDocPos),
-          ctx, FDocPos
-        ),
+        ItemExpr(),
         ctx, Self.ItemVar.FDocPos
       );
     end;
@@ -11996,12 +12097,28 @@ begin
     );
 
     try
-      colVarDecl.Compile(NullResVar, Flags);
-      highVarDecl.Compile(NullResVar, Flags);
+      if enumerated = nil then
+      begin
+        colVarDecl.Compile(NullResVar, Flags);
+        highVarDecl.Compile(NullResVar, Flags);
+      end;
       forLoop.Compile(NullResVar, Flags);
+      // the enumerator holds on to what it walks: done with it
+      if (enumerated <> nil) and (enumerated.ResType() is XType_Class) then
+        with XTree_Assign.Create(op_Asgn, XTree_Identifier.Create(colVarName, ctx, FDocPos),
+                                 XTree_Pointer.Create('nil', ctx, FDocPos), ctx, FDocPos) do
+        try
+          FSettings := ctx.CurrentSetting(Self.FSettings);
+          Compile(NullResVar, Flags);
+        finally
+          Free();
+        end;
     finally
-      colVarDecl.Free;
-      highVarDecl.Free;
+      if enumerated = nil then
+      begin
+        colVarDecl.Free;
+        highVarDecl.Free;
+      end;
       forLoop.Free;
     end;
   finally
@@ -12606,7 +12723,9 @@ begin
     Exit(FBound.Compile(NullResVar, []));
 
   Result := Dest;
-  if Result = NullResVar then Result := ctx.GetTempVar(ResType());
+  // (what a pointer points at stays where it is: no room for it in the frame,
+  // it can be an `array [0..MaxInt div 8] of Pointer`)
+  if (Result = NullResVar) and (OP <> op_DEREF) then Result := ctx.GetTempVar(ResType());
 
   if op = op_DEREF then
   begin
@@ -12616,7 +12735,11 @@ begin
        (Left is XTree_UnaryOp) or (Left is XTree_BinaryOp) then
       LeftVar := Left.Compile(NullResVar, []).IfRefDeref(ctx)
     else
-      LeftVar := Left.CompileLValue(NullResVar).IfRefDeref(ctx);
+      LeftVar := Left.CompileLValue(NullResVar);
+    // obj.List^[i]: a read property is a value
+    if LeftVar = NullResVar then
+      LeftVar := Left.Compile(NullResVar, []);
+    LeftVar := LeftVar.IfRefDeref(ctx);
 
     if not (LeftVar.VarType is XType_Pointer) then
       ctx.RaiseExceptionFmt('Cannot dereference non-pointer variable `%s`', [LeftVar.VarType.ToString], Left.FDocPos);
@@ -13582,6 +13705,24 @@ var
   Instr: EIntermediate;
   StartBlockID: Int32;
 
+  // Name is a property of a with subject (Pascal's implicit Self too)
+  function WithProperty(Name: XTree_Identifier; out Prop: XTree_Node): Boolean;
+  var T: XType;
+  begin
+    Result := False;
+    if not ctx.TryResolveWith(Name.Name, FDocPos, Prop) then Exit;
+    if Prop is XTree_Field then
+    begin
+      T := XTree_Field(Prop).Left.ResType();
+      Result := ((T is XType_Class) and (XType_Class(T).FieldOffset(Name.Name) = -1)) or
+                ((T is XType_Record) and (XType_Record(T).FieldOffset(Name.Name) = -1));
+    end;
+    if Result then
+      Prop.FSettings := Name.FSettings
+    else
+      FreeAndNil(Prop);
+  end;
+
   // This method hooks into all failure points
   function TryAssignOverload(const LV, RV: TXprVar): Boolean;
   var
@@ -14230,6 +14371,10 @@ begin
   // --- Solve cases that can exit early ---
   // ---------------------------------------
 
+  // Prop := x, Prop[i] := x in a method or a `with`: a property of that object
+  if (Left is XTree_Identifier) and WithProperty(XTree_Identifier(Left), DefField) then
+    Left := DefField;
+
   // -- Possible property access (Index or Field) ------------------------------
   IsProperty := False;
   FunctionName := '';
@@ -14241,8 +14386,8 @@ begin
   if Left is XTree_Index then
   begin
     // r[i] of a record with an `__index__`: the type of it names that
-    if SafeResType(XTree_Index(Left).Expr) is XType_Record then
-      Left.ResType();
+    if (XTree_Index(Left).Expr is XTree_Identifier) or (SafeResType(XTree_Index(Left).Expr) is XType_Record) then
+      SafeResType(Left);
     if XTree_Index(Left).Expr is XTree_Identifier then
     begin
       FunctionName := XTree_Identifier(XTree_Index(Left).Expr).Name;

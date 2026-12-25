@@ -747,6 +747,7 @@ type
 
     // --- with X,Y,Z do ------------------------------------
     function TryResolveWith(const Name: string; DocPos: TDocPos; out FieldNode: XTree_Node): Boolean;
+    function TryResolveWithIndexed(const Name: string; const Indices: XTypeArray; DocPos: TDocPos; out FieldNode: XTree_Node): Boolean;
 
     // ------------------------------------------------------
     property StackPos: Int64 read GetStackPos;
@@ -6304,6 +6305,32 @@ end;
 // -----------------------------
 // --- with X,Y,Z resolution ---
 // -----------------------------
+// Prop[i] where Prop is an indexed property of a with subject, or of Self
+function TCompilerContext.TryResolveWithIndexed(const Name: string; const Indices: XTypeArray; DocPos: TDocPos; out FieldNode: XTree_Node): Boolean;
+var
+  i: Int32;
+  Typ: XType;
+  M: TXprVar;
+begin
+  Result := False;
+  FieldNode := nil;
+  if IsSystemName(Name) then Exit;
+  for i := WithStack.High downto 0 do
+  begin
+    Typ := WithStack.Data[i].ObjVar.VarType;
+    M := Self.TryGetVar(Name);
+    if (M.VarType <> nil) and not (M.VarType is XType_Method) and (WithStack.Data[i].Implicit or not M.IsGlobal) then Continue;
+    if (Typ is XType_Class) and (XType_Class(Typ).FieldOffset(Name) <> -1) then Exit;
+    if (Typ is XType_Record) and (XType_Record(Typ).FieldOffset(Name) <> -1) then Exit;
+
+    M := Self.ResolveMethod(Name, Indices, Typ, nil, [], DocPos);
+    if (M = NullVar) or not (M.VarType is XType_Method) or (XType_Method(M.VarType).AccessStyle <> mtRead) then Continue;
+    FieldNode := XTree_Field.Create(XTree_VarStub.Create(WithStack.Data[i].ObjVar, Self, DocPos),
+                                    XTree_Identifier.Create(Name, Self, DocPos), Self, DocPos);
+    Exit(True);
+  end;
+end;
+
 function TCompilerContext.TryResolveWith(const Name: string; DocPos: TDocPos; out FieldNode: XTree_Node): Boolean;
 var
   i: Int32;

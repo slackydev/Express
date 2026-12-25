@@ -296,7 +296,7 @@ type IReadWriteSync = class
   var FNested: Int32
   constructor Create()
     self.FLock := self.FLock.Create()
-  func Destroy()
+  func Free()
     self.FLock.Destroy()
 type TSimpleRWSync = class(IReadWriteSync)
 type TMultiReadExclusiveWriteSynchronizer = class(TSimpleRWSync)
