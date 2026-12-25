@@ -37,6 +37,38 @@ type
   TVarType = Word;
   EVariantError = class(Exception)
   end;
+  EVariantParamNotFoundError = class(EVariantError)
+  end;
+  EVariantInvalidOpError = class(EVariantError)
+  end;
+  EVariantTypeCastError = class(EVariantError)
+  end;
+  EVariantOverflowError = class(EVariantError)
+  end;
+  EVariantInvalidArgError = class(EVariantError)
+  end;
+  EVariantBadVarTypeError = class(EVariantError)
+  end;
+  EVariantBadIndexError = class(EVariantError)
+  end;
+  EVariantArrayLockedError = class(EVariantError)
+  end;
+  EVariantNotAnArrayError = class(EVariantError)
+  end;
+  EVariantArrayCreateError = class(EVariantError)
+  end;
+  EVariantNotImplError = class(EVariantError)
+  end;
+  EVariantOutOfMemoryError = class(EVariantError)
+  end;
+  EVariantUnexpectedError = class(EVariantError)
+  end;
+  EVariantDispatchError = class(EVariantError)
+  end;
+  EVariantRangeCheckError = class(EVariantOverflowError)
+  end;
+  EVariantInvalidNullOpError = class(EVariantInvalidOpError)
+  end;
 
   TVariantArray = class;
 
@@ -77,12 +109,14 @@ type
   POleVariant = ^Variant;
   PVarData = ^Variant;
 
-  // the items of a varArray value, the first index varies slowest. A copy of
-  // the variant has its own: see VarArrayPut
+  // the items of a varArray value, the first index varies slowest. Copies of
+  // the variant share it until one is written to: see VarArrayPut
   TVariantArray = class
     ItemType: TVarType;
     Lo, Len: array of SizeInt;
     Items: array of Variant;
+    Locks: Integer;            // VarArrayLock in the variants unit
+    Raw: array of Byte;        // the items as plain memory while it is locked
     function IndexOf(const Indices: array of LongInt): SizeInt;
   end;
 
@@ -260,7 +294,7 @@ begin
   case VT and varTypeMask of
     varEmpty: Result := 'Empty';
     varNull: Result := 'Null';
-    varSmallInt: Result := 'SmallInt';
+    varSmallInt: Result := 'Smallint';
     varInteger: Result := 'Integer';
     varSingle: Result := 'Single';
     varDouble: Result := 'Double';
@@ -276,7 +310,7 @@ begin
     varShortInt: Result := 'ShortInt';
     varByte: Result := 'Byte';
     varWord: Result := 'Word';
-    varLongWord: Result := 'LongWord';
+    varLongWord: Result := 'DWord';
     varInt64: Result := 'Int64';
     varQWord: Result := 'QWord';
     varString: Result := 'String';
@@ -286,19 +320,25 @@ begin
     Result := '$' + IntToHex(VT, 4);
   end;
   if (VT and varArray) <> 0 then Result := 'Array of ' + Result;
-  if (VT and varByRef) <> 0 then Result := 'Reference to ' + Result;
+  if (VT and varByRef) <> 0 then Result := 'Ref to ' + Result;
 end;
 
 procedure __VarCastError(From, Into: TVarType);
 begin
-  raise EVariantError.Create('Could not convert variant of type (' + __VarTypeText(From) +
+  if From <> varNull then raise EVariantError.Create('Invalid variant type cast');
+  raise EVariantTypeCastError.Create('Could not convert variant of type (' + __VarTypeText(From) +
     ') into type (' + __VarTypeText(Into) + ')');
 end;
 
-procedure BadOperation(const a, b: Variant);
+procedure BadOperation(const a, b: Variant; Op: TVarOp);
+const
+  SIGNS: array of string = ['+', '-', '*', '/', 'div', 'mod', 'shl', 'shr', 'and', 'or', 'xor', '',
+    '-', 'not', '=', '<>', '<', '<=', '>', '>=', '**'];
 begin
-  raise EVariantError.Create('Invalid variant operation between ' + __VarTypeText(a.VType) +
-    ' and ' + __VarTypeText(b.VType));
+  if (Op = opNegate) or (Op = opNot) then
+    raise EVariantInvalidOpError.Create('Invalid variant operation ' + SIGNS[Ord(Op)] + ' ' + __VarTypeText(a.VType));
+  raise EVariantInvalidOpError.Create('Invalid variant operation ' + __VarTypeText(a.VType) + ' ' +
+    SIGNS[Ord(Op)] + ' ' + __VarTypeText(b.VType));
 end;
 
 function ParseInt(const S: string; out V: Int64): Boolean;
@@ -344,14 +384,6 @@ begin
   else
     __VarCastError(v.VType, Into);
   end;
-end;
-
-// a value that does not fit is an error, not cut short
-function AsIntIn(const v: Variant; Into: TVarType; Lo, Hi: Int64): Int64;
-begin
-  Result := AsInt(v, Into);
-  if (Result < Lo) or (Result > Hi) then
-    raise EVariantError.Create('Range check error for variant of type (' + __VarTypeText(Into) + ')');
 end;
 
 function AsBool(const v: Variant): Boolean;
@@ -414,20 +446,32 @@ begin
   Result := __VarText(Self);
 end;
 
+// (v may be what a value is assigned to, with what that had)
+procedure ClearFields(var v: Variant);
+begin
+  if v.FArray <> nil then v.FArray := nil;
+  if v.VObject <> nil then v.VObject := nil;
+  if v.FText <> '' then v.FText := '';
+end;
+
 procedure SetInt(var v: Variant; VT: TVarType; x: Int64);
 begin
+  ClearFields(v);
   v.VType := VT;
   v.VInt64 := x;
 end;
 
 procedure SetFloat(var v: Variant; VT: TVarType; x: Double);
 begin
+  ClearFields(v);
   v.VType := VT;
   v.VDouble := x;
 end;
 
 procedure SetText(var v: Variant; VT: TVarType; const x: string);
 begin
+  if v.FArray <> nil then v.FArray := nil;
+  if v.VObject <> nil then v.VObject := nil;
   v.VType := VT;
   v.FText := x;
   v.VString := Pointer(v.FText);
@@ -440,12 +484,12 @@ begin
   case VT of
     varEmpty: ;
     varNull: SetInt(Result, varNull, 0);
-    varShortInt: SetInt(Result, VT, AsIntIn(v, VT, -128, 127));
-    varByte: SetInt(Result, VT, AsIntIn(v, VT, 0, 255));
-    varSmallInt: SetInt(Result, VT, AsIntIn(v, VT, -32768, 32767));
-    varWord: SetInt(Result, VT, AsIntIn(v, VT, 0, 65535));
-    varInteger: SetInt(Result, VT, AsIntIn(v, VT, -2147483648, 2147483647));
-    varLongWord: SetInt(Result, VT, AsIntIn(v, VT, 0, 4294967295));
+    varShortInt: SetInt(Result, VT, ShortInt(AsInt(v, VT)));
+    varByte: SetInt(Result, VT, Byte(AsInt(v, VT)));
+    varSmallInt: SetInt(Result, VT, SmallInt(AsInt(v, VT)));
+    varWord: SetInt(Result, VT, Word(AsInt(v, VT)));
+    varInteger: SetInt(Result, VT, LongInt(AsInt(v, VT)));
+    varLongWord: SetInt(Result, VT, LongWord(AsInt(v, VT)));
     varInt64, varQWord: SetInt(Result, VT, AsInt(v, VT));
     varSingle, varDouble, varDate, varCurrency: SetFloat(Result, VT, AsFloat(v, VT));
     varBoolean: SetInt(Result, VT, Ord(AsBool(v)));
@@ -678,32 +722,32 @@ end;
 
 operator := (const v: Variant): ShortInt;
 begin
-  Result := AsIntIn(v, varShortInt, -128, 127);
+  Result := AsInt(v, varInt64);
 end;
 
 operator := (const v: Variant): Byte;
 begin
-  Result := AsIntIn(v, varByte, 0, 255);
+  Result := AsInt(v, varInt64);
 end;
 
 operator := (const v: Variant): SmallInt;
 begin
-  Result := AsIntIn(v, varSmallInt, -32768, 32767);
+  Result := AsInt(v, varInt64);
 end;
 
 operator := (const v: Variant): Word;
 begin
-  Result := AsIntIn(v, varWord, 0, 65535);
+  Result := AsInt(v, varInt64);
 end;
 
 operator := (const v: Variant): LongInt;
 begin
-  Result := AsIntIn(v, varInteger, -2147483648, 2147483647);
+  Result := AsInt(v, varInt64);
 end;
 
 operator := (const v: Variant): LongWord;
 begin
-  Result := AsIntIn(v, varLongWord, 0, 4294967295);
+  Result := AsInt(v, varInt64);
 end;
 
 operator := (const v: Variant): Int64;
@@ -807,7 +851,7 @@ begin
       if (a.VObject = b.VObject) and (a.FArray = b.FArray) then Result := 0 else Result := -1;
     end else
     begin
-      BadOperation(a, b);
+      BadOperation(a, b, Op);
       Result := 0;
     end;
   end;
@@ -870,10 +914,14 @@ begin
     opAdd: l := l + r;
     opSubtract: l := l - r;
     opMultiply: l := l * r;
-    opDivide: l := l / r;
+    opDivide:
+      begin
+        if r = 0 then raise EZeroDivide.Create('Floating point division by zero');
+        l := l / r;
+      end;
     opPower: l := Power(l, r);
   else
-    BadOperation(a, b);
+    BadOperation(a, b, Op);
   end;
   SetFloat(Result, VT, l);
 end;
@@ -938,7 +986,7 @@ begin
     kDate: Result := FloatOp(a, b, Op, varDate);
     kCurr: Result := FloatOp(a, b, Op, varCurrency);
   else
-    BadOperation(a, b);
+    BadOperation(a, b, Op);
   end;
 end;
 
@@ -1012,7 +1060,7 @@ begin
     kDate, kCurr: SetFloat(Result, a.VType, -a.VDouble);
     kFloat, kText: SetFloat(Result, varDouble, -AsFloat(a, varDouble));
   else
-    BadOperation(a, a);
+    BadOperation(a, a, opNegate);
   end;
 end;
 
@@ -1025,7 +1073,7 @@ begin
     kInt, kInt64: SetInt(Result, a.VType, not a.VInt64);
     kFloat, kText, kDate, kCurr: SetInt(Result, varInt64, not AsInt(a, varInt64));
   else
-    BadOperation(a, a);
+    BadOperation(a, a, opNot);
   end;
 end;
 
@@ -1074,18 +1122,41 @@ var i: Integer;
 begin
   Result := 0;
   if Length(Indices) <> Length(Len) then
-    raise EVariantError.Create('Bad index count for a variant array');
+    raise EVariantBadIndexError.Create('Variant array bounds error');
   for i := 0 to High(Indices) do
   begin
     if (Indices[i] < Lo[i]) or (Indices[i] >= Lo[i] + Len[i]) then
-      raise EVariantError.Create('Variant array index out of bounds');
+      raise EVariantBadIndexError.Create('Variant array bounds error');
     Result := Result * Len[i] + (Indices[i] - Lo[i]);
   end;
 end;
 
 procedure NeedsArray(const A: Variant);
 begin
-  if A.FArray = nil then raise EVariantError.Create('Variant is not an array');
+  if A.FArray = nil then raise EVariantInvalidArgError.Create('Invalid argument: ' + __VarTypeText(A.VType));
+end;
+
+// A's own items, not those of a copy of it as well
+procedure OwnArray(var A: Variant);
+var
+  Mine: TVariantArray;
+  i: SizeInt;
+begin
+  NeedsArray(A);
+  if PSizeInt(PtrUInt(Pointer(A.FArray)) - 2 * SizeOf(SizeInt))^ <= 1 then Exit;
+  Mine := TVariantArray.Create;
+  Mine.ItemType := A.FArray.ItemType;
+  SetLength(Mine.Lo, Length(A.FArray.Lo));
+  SetLength(Mine.Len, Length(A.FArray.Len));
+  for i := 0 to High(Mine.Lo) do
+  begin
+    Mine.Lo[i]  := A.FArray.Lo[i];
+    Mine.Len[i] := A.FArray.Len[i];
+  end;
+  SetLength(Mine.Items, Length(A.FArray.Items));
+  for i := 0 to High(Mine.Items) do Mine.Items[i] := A.FArray.Items[i];
+  A.FArray := Mine;
+  A.VArray := Pointer(Mine);
 end;
 
 function VarArrayGet(const A: Variant; const Indices: array of LongInt): Variant;
@@ -1097,7 +1168,7 @@ end;
 procedure VarArrayPut(var A: Variant; const Value: Variant; const Indices: array of LongInt);
 var V: Variant;
 begin
-  NeedsArray(A);
+  OwnArray(A);
   V := Value;
   if A.FArray.ItemType <> varVariant then V := __VarConvert(Value, A.FArray.ItemType);
   A.FArray.Items[A.FArray.IndexOf(Indices)] := V;
@@ -1106,7 +1177,7 @@ end;
 procedure VarArrayRedim(var A: Variant; HighBound: SizeInt);
 var Last, i, Per: SizeInt;
 begin
-  NeedsArray(A);
+  OwnArray(A);
   Last := High(A.FArray.Len);
   if Last <> 0 then
     raise EVariantError.Create('Only a variant array of one dimension can be resized');

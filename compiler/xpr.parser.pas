@@ -137,6 +137,7 @@ type
     // which means a generic instantiation rather than a comparison.
     function IsGenericCallAhead(): Boolean;
     function ParseImport(): XTree_ImportUnit;
+    function ParseUses(): XTree_Node;
     function ParseStaticArrayType(AllowUntyped: Boolean): XType;
     function ParseAddType(Name: string=''; SkipFinalSeparators: Boolean=True;
                           AllowUntyped: Boolean=False;
@@ -810,6 +811,29 @@ begin
   end;
 
   Result := XTree_ImportUnit.Create(UnitPath, UnitAlias, FContext, DocPos);
+end;
+
+// uses SysUtils, Classes: units by their name, as in Pascal. A unit is one for
+// the whole program, whoever uses it, and its names are both `SysUtils.Trim`
+// and, unless something nearer has that name, `Trim`.
+function TParser.ParseUses(): XTree_Node;
+var
+  Nodes: XNodeArray;
+  Import: XTree_ImportUnit;
+  Doc: TDocPos;
+  Name: string;
+begin
+  Doc := DocPos;
+  Nodes := nil;
+  Next();
+  repeat
+    Name := Consume(tkIDENT).Value;
+    while NextIf(tkDOT) do Name += '.' + Consume(tkIDENT).Value;
+    Import := XTree_ImportUnit.Create(Name, Name, FContext, Doc);
+    Import.UsesUnit := True;
+    Nodes += Import;
+  until not NextIf(tkCOMMA);
+  Result := XTree_ExprList.Create(Nodes, FContext, Doc);
 end;
 
 // -- ParseAddType --------------------------------------------------------------
@@ -3143,6 +3167,10 @@ begin
   // checks CurrentIndent() <= ParentIndent, and correctly stops.
   if hadDirective then
     Exit(nil);
+
+  if (Current.Token = tkIDENT) and (XprCase(Current.Value) = 'uses') and
+     (Peek().Token = tkIDENT) and (Peek().DocPos.Line = Current.DocPos.Line) then
+    Exit(ParseUses());
 
   First := FPos;
   Annotation := ParseAnnotation();

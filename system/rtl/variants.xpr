@@ -1,0 +1,423 @@
+(*
+  FPC's variants unit, in Express. The type itself, its conversions and its
+  operators are in system/variant.pas, which every Pascal program has.
+
+  Not here: custom variant types (TCustomVariantType) and what COM needs.
+*)
+unit Variants
+
+interface
+{$scopedenums off}
+{$hints off}
+uses SysUtils
+
+type
+
+  TVariantRelationship = enum(vrEqual, vrLessThan, vrGreaterThan, vrNotEqual)
+  TNullCompareRule     = enum(ncrError, ncrStrict, ncrLoose)
+  TBooleanToStringRule = enum(bsrAsIs, bsrLower, bsrUpper)
+  TVarCompareResult    = enum(crLessThan, crEqual, crGreaterThan)
+  TVarDataArray = array of Variant
+const OrdinalVarTypes: set of UInt8 := [varSmallInt, varInteger, varBoolean, varShortInt, varByte, varWord, varLongWord, varInt64, varQWord]
+const FloatVarTypes: set of UInt8 := [varSingle, varDouble, varCurrency, varDecimal]
+const VAR_PARAMNOTFOUND: Int32 := -2147352572
+
+var EmptyParam: Variant
+var NullAsStringValue: String
+var VarOpAsText: array of String := ['+', '-', '*', '/', 'div', 'mod', 'shl', 'shr', 'and', 'or', 'xor', '', '-', 'not', '=', '<>', '<', '<=', '>', '>=', '**']
+
+// -- what a value is -------------------------------------------------------------
+func VarType(v: Variant): UInt16
+func VarTypeDeRef(v: Variant): UInt16
+func VarIsType(v: Variant; vt: UInt16): Bool
+func VarIsType(v: Variant; types: array of UInt16): Bool
+func VarIsByRef(v: Variant): Bool
+func VarIsEmpty(v: Variant): Bool
+func VarCheckEmpty(v: Variant)
+func VarIsNull(v: Variant): Bool
+func VarIsClear(v: Variant): Bool
+func VarIsCustom(v: Variant): Bool
+func VarIsOrdinal(v: Variant): Bool
+func VarIsFloat(v: Variant): Bool
+func VarIsNumeric(v: Variant): Bool
+func VarIsStr(v: Variant): Bool
+func VarIsBool(v: Variant): Bool
+func VarIsEmptyParam(v: Variant): Bool
+func VarIsError(v: Variant; ref code: Int32): Bool
+func VarIsError(v: Variant): Bool
+func VarTypeAsText(vt: UInt16): String
+func VarTypeIsValidArrayType(vt: UInt16): Bool
+func VarTypeIsValidElementType(vt: UInt16): Bool
+
+// -- conversion ------------------------------------------------------------------
+func VarAsType(v: Variant; vt: UInt16): Variant
+func VarCast(ref dest: Variant; source: Variant; vt: Int32)
+func VarAsError(code: Int32): Variant
+func VarToStrDef(v: Variant; def: String): String
+func VarToStr(v: Variant): String
+func VarToWideStr(v: Variant): UnicodeString
+func VarToWideStrDef(v: Variant; def: UnicodeString): UnicodeString
+func VarToUnicodeStr(v: Variant): UnicodeString
+func VarToUnicodeStrDef(v: Variant; def: UnicodeString): UnicodeString
+func VarToDateTime(v: Variant): Double
+func VarFromDateTime(d: Double): Variant
+func VarClear(ref v: Variant)
+func SetClearVarToEmptyParam(ref v: Variant)
+func VarCopyNoInd(ref dest: Variant; source: Variant)
+
+// -- comparison ------------------------------------------------------------------
+func VarInRange(v, low_, high_: Variant): Bool
+func VarEnsureRange(v, low_, high_: Variant): Variant
+func VarSameValue(a, b: Variant): Bool
+func VarCompareValue(a, b: Variant): TVariantRelationship
+func VarSupports(v: Variant; iid: TGUID): Bool
+
+// -- arrays ----------------------------------------------------------------------
+func VarArrayCreate(bounds: array of Int; vt: UInt16): Variant
+func VarArrayOf(values: array of Variant): Variant
+func VarIsArray(v: Variant): Bool
+func VarIsArray(v: Variant; resolveByRef: Bool): Bool
+func VarArrayDimCount(v: Variant): Int32
+func VarArrayLowBound(v: Variant; dim: Int32): Int32
+func VarArrayHighBound(v: Variant; dim: Int32): Int32
+func VarArrayLock(v: Variant): Pointer
+func VarArrayUnlock(v: Variant)
+func VarArrayRef(v: Variant): Variant
+
+// -- errors ----------------------------------------------------------------------
+func VarCastError()
+func VarCastError(source, dest: UInt16)
+func VarCastErrorOle(source: UInt16)
+func VarInvalidOp()
+func VarInvalidNullOp()
+func VarBadTypeError()
+func VarOverflowError()
+func VarOverflowError(source, dest: UInt16)
+func VarBadIndexError()
+func VarArrayLockedError()
+func VarNotImplError()
+func VarOutOfMemoryError()
+func VarInvalidArgError()
+func VarInvalidArgError(vt: UInt16)
+func VarUnexpectedError()
+func VarRangeCheckError(vt: UInt16)
+func VarRangeCheckError(source, dest: UInt16)
+func VarArrayCreateError()
+
+implementation
+
+// -- what a value is -------------------------------------------------------------
+func VarType(v: Variant): UInt16
+  Result := v.VType
+
+func VarTypeDeRef(v: Variant): UInt16
+  Result := v.VType and (varByRef xor $FFFF)
+
+func VarIsType(v: Variant; vt: UInt16): Bool
+  Result := (v.VType and varTypeMask) = vt
+
+func VarIsType(v: Variant; types: array of UInt16): Bool
+  for var t in types do
+    if VarIsType(v, t) then return True
+  Result := False
+
+func VarIsByRef(v: Variant): Bool
+  Result := (v.VType and varByRef) != 0
+
+func VarIsEmpty(v: Variant): Bool
+  Result := v.VType = varEmpty
+
+func VarCheckEmpty(v: Variant)
+  if VarIsEmpty(v) then raise new EVariantError('Variant is empty')
+
+func VarIsNull(v: Variant): Bool
+  Result := v.VType = varNull
+
+func VarIsClear(v: Variant): Bool
+  var t := v.VType and varTypeMask
+  Result := (t = varEmpty) or (((t = varDispatch) or (t = varUnknown)) and (v.VObject = nil))
+
+func VarIsCustom(v: Variant): Bool
+  Result := False
+
+func VarIsOrdinal(v: Variant): Bool
+  Result := (v.VType and varTypeMask) in OrdinalVarTypes
+
+func VarIsFloat(v: Variant): Bool
+  Result := (v.VType and varTypeMask) in FloatVarTypes
+
+func VarIsNumeric(v: Variant): Bool
+  Result := VarIsOrdinal(v) or VarIsFloat(v)
+
+func VarIsStr(v: Variant): Bool
+  var t := v.VType and varTypeMask
+  Result := (t = varOleStr) or (t = varString) or (t = varUString)
+
+func VarIsBool(v: Variant): Bool
+  Result := (v.VType and varTypeMask) = varBoolean
+
+func VarIsEmptyParam(v: Variant): Bool
+  Result := (v.VType = varError) and (v.VError = VAR_PARAMNOTFOUND)
+
+func VarIsError(v: Variant; ref code: Int32): Bool
+  Result := v.VType = varError
+  if Result then code := v.VError
+
+func VarIsError(v: Variant): Bool
+  Result := v.VType = varError
+
+func VarTypeAsText(vt: UInt16): String
+  Result := __VarTypeText(vt)
+
+func VarTypeIsValidArrayType(vt: UInt16): Bool
+  Result := (vt in [varSmallInt, varInteger, varSingle, varDouble, varDate, varCurrency, varOleStr, varDispatch, varError,
+    varBoolean, varVariant, varUnknown, varShortInt, varByte, varWord, varLongWord]) or (vt = varInt64) or (vt = varQWord)
+
+func VarTypeIsValidElementType(vt: UInt16): Bool
+  var t := vt and ((varByRef or varArray) xor $FFFF)
+  Result := (t = varEmpty) or (t = varNull) or VarTypeIsValidArrayType(t)
+
+// -- conversion ------------------------------------------------------------------
+func VarAsType(v: Variant; vt: UInt16): Variant
+  Result := __VarConvert(v, vt)
+
+func VarCast(ref dest: Variant; source: Variant; vt: Int32)
+  dest := __VarConvert(source, UInt16(vt))
+
+func VarAsError(code: Int32): Variant
+  Result.VType  := varError
+  Result.VError := code
+
+func VarToStrDef(v: Variant; def: String): String
+  if v.VType = varNull then
+    Result := def
+  else
+    Result := __VarText(v)
+
+func VarToStr(v: Variant): String
+  Result := VarToStrDef(v, NullAsStringValue)
+
+func VarToWideStr(v: Variant): UnicodeString
+  Result := system::__ToWide(VarToStr(v))
+
+func VarToWideStrDef(v: Variant; def: UnicodeString): UnicodeString
+  if v.VType = varNull then
+    Result := def
+  else
+    Result := system::__ToWide(__VarText(v))
+
+func VarToUnicodeStr(v: Variant): UnicodeString
+  Result := VarToWideStr(v)
+
+func VarToUnicodeStrDef(v: Variant; def: UnicodeString): UnicodeString
+  Result := VarToWideStrDef(v, def)
+
+func VarToDateTime(v: Variant): Double
+  if VarIsStr(v) then return StrToDateTime(__VarText(v))
+  Result := Double(__VarConvert(v, varDate).VDate)
+
+func VarFromDateTime(d: Double): Variant
+  Result.VType := varDate
+  Result.VDate := d
+
+func VarClear(ref v: Variant)
+  v := Unassigned()
+
+func SetClearVarToEmptyParam(ref v: Variant)
+  v := VarAsError(VAR_PARAMNOTFOUND)
+
+func VarCopyNoInd(ref dest: Variant; source: Variant)
+  dest := source
+
+// -- comparison ------------------------------------------------------------------
+func _Nothing(v: Variant): Bool
+  Result := (v.VType = varEmpty) or (v.VType = varNull)
+
+func VarInRange(v, low_, high_: Variant): Bool
+  Result := (v >= low_) and (v <= high_)
+
+func VarEnsureRange(v, low_, high_: Variant): Variant
+  if v > high_ then return high_
+  if v < low_ then return low_
+  Result := v
+
+func VarSameValue(a, b: Variant): Bool
+  if _Nothing(a) then
+    Result := a.VType = b.VType
+  elif _Nothing(b) then
+    Result := False
+  else
+    Result := a = b
+
+func VarCompareValue(a, b: Variant): TVariantRelationship
+  Result := vrNotEqual
+  if _Nothing(a) and (a.VType = b.VType) then return vrEqual
+  if _Nothing(a) or _Nothing(b) then return Result
+  if a = b then
+    Result := vrEqual
+  elif a > b then
+    Result := vrGreaterThan
+  else
+    Result := vrLessThan
+
+func VarSupports(v: Variant; iid: TGUID): Bool
+  Result := (v.VObject != nil) and Supports(v.VObject, iid)
+
+// -- arrays ----------------------------------------------------------------------
+func _ArrayOf(v: Variant): TVariantArray
+  if v.FArray = nil then VarInvalidArgError()
+  Result := v.FArray
+
+func VarArrayCreate(bounds: array of Int; vt: UInt16): Variant
+  if not VarTypeIsValidArrayType(vt) or (bounds.Len() = 0) or (bounds.Len() % 2 = 1) then VarArrayCreateError()
+  var a := new TVariantArray()
+  a.ItemType := vt
+  var n := bounds.Len() div 2
+  var total: Int := 1
+  a.Lo.SetLen(n)
+  a.Len.SetLen(n)
+  for (var i := 0; i <= n-1; i += 1) do
+    a.Lo[i]  := bounds[2*i]
+    a.Len[i] := bounds[2*i+1] - bounds[2*i] + 1
+    if a.Len[i] < 0 then VarArrayCreateError()
+    total *= a.Len[i]
+  a.Items.SetLen(total)
+  if vt != varVariant then
+    var zero := Unassigned()
+    if vt = varOleStr then zero := __VarConvert('', vt)
+    if (vt != varOleStr) and (vt != varDispatch) and (vt != varUnknown) then zero := __VarConvert(0, vt)
+    for (var i := 0; i <= total-1; i += 1) do a.Items[i] := zero
+  Result.VType  := vt or varArray
+  Result.FArray := a
+  Result.VArray := Pointer(a)
+
+func VarArrayOf(values: array of Variant): Variant
+  Result := VarArrayCreate([0, values.Len() - 1], varVariant)
+  for (var i := 0; i <= values.High(); i += 1) do Result.FArray.Items[i] := values[i]
+
+func VarIsArray(v: Variant): Bool
+  Result := (v.VType and varArray) != 0
+
+func VarIsArray(v: Variant; resolveByRef: Bool): Bool
+  Result := VarIsArray(v)
+
+func VarArrayDimCount(v: Variant): Int32
+  Result := (if(v.FArray = nil) 0 else Int32(v.FArray.Lo.Len()))
+
+func VarArrayLowBound(v: Variant; dim: Int32): Int32
+  var a := _ArrayOf(v)
+  if (dim < 1) or (dim > a.Lo.Len()) then VarBadIndexError()
+  Result := Int32(a.Lo[dim-1])
+
+func VarArrayHighBound(v: Variant; dim: Int32): Int32
+  var a := _ArrayOf(v)
+  if (dim < 1) or (dim > a.Lo.Len()) then VarBadIndexError()
+  Result := Int32(a.Lo[dim-1] + a.Len[dim-1] - 1)
+
+// how many bytes an item has in the memory VarArrayLock gives
+func _ItemSize(vt: UInt16): Int
+  Result := 0
+  switch vt of
+    case varShortInt, varByte: Result := 1
+    case varSmallInt, varWord, varBoolean: Result := 2
+    case varInteger, varLongWord, varSingle, varError: Result := 4
+    case varDouble, varCurrency, varDate, varInt64, varQWord: Result := 8
+
+// between the items and that memory. (Their fields share one place.)
+func _MoveItems(a: TVariantArray; toRaw: Bool)
+  var size := _ItemSize(a.ItemType)
+  for (var i := 0; i <= a.Items.High(); i += 1) do
+    if toRaw then
+      if a.ItemType = varBoolean then
+        a.Raw[i*size] := Ord(a.Items[i].VBoolean)
+      else
+        Move(a.Items[i].VInt64, a.Raw[i*size], size)
+    else
+      if a.ItemType = varBoolean then
+        a.Items[i].VBoolean := a.Raw[i*size] != 0
+      else
+        Move(a.Raw[i*size], a.Items[i].VInt64, size)
+
+// The items as an array in memory, as Pascal has it; of Variants (and of what
+// has no plain memory) that is the variants. VarArrayUnlock takes over what
+// was written to it.
+func VarArrayLock(v: Variant): Pointer
+  var a := _ArrayOf(v)
+  var size := _ItemSize(a.ItemType)
+  a.Locks += 1
+  if a.Items.Len() = 0 then return nil
+  if size = 0 then return Addr(a.Items[0])
+  if a.Locks = 1 then
+    a.Raw.SetLen(size * a.Items.Len())
+    _MoveItems(a, True)
+  Result := Addr(a.Raw[0])
+
+func VarArrayUnlock(v: Variant)
+  var a := _ArrayOf(v)
+  if a.Locks = 0 then VarUnexpectedError()
+  a.Locks -= 1
+  if (a.Locks = 0) and (a.Raw.Len() > 0) then
+    _MoveItems(a, False)
+    a.Raw.SetLen(0)
+
+func VarArrayRef(v: Variant): Variant
+  if v.FArray = nil then VarInvalidArgError(v.VType)
+  Result := v
+
+// -- errors ----------------------------------------------------------------------
+func VarCastError()
+  raise new EVariantTypeCastError('Invalid variant type cast')
+
+func VarCastError(source, dest: UInt16)
+  raise new EVariantTypeCastError('Could not convert variant of type (' + VarTypeAsText(source) + ') into type (' + VarTypeAsText(dest) + ')')
+
+func VarCastErrorOle(source: UInt16)
+  raise new EVariantTypeCastError('Could not convert variant of type (' + VarTypeAsText(source) + ') into type (' + VarTypeAsText(varOleStr) + ')')
+
+func VarInvalidOp()
+  raise new EVariantInvalidOpError('Invalid variant operation')
+
+func VarInvalidNullOp()
+  raise new EVariantInvalidNullOpError('Invalid NULL variant operation')
+
+func VarBadTypeError()
+  raise new EVariantBadVarTypeError('Invalid variant type')
+
+func VarOverflowError()
+  raise new EVariantOverflowError('Variant overflow')
+
+func VarOverflowError(source, dest: UInt16)
+  raise new EVariantOverflowError('Overflow while converting variant of type (' + VarTypeAsText(source) + ') into type (' + VarTypeAsText(dest) + ')')
+
+func VarBadIndexError()
+  raise new EVariantBadIndexError('Variant array bounds error')
+
+func VarArrayLockedError()
+  raise new EVariantArrayLockedError('Variant array locked')
+
+func VarNotImplError()
+  raise new EVariantNotImplError('Operation not supported')
+
+func VarOutOfMemoryError()
+  raise new EVariantOutOfMemoryError('Variant operation ran out memory')
+
+func VarInvalidArgError()
+  raise new EVariantInvalidArgError('Invalid argument')
+
+func VarInvalidArgError(vt: UInt16)
+  raise new EVariantInvalidArgError('Invalid argument: ' + VarTypeAsText(vt))
+
+func VarUnexpectedError()
+  raise new EVariantUnexpectedError('Unexpected variant error')
+
+func VarRangeCheckError(vt: UInt16)
+  raise new EVariantRangeCheckError('Range check error for variant of type (' + VarTypeAsText(vt) + ')')
+
+func VarRangeCheckError(source, dest: UInt16)
+  raise new EVariantRangeCheckError('Range check error while converting variant of type (' + VarTypeAsText(source) + ') into type (' + VarTypeAsText(dest) + ')')
+
+func VarArrayCreateError()
+  raise new EVariantArrayCreateError('Variant array cannot be created')
+
+initialization
+EmptyParam := VarAsError(VAR_PARAMNOTFOUND)

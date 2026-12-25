@@ -85,13 +85,7 @@ type
     FFound: TStringArray
     FNext: Int32
 
-type EExternal    = class(Exception)
 type EIntError    = class(EExternal)
-type EMathError   = class(EExternal)
-type EInvalidOp   = class(EMathError)
-type EZeroDivide  = class(EMathError)
-type EOverflow    = class(EMathError)
-type EUnderflow   = class(EMathError)
 type EInOutError  = class(Exception)
   var ErrorCode: Int32
 type EOSError     = class(Exception)

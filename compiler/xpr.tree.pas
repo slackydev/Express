@@ -633,6 +633,7 @@ type
     SpecializeResType: string;
     ExplicitTypeParams: XTypeArray;  // from Compare<Int>(...) syntax
     PropertyAccess: Boolean;
+    PropertyWrite: Boolean;   // of an indexed one: v[1, 2] := x is no read of v[1, 2, x]
     FStaticChecked: Boolean;    // StaticRewrite ran
     FStaticNode: XTree_Node;    // Len/High/Low of a static array: its constant
 
@@ -1058,12 +1059,14 @@ type
     ViaSetOpOnRight: Boolean; // the set is the right operand (a >= b is b <= a)
     FScaledPtr: Boolean;      // Pascal p + n: the step is being compiled scaled
     RealDiv: Boolean;         // Lape's `/`: of two integers it is a Double, `div` is not
+    WordDiv: Boolean;         // Pascal's `div`: an `operator div` goes before an `operator /`
 
     constructor Create(Operation:EOperator; ALeft, ARight: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     function ToString(offset:string=''): string; override;
 
     function RedefineConstant(A,B: XTree_Node): Boolean;
     procedure NodeTypeHint(A,B: XTree_Node);
+    function OperatorFor(AOP: EOperator; L, R: XType): TXprVar;
     function IsTextTimes(): Boolean;
     procedure HintMixedSignedness(LeftType, RightType: XType);
     procedure HintConstantCompare(LeftType, RightType: XType);
@@ -2969,6 +2972,7 @@ end;
 
 
 function HostRoutineValue(ctx: TCompilerContext; const V: TXprVar; DocPos: TDocPos): TXprVar; forward;
+procedure FitVariantLiteral(Node: XTree_Node; Target: XType); forward;
 
 function XTree_Identifier.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
@@ -7696,7 +7700,10 @@ var
       begin
         if not XType_Set(P).ElemAccepts(Elems[k].ResType()) then Exit;
       end
-      else if not Item.CanAssign(Elems[k].ResType()) then Exit;
+      else if not Item.CanAssign(Elems[k].ResType()) and
+              // an array of Variant: by its `operator :=`
+              ((pass = 0) or not (Item is XType_Record) or
+               (ctx.ResolveMethod(OperatorFuncName(op_Asgn), [Item, Elems[k].ResType()], nil, nil, [], FDocPos) = NullResVar)) then Exit;
     end;
     Result := True;
   end;
@@ -8516,7 +8523,12 @@ begin
     if SelfExpr.ResType = nil then
       ctx.RaiseException('Self expression has no type', SelfExpr.FDocPos);
 
-    Func := ctx.ResolveMethod(XTree_Identifier(Method).Name, Arguments, SelfExpr.ResType(), rettype, ExplicitTypeParams, SelfExpr.FDocPos, ArgNames);
+    ctx.WritesProperty := PropertyWrite;
+    try
+      Func := ctx.ResolveMethod(XTree_Identifier(Method).Name, Arguments, SelfExpr.ResType(), rettype, ExplicitTypeParams, SelfExpr.FDocPos, ArgNames);
+    finally
+      ctx.WritesProperty := False;
+    end;
   end
   else
     Func := ctx.ResolveMethod(XTree_Identifier(Method).Name, Arguments, nil, rettype, ExplicitTypeParams, Self.FDocPos, ArgNames);
@@ -8871,6 +8883,8 @@ var
       if (FuncType.Params[paramIndex] is XType_Array) and
          (SafeResType(resolvedArgs[i]) is XType_StaticArray) then
         resolvedArgs[i] := XTree_StaticView.Create(resolvedArgs[i], ctx, resolvedArgs[i].FDocPos);
+
+      FitVariantLiteral(resolvedArgs[i], FuncType.Params[paramIndex]);
 
       // we might need it as l-value (index for example)
       if (FuncType.Passing[paramIndex] = pbRef){ and (resolvedArgs[i] is XTree_Index)} then
@@ -9659,10 +9673,11 @@ begin
 
 
   // -- Array default property -------------------------------------------------
-  // Class[x,y]
+  // Class[x,y], and a record that has an `__index__`
   // This single rewrite solves both read and write properties. But can only do
   // so in the presence of a read property
-  if (exprType is XType_Class) then
+  if (exprType is XType_Class) or
+     ((exprType is XType_Record) and (ctx.ResolveMethod('__index__', GetIndicesTypes(), exprType, nil, [], FDocPos) <> NullResVar)) then
   begin
     func := ctx.ResolveMethod( '__index__', GetIndicesTypes(), exprType, nil, [], FDocPos);
 
@@ -12190,6 +12205,16 @@ begin
     if leftType = nil then
       ctx.RaiseExceptionFmt('Left operand of unary operator has no resolved type', [OperatorToStr(OP)], Self.Left.FDocPos);
 
+    // operator - (x: TVec): TVec
+    if (leftType is XType_Record) and (OP in [op_Add, op_Sub, op_NOT, op_INV]) and
+       (ctx.ResolveMethod(OperatorFuncName(OP), [leftType], nil, nil, [], FDocPos) <> NullResVar) then
+    begin
+      FBound := XTree_Invoke.Create(XTree_Identifier.Create(OperatorFuncName(OP), ctx, FDocPos), [Self.Left], ctx, FDocPos);
+      FBound.FSettings := Self.FSettings;
+      FResType := FBound.ResType();
+      Exit(FResType);
+    end;
+
     case op of
       op_Addr:
         begin
@@ -12504,6 +12529,39 @@ begin
             not (Right.ResType().BaseType in XprCharTypes);
 end;
 
+// Pascal: a whole number put in a Variant has the smallest type that holds it
+procedure FitVariantLiteral(Node: XTree_Node; Target: XType);
+var
+  Value: Int64;
+  Typ: EExpressBaseType;
+begin
+  if not (Target is XType_Record) or (Node = nil) or (Target <> Node.FContext.GetType('Variant')) then Exit;
+  if (Node is XTree_UnaryOp) and (XTree_UnaryOp(Node).OP = op_Sub) then Node := XTree_UnaryOp(Node).Left;
+  if not (Node is XTree_Int) or XTree_Int(Node).IsUnsigned or (Node.ResType().BaseType <> xtInt64) then Exit;
+  Value := XTree_Int(Node).Value;
+  if      Value <= High(Int8)   then Typ := xtInt8
+  else if Value <= High(UInt8)  then Typ := xtUInt8
+  else if Value <= High(Int16)  then Typ := xtInt16
+  else if Value <= High(UInt16) then Typ := xtUInt16
+  else if Value <= High(Int32)  then Typ := xtInt32
+  else if Value <= High(UInt32) then Typ := xtUInt32
+  else Exit;
+  XTree_Int(Node).SetExpectedType(Typ);
+end;
+
+// The declared `operator` that takes these two, or NullResVar
+function XTree_BinaryOp.OperatorFor(AOP: EOperator; L, R: XType): TXprVar;
+begin
+  Result := NullResVar;
+  if OperatorFuncName(AOP) = '' then Exit;
+  if WordDiv and (AOP = op_DIV) then
+    Result := ctx.ResolveMethod(DIV_OPERATOR, [L, R], nil, nil, [], FDocPos);
+  if Result = NullResVar then
+    Result := ctx.ResolveMethod(OperatorFuncName(AOP), [L, R], nil, nil, [], FDocPos);
+  if (Result = NullResVar) and (AOP = op_DIV) then
+    Result := ctx.ResolveMethod(DIV_OPERATOR, [L, R], nil, nil, [], FDocPos);
+end;
+
 function XTree_BinaryOp.ResType(): XType;
 var
   leftType, rightType: XType;
@@ -12511,22 +12569,10 @@ var
 
   function TryBinaryOverload(OP: EOperator; const Left, Right: XType): XType;
   var
-    funcName: string;
     overload: TXprVar;
   begin
     Result := nil;
-    funcName := OperatorFuncName(OP);
-    if (funcName = '') then Exit;
-
-    // Look up in the current scope - no SelfType, args are (LHS type, RHS type).
-    overload := ctx.ResolveMethod(
-      funcName,
-      [Left, Right],
-      nil,           // no self
-      nil,           // any return type
-      [],
-      FDocPos
-    );
+    overload := OperatorFor(OP, Left, Right);
     if overload <> NullResVar then
       Result := XType_Method(overload.VarType).ReturnType;
   end;
@@ -12610,6 +12656,8 @@ begin
     end;
     if OP = op_ADD then TypeAddedList();
     if RealDiv then WidenRealDiv();
+    if Left.ResType() is XType_Record then FitVariantLiteral(Right, Left.ResType());
+    if Right.ResType() is XType_Record then FitVariantLiteral(Left, Right.ResType());
     NodeTypeHint(Left, Right);
     RedefineConstant(Left, Right);
     RedefineConstant(Right, Left);
@@ -12826,23 +12874,11 @@ var
 
   function TryBinaryOverload(OP: EOperator; const LV, RV: TXprVar; Dest: TXprVar): TXprVar;
   var
-    funcName: string;
     overload: TXprVar;
     stub0, stub1: XTree_VarStub;
   begin
     Result := NullResVar;
-    funcName := OperatorFuncName(OP);
-    if funcName = '' then Exit;
-
-    // Look up in the current scope - no SelfType, args are (LHS type, RHS type).
-    overload := ctx.ResolveMethod(
-      funcName,
-      [LV.VarType, RV.VarType],
-      nil,           // no self
-      nil,           // any return type
-      [],
-      FDocPos
-    );
+    overload := OperatorFor(OP, LV.VarType, RV.VarType);
     if overload = NullResVar then Exit;
 
     // Rewrite as a plain function call using VarStubs for the already-compiled vars.
@@ -12974,7 +13010,19 @@ begin
   // ---------------------------------------------------------------------------
   // short circuit logical operators
   if OP in [op_AND, op_OR] then
+  begin
+    // `operator and` of a record (a Variant): both sides are its arguments
+    if ((Left.ResType() is XType_Record) or (Right.ResType() is XType_Record)) and
+       (ctx.ResolveMethod(OperatorFuncName(OP), [Left.ResType(), Right.ResType()], nil, nil, [], FDocPos) <> NullResVar) then
+      with XTree_Invoke.Create(XTree_Identifier.Create(OperatorFuncName(OP), ctx, FDocPos), [Left, Right], ctx, FDocPos) do
+      try
+        FSettings := Self.FSettings;
+        Exit(Compile(Dest, []));
+      finally
+        Free;
+      end;
     Exit(DoShortCircuitOp());
+  end;
 
   // a set operator: ask the set
   if ViaSetOp <> '' then
@@ -13993,6 +14041,9 @@ begin
 
   if Left is XTree_Index then
   begin
+    // r[i] of a record with an `__index__`: the type of it names that
+    if SafeResType(XTree_Index(Left).Expr) is XType_Record then
+      Left.ResType();
     if XTree_Index(Left).Expr is XTree_Identifier then
     begin
       FunctionName := XTree_Identifier(XTree_Index(Left).Expr).Name;
@@ -14046,13 +14097,18 @@ begin
       PropArgTypes[High(PropArgTypes)] := Self.Right.ResType();
 
     // does it resolve to a method? then it is a method!
-    func := ctx.ResolveMethod(
-      FunctionName,
-      PropArgTypes,
-      PropSelfType,
-      nil, [],
-      FDocPos
-    );
+    ctx.WritesProperty := PropIndices <> nil;
+    try
+      func := ctx.ResolveMethod(
+        FunctionName,
+        PropArgTypes,
+        PropSelfType,
+        nil, [],
+        FDocPos
+      );
+    finally
+      ctx.WritesProperty := False;
+    end;
 
     // `x.Prop[i] := [1, 2]`: when no write takes what the list is by itself,
     // the list is what reading the property gives
@@ -14074,6 +14130,7 @@ begin
       with XTree_Invoke.Create(PropMethodNode, [], FContext, FDocPos) do
       try
         PropertyAccess := True;
+        PropertyWrite  := PropIndices <> nil;
         Args     := PropIndices + Self.Right;
         SelfExpr := PropSelfExpr;
         Result   := Compile(Dest, Flags);
@@ -14083,6 +14140,9 @@ begin
       Exit;
     end;
   end;
+
+  if (OP = op_Asgn) and ((Right is XTree_Int) or (Right is XTree_UnaryOp)) then
+    FitVariantLiteral(Right, Left.ResType());
 
   // -- Destructure List Assignment --------------------------------------------
   if Left is XTree_Destructure then
@@ -15986,6 +16046,7 @@ function XTree_BinaryOp.Copy(): XTree_Node;
 begin
   Result := XTree_BinaryOp.Create(Self.OP, Self.Left.Copy, Self.Right.Copy, FContext, FDocPos);
   XTree_BinaryOp(Result).RealDiv := Self.RealDiv;
+  XTree_BinaryOp(Result).WordDiv := Self.WordDiv;
   Result.FSettings := Self.FSettings;
 end;
 

@@ -455,3 +455,11 @@ type TFPCHeapStatus = record
 
 func GetFPCHeapStatus(): TFPCHeapStatus
   Result.CurrHeapUsed := 0
+
+// of SysUtils, for a Variant to raise (system/variant.pas)
+type EExternal    = class(Exception)
+type EMathError   = class(EExternal)
+type EInvalidOp   = class(EMathError)
+type EZeroDivide  = class(EMathError)
+type EOverflow    = class(EMathError)
+type EUnderflow   = class(EMathError)

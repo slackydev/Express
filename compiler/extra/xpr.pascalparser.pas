@@ -3497,6 +3497,7 @@ begin
       FuncName := AssignOperatorFuncName(CompoundToBinaryOp(TokenToOperatorArr[Current.Token]))
     else
       FuncName := OperatorFuncName(TokenToOperatorArr[Current.Token]);
+    if (Current.Token = tkDIV) and (Current.Value <> '/') then FuncName := DIV_OPERATOR;
     if FuncName = '' then
       FContext.RaiseException('Invalid operator overload', Doc);
     Next;
@@ -6114,6 +6115,7 @@ begin
       begin
         Left := XTree_BinaryOp.Create(AsOperator(op.Token), Left, Right, FContext, Doc);
         XTree_BinaryOp(Left).RealDiv := FLape and (op.Token = tkDIV) and (op.Value = '/');
+        XTree_BinaryOp(Left).WordDiv := (op.Token = tkDIV) and (op.Value <> '/');
       end;
     end;
   end;

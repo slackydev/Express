@@ -36,6 +36,8 @@ const
   // The namespace of all that Express itself provides: `system::X` is its X,
   // whatever a host or a script declares by that name
   SYSTEM_NS = 'system::';
+  // Pascal's `operator div`, where `operator /` is another
+  DIV_OPERATOR = '__IDIV__';
   // the same, for a routine that is called through the FFI. Its name is
   // `X:abi:consts`: see HostImport
   HOST_FFI_LIBRARY = '!hostffi';
@@ -349,6 +351,7 @@ type
     GenericTypeUnits: TStringToIntDict; // the same for GenericTypeMap
     // Precompiled units (xpr.unitfile)
     OnLoadUnit: TLoadUnitEvent;
+    WritesProperty: Boolean; // a property's write is looked for: ResolveMethod passes its reads over
     HasPascal: Boolean;  // what all Pascal source has is there already (a Pascal program)
     FRealDirs: array of record   // see RealPath
       Path, Real: string;
@@ -891,7 +894,7 @@ begin
     op_ADD:  Result := '__ADD__';
     op_SUB:  Result := '__SUB__';
     op_MUL:  Result := '__MUL__';
-    op_DIV:  Result := '__DIV__';
+    op_DIV:  Result := '__DIV__';   // `/`: see DIV_OPERATOR
     op_MOD:  Result := '__MOD__';
     op_POW:  Result := '__POW__';
     op_EQ:   Result := '__EQ__';
@@ -2909,6 +2912,7 @@ begin
 
   if M.TypeMethod <> HasSelf then Exit;
   if ArgCount > M.RealParamcount then Exit;
+  if WritesProperty and (M.AccessStyle = mtRead) then Exit;
 
   if (First <> nil) and (M.Passing[0] = pbRef) then
   begin

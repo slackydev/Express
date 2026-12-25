@@ -169,3 +169,22 @@ func __FormatWith(fmt: String; args: array of TVarRec; dec, group: String): Stri
 
 func Format(fmt: String; args: array of TVarRec): String
   Result := __FormatWith(fmt, args, '.', ',')
+
+// -- the items of a varArray value: v[1], v[1, 2] ----------------------------------
+property Variant.__index__(i: Int32): Variant
+  Result := VarArrayGet(self, [i])
+
+property Variant.__index__(i: Int32; value: Variant)
+  VarArrayPut(self, value, [i])
+
+property Variant.__index__(i, j: Int32): Variant
+  Result := VarArrayGet(self, [i, j])
+
+property Variant.__index__(i, j: Int32; value: Variant)
+  VarArrayPut(self, value, [i, j])
+
+property Variant.__index__(i, j, k: Int32): Variant
+  Result := VarArrayGet(self, [i, j, k])
+
+property Variant.__index__(i, j, k: Int32; value: Variant)
+  VarArrayPut(self, value, [i, j, k])
