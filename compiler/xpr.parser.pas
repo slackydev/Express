@@ -849,6 +849,7 @@ end;
 function TParser.ParseStaticArrayType(AllowUntyped: Boolean): XType;
 var
   Los, Counts: array of Int64;
+  IndexNames: TStringArray;
   Lo, Hi: Int64;
   k: Int32;
 
@@ -865,8 +866,22 @@ var
 
 begin
   Consume(tkLSQUARE);
-  Los := nil; Counts := nil;
+  Los := nil; Counts := nil; IndexNames := nil;
   repeat
+    // array[Bool] of T, array[TColor] of T: an item for each value
+    SetLength(IndexNames, Length(Los) + 1);
+    if Current.Token = tkIDENT then
+    begin
+      Lo := 0;
+      Hi := 0;
+      // (a type that is declared later has its bounds filled in by then)
+      if not OrdinalBounds(FContext.GetType(Current.Value), Lo, Hi) then
+        IndexNames[High(IndexNames)] := Current.Value;
+      Next();
+      SetLength(Los, Length(Los) + 1); Los[High(Los)] := Lo;
+      SetLength(Counts, Length(Counts) + 1); Counts[High(Counts)] := Hi - Lo + 1;
+      Continue;
+    end;
     Lo := Bound();
     if NextIf(tkDOTDOT) then
     begin
@@ -890,6 +905,7 @@ begin
   for k := High(Counts) downto 0 do
   begin
     Result := XType_StaticArray.Create(Result, Los[k], Counts[k]);
+    XType_StaticArray(Result).IndexTypeName := IndexNames[k];
     FContext.AddManagedType(Result);
   end;
 end;
@@ -1358,6 +1374,13 @@ begin
           Branches.Add(CurrentBranch);
         end;
 
+      tkKW_ELSE: // also as one of the labels
+        begin
+          Next();
+          ElseBody := ParseBlockAsExprList(caseIndent);
+          Break;
+        end;
+
       tkNEWLINE, tkSEMI:
         Next();
     else
@@ -1365,7 +1388,7 @@ begin
     end;
   end;
 
-  if (Current.Token = tkKW_ELSE) and (CurrentIndent() = myIndent) then
+  if (ElseBody = nil) and (Current.Token = tkKW_ELSE) and (CurrentIndent() = myIndent) then
   begin
     Next(); // consume 'else'
     ElseBody := ParseBlockAsExprList(myIndent);
