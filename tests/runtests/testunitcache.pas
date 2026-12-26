@@ -825,7 +825,7 @@ end;
 // put another function in the place of one, and calls that one then.
 procedure TestImports();
 const
-  LIBC = {$IFDEF WINDOWS}'msvcrt.dll'{$ELSE}'libc.so.6'{$ENDIF};
+  LIBC = {$IFDEF WINDOWS}'msvcrt.dll'{$ELSE}{$IFDEF DARWIN}'libSystem.B.dylib'{$ELSE}'libc.so.6'{$ENDIF}{$ENDIF};
   MAIN: array[0..5] of string = (
     'import ''native.xpr'' as *',
     'var d := Divided(17, 5)', // it returns a record

@@ -86,7 +86,11 @@ const
   {$IFDEF WINDOWS}
   FFI_LIBNAME = 'libffi-8.dll';
   {$ELSE}
+  {$IFDEF DARWIN}
+  FFI_LIBNAME = '/usr/lib/libffi.dylib'; // part of macOS
+  {$ELSE}
   FFI_LIBNAME = 'libffi.so.8';
+  {$ENDIF}
   {$ENDIF}
 
 

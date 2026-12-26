@@ -1,0 +1,200 @@
+// Spike: a macOS window, drawn with Core Graphics and Core Text, all of it Express over FFI.
+// The UI has the main thread; the "main body" of the script runs on a worker.
+type TRect = record
+  x, y, w, h: Double
+type PPtr = ^Pointer
+
+@native('/usr/lib/libobjc.A.dylib::objc_getClass')
+func Cls(name: Pointer): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::sel_registerName')
+func SelC(name: Pointer): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_allocateClassPair')
+func NewClass(super, name: Pointer; extra: Int): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_registerClassPair')
+func RegClass(c: Pointer); cdecl
+@native('/usr/lib/libobjc.A.dylib::class_addMethod')
+func AddMethod(c, sel, imp, types: Pointer): UInt8; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func Msg(o, sel: Pointer): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgP(o, sel, a: Pointer): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgI(o, sel: Pointer; a: Int): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgD(o, sel: Pointer; a: Double): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgPP(o, sel, a, b: Pointer): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgIP(o, sel: Pointer; a: Int; b: Pointer): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgPB(o, sel, a: Pointer; b: UInt8): UInt8; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgR(o, sel: Pointer; r: TRect): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgRP(o, sel: Pointer; r: TRect; p: Pointer): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgWin(o, sel: Pointer; r: TRect; style, backing: Int; defer: UInt8): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgNext(o, sel: Pointer; mask: Int; date, mode: Pointer; dequeue: UInt8): Pointer; cdecl
+
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextSetRGBFillColor')
+func CGFill(c: Pointer; r, g, b, a: Double); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextFillRect')
+func CGRect(c: Pointer; r: TRect); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGPathCreateWithRoundedRect')
+func CGRound(r: TRect; cw, ch: Double; t: Pointer): Pointer; cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextAddPath')
+func CGAdd(c, p: Pointer); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextFillPath')
+func CGFillPath(c: Pointer); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGPathRelease')
+func CGPathFree(p: Pointer); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextSetTextPosition')
+func CGTextPos(c: Pointer; x, y: Double); cdecl
+@native('/System/Library/Frameworks/CoreText.framework/CoreText::CTFontCreateUIFontForLanguage')
+func CTFont(kind: Int32; size: Double; lang: Pointer): Pointer; cdecl
+@native('/System/Library/Frameworks/CoreText.framework/CoreText::CTLineCreateWithAttributedString')
+func CTLine(s: Pointer): Pointer; cdecl
+@native('/System/Library/Frameworks/CoreText.framework/CoreText::CTLineDraw')
+func CTDraw(l, c: Pointer); cdecl
+@native('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation::CFRelease')
+func CFRelease(p: Pointer); cdecl
+
+func Sel(s: String): Pointer => SelC(Pointer(s))
+func Class_(s: String): Pointer => Cls(Pointer(s))
+func NS(s: String): Pointer => MsgP(Class_('NSString'), Sel('stringWithUTF8String:'), Pointer(s))
+
+type TProc = lambda()
+type TMsg = class
+  var fn: TProc
+  var done: Int32
+
+type TUI = class
+  var app, win, view, font, attrs: Pointer
+  var cs: TCriticalSection
+  var q: array of TMsg
+  var text: String
+  var quit: Bool
+  var paints, wakes, syncs: Int
+  var paintMs: Double
+
+  func Draw()
+    var t := MarkTime()
+    var c := Msg(Msg(Class_('NSGraphicsContext'), Sel('currentContext')), Sel('CGContext'))
+    var r: TRect := [0.0, 0.0, 800.0, 240.0]
+    CGFill(c, 0.118, 0.122, 0.133, 1)
+    CGRect(c, r)
+    var s := MsgPP(Msg(Class_('NSAttributedString'), Sel('alloc')), Sel('initWithString:attributes:'), NS(self.text), self.attrs)
+    var line := CTLine(s)
+    for (var i := 0; i < 40; i += 1) do
+      var b: TRect := [12.0 + 98.0*(i % 8), 12.0 + 44.0*(i div 8), 90.0, 32.0]
+      CGFill(c, 0.298, 0.553, 1, 1)
+      var p := CGRound(b, 6, 6, nil)
+      CGAdd(c, p)
+      CGFillPath(c)
+      CGPathFree(p)
+      CGTextPos(c, b.x + 14, b.y + 11)
+      CTDraw(line, c)
+    CFRelease(line)
+    Msg(s, Sel('release'))
+    self.paints += 1
+    self.paintMs += MarkTime() - t
+
+  func Post(f: TProc): TMsg
+    Result := new TMsg()
+    Result.fn := f
+    self.cs.Lock()
+    self.q.Append(Result)
+    self.cs.Unlock()
+    // the same as a performSelectorOnMainThread: wakes the event loop from any thread
+    MsgPP3(self.view, Sel('performSelectorOnMainThread:withObject:waitUntilDone:'), Sel('xprWake'), nil, 0)
+
+  func Sync(f: TProc)
+    var m := self.Post(f)
+    while AtomicLoad(m.done) = 0 do Sleep(0)
+
+  func Drain()
+    self.wakes += 1
+    var mine: array of TMsg
+    self.cs.Lock()
+    mine := self.q
+    var fresh: array of TMsg
+    self.q := fresh
+    self.cs.Unlock()
+    for var m in mine do
+      m.fn()
+      AtomicStore(m.done, 1)
+
+  func SetText()
+    self.syncs += 1
+    self.text := 'Run ' + self.syncs.ToStr()
+    MsgI(self.view, Sel('setNeedsDisplay:'), 1)
+    Msg(self.view, Sel('displayIfNeeded'))
+
+  func Shot()
+    var r: TRect := [0.0, 0.0, 800.0, 240.0]
+    var rep := MsgR(self.view, Sel('bitmapImageRepForCachingDisplayInRect:'), r)
+    MsgRP(self.view, Sel('cacheDisplayInRect:toBitmapImageRep:'), r, rep)
+    var data := MsgIP(rep, Sel('representationUsingType:properties:'), 4, Msg(Class_('NSDictionary'), Sel('dictionary')))
+    print 'png saved', MsgPB(data, Sel('writeToFile:atomically:'), NS('/tmp/window.png'), 0)
+
+  func Close()
+    self.quit := True
+
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgPP3(o, sel, a, b: Pointer; c: UInt8): Pointer; cdecl
+
+var ui := new TUI()
+ui.cs := ui.cs.Create()
+ui.text := 'Start'
+
+// A callback cannot take a record by value yet. On ARM64 four doubles arrive in the same registers.
+func DrawRect(o, sel: Pointer; x, y, w, h: Double); cdecl
+  ref ui
+  ui.Draw()
+func Wake(o, sel, arg: Pointer); cdecl
+  ref ui
+  ui.Drain()
+
+func Body(x: Int)
+  ref ui
+  Sleep(1500)
+  var w0 := ui.wakes
+  Sleep(700)
+  print 'wakes while idle for 700 ms:', ui.wakes - w0
+  var t := MarkTime()
+  for (var i := 0; i < 200; i += 1) do ui.Sync(addr(ui.SetText))
+  print 'Sync ms incl. repaint:', (MarkTime()-t)/200, 'count', ui.syncs
+  ui.Sync(addr(ui.Shot))
+  ui.Sync(addr(ui.Close))
+
+print 'AppKit', LoadLib('/System/Library/Frameworks/AppKit.framework/AppKit') != 0
+Msg(Msg(Class_('NSAutoreleasePool'), Sel('alloc')), Sel('init'))
+ui.app := Msg(Class_('NSApplication'), Sel('sharedApplication'))
+MsgI(ui.app, Sel('setActivationPolicy:'), 0)
+Msg(ui.app, Sel('finishLaunching'))
+
+var kl := NewClass(Class_('NSView'), Pointer('XprView'), 0)
+print 'methods', AddMethod(kl, Sel('drawRect:'), addr(DrawRect), Pointer('v@:{CGRect={CGPoint=dd}{CGSize=dd}}')), AddMethod(kl, Sel('xprWake'), addr(Wake), Pointer('v@:@'))
+RegClass(kl)
+
+var frame: TRect := [100.0, 100.0, 800.0, 240.0]
+ui.win := MsgWin(Msg(Class_('NSWindow'), Sel('alloc')), Sel('initWithContentRect:styleMask:backing:defer:'), frame, 15, 2, 0)
+frame.x := 0
+frame.y := 0
+ui.view := MsgR(Msg(kl, Sel('alloc')), Sel('initWithFrame:'), frame)
+MsgP(ui.win, Sel('setContentView:'), ui.view)
+ui.font := CTFont(2, 14, nil)
+ui.attrs := Msg(MsgPP(Class_('NSDictionary'), Sel('dictionaryWithObject:forKey:'), ui.font, NS('NSFont')), Sel('retain'))
+MsgP(ui.win, Sel('makeKeyAndOrderFront:'), nil)
+
+var body := ThreadSpawn(Body, 0)
+var mode := Msg(NS('kCFRunLoopDefaultMode'), Sel('retain'))
+while not ui.quit do
+  var pool := Msg(Msg(Class_('NSAutoreleasePool'), Sel('alloc')), Sel('init'))
+  // waits here without using the CPU; the date only bounds the test
+  var ev := MsgNext(ui.app, Sel('nextEventMatchingMask:untilDate:inMode:dequeue:'), -1, MsgD(Class_('NSDate'), Sel('dateWithTimeIntervalSinceNow:'), 0.5), mode, 1)
+  if ev != nil then MsgP(ui.app, Sel('sendEvent:'), ev)
+  Msg(pool, Sel('drain'))
+ThreadJoin(body)
+print 'paints', ui.paints, 'ms per paint (40 buttons):', ui.paintMs / ui.paints
