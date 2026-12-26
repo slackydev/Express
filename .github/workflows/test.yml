@@ -99,6 +99,7 @@ jobs:
           ls -t | head -5
           sw_vers; file debug || true
           (./debug .github/spike/mac.xpr < /dev/null) 2>&1 | tr -d '\000' | tail -40
+          for f in layout pixels; do (./debug .github/spike/$f.xpr < /dev/null) 2>&1 | tr -d "\000" | grep "ms:\|rror"; done
           ls -la /tmp/window.png
 
       - uses: actions/upload-artifact@v4
