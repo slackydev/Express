@@ -51,12 +51,6 @@ jobs:
             fpclazup-lazcommit: 81a57f493bb83fb7109d121aaf71e8a2dae4d18f # 4.4
             fpclazup-fpccommit: 148b153fae26321e36bd08649d6d5d13114de24c # trunk
 
-          - name: macOS arm64
-            runs-on: macos-15
-            fpclazup-url: https://github.com/LongDirtyAnimAlf/Reiniero-fpcup/releases/download/v2.4.0g/fpclazup-aarch64-darwin
-            fpclazup-lazcommit: 98f9c7a7a102139e43b39050ebbb5c48d805f59f # 4.4
-            fpclazup-fpccommit: d3a5f442eeff766a60cd7177536a9db7cc54875c # 3.2.4
-
           # - name: Linux arm64 (TRUNK)
           #   runs-on: ubuntu-24.04-arm
           #   fpclazup-url: https://github.com/LongDirtyAnimAlf/Reiniero-fpcup/releases/download/v2.4.0g/fpclazup-aarch64-linux
@@ -90,23 +84,6 @@ jobs:
         run: |
           cd tests/runtests/
           ./runtests*
-
-      - name: SPIKE, not to be merged
-        if: always() && runner.os == 'macOS'
-        run: |
-          sed -e 's/-OpCOREAVX2//' -e 's/-dStaticFFI//' main.lpi > spike.lpi
-          lazbuild spike.lpi | tail -5
-          ls -t | head -5
-          sw_vers; file debug || true
-          (./debug .github/spike/mac.xpr < /dev/null) 2>&1 | tr -d '\000' | tail -40
-          for f in layout pixels; do (./debug .github/spike/$f.xpr < /dev/null) 2>&1 | tr -d "\000" | grep "ms:\|rror"; done
-          ls -la /tmp/window.png
-
-      - uses: actions/upload-artifact@v4
-        if: always() && runner.os == 'macOS'
-        with:
-          name: mac-window
-          path: /tmp/window.png
 
   # FPC has no 64-to-32-bit setup for Linux in the action above, Debian has all of it
   linux32:

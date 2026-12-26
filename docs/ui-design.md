@@ -23,7 +23,7 @@ The rest is a proposal. The choices that shape the most work are listed under
 
 **What was tested.** The code here is Express as it is on 26 December 2026, unless it says
 otherwise. The three sample programs were compiled and run against a mock of the
-API. A test window was opened on Linux from Express alone; the same on macOS is being tested. See [What was measured](#what-was-measured).
+API. A test window was opened on Linux from Express alone. The same for macOS is written, but has not run yet. See [What was measured](#what-was-measured).
 
 ---
 
@@ -541,7 +541,7 @@ a chat program needs too, belong to the RTL.
 | Chains that keep their type | generic extension methods |
 | Nested array literals of different controls | |
 | Strings, arrays and objects shared between threads | counts are atomic; 40,000 objects through a locked queue arrived whole |
-| A window, its events and a wake-up, all through FFI | on Linux; macOS is being tested |
+| A window, its events and a wake-up, all through FFI | on Linux; written for macOS, not run yet |
 | Calls through a table of functions, as in COM | tried on Linux, with a table made in Express |
 | An exception in a C callback | raised after the C function returns |
 
@@ -593,9 +593,9 @@ macOS are done together from step 1, because a layer made for one system alone g
 **The editor comes early on purpose.** It uses text, scrolling, popups, style and speed at once. If it feels
 good, the rest is easier.
 
-**A step is done when it is done on all five platforms.** The CI builds and tests Express on each of them, and
-from step 1 it also opens a window on each and keeps a picture of it. What a machine can't judge, such as how typing
-and scrolling feel, needs somebody with a Mac now and then.
+**A step is done when it is done on all five platforms.** The CI tests Windows and Linux, 32 and 64-bit, on every
+push. GitHub's Macs are often not available, so macOS has a workflow that is started by hand. It has to pass before
+a step counts as done. How typing and scrolling feel needs somebody with a Mac now and then.
 
 **Where it goes wrong, if it does:**
 
