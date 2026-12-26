@@ -655,7 +655,7 @@ end;
 // A routine with a calling convention is a pointer that native code can call
 procedure TestCallbacks();
 const
-  LIBC = {$IFDEF WINDOWS}'msvcrt.dll'{$ELSE}'libc.so.6'{$ENDIF};
+  LIBC = {$IFDEF WINDOWS}'msvcrt.dll'{$ELSE}{$IFDEF DARWIN}'libSystem.B.dylib'{$ELSE}'libc.so.6'{$ENDIF}{$ENDIF};
 begin
   Report('cdecl routines as native pointers', RunOutput([
     'type',

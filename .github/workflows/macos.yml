@@ -1,0 +1,33 @@
+# Only by hand (Actions > macos > Run workflow): GitHub often has no free Mac
+# for a long time, and a push should not wait for one.
+name: macos
+
+on: workflow_dispatch
+
+jobs:
+  build:
+    name: macOS arm64
+    runs-on: macos-15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6.0.1
+
+      - name: Install Custom Lazarus
+        uses: ollydev/setup-lazarus@v4
+        with:
+          fpclazup-url: https://github.com/LongDirtyAnimAlf/Reiniero-fpcup/releases/download/v2.4.0g/fpclazup-aarch64-darwin
+          fpclazup-lazcommit: 98f9c7a7a102139e43b39050ebbb5c48d805f59f # 4.4
+          fpclazup-fpccommit: d3a5f442eeff766a60cd7177536a9db7cc54875c # 3.2.4
+
+      - name: Build
+        run: |
+          cd tests/runtests/
+          lazbuild runtests.lpi
+          lazbuild plugin/testplugin.lpi
+
+      - name: Test
+        run: |
+          cd tests/runtests/
+          ./runtests
