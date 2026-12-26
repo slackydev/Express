@@ -467,6 +467,9 @@ type
     //
     TypeIntrinsics: TIntrinsics;
     DelayedNodes: XNodeArray;
+    // routines of the prelude that are compiled if the program refers to them
+    SpareNodes: XNodeArray;
+    SpareFrom, SpareTo: Int32; // of these units
     //
     PatchPositions: specialize TArrayList<PtrInt>;
     BasicBlockID: SizeInt;
@@ -1038,6 +1041,9 @@ begin
   UnitFinalizers := nil;
   WithStack.Init([]);
   DelayedNodes :=[];
+  SpareNodes := nil;
+  SpareFrom := 0;
+  SpareTo := -1;
 
   ManagedNodes := nil;
   ManagedNodeCount := 0;
@@ -1122,6 +1128,9 @@ begin
   ManagedTypes.Free;
 
   DelayedNodes :=[];
+  SpareNodes := nil;
+  SpareFrom := 0;
+  SpareTo := -1;
 
   // from the end: a node that frees others takes them off the list itself
   while ManagedNodeCount > 0 do
@@ -7540,7 +7549,9 @@ initialization
     BaseTypeKeys[BaseTypeKeyOf] := XprCase(BT2S(BaseTypeKeyOf));
 
 finalization
-  FreeLiteralPool();
+  // (run by Express, objects in cycles go after this, and they hold uncounted
+  // references into the pool: there it is left)
+  {$IFNDEF EXPRESS}FreeLiteralPool();{$ENDIF}
   DoneCriticalSection(LiteralPoolLock);
 
 end.

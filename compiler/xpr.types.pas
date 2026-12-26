@@ -434,11 +434,17 @@ begin
 end;
 
 function Xprcase(const s: string): string;
-var i: SizeInt;
+var i, First: SizeInt;
 begin
   Result := s;
   // most names are lowercase already: no new string for them
-  for i := 1 to Length(s) do
+  First := 1;
+  while (First <= Length(s)) and not ((s[First] >= 'A') and (s[First] <= 'Z')) do
+    Inc(First);
+  if First > Length(s) then Exit;
+
+  UniqueString(Result); // (compiled by Express, a write is seen in s as well)
+  for i := First to Length(s) do
     if (s[i] >= 'A') and (s[i] <= 'Z') then
       Result[i] := Chr(Ord(s[i]) + 32);
 end;

@@ -1885,6 +1885,73 @@ begin
   end;
 end;
 
+// Most programs use little of FPC's System unit: a routine of it (of what
+// ImportPascalCompatModules adds) waits in SpareNodes, declared, until some
+// code refers to it.
+procedure PutAsideSpares(ctx: TCompilerContext);
+var
+  i, n: Int32;
+  Func: XTree_Function;
+begin
+  n := 0;
+  for i := 0 to High(ctx.DelayedNodes) do
+  begin
+    if ctx.DelayedNodes[i] is XTree_Function then
+    begin
+      Func := XTree_Function(ctx.DelayedNodes[i]);
+      if (Func.UnitID >= ctx.SpareFrom) and (Func.UnitID <= ctx.SpareTo) and
+         (UnitOfAddr(Func.MethodVar.Addr) = Func.UnitID) and
+         not (Func.SelfType is XType_Class) then // (those are called through the class)
+      begin
+        ctx.SpareNodes += Func;
+        Continue;
+      end;
+    end;
+    ctx.DelayedNodes[n] := ctx.DelayedNodes[i];
+    Inc(n);
+  end;
+  SetLength(ctx.DelayedNodes, n);
+end;
+
+// Compiles the spare routines that any code refers to, and those that they do
+procedure CompileSpares(Root: XTree_ExprList);
+var
+  ctx: TCompilerContext;
+  Next: Int32;
+  Spares: XNodeArray;
+
+  procedure LookIn(const Code: TInstructionList);
+  var
+    i, k, n: Int32;
+  begin
+    for i := 0 to Code.High do
+      for k := 0 to Code.Data[i].nArgs - 1 do
+        if (Code.Data[i].Args[k].Pos in [mpLocal, mpGlobal]) and (UnitOfAddr(Code.Data[i].Args[k].Arg) > 1) then
+          for n := 0 to High(Spares) do
+            if (Spares[n] <> nil) and (XTree_Function(Spares[n]).MethodVar.Addr = Code.Data[i].Args[k].Arg) then
+            begin
+              ctx.DelayedNodes += Spares[n];
+              Spares[n] := nil;
+              Break;
+            end;
+  end;
+
+begin
+  ctx := Root.ctx;
+  if Length(ctx.SpareNodes) = 0 then Exit;
+  Spares := ctx.SpareNodes;
+  ctx.SpareNodes := nil;
+
+  LookIn(ctx.Intermediate.Code); // the open section, the program's own
+  Next := 0;
+  while Next <= High(ctx.Sections) do
+  begin
+    if Next <> ctx.CurrentSection then LookIn(ctx.Sections[Next].Code);
+    Inc(Next);
+    if Next > High(ctx.Sections) then CompileDelayed(Root);
+  end;
+end;
+
 (*
   Finishes what was compiled before the program, the system library. So it
   comes out the same whatever the program is, and a precompiled unit can refer
@@ -1898,6 +1965,7 @@ begin
   Settings := ctx.FSettings; // Emit changes them
   Root := XTree_ExprList.Create(XNodeArray(nil), ctx, NoDocPos);
   try
+    PutAsideSpares(ctx);
     CompileDelayed(Root);
     Root.DelayedList := nil;
   finally
@@ -1991,6 +2059,7 @@ begin
   astnode.ctx.Emit(GetInstr(icRET, []), astnode.ctx.CurrentDocPos(), astnode.ctx.FSettings);
 
   CompileDelayed(astnode as XTree_ExprList);
+  CompileSpares(astnode as XTree_ExprList);
 
   astnode.ctx.PlaceUnits();
   astnode.ctx.FinishClasses();

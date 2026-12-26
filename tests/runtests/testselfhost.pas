@@ -24,9 +24,9 @@ const
   // What is kept with the compiled code. About 6 MB of it at JIT max.
   MAX_JIT = 20 * 1024 * 1024;
 
-  SourceDirs: array[0..6] of string = (
+  SourceDirs: array[0..5] of string = (
     'compiler', 'compiler/includes', 'compiler/imports', 'compiler/backends',
-    'compiler/ffi', 'compiler/extra', 'tests/selfhost/rtl'
+    'compiler/ffi', 'compiler/extra'
   );
 
 function RunHello(const Jit: string): Boolean;

@@ -266,7 +266,10 @@ begin
     else if Arg.StartsWith('-u') then
       AddSearchPathList(Copy(Arg, 3, MaxInt))
     else if Arg.StartsWith('-d') and (Length(Arg) > 2) then
-      PascalDefines := PascalDefines + [Copy(Arg, 3, MaxInt)]
+    begin
+      SetLength(PascalDefines, Length(PascalDefines) + 1);
+      PascalDefines[High(PascalDefines)] := Copy(Arg, 3, MaxInt);
+    end
     else if Arg = '-p' then
       PascalMode := True
     else if (Arg = '-h') or (Arg = '--help') then

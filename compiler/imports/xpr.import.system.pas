@@ -667,6 +667,7 @@ begin
   Settings  := ctx.FSettings;
   ctx.SystemDecl := True;
   ctx.FNamespaceStack.Add(''); // for all to see, whatever unit asked
+  if ForUnit = '' then ctx.SpareFrom := Length(ctx.Units);
   try
     for i := 0 to Count - 1 do
     begin
@@ -683,6 +684,7 @@ begin
         Module.Free();
       end;
     end;
+    if ForUnit = '' then ctx.SpareTo := High(ctx.Units);
   finally
     ctx.FNamespaceStack.Pop();
     ctx.FSettings  := Settings; // a module's directives are its own

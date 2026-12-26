@@ -479,6 +479,8 @@ begin
 
   FContext.Intermediate.Init();
   FContext.DelayedNodes := [];
+  FContext.SpareNodes := nil;
+  FContext.SpareTo := -1;
   FEmitter := Default(TBytecodeEmitter);
   FInterpreter := Default(TInterpreter);
 

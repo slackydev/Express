@@ -991,6 +991,12 @@ func Align(addr: Pointer; alignment: PtrUInt): Pointer
 func ExceptObject(): TObject
   return TObject(system::__HandledException())
 
+// FPC lists addresses here. A program has none of its own to list: an exception
+// that nothing handles is reported with its stack, so this says which it was.
+func DumpExceptionBacktrace(ref f: Text)
+  var e := ExceptObject()
+  if e != nil then __textwriteln(f, '  ' + e.ClassName())
+
 // The same: it is counted, so there is nothing to take over or to give back.
 func AcquireExceptionObject(): Pointer
   return system::__HandledException()

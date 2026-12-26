@@ -26,7 +26,6 @@ type
   TWordArray = array [0..16383] of UInt16
   PWordArray = ^TWordArray
   TProcedure = func()
-  TextFile   = Pointer
   RawByteString = String
   UTF8String = String
   TDateTime  = Double
@@ -180,7 +179,6 @@ var FormatSettings: TFormatSettings
 var TrueBoolStrs: TStringArray
 var FalseBoolStrs: TStringArray
 var HexDisplayPrefix: String
-var Output: TextFile
 
 type
   TMbcsByteType = enum(mbSingleByte, mbLeadByte, mbTrailByte)
@@ -596,8 +594,6 @@ func RaiseLastOSError(code: Int32)
 func ApplicationName(): String
 func Abort()
 func Beep()
-func Flush(ref f: TextFile)
-func DumpExceptionBacktrace(ref f: TextFile)
 func ExceptionErrorMessage(e: Exception): String
 func FreeAndNil<T>(ref obj: T)
 func GetLocaleFormatSettings(locale: Int32; ref fs: TFormatSettings)
@@ -2516,14 +2512,6 @@ func Abort()
 
 func Beep()
   system::__WriteNoLn(#7)
-
-// output is not held back, so there is nothing to push out
-func Flush(ref f: TextFile)
-  pass
-
-// (a runtime error prints its own)
-func DumpExceptionBacktrace(ref f: TextFile)
-  pass
 
 func ExceptionErrorMessage(e: Exception): String
   Result := 'Exception class: ' + e.ClassName() + LineEnding + 'Message: ' + e.Message

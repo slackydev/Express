@@ -30,7 +30,10 @@ changing the Express language. This folder measures that against Lape's own test
   Outside `{$mode lape}` Lape prints a record as {X = 1}; lape_rewrite.py turns such expectations into Express's (1).
   Output is compared after trimming trailing whitespace, as Lape's own runner (lptest.pas) does.
 
-Out of scope by design: 1-indexed strings outside `{$mode lape}`, Variant, WideString/UnicodeString, string
+Free Pascal's units (SysUtils, Classes, Math, StrUtils, Variants, TypInfo, ...) are in `system/rtl`, written in
+Express; the `X_rtl_*` tests hold them to FPC's output. `goto` works within a list of statements and out of nested ones.
+
+Out of scope by design: 1-indexed strings outside `{$mode lape}` (`{$zerobasedstrings off}` turns them on), string
 copy-on-write beyond literals, and Lape-only switches such as `{$autoobjectify}`.
 `/` and `div` are the same operator, as in Oxygene. Under `{$mode lape}` `/` of two integers is a floating point number.
 
