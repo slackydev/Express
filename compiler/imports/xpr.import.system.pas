@@ -34,7 +34,7 @@ uses
   xpr.Tree, xpr.Utils, xpr.Tokenizer, Math, xpr.Interpreter, xpr.Bytecode,
   xpr.Vartypes,
   xpr.Parser,
-  xpr.ffi,
+  xpr.ffi, xpr.Cycles, xpr.Waiting, xpr.MainThread,
   xpr.libffi, DynLibs
   {$IFDEF UNIX},BaseUnix{$ENDIF};
 
@@ -339,6 +339,11 @@ begin
   ctx.AddExternalFunc(@_Uppercase,  'Uppercase',  [tString], [pbCopy], tString);
   ctx.AddExternalFunc(@_Capitalize, 'Capitalize', [tString], [pbCopy], tString);
 
+  // Between UTF-8, in a String, and UTF-16, which Windows takes
+  ctx.AddExternalMethod(@_ToUTF16,   'ToUTF16',   tString,  [], [], tUString);
+  ctx.AddExternalMethod(@_ToUTF8,    'ToUTF8',    tUString, [], [], tString);
+  ctx.AddExternalFunc(@_UTF16ToStr,  'UTF16ToStr', [tPointer, tInt], [pbCopy, pbCopy], tString);
+
   // Formating
   ctx.AddExternalFunc(@_FormatInt,   'FormatInt',     [tString, tInt], [pbCopy, pbCopy], tString);
   ctx.AddExternalFunc(@_FormatFloat, 'FormatFloat',   [tString, tFloat], [pbCopy, pbCopy], tString);
@@ -349,6 +354,10 @@ begin
   ctx.AddExternalFunc(@_ThreadSuspend, 'ThreadSuspend', [tInt], [pbCopy], tUInt32);
   ctx.AddExternalFunc(@_ThreadResume,  'ThreadResume',  [tInt], [pbCopy], tUInt32);
   ctx.AddExternalFunc(@_ThreadClose,   'ThreadClose',   [tInt], [pbCopy], tUInt32);
+  ctx.AddExternalFunc(@_MainThreadRun, '__main_thread_run', [tPointer], [pbCopy], nil);
+  ctx.AddExternalFunc(@_SignalSet,     '__signal_set',   [tPointer], [pbCopy], nil);
+  ctx.AddExternalFunc(@_SignalReset,   '__signal_reset', [tPointer], [pbCopy], nil);
+  ctx.AddExternalFunc(@_SignalWait,    '__signal_wait',  [tPointer, tInt], [pbCopy, pbCopy], tInt32);
   ctx.AddExternalFunc(@_ThreadID,      'GetThreadID',   [], [], tUInt64);
 
   TCS := XType_Pointer.Create(nil);  // opaque pointer

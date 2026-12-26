@@ -355,17 +355,20 @@ function XTree_ThreadSpawn.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVa
 var
   MethodVar, HandleVar, ArgVar: TXprVar;
   i, ArgCount: Int32;
+  Lambdas: Int64; // a bit for each argument that is one: the thread holds what they use
 begin
   if (Length(Args) < 1) then
     ctx.RaiseException('ThreadSpawn expects at least one lambda argument', FDocPos);
 
   ArgCount := Length(Args) - 1;
+  Lambdas  := 0;
 
   // Push extra arguments onto ArgStack, transferred to thread stack at spawn
   for i := 1 to High(Args) do
   begin
     ArgVar := Args[i].Compile(NullResVar, Flags).IfRefDeref(ctx);
     Self.Emit(GetInstr(icPUSH, [ArgVar]), FDocPos);
+    if (ArgVar.VarType is XType_Lambda) and (i <= 32) then Lambdas := Lambdas or (Int64(1) shl (i - 1));
   end;
 
   MethodVar := Args[0].Compile(NullResVar, Flags).IfRefDeref(ctx);
@@ -379,7 +382,7 @@ begin
   if HandleVar = NullResVar then
     HandleVar := ctx.GetTempVar(ctx.GetType(xtInt64));
 
-  Self.Emit(GetInstr(icSPAWN, [MethodVar, HandleVar, Immediate(ArgCount)]), FDocPos);
+  Self.Emit(GetInstr(icSPAWN, [MethodVar, HandleVar, Immediate(ArgCount), Immediate(Lambdas)]), FDocPos);
   Result := HandleVar;
 end;
 

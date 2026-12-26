@@ -1,0 +1,66 @@
+{$assertions on}
+// UnicodeString is UTF-16, for native code that takes that. A String is UTF-8.
+
+func WideLen(w: UnicodeString): Int
+  return w.Len()
+
+func test_utf16()
+  var u: UnicodeString = "héllo €😀"
+  Assert(u.Len() = 9, 'the last one takes two')
+  Assert(Ord(u[1]) = 233, 'one unit')
+  Assert((Ord(u[7]) = $D83D) and (Ord(u[8]) = $DE00), 'a pair')
+  Assert(u.ToUTF8() = "héllo €😀", 'and back')
+  Assert("ab€".ToUTF16().Len() = 3, 'said in words')
+
+  var s: String = u
+  Assert(s.Len() = 14, 'a string of it')
+  Assert(WideLen(s) = 9, 'as an argument')
+  Assert(WideLen("€") = 1, 'a literal')
+
+  // a sum is what its left side is
+  u := "a"
+  u += "é"
+  u += s[0]
+  Assert(u.ToUTF8() = "aéh", 'added to')
+  s := "é"
+  s += u
+  s += u[1]
+  Assert(s = "éaéhé", 'added to a string')
+  Assert(("x" + u).Len() = 5, 'a string')
+  Assert((u + "€").Len() = 4, 'a wide one')
+  Assert((u = "aéh") and ("aéh" = u) and (u != "a"), 'compared')
+
+  u := s[0..2]
+  Assert(u = "é", 'a slice')
+  u := "xyz"
+  u[0] := "q"[0]
+  Assert(u = "qyz", 'a character put in')
+
+func test_utf16_native()
+  var u: UnicodeString = "abc€"
+  Assert(UTF16ToStr(addr(u[0]), 2) = "ab", 'a number of units')
+  Assert(UTF16ToStr(addr(u[1]), -1) = "bc€", 'up to the zero')
+  Assert(UTF16ToStr(nil, -1) = "", 'nil')
+  var none: UnicodeString = ""
+  Assert((none.Len() = 0) and (none.ToUTF8() = ""), 'nothing')
+  // half a pair is left out, a byte that is not UTF-8 becomes something else
+  u := "axb"
+  u[1] := UnicodeChar($D83D)
+  Assert(u.ToUTF8() = "ab", 'half a pair')
+  var broken := "a"
+  broken += Chr(200)
+  broken += "b"
+  Assert(broken.ToUTF16().Len() >= 2, 'a broken byte')
+
+// a buffer that native code fills, and long texts
+func test_utf16_long()
+  var s := ""
+  for(var i := 0; i < 5000; i += 1) do s += "é€x"
+  var u := s.ToUTF16()
+  Assert(u.Len() = 15000, 'units')
+  Assert(u.ToUTF8() = s, 'the same')
+
+test_utf16()
+test_utf16_native()
+test_utf16_long()
+print 'utf-16 OK'

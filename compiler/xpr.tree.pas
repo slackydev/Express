@@ -495,6 +495,9 @@ type
     isForwardDecl: Boolean;
     isImplementation: Boolean;
 
+    // parallel to ArgNames, may be shorter: the captured variable is boxed
+    ArgBoxed: TBoolArray;
+
     // Currently only used for VMT info
     Extra: SizeInt;
 
@@ -1128,7 +1131,17 @@ function StaticRangeCount(P: Pointer): Int64;
 
 operator + (left: XNodeArray; Right: XTree_Node): XNodeArray;
 function NodeArray(Arr: array of XTree_Node): XNodeArray;
-function ScanFunctionCaptures(Func: XTree_Function; ctx: TCompilerContext): TStringArray;
+type
+  // What the lambdas of a routine use, by name alone (LambdaCaptures)
+  TLambdaScan = record
+    Used: TStringArray;           // names used in a lambda and not declared there
+    FuncNames: TStringArray;      // the nested routines,
+    FuncUses: array of TStringArray; // and the names each uses
+  end;
+  PLambdaScan = ^TLambdaScan;
+
+function ScanFunctionCaptures(Func: XTree_Function; ctx: TCompilerContext; Lambdas: PLambdaScan = nil; Body: XTree_ExprList = nil): TStringArray;
+function LambdaCaptures(Body: XTree_ExprList; ctx: TCompilerContext; IsRoot: Boolean): TStringArray;
 procedure ListGenerics(Node: XTree_Node; var List: XNodeArray; AndTypes: Boolean = False);
 
 var
@@ -2142,16 +2155,21 @@ end;
 
 function XTree_ExprList.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
+  SavedNames: TStringArray;
   i, hwm,localVarWatermark: Int32;
-  needsBlockScope, isFunctionBody: Boolean;
+  needsBlockScope, isFunctionBody, isRootBody: Boolean;
   V: TXprVar;
 begin
   isFunctionBody := cfFunctionBody in Flags;
+  isRootBody := cfRootBody in Flags;
   needsBlockScope := not (cfFunctionBody in Flags) and not (cfRootBody in Flags);
   Flags -= [cfRootBody, cfFunctionBody];
 
   if needsBlockScope then
     ctx.PushNameScope();
+
+  SavedNames := ctx.LambdaNames;
+  if isRootBody then ctx.LambdaNames := LambdaCaptures(Self, ctx, True);
 
   try
     i := 0;
@@ -3042,6 +3060,117 @@ begin
 end;
 
 
+// ============================================================================
+// Variables that a lambda uses live in a box, a TClosureBox<T> on the heap.
+// The routine reaches it through a reference, and so do the lambdas, which
+// count the box: they share the variable, for as long as one of them is left.
+//
+function HasName(const Items: TStringArray; const Name: string): Boolean; forward;
+
+procedure CompileAssign(Node, L, R: XTree_Node; Flags: TCompilerFlags = []);
+begin
+  with XTree_Assign.Create(op_Asgn, L, R, Node.ctx, Node.FDocPos) do
+  try
+    FSettings := ctx.CurrentSetting(Node.FSettings);
+    Compile(NullResVar, Flags);
+  finally
+    Free();
+  end;
+end;
+
+// one box class per type; types live as long as the context
+function ClosureBoxType(ctx: TCompilerContext; T: XType; DocPos: TDocPos): XType;
+var i, CURRENT_SCOPE: Int32;
+begin
+  CURRENT_SCOPE := ctx.Scope;
+  if not ctx.IsInsideFunction(CURRENT_SCOPE) then
+    ctx.SyncStackPosMax(GLOBAL_SCOPE, CURRENT_SCOPE);
+  ctx.Scope := GLOBAL_SCOPE;
+  Inc(ctx.DetachedCompile);
+  try
+    Result := ctx.SpecializeType('TClosureBox', '!ClosureBox' + T.Hash(), [T], DocPos);
+  finally
+    Dec(ctx.DetachedCompile);
+  end;
+  ctx.Scope := CURRENT_SCOPE;
+  if not ctx.IsInsideFunction(CURRENT_SCOPE) then
+    for i := 1 to CURRENT_SCOPE do
+      ctx.SyncStackPosMax(i, GLOBAL_SCOPE);
+end;
+
+// Box := new TClosureBox<T>(); the variable refers to its Item
+procedure EmitNewBox(Node: XTree_Node; Box, Variable: TXprVar);
+begin
+  Variable.Reference := False;
+  Variable.Boxed     := False;
+  Variable.VarType   := Node.ctx.GetType(xtPointer);
+  CompileAssign(Node, XTree_VarStub.Create(Box, Node.ctx, Node.FDocPos),
+                XTree_ClassCreate.Create(Box.VarType, [], Node.ctx, Node.FDocPos));
+  CompileAssign(Node, XTree_VarStub.Create(Variable, Node.ctx, Node.FDocPos),
+                XTree_UnaryOp.Create(op_Addr,
+                  XTree_Field.Create(XTree_VarStub.Create(Box, Node.ctx, Node.FDocPos),
+                                     XTree_Identifier.Create('Item', Node.ctx, Node.FDocPos), Node.ctx, Node.FDocPos),
+                  Node.ctx, Node.FDocPos));
+end;
+
+// Declares a variable, in a box if a lambda uses one of that name. Returns its
+// index in ctx.Variables.
+function DeclareVar(Node: XTree_Node; const Name: string; T: XType; DocPos: TDocPos): Int32;
+var
+  ctx: TCompilerContext;
+  BoxIdx: Int32;
+begin
+  ctx := Node.ctx;
+  // a global of the program itself is always there
+  if (not HasName(ctx.LambdaNames, XprCase(Name))) or
+     ((not ctx.IsInsideFunction()) and (ctx.NameScopeDepth = 0)) or
+     (ctx.GetType('!ClosureOwner') = nil) then
+  begin
+    ctx.RegVar(Name, T, DocPos, Result);
+    Exit;
+  end;
+
+  ctx.RegVar('!box_' + Name, ClosureBoxType(ctx, T, DocPos), DocPos, BoxIdx);
+  ctx.RegVar(Name, ctx.GetType(xtPointer), DocPos, Result);
+  EmitNewBox(Node, ctx.Variables.Data[BoxIdx], ctx.Variables.Data[Result]);
+  ctx.Variables.Data[Result].Reference := True;
+  ctx.Variables.Data[Result].Boxed     := True;
+  ctx.Variables.Data[Result].VarType   := T;
+end;
+
+// The counter of a loop: each round has its own, which starts at the value
+// the round before left
+procedure RenewBox(Node: XTree_Node; const Name: string; Flags: TCompilerFlags);
+var
+  V: TXprVar;
+  ctx: TCompilerContext;
+  Keep: XTree_VarDecl;
+  hwm: Int32;
+begin
+  ctx := Node.ctx;
+  V := ctx.TryGetVar(Name);
+  if not V.Boxed then Exit;
+  hwm := ctx.TempHighWater();
+  ctx.PushNameScope();
+  try
+    Keep := XTree_VarDecl.Create('!keep_' + Name, XTree_VarStub.Create(V, ctx, Node.FDocPos), V.VarType, False, ctx, Node.FDocPos);
+    try
+      Keep.Compile(NullResVar, Flags);
+    finally
+      Keep.Free();
+    end;
+    EmitNewBox(Node, ctx.GetVar('!box_' + Name, Node.FDocPos), V);
+    CompileAssign(Node, XTree_VarStub.Create(V, ctx, Node.FDocPos), XTree_Identifier.Create('!keep_' + Name, ctx, Node.FDocPos), Flags);
+    if not (cfNoCollect in Flags) then
+    begin
+      ctx.EmitFinalizeVar(ctx.GetVar('!keep_' + Name, Node.FDocPos), True);
+      ctx.EmitAbandonedTempCleanup(hwm); // every pass makes its own
+    end;
+  finally
+    ctx.PopNameScope();
+  end;
+end;
+
 constructor XTree_NonLocalDecl.Create(AVariables: XIdentNodeList; ACTX: TCompilerContext; DocPos: TDocPos);
 begin
   inherited Create(ACTX, DocPos);
@@ -3197,7 +3326,7 @@ begin
   for i:=0 to Self.Variables.High do
   begin
     Self.Variables.Data[i].FResType := self.VarType;
-    ctx.RegVar(Self.Variables.Data[i].Name, self.VarType, Self.FDocPos, varidx);
+    varidx := DeclareVar(Self, Self.Variables.Data[i].Name, self.VarType, Self.FDocPos);
     CreatedIndices[i] := varidx;
     InitStaticSlot(Self, ctx.Variables.Data[varidx]);
   end;
@@ -3245,6 +3374,7 @@ begin
     for i:=0 to Self.Variables.High do
     begin
       tmpRes := ctx.Variables.Data[CreatedIndices[i]];
+      if tmpRes.Boxed then Continue; // a new object is zeroed
       Self.Emit(GetInstr(icFILL, [TmpRes, Immediate(TmpRes.VarType.Size()), Immediate(0)]), FDocPos);
     end;
   end;
@@ -3295,7 +3425,7 @@ begin
     for i := 0 to High(Pattern.Targets) do
     begin
       TargetIdent := Pattern.Targets[i] as XTree_Identifier;
-      ctx.RegVar(TargetIdent.Name, RecType.FieldTypes.Data[i], TargetIdent.FDocPos);
+      DeclareVar(Self, TargetIdent.Name, RecType.FieldTypes.Data[i], TargetIdent.FDocPos);
     end;
   end else
   begin
@@ -3310,7 +3440,7 @@ begin
     for i := 0 to High(Pattern.Targets) do
     begin
       TargetIdent := Pattern.Targets[i] as XTree_Identifier;
-      ctx.RegVar(TargetIdent.Name, XTree_InitializerList(Expression).Items[i].ResType(), TargetIdent.FDocPos);
+      DeclareVar(Self, TargetIdent.Name, XTree_InitializerList(Expression).Items[i].ResType(), TargetIdent.FDocPos);
     end;
   end;
 
@@ -4870,6 +5000,9 @@ begin
   for i := High(PoppedItems) downto 0 do
     ctx.UnwindStack.Add(PoppedItems[i]);
 
+  if ctx.ResultBox <> NullResVar then
+    CompileAssign(Self, XTree_VarStub.Create(ctx.ResultSlot, ctx, FDocPos), XTree_VarStub.Create(ctx.ResultBox, ctx, FDocPos), Flags - [cfFunctionBody]);
+
   if not (cfNoCollect in Flags) then
   begin
     ctx.EmitAbandonedTempCleanup(hwm);
@@ -5270,12 +5403,14 @@ var
     SetLength(ArgTypes, oldLen + Length(capturedNames));
     SetLength(ArgNames, oldLen + Length(capturedNames));
     SetLength(ArgPass,  oldLen + Length(capturedNames));
+    SetLength(ArgBoxed, oldLen + Length(capturedNames));
 
     for i := 0 to High(capturedNames) do
     begin
       capturedVar := ctx.TryGetVar(capturedNames[i]);
       ArgTypes[oldLen + i] := capturedVar.VarType;
       ArgNames[oldLen + i] := capturedNames[i];
+      ArgBoxed[oldLen + i] := capturedVar.Boxed;
 
       // Methods passed by copy (they're code pointers); everything else by ref
       if capturedVar.VarType is XType_Method then
@@ -5379,6 +5514,7 @@ begin
 
   method := XType_Method.Create(Name, ArgTypes, ArgPass, ResType(), SelfType <> nil);
   method.ParamNames     := Self.ArgNames;
+  method.HiddenBoxed    := Self.ArgBoxed;
   method.IsNested       := ctx.IsInsideFunction();
   method.NestingLevel   := CTX.Scope;
   method.ClassMethod    := Self.Values.Contains('virtual') or Self.Values.Contains('override'); //cfClassMethod in Flags;
@@ -5494,6 +5630,8 @@ var
   tryExceptPatch, handlerStart, decTryIdx: SizeInt;
   firstVar: Int32;
   SavedTemps: array of Int32;
+  SavedNames: TStringArray;
+  SavedBox, SavedSlot: TXprVar;
 
   // FFI state
   isNative: Boolean;
@@ -5508,6 +5646,33 @@ var
       Result := TypeName + '.' + Result
     else if ((SelfType is XType_Record) or (SelfType is XType_Class)) and (SelfType.Name <> '') then
       Result := SelfType.Name + '.' + Result;
+  end;
+
+  // Parameters that a lambda uses move into a box. A `ref` parameter is the
+  // caller's variable, and stays there; but the object of a method is held.
+  procedure BoxCaptured();
+  var
+    i, k, hwm: Int32;
+    V: TXprVar;
+  begin
+    if Length(ctx.LambdaNames) = 0 then Exit;
+    hwm := ctx.TempHighWater();
+    for i := 0 to High(ArgNames) do
+    begin
+      if not HasName(ctx.LambdaNames, XprCase(ArgNames[i])) then Continue;
+      V := ctx.GetVar(ArgNames[i], FDocPos);
+      if V.Boxed then Continue;
+      if (ArgPass[i] = pbRef) and not ((i = 0) and (SelfType is XType_Class) and (XprCase(ArgNames[i]) = 'self')) then Continue;
+      k := DeclareVar(Self, ArgNames[i], ArgTypes[i], FDocPos);
+      CompileAssign(Self, XTree_VarStub.Create(ctx.Variables.Data[k], ctx, FDocPos), XTree_VarStub.Create(V, ctx, FDocPos));
+    end;
+
+    if (Self.ResType() <> nil) and HasName(ctx.LambdaNames, 'result') then
+    begin
+      ctx.ResultSlot := ctx.GetVar('result', FDocPos);
+      ctx.ResultBox  := ctx.Variables.Data[DeclareVar(Self, 'result', Self.ResType(), FDocPos)];
+    end;
+    ctx.EmitAbandonedTempCleanup(hwm); // an exception in the body does not reach them
   end;
 
   function FFICall(): TXprVar;
@@ -5557,6 +5722,7 @@ var
                             [symName, libName], FDocPos);
     end;
 
+    Import^.Waits := Self.Values.Contains('waits');
     ctx.Intermediate.AddNativeImport(Import);
     ctx.NoteNativeImport(Import, libName, symName, Self.MethodVar.VarType);
 
@@ -5599,6 +5765,11 @@ begin
   ctx.SetMiniContext(MiniCTX);
   SavedTemps := ctx.StatementTemps;
   ctx.StatementTemps := nil;
+  SavedNames := ctx.LambdaNames;
+  SavedBox   := ctx.ResultBox;
+  SavedSlot  := ctx.ResultSlot;
+  ctx.ResultBox := NullResVar;
+  ctx.LambdaNames := LambdaCaptures(ProgramBlock, ctx, False);
   Inc(ctx.FunctionCount);
   SetLength(ctx.FunctionChain, Length(ctx.FunctionChain) + 1);
   ctx.FunctionChain[High(ctx.FunctionChain)] := ctx.FunctionCount;
@@ -5624,6 +5795,7 @@ begin
         ptrVar := ctx.RegVar(ArgNames[i], ctx.GetType(xtPointer), Self.FDocPos, ptrIdx);
         ctx.Variables.Data[ptrIdx].Reference := True;
         ctx.Variables.Data[ptrIdx].VarType   := ArgTypes[i];
+        ctx.Variables.Data[ptrIdx].Boxed     := (i <= High(ArgBoxed)) and ArgBoxed[i];
         ptrVar := ctx.Variables.Data[ptrIdx];
         Self.Emit(GetInstr(icPOPH, [ptrVar, Immediate(ptrVar.VarType.Size)]), Self.FDocPos); // the size: for the JIT
       end else
@@ -5671,6 +5843,7 @@ begin
       RaiseException('Found declared function without a body', Self.FDocPos);
 
     ctx.UnwindStack.Data[ctx.UnwindStack.High].FirstVar := ctx.TempHighWater(); // past the parameters
+    BoxCaptured();
     ProgramBlock.Compile(NullResVar, Flags + [cfFunctionBody]);
 
     with XTree_Return.Create(nil, FContext, ctx.CurrentDocPos()) do
@@ -5716,6 +5889,9 @@ begin
     ctx.SetMiniContext(CreationCTX);
     CreationCTX.Free();
     ctx.StatementTemps := SavedTemps;
+    ctx.LambdaNames := SavedNames;
+    ctx.ResultBox   := SavedBox;
+    ctx.ResultSlot  := SavedSlot;
     ctx.PopCurrentMethod();
     ctx.CloseSection();
     Self.PopCompilerSetting();
@@ -6658,8 +6834,6 @@ begin
   Inc(ctx.DetachedCompile);
   try
     FwdVar := Fwd.Compile(NullResVar, []);
-    // one box class per type; types live as long as the context
-    BoxT := ctx.SpecializeType('TClosureBox', '!ClosureBox' + T.Hash(), [T], FDocPos);
   finally
     Dec(ctx.DetachedCompile);
   end;
@@ -6668,6 +6842,7 @@ begin
   if not ctx.IsInsideFunction(CURRENT_SCOPE) then
     for i := 1 to CURRENT_SCOPE do
       ctx.SyncStackPosMax(i, GLOBAL_SCOPE);
+  BoxT := ClosureBoxType(ctx, T, FDocPos);
   // __bself is the closure's one hidden argument
   XType_Method(FwdVar.VarType).RealParamcount := n;
   FForwarder := FwdVar;
@@ -6722,6 +6897,7 @@ begin
   inherited Create(ACTX, DocPos);
 
   Self.ClosureFunction := AMethod;
+  if ACTX <> nil then ACTX.HasLambdas := True;
 end;
 
 function XTree_ClosureFunction.ResType(): XType;
@@ -6751,10 +6927,72 @@ var
   ArgsFieldNode, SizeFieldNode: XTree_Field;
   SetLenCall: XTree_Invoke;
 
+  function Ident(const Name: string): XTree_Node;
+  begin
+    Result := XTree_Identifier.Create(Name, FContext, FDocPos);
+  end;
+
+  // The object that the captured variable is the Item of
+  function BoxOf(const V: TXprVar): XTree_Node;
+  var Offset: SizeInt;
+  begin
+    Result := XTree_TypeCast.Create(ctx.GetType(xtPointer),
+      XTree_UnaryOp.Create(op_ADDR, XTree_VarStub.Create(V, FContext, FDocPos), FContext, FDocPos), FContext, FDocPos);
+    Offset := XType_Class(ClosureBoxType(ctx, V.VarType, FDocPos)).FieldOffset('item');
+    if Offset <> 0 then
+      ctx.RaiseExceptionFmt('Internal: a box has its item at %d', [Offset], FDocPos);
+    Result := XTree_TypeCast.Create(ctx.GetType('!ClosureOwner'), Result, FContext, FDocPos);
+  end;
+
+  // The closure counts the boxes of what it captured, so that it can outlive
+  // the routine that made it: the box itself, or a box with a list of them.
+  procedure HoldBoxes();
+  var
+    Boxes: TXprVarList;
+    V: TXprVar;
+    OwnerT, ListT, EnvT: XType;
+    Items: XTree_Node;
+    SetLen: XTree_Invoke;
+    i: Int32;
+  begin
+    OwnerT := ctx.GetType('!ClosureOwner');
+    if OwnerT = nil then Exit;
+    Boxes.Init([]);
+    for i := method.RealParamcount to High(method.ParamNames) do
+    begin
+      V := ctx.TryGetVar(method.ParamNames[i]);
+      if V.Boxed then Boxes.Add(V);
+    end;
+    if Boxes.Size = 0 then Exit;
+
+    if Boxes.Size = 1 then
+    begin
+      CompileAssign(Self, XTree_Field.Create(closure_node, Ident('owner'), FContext, FDocPos), BoxOf(Boxes.Data[0]), Flags);
+      Exit;
+    end;
+
+    ListT := XType_Array.Create(OwnerT);
+    ctx.AddManagedType(ListT);
+    EnvT := ClosureBoxType(ctx, ListT, FDocPos);
+    CompileAssign(Self, XTree_Field.Create(closure_node, Ident('owner'), FContext, FDocPos),
+                  XTree_ClassCreate.Create(EnvT, [], FContext, FDocPos), Flags);
+    Items := XTree_Field.Create(
+      XTree_TypeCast.Create(EnvT, XTree_Field.Create(closure_node, Ident('owner'), FContext, FDocPos), FContext, FDocPos),
+      Ident('Item'), FContext, FDocPos);
+    SetLen := XTree_Invoke.Create(Ident(SYSTEM_NS + 'SetLen'),
+      [XTree_Int.Create(IntToStr(Boxes.Size), FContext, FDocPos)], ctx, FDocPos);
+    SetLen.SelfExpr := Items;
+    SetLen.Compile(NullResVar, Flags);
+    for i := 0 to Boxes.High do
+      CompileAssign(Self, XTree_Index.Create(Items, XTree_Int.Create(IntToStr(i), FContext, FDocPos), FContext, FDocPos),
+                    BoxOf(Boxes.Data[i]), Flags);
+  end;
+
 begin
   closure := ctx.GetTempVar(Self.ResType());
   Self.Emit(GetInstr(icFILL, [closure, Immediate(closure.VarType.Size()), Immediate(0)]), FDocPos);
   closure_node := XTree_VarStub.Create(closure, FContext, FDocPos);
+  closure_node.VarDecl.IsTemporary := False; // what its fields get is counted
 
   // write the function into the closurenode
   MethodPtrVar := Self.ClosureFunction.Compile(NullResVar, Flags);
@@ -6818,6 +7056,7 @@ begin
         Free;
       end;
     end;
+    HoldBoxes();
   end;
 
   Result := closure;
@@ -7851,6 +8090,15 @@ var
   FieldNode: XTree_Node;
   IsSys: Boolean;
 begin
+  // create_callback(f, cdecl): that names a convention, no variable
+  if (SelfExpr = nil) and (Length(Args) = 2) and (Args[1] is XTree_Identifier) and (Method is XTree_Identifier) and
+     (XprCase(PlainName(XTree_Identifier(Method).Name)) = 'create_callback') and
+     (ctx.TryGetVar(XTree_Identifier(Args[1]).Name) = NullResVar) then
+  begin
+    Func     := NullResVar;
+    FuncType := nil;
+    Exit(False);
+  end;
   Result := False;
 
   // `TFoo.Create(...)` on the class itself (not an instance) has no object
@@ -8427,6 +8675,8 @@ var
         finally
           Free();
         end;
+        if (i <= High(FuncType.HiddenBoxed)) and FuncType.HiddenBoxed[i] and not finalArg.Boxed then
+          ctx.RaiseExceptionFmt('`%s` uses a variable `%s` that another of that name hides here', [FuncType.Name, FuncType.ParamNames[i]], FDocPos);
         if finalArg.Reference then Self.Emit(GetInstr(icPUSHREF, [finalArg]), FDocPos)
         else                       Self.Emit(GetInstr(icPUSH,    [finalArg]), FDocPos);
       end;
@@ -8643,7 +8893,11 @@ begin
 
       for i := 0 to High(Args) do
         if (Args[i] <> nil) and
-           not FuncType.Params[i + paramOffset].CanAssign(Args[i].ResType()) then
+           not FuncType.Params[i + paramOffset].CanAssign(Args[i].ResType()) and
+           // text of the other width: converted where it is passed
+           not ((FuncType.Params[i + paramOffset] is XType_String) and
+                (Args[i].ResType().BaseType in XprStringTypes + XprCharTypes) and
+                (ctx.GetConversionCost(Args[i].ResType(), FuncType.Params[i + paramOffset]) >= 0)) then
           ctx.RaiseExceptionFmt('Cannot pass `%s` as `%s` (argument %d)',
             [Args[i].ResType().ToString(), FuncType.Params[i + paramOffset].ToString(), i+1], FDocPos);
     end;
@@ -8695,7 +8949,9 @@ begin
   // Ord(c), Chr(i): a cast, no call
   if (SelfExpr = nil) and (Length(Args) = 1) and (Func.MemPos = mpHeap) and XprIsCast(Pointer(PtrInt(Func.Addr))) and
      (Args[0] <> nil) and (Args[0].ResType() <> nil) and
-     (Args[0].ResType().BaseType = FuncType.Params[0].BaseType) then
+     ((Args[0].ResType().BaseType = FuncType.Params[0].BaseType) or
+      // the whole of a UTF-16 unit
+      ((Args[0].ResType().BaseType = xtUnicodeChar) and (FuncType.Params[0].BaseType = xtAnsiChar))) then
   begin
     with XTree_TypeCast.Create(FuncType.ReturnType, Args[0], ctx, FDocPos) do
     try
@@ -10808,7 +11064,7 @@ function XTree_For.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
   loopStart, loopEnd, continueTarget: PtrInt;
   boolVar: TXprVar;
-  hwm: Int32;
+  hwm, i: Int32;
 begin
   if Self.Body = nil then
     ctx.RaiseException(eSyntaxError, 'For loop body cannot be empty', FDocPos);
@@ -10851,6 +11107,9 @@ begin
 
   // Mark the position of the increment statement. This is the 'continue' target.
   continueTarget := ctx.CodeSize();
+  if EntryStmt is XTree_VarDecl then
+    for i := 0 to XTree_VarDecl(EntryStmt).Variables.High do
+      RenewBox(Self, XTree_VarDecl(EntryStmt).Variables.Data[i].Name, Flags);
   if LoopStmt <> nil then
     CompileBranch(LoopStmt, Flags);
 
@@ -12330,6 +12589,29 @@ var
     end;
   end;
 
+  // A string or character as a string of the type given
+  function TextAs(V: TXprVar; Target: XType): TXprVar;
+  var
+    Own: XType;
+    Convert: string;
+  begin
+    if V.VarType.BaseType in [xtUnicodeString, xtUnicodeChar] then
+      Own := ctx.GetType(xtUnicodeString)
+    else
+      Own := ctx.GetType(xtAnsiString);
+    Result := ctx.EmitUpcastIfNeeded(V, Own, False);
+    if Own.BaseType = Target.BaseType then Exit;
+
+    if Target.BaseType = xtUnicodeString then Convert := 'ToUTF16' else Convert := 'ToUTF8';
+    with XTree_Invoke.Create(XTree_Identifier.Create(Convert, ctx, FDocPos), [], ctx, FDocPos) do
+    try
+      SelfExpr := XTree_VarStub.Create(Result, ctx, FDocPos);
+      Result   := Compile(NullResVar, Flags).IfRefDeref(ctx);
+    finally
+      Free();
+    end;
+  end;
+
   function DoShortCircuitOp(): TXprVar;
   var
     Instr: EIntermediate;
@@ -12636,16 +12918,24 @@ begin
      (Left.ResType().BaseType in XprStringTypes + XprCharTypes) and
      (Right.ResType().BaseType in XprStringTypes + XprCharTypes) then
   begin
-    if (Left.ResType().BaseType = xtUnicodeString) or
-       (Right.ResType().BaseType = xtUnicodeString) then
+    // (a sum has the type of the string on the left, a comparison is done in
+    // UTF-16 when one side is)
+    if OP = op_ADD then
+    begin
+      if Left.ResType() is XType_String       then CommonTypeVar := Left.ResType()
+      else if Right.ResType() is XType_String then CommonTypeVar := Right.ResType()
+      else                                         CommonTypeVar := Self.ResType();
+    end
+    else if (Left.ResType().BaseType in [xtUnicodeString, xtUnicodeChar]) or
+            (Right.ResType().BaseType in [xtUnicodeString, xtUnicodeChar]) then
       CommonTypeVar := ctx.GetType(xtUnicodeString)
     else
       CommonTypeVar := ctx.GetType(xtAnsiString);
 
     LeftVar  := Left.Compile(NullResVar, Flags).IfRefDeref(ctx);
     RightVar := Right.Compile(NullResVar, Flags).IfRefDeref(ctx);
-    LeftVar  := ctx.EmitUpcastIfNeeded(LeftVar,  CommonTypeVar, False);
-    RightVar := ctx.EmitUpcastIfNeeded(RightVar, CommonTypeVar, False);
+    LeftVar  := TextAs(LeftVar,  CommonTypeVar);
+    RightVar := TextAs(RightVar, CommonTypeVar);
 
     // comparisons go through the normal string = string path
     if OP <> op_ADD then
@@ -13315,7 +13605,7 @@ var
     begin
       Result := (N.ResType() <> nil) and
                 ((N.ResType().BaseType = Left.ResType().BaseType) or
-                 ((N.ResType() is XType_Char) and (N.ResType().Size <= XType_String(Left.ResType()).ItemType.Size)));
+                 ((N.ResType() is XType_Char) and (N.ResType().Size = XType_String(Left.ResType()).ItemType.Size)));
     end;
 
   begin
@@ -13810,6 +14100,7 @@ var
   argNode, toStrNode, combined: XTree_Node;
   argVar: TXprVar;
   combinedVar: TXprVar;
+  asText: string;
 begin
   combined := nil;
   for i := 0 to High(Self.Args) do
@@ -13817,7 +14108,7 @@ begin
     argNode := Self.Args[i];
     argType := argNode.ResType();
 
-    if (argType <> nil) and (argType.BaseType in [xtAnsiString, xtUnicodeString]) then
+    if (argType <> nil) and (argType.BaseType = xtAnsiString) then
     begin
       // String - no ToStr needed. Evaluate it now unless it is a literal or a
       // plain variable: the concatenation below compiles later, so a call
@@ -13836,8 +14127,10 @@ begin
       argVar := argNode.Compile(NullResVar, Flags);
       argVar := argVar.IfRefDeref(ctx);
 
+      asText := 'ToStr';
+      if argVar.VarType.BaseType = xtUnicodeString then asText := 'ToUTF8';
       toStrNode := XTree_Invoke.Create(
-        XTree_Identifier.Create('ToStr', ctx, FDocPos),
+        XTree_Identifier.Create(asText, ctx, FDocPos),
         [], ctx, FDocPos
       );
       XTree_Invoke(toStrNode).SelfExpr := XTree_VarStub.Create(argVar, ctx, FDocPos);
@@ -13944,6 +14237,7 @@ begin
         tmpIdx  := ctx.RegVar(XTree_Identifier(ItemVar).Name, tempVar, FDocPos);
         ctx.Variables.Data[tmpIdx].IsTemporary   := True;
         ctx.Variables.Data[tmpIdx].IsBorrowedRef := True;
+        ctx.Variables.Data[tmpIdx].Boxed := HasName(ctx.LambdaNames, XprCase(XTree_Identifier(ItemVar).Name));
       end;
 
       itemType := Self.YieldExpr.ResType();
@@ -15544,7 +15838,7 @@ begin
     begin
       if (argType <> nil) and (argType is XType_Char) then
         piece := XTree_BinaryOp.Create(op_Add, XTree_String.Create('', ctx, FDocPos), piece, ctx, FDocPos)
-      else if not ((argType <> nil) and (argType.BaseType in [xtAnsiString, xtUnicodeString])) then
+      else if not ((argType <> nil) and (argType.BaseType = xtAnsiString)) then
       begin
         piece := XTree_Invoke.Create(XTree_Identifier.Create(Self.ToText, ctx, FDocPos), [], ctx, FDocPos);
         XTree_Invoke(piece).SelfExpr := XTree_VarStub.Create(argVar, ctx, FDocPos);
@@ -15568,7 +15862,7 @@ begin
   end;
 
   // a lone char or non-string still needs to become a string
-  if not (combined.ResType().BaseType in [xtAnsiString, xtUnicodeString]) then
+  if combined.ResType().BaseType <> xtAnsiString then
     combined := XTree_BinaryOp.Create(op_Add, XTree_String.Create('', ctx, FDocPos), combined, ctx, FDocPos);
 
   if Self.Target <> nil then
@@ -15616,13 +15910,26 @@ type
     function Contains(const Name: string): Boolean;
   end;
 
-procedure TCaptureNameSet.Include(const Name: string);
+procedure IncludeName(var Items: TStringArray; const Name: string);
 var i: Int32;
 begin
   for i := 0 to High(Items) do
     if Items[i] = Name then Exit;
   SetLength(Items, Length(Items)+1);
   Items[High(Items)] := Name;
+end;
+
+function HasName(const Items: TStringArray; const Name: string): Boolean;
+var i: Int32;
+begin
+  for i := 0 to High(Items) do
+    if Items[i] = Name then Exit(True);
+  Result := False;
+end;
+
+procedure TCaptureNameSet.Include(const Name: string);
+begin
+  IncludeName(Items, Name);
 end;
 
 function TCaptureNameSet.Contains(const Name: string): Boolean;
@@ -15633,7 +15940,10 @@ begin
   Result := False;
 end;
 
-function ScanFunctionCaptures(Func: XTree_Function; ctx: TCompilerContext): TStringArray;
+// Func = nil scans only for the lambdas in Body, see LambdaCaptures. With
+// Lambdas given names are not looked up: the scan runs before the variables
+// are declared, and takes every name that is not declared inside as captured.
+function ScanFunctionCaptures(Func: XTree_Function; ctx: TCompilerContext; Lambdas: PLambdaScan = nil; Body: XTree_ExprList = nil): TStringArray;
 var
   Declared: TCaptureNameSet;
   Captured: TCaptureNameSet;
@@ -15651,7 +15961,14 @@ var
     // -- Terminal: variable reference -----------------------------------------
     if Node is XTree_Identifier then
     begin
+      if Func = nil then Exit;
       cased := XprCase(XTree_Identifier(Node).Name);
+
+      if Lambdas <> nil then
+      begin
+        if not Declared.Contains(cased) then Captured.Include(cased);
+        Exit;
+      end;
 
       if not Declared.Contains(cased) then
       begin
@@ -15703,9 +16020,28 @@ var
     if (Node is XTree_Function) or (Node is XTree_ClosureFunction) then
     begin
       if node is XTree_ClosureFunction then
-        DeepList := ScanFunctionCaptures(XTree_ClosureFunction(Node).ClosureFunction, ctx)
+        DeepList := ScanFunctionCaptures(XTree_ClosureFunction(Node).ClosureFunction, ctx, Lambdas)
       else
-        DeepList := ScanFunctionCaptures(XTree_Function(Node), ctx);
+        DeepList := ScanFunctionCaptures(XTree_Function(Node), ctx, Lambdas);
+
+      if Lambdas <> nil then
+      begin
+        if Node is XTree_ClosureFunction then
+        begin
+          for i := 0 to High(DeepList) do IncludeName(Lambdas^.Used, DeepList[i]);
+        end else
+        begin
+          l := Length(Lambdas^.FuncNames);
+          SetLength(Lambdas^.FuncNames, l + 1);
+          SetLength(Lambdas^.FuncUses,  l + 1);
+          Lambdas^.FuncNames[l] := XprCase(XTree_Function(Node).Name);
+          Lambdas^.FuncUses[l]  := DeepList;
+        end;
+        // (what is declared here is not free in the routine around it)
+        for i := 0 to High(DeepList) do
+          if not Declared.Contains(DeepList[i]) then Captured.Include(DeepList[i]);
+        Exit;
+      end;
 
       l := Length(Captured.Items);
       SetLength(Captured.Items, Length(Captured.Items)+Length(DeepList));
@@ -15738,7 +16074,7 @@ var
     begin
       for i:=0 to High(XTree_ClassDecl(Node).Methods) do
       begin
-        DeepList := ScanFunctionCaptures(XTree_Function(XTree_ClassDecl(Node).Methods[i]), ctx);
+        DeepList := ScanFunctionCaptures(XTree_Function(XTree_ClassDecl(Node).Methods[i]), ctx, Lambdas);
 
         l := Length(Captured.Items);
         SetLength(Captured.Items, Length(Captured.Items)+Length(DeepList));
@@ -16053,6 +16389,12 @@ begin
   Declared.Items := [];
   Captured.Items := [];
 
+  if Func = nil then
+  begin
+    Scan(Body);
+    Exit(nil);
+  end;
+
   // Params are declared within the function - never captures
   for i := 0 to High(Func.ArgNames) do
     Declared.Include(XprCase(Func.ArgNames[i]));
@@ -16071,6 +16413,55 @@ begin
 
   Scan(Func.ProgramBlock);
   Result := Captured.Items;
+end;
+
+// The names a lambda somewhere in Body uses and does not declare itself, also
+// through a nested routine that it calls. Variables of these names are boxed.
+// A name too many costs only speed.
+function LambdaCaptures(Body: XTree_ExprList; ctx: TCompilerContext; IsRoot: Boolean): TStringArray;
+var
+  L: TLambdaScan;
+  i, j, n: Int32;
+  Rest: XTree_ExprList;
+  Seen: TCaptureNameSet;
+begin
+  Result := nil;
+  if (not ctx.HasLambdas) or (Body = nil) then Exit;
+  L := Default(TLambdaScan);
+
+  // routines at the top level use no variables of a block
+  if IsRoot then
+  begin
+    Rest := XTree_ExprList.Create(ctx, Body.FDocPos);
+    try
+      n := 0;
+      SetLength(Rest.List, Length(Body.List));
+      for i := 0 to High(Body.List) do
+        if not ((Body.List[i] is XTree_Function) or (Body.List[i] is XTree_ClassDecl)) then
+        begin
+          Rest.List[n] := Body.List[i];
+          Inc(n);
+        end;
+      SetLength(Rest.List, n);
+      ScanFunctionCaptures(nil, ctx, @L, Rest);
+    finally
+      Rest.List := nil;
+      Rest.Free();
+    end;
+  end else
+    ScanFunctionCaptures(nil, ctx, @L, Body);
+
+  Seen := Default(TCaptureNameSet);
+  repeat
+    n := Length(Seen.Items);
+    for i := 0 to High(L.FuncNames) do
+      if HasName(L.Used, L.FuncNames[i]) and not Seen.Contains(IntToStr(i)) then
+      begin
+        Seen.Include(IntToStr(i));
+        for j := 0 to High(L.FuncUses[i]) do IncludeName(L.Used, L.FuncUses[i][j]);
+      end;
+  until n = Length(Seen.Items);
+  Result := L.Used;
 end;
 
 
