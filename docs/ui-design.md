@@ -13,16 +13,17 @@ and rich lists. Showing web pages is not a goal, and neither is a phone.
 - capable, but compact, without the LCL's hierarchy; not rigid about colour or style
 - it learns from CSS 3
 - controls are nested where they are created
-- desktop only
+- desktop only, on five platforms that all count the same: Windows 32 and 64-bit, Linux 32 and 64-bit,
+  and macOS on ARM64
 - a window can block the script, or run beside it
 - lambdas work as handlers, and own what they use
 
 The rest is a proposal. The choices that shape the most work are listed under
 [Open choices](#open-choices).
 
-**What was tested.** The code here is Express as it is on 25 December 2026, unless it says
+**What was tested.** The code here is Express as it is on 26 December 2026, unless it says
 otherwise. The three sample programs were compiled and run against a mock of the
-API. A test window was opened on Linux from Express alone. See [What was measured](#what-was-measured).
+API. A test window was opened on Linux from Express alone; the same on macOS is being tested. See [What was measured](#what-was-measured).
 
 ---
 
@@ -169,9 +170,12 @@ system it runs on.
 
 **Why the system's drawing library and not our own rasteriser.** Shapes with smooth
 edges, clipping and gradients are a project of their own, and text is a bigger one. These
-libraries are on the machine already, and Direct2D uses the GPU. The JIT is x64 only
-too, so our own pixel loops would crawl elsewhere: one blended 1080p frame takes 9 ms at
-`jit max` and 100 ms without the JIT. A 60 Hz frame is 16 ms.
+libraries are on the machine already, and Direct2D uses the GPU. Only x64 has the full JIT,
+too. Three of the five platforms don't, and a Mac is one of them. One blended 1080p frame in our
+own pixel loop takes 6 to 9 ms at `jit max` and 60 to 100 ms without it. A 60 Hz frame is 16 ms.
+
+Layout and style can stay in Express everywhere: laying out 2000 controls takes 1.6 ms with the
+JIT off.
 
 All of it goes through FFI. That keeps a host like Simba free of new dependencies, and
 the toolkit is an ordinary import. Direct2D and DirectWrite are COM, which means calling
@@ -341,9 +345,10 @@ win.Post(addr(self.Update))    // the same, without waiting
   raises an error that names the control and says to use `Sync`.
 - `Sync` from the UI thread itself just calls. The UI thread never waits for a job, which
   rules out the usual deadlock.
-- macOS handles events on the main thread only. There, `Start` moves the script to a
-  worker and gives the main thread to the UI. That needs help from the host, since the host started
-  the script.
+- **macOS handles events on the main thread only.** So there, the host runs every script on a second
+  thread and keeps the main one for windows. `Run` and `Start` ask the main thread to run the loop, and
+  then `Run` waits. The script looks the same on all systems, and nothing in it has to know. This
+  is [F9](#7-what-express-needs-first).
 
 ### Jobs
 
@@ -375,7 +380,8 @@ take the results after it is done.* The job's fields do exactly that. Everything
 
 ### In a host like Simba
 
-- The host's own forms keep their thread. On Windows and Linux ours gets another one.
+- The host's own forms keep their thread. On Windows and Linux ours gets another one. On macOS they share
+  the main thread and the host's loop: Cocoa has one loop for all windows of a program.
 - `Script.Stop()` is seen at the next round of a loop, not inside a native wait. An idle
   window waits in one, so `Stop` has to wake it. See [F4](#7-what-express-needs-first).
 
@@ -535,7 +541,7 @@ a chat program needs too, belong to the RTL.
 | Chains that keep their type | generic extension methods |
 | Nested array literals of different controls | |
 | Strings, arrays and objects shared between threads | counts are atomic; 40,000 objects through a locked queue arrived whole |
-| A window, its events and a wake-up, all through FFI | on Linux |
+| A window, its events and a wake-up, all through FFI | on Linux; macOS is being tested |
 | Calls through a table of functions, as in COM | tried on Linux, with a table made in Express |
 | An exception in a C callback | raised after the C function returns |
 
@@ -552,6 +558,8 @@ The crashes and wrong results have scripts that show them, in the project's `for
 | **F5** | UTF-8 to UTF-16 and back. A literal can't be assigned to a `UnicodeString` now. | Every text call on Windows. | before Windows |
 | **F6** | A lambda that outlives its function reads a dead stack. `self` is lost too. | `Button('x').OnClick(lambda() ...)` is what people will write first, and it crashes. | before step 2 |
 | **F7** | `@self.DoRun` as a short form of `addr(self.DoRun)` | Only nicer to read. | any time |
+| **F9** | On macOS, `main` and a host run the script on a second thread, and the main thread takes work from a queue. | Windows only work from the main thread there. | before step 1 |
+| **F10** | A native callback that takes or returns a record by value. Today that is a compile error. | Cocoa passes rectangles to a view that way. On ARM64 four `Double` parameters do the same for `drawRect:`, but telling an input method where the caret is means *returning* one. | before step 3 |
 | **F8** | Smaller: `addr(rec.Method)` on a record doesn't compile, and `tests/test_boundmethod.xpr` fails on it. A property and a method of the same name crash the compiler. A property with only a setter isn't found. Of two generic extension methods with the same name, the last one is always taken. | Can be avoided. | any time |
 
 **About F6.** Decided: a lambda that is stored or returned owns what it uses. It keeps `self` alive, and
@@ -566,12 +574,12 @@ be a folder of its own next to it.
 
 ## 8. Build order
 
-Each step ends in something that runs, and in a check that decides if it is done. Windows and Linux are
-done together from step 1, because a layer made for one system alone gets its shape.
+Each step ends in something that runs, and in a check that decides if it is done. Windows, Linux and
+macOS are done together from step 1, because a layer made for one system alone gets its shape.
 
 | | Step | Done when |
 |---|---|---|
-| **0** | F1, F2, F3, F5 and F6 | their scripts pass and are in the tests |
+| **0** | F1, F2, F3, F5, F6 and F9 | their scripts pass and are in the tests |
 | **1** | Window, canvas, loop, `Run`/`Start`/`Sync`/`Post`, timers, scale, drawing without a screen | A window redraws at 60 Hz while the main body calculates, and uses no CPU when idle. |
 | **2** | Widget, layout, style with live reload, inspector, `Text`, `Button`, `Check`, `Slider`, both themes | A settings form looks good without any style of its own. |
 | **3** | Text engine, `Input`, `Editor` with highlighter, marks, undo and input methods | A file of 100,000 lines scrolls and types without a hitch. |
@@ -580,20 +588,21 @@ done together from step 1, because a layer made for one system alone gets its sh
 | **6** | Overlay and tool windows, images, `Canvas`, tiles, pen, tear-off panels | **Paint** zooms a 50-megapixel image smoothly. A status box floats over a client. |
 | **7** | Rich text, rows of different heights, motion, custom frame, tray | **Chat** scrolls up through 100,000 messages without a jump. |
 | **8** | Table, charts, `World` | A table of a million rows sorts and edits. |
-| **9** | macOS, native Wayland, screen readers | |
+| **9** | Native Wayland, screen readers | |
 
 **The editor comes early on purpose.** It uses text, scrolling, popups, style and speed at once. If it feels
 good, the rest is easier.
 
-**macOS is last** because Express is not tested on it: the CI has Windows and Linux only. The layer is
-shaped for it from step 1, mainly in who owns the main thread.
+**A step is done when it is done on all five platforms.** The CI builds and tests Express on each of them, and
+from step 1 it also opens a window on each and keeps a picture of it. What a machine can't judge, such as how typing
+and scrolling feel, needs somebody with a Mac now and then.
 
 **Where it goes wrong, if it does:**
 
 1. *Text.* Input methods, mixed directions and fonts for missing characters. This is why the systems' libraries do the
    shaping. It should be tried with Japanese, Arabic and emoji in step 3, not later.
-2. *Speed without the JIT*, on ARM and in 32-bit hosts. Layout and style run in Express. Step 2 should be measured
-   with the JIT off.
+2. *Speed without the JIT*, on a Mac and on 32-bit. Layout is fine. The highlighter is the next one
+   to measure, in step 3: it is the user's own code, and runs per character.
 3. *Size.* The way back to the LCL is one special case at a time. A new control should be a file that uses the
    public API, and the base class should not grow for it.
 
@@ -607,7 +616,6 @@ shaped for it from step 1, mainly in who owns the main thread.
 | 2 | What draws the shapes and text | the system's libraries | our own rasteriser: the same pixels everywhere, much more work, slow without the JIT |
 | 3 | Themes | a text format | Express code: no parser, no live reload |
 | 4 | A setting changed from another thread | hops over by itself | always an error, so the author has to write `Sync` |
-| 5 | macOS | last | from the start, which needs a Mac to test on |
 
 ---
 
