@@ -3241,7 +3241,8 @@ var
     begin
       Rec := XType_Record(Typ);
       for k := 0 to Rec.FieldTypes.High do
-        AddManaged(Rec.FieldTypes.Data[k], Offset + Rec.FieldOffset(Rec.FieldNames.Data[k]));
+        if not Rec.IsOverlaid(k) then
+          AddManaged(Rec.FieldTypes.Data[k], Offset + Rec.FieldOffset(Rec.FieldNames.Data[k]));
     end
     else if (Typ <> nil) and Typ.IsManagedType(Self) then // a static array too: one entry
     begin
@@ -4518,7 +4519,7 @@ begin
       try
         for i := 0 to RecType.FieldTypes.High do
         begin
-          if RecType.FieldTypes.Data[i].IsManagedType(Self) then
+          if RecType.FieldTypes.Data[i].IsManagedType(Self) and not RecType.IsOverlaid(i) then
           begin
             FieldNode := XTree_Field.Create(VarNode,
               XTree_Identifier.Create(RecType.FieldNames.Data[i], Self, CurrentDocPos),
@@ -4564,7 +4565,7 @@ begin
       try
         for i := 0 to RecType.FieldTypes.High do
         begin
-          if RecType.FieldTypes.Data[i].IsManagedType(Self) then
+          if RecType.FieldTypes.Data[i].IsManagedType(Self) and not RecType.IsOverlaid(i) then
           begin
             FieldNode := XTree_Field.Create(VarNode,
               XTree_Identifier.Create(RecType.FieldNames.Data[i], Self, CurrentDocPos),

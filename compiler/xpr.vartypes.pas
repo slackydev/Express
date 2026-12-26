@@ -82,6 +82,7 @@ type
 
     constructor Create(AFieldNames: XStringList; AFieldTypes: XTypeList); reintroduce; virtual;
     function FieldOffsetAt(Index: Int32): PtrInt;
+    function IsOverlaid(Index: Int32): Boolean;
     function VisibilityOf(FieldName: string): EFieldVisibility;
     function Size: SizeInt; override;
     procedure Assert(); override;
@@ -543,42 +544,106 @@ begin
     Result := AlignOffset(Result, Self.Alignment());
 end;
 
+// T holds references that are counted: it is one, or has one in it
+function HoldsRefs(T: XType): Boolean;
+var i: Int32;
+begin
+  if T = nil then Exit(False);
+  if T is XType_StaticArray then Exit(HoldsRefs(XType_StaticArray(T).ItemType));
+  Result := T.BaseType in [xtClass, xtArray, xtAnsiString, xtUnicodeString];
+  if not Result and (T is XType_Record) then
+    for i := 0 to XType_Record(T).FieldTypes.High do
+      if HoldsRefs(XType_Record(T).FieldTypes.Data[i]) then Exit(True);
+end;
+
 // Offset of field Index. Without variant parts the fields follow each other;
 // each arm of a variant part starts where the fixed part ends (aligned to the
 // widest field of any arm), and the arm's fields follow each other from there.
+//
+// What is reference counted must not be written over by a number of another
+// arm, so such fields come after the arms: the first object of every arm in
+// one place, the second ones in the next, and anything else in a place of its own.
 function XType_Record.FieldOffsetAt(Index: Int32): PtrInt;
 var
-  i, Arm: Int32;
-  Cur, ArmBase: PtrInt;
+  i, Arm, Slot, Slots, Want: Int32;
+  Cur, ArmBase, ArmsEnd: PtrInt;
   VarAlign: SizeInt;
-  A: Int32;
+  T: XType;
 begin
   Cur := 0;
-  ArmBase := -1;
-  Arm := 0;
-  for i := 0 to Index do
+  i   := 0;
+  while (i < Self.FieldTypes.Size) and ((i > High(FieldArm)) or (FieldArm[i] = 0)) do
   begin
-    if (i <= High(FieldArm)) and (FieldArm[i] <> Arm) then
-    begin
-      if ArmBase < 0 then
-      begin
-        // first arm: the variant part starts here, aligned for every arm
-        VarAlign := 1;
-        if Self.Aligned then
-          for A := i to Self.FieldTypes.High do
-            if Self.FieldTypes.Data[A].Alignment() > VarAlign then
-              VarAlign := Self.FieldTypes.Data[A].Alignment();
-        ArmBase := AlignOffset(Cur, VarAlign);
-      end;
-      Arm := FieldArm[i];
-      Cur := ArmBase;
-    end;
-    if Self.Aligned then
-      Cur := AlignOffset(Cur, Self.FieldTypes.Data[i].Alignment());
+    T := Self.FieldTypes.Data[i];
+    if Self.Aligned then Cur := AlignOffset(Cur, T.Alignment());
     if i = Index then Exit(Cur);
-    Cur += Self.FieldTypes.Data[i].Size();
+    Cur += T.Size();
+    Inc(i);
+  end;
+  if i >= Self.FieldTypes.Size then Exit(Cur);
+
+  // the variant part starts here, aligned for every arm
+  Arm := i;
+  VarAlign := 1;
+  if Self.Aligned then
+    for i := Arm to Self.FieldTypes.High do
+      if Self.FieldTypes.Data[i].Alignment() > VarAlign then
+        VarAlign := Self.FieldTypes.Data[i].Alignment();
+  ArmBase := AlignOffset(Cur, VarAlign);
+  ArmsEnd := ArmBase;
+  Slot  := 0;
+  Slots := 0;
+  Want  := -1;
+  for i := Arm to Self.FieldTypes.High do
+  begin
+    if (i = Arm) or (FieldArm[i] <> FieldArm[i - 1]) then
+    begin
+      Cur  := ArmBase;
+      Slot := 0;
+    end;
+    T := Self.FieldTypes.Data[i];
+    if HoldsRefs(T) then
+    begin
+      if i = Index then Want := Slot;
+      if T is XType_Class then Inc(Slot);
+      if Slot > Slots then Slots := Slot;
+      Continue;
+    end;
+    if Self.Aligned then Cur := AlignOffset(Cur, T.Alignment());
+    if i = Index then Exit(Cur);
+    Cur += T.Size();
+    if Cur > ArmsEnd then ArmsEnd := Cur;
+  end;
+
+  // the objects, then the rest
+  if Self.Aligned then ArmsEnd := AlignOffset(ArmsEnd, SizeOf(Pointer));
+  if (Index <= Self.FieldTypes.High) and (Self.FieldTypes.Data[Index] is XType_Class) then
+    Exit(ArmsEnd + Want * SizeOf(Pointer));
+  Cur := ArmsEnd + Slots * SizeOf(Pointer);
+  for i := Arm to Self.FieldTypes.High do
+  begin
+    T := Self.FieldTypes.Data[i];
+    if (T is XType_Class) or not HoldsRefs(T) then Continue;
+    if Self.Aligned then Cur := AlignOffset(Cur, T.Alignment());
+    if i = Index then Exit(Cur);
+    Cur += T.Size();
   end;
   Result := Cur;
+end;
+
+// Field Index is an object in the place of one of an earlier arm: counting the
+// references of the record, that one has it
+function XType_Record.IsOverlaid(Index: Int32): Boolean;
+var
+  i: Int32;
+  Offset: PtrInt;
+begin
+  Result := False;
+  if (Index > High(FieldArm)) or (FieldArm[Index] < 2) or not (Self.FieldTypes.Data[Index] is XType_Class) then Exit;
+  Offset := Self.FieldOffsetAt(Index);
+  for i := 0 to Index - 1 do
+    if (FieldArm[i] > 0) and (Self.FieldTypes.Data[i] is XType_Class) and (Self.FieldOffsetAt(i) = Offset) then
+      Exit(True);
 end;
 
 var

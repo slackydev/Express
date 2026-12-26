@@ -14432,6 +14432,7 @@ var
     try
       for i := 0 to RecType.FieldTypes.High do
       begin
+        if RecType.IsOverlaid(i) then Continue;
         IdentNode   := XTree_Identifier.Create(RecType.FieldNames.Data[i], ctx, FDocPos);
         FieldDest   := XTree_Field.Create(LeftStub,  IdentNode, ctx, FDocPos);
         // XXX: maybe special case if source is anon (0:val, 1:val.. etc)
