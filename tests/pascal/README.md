@@ -35,6 +35,7 @@ Express; the `X_rtl_*` tests hold them to FPC's output. `goto` works within a li
 
 Out of scope by design: 1-indexed strings outside `{$mode lape}` (`{$zerobasedstrings off}` turns them on), string
 copy-on-write beyond literals, and Lape-only switches such as `{$autoobjectify}`.
-`/` and `div` are the same operator, as in Oxygene. Under `{$mode lape}` `/` of two integers is a floating point number.
+`/` and `div` are the same operator, as in Oxygene. Where a mode is set (`{$mode objfpc}`, `delphi`, `lape`, ...) `/` of two integers is a floating
+point number, as in FPC and Lape, and `div` divides them as integers.
 
 Every Pascal change should report the new pass count and leave `tests/run_tests.xpr` unchanged.

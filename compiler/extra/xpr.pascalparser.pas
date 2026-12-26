@@ -70,6 +70,7 @@ type
     // the units this file uses (and its own name), in XprCase: `Unit.Name`
     // is that unit's Name
     FLape: Boolean;      // {$mode lape}
+    FRealDiv: Boolean;   // a {$mode} is set: `/` of two integers is a floating point number
     FElseTaken: Boolean; // an `else` after this statement is of an if, case or except around it
     FExplicitSelf: Boolean; // {$explicitself on}, of Lape
     FNoIOChecks: Boolean; // {$I-}
@@ -993,9 +994,11 @@ begin
       Exit;
     // {$mode lape}: what Lape reads differently. Strings count from 1, there is
     // `operator +=`, raise takes a text, a var parameter needs no type.
-    // The other modes change nothing.
+    // Every mode has FPC's and Lape's `/`: of two integers it is a floating
+    // point number. With no mode it divides them as integers, as `div` does.
     'mode':
       begin
+        FRealDiv := True;
         FDelphi := (Pos('delphi', XprCase(Arg)) = 1) or (XprCase(Arg) = 'tp');
         if XprCase(Arg) = 'lape' then
         begin
@@ -6383,7 +6386,7 @@ begin
       else
       begin
         Left := XTree_BinaryOp.Create(AsOperator(op.Token), Left, Right, FContext, Doc);
-        XTree_BinaryOp(Left).RealDiv := FLape and (op.Token = tkDIV) and (op.Value = '/');
+        XTree_BinaryOp(Left).RealDiv := FRealDiv and (op.Token = tkDIV) and (op.Value = '/');
         XTree_BinaryOp(Left).WordDiv := (op.Token = tkDIV) and (op.Value <> '/');
       end;
     end;

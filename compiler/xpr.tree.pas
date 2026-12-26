@@ -1065,7 +1065,7 @@ type
     ViaSetOp: string;         // a set operator: the set's intrinsic that does it
     ViaSetOpOnRight: Boolean; // the set is the right operand (a >= b is b <= a)
     FScaledPtr: Boolean;      // Pascal p + n: the step is being compiled scaled
-    RealDiv: Boolean;         // Lape's `/`: of two integers it is a Double, `div` is not
+    RealDiv: Boolean;         // `/` under a {$mode}: of two integers it is a Double, `div` is not
     WordDiv: Boolean;         // Pascal's `div`: an `operator div` goes before an `operator /`
 
     constructor Create(Operation:EOperator; ALeft, ARight: XTree_Node; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
