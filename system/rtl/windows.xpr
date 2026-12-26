@@ -10,19 +10,19 @@ interface
 uses SysUtils
 
 type
-  TLibHandle = Int64
-  THandle    = UInt64
-  HANDLE     = UInt64
-  HMODULE    = UInt64
-  HINST      = UInt64
-  HWND       = UInt64
+  TLibHandle = Int
+  THandle    = UInt
+  HANDLE     = UInt
+  HMODULE    = UInt
+  HINST      = UInt
+  HWND       = UInt
   DWORD      = UInt32
   WORD       = UInt16
   UINT       = UInt32
   LONG       = Int32
   ULONG      = UInt32
   LPVOID     = Pointer
-  SIZE_T     = UInt64
+  SIZE_T     = UInt
   BOOL       = Bool
   WINBOOL    = Bool
   PDWORD     = ^DWORD
@@ -70,7 +70,7 @@ type SYSTEM_INFO = record
   dwPageSize: UInt32
   lpMinimumApplicationAddress: Pointer
   lpMaximumApplicationAddress: Pointer
-  dwActiveProcessorMask: UInt64
+  dwActiveProcessorMask: UInt
   dwNumberOfProcessors: UInt32
   dwProcessorType: UInt32
   dwAllocationGranularity: UInt32
@@ -82,15 +82,13 @@ type MEMORY_BASIC_INFORMATION = record
   BaseAddress: Pointer
   AllocationBase: Pointer
   AllocationProtect: UInt32
-  __pad1: UInt32
-  RegionSize: UInt64
+  RegionSize: UInt
   State: UInt32
   Protect: UInt32
   Type_: UInt32
-  __pad2: UInt32
 type TMemoryBasicInformation = MEMORY_BASIC_INFORMATION
-const NilHandle: Int64 := 0
-const INVALID_HANDLE_VALUE: UInt64 := UInt64(-1)
+const NilHandle: Int := 0
+const INVALID_HANDLE_VALUE: UInt := UInt(-1)
 const INFINITE: UInt32 := 4294967295
 const STD_INPUT_HANDLE: UInt32 := 4294967286
 const STD_OUTPUT_HANDLE: UInt32 := 4294967285
@@ -133,69 +131,69 @@ const ERROR_FILE_NOT_FOUND: UInt32 := 2
 const ERROR_ACCESS_DENIED: UInt32 := 5
 
 @native('kernel32.dll::GetLastError')
-func _k_GetLastError(): UInt32
+func _k_GetLastError(): UInt32; stdcall
 @native('kernel32.dll::SetLastError')
-func _k_SetLastError(code: UInt32)
+func _k_SetLastError(code: UInt32); stdcall
 @native('kernel32.dll::QueryPerformanceFrequency')
-func _k_QueryPerformanceFrequency(p: Pointer): Int32
+func _k_QueryPerformanceFrequency(p: Pointer): Int32; stdcall
 @native('kernel32.dll::QueryPerformanceCounter')
-func _k_QueryPerformanceCounter(p: Pointer): Int32
+func _k_QueryPerformanceCounter(p: Pointer): Int32; stdcall
 @native('kernel32.dll::GetTickCount')
-func _k_GetTickCount(): UInt32
+func _k_GetTickCount(): UInt32; stdcall
 @native('kernel32.dll::GetLocalTime')
-func _k_GetLocalTime(p: Pointer)
+func _k_GetLocalTime(p: Pointer); stdcall
 @native('kernel32.dll::GetSystemTime')
-func _k_GetSystemTime(p: Pointer)
+func _k_GetSystemTime(p: Pointer); stdcall
 @native('kernel32.dll::GetSystemTimeAsFileTime')
-func _k_GetSystemTimeAsFileTime(p: Pointer)
+func _k_GetSystemTimeAsFileTime(p: Pointer); stdcall
 @native('kernel32.dll::GetSystemInfo')
-func _k_GetSystemInfo(p: Pointer)
+func _k_GetSystemInfo(p: Pointer); stdcall
 @native('kernel32.dll::VirtualAlloc')
-func _k_VirtualAlloc(p: Pointer; size: UInt64; kind, protect: UInt32): Pointer
+func _k_VirtualAlloc(p: Pointer; size: UInt; kind, protect: UInt32): Pointer; stdcall
 @native('kernel32.dll::VirtualProtect')
-func _k_VirtualProtect(p: Pointer; size: UInt64; protect: UInt32; old: Pointer): Int32
+func _k_VirtualProtect(p: Pointer; size: UInt; protect: UInt32; old: Pointer): Int32; stdcall
 @native('kernel32.dll::VirtualFree')
-func _k_VirtualFree(p: Pointer; size: UInt64; kind: UInt32): Int32
+func _k_VirtualFree(p: Pointer; size: UInt; kind: UInt32): Int32; stdcall
 @native('kernel32.dll::VirtualQuery')
-func _k_VirtualQuery(p, info: Pointer; size: UInt64): UInt64
+func _k_VirtualQuery(p, info: Pointer; size: UInt): UInt; stdcall
 @native('kernel32.dll::FlushInstructionCache')
-func _k_FlushInstructionCache(process: UInt64; p: Pointer; size: UInt64): Int32
+func _k_FlushInstructionCache(process: UInt; p: Pointer; size: UInt): Int32; stdcall
 @native('kernel32.dll::GetStdHandle')
-func _k_GetStdHandle(which: UInt32): UInt64
+func _k_GetStdHandle(which: UInt32): UInt; stdcall
 @native('kernel32.dll::GetConsoleScreenBufferInfo')
-func _k_GetConsoleScreenBufferInfo(h: UInt64; info: Pointer): Int32
+func _k_GetConsoleScreenBufferInfo(h: UInt; info: Pointer): Int32; stdcall
 @native('kernel32.dll::SetConsoleTextAttribute')
-func _k_SetConsoleTextAttribute(h: UInt64; attributes: UInt16): Int32
+func _k_SetConsoleTextAttribute(h: UInt; attributes: UInt16): Int32; stdcall
 @native('kernel32.dll::GetConsoleMode')
-func _k_GetConsoleMode(h: UInt64; mode: Pointer): Int32
+func _k_GetConsoleMode(h: UInt; mode: Pointer): Int32; stdcall
 @native('kernel32.dll::SetConsoleMode')
-func _k_SetConsoleMode(h: UInt64; mode: UInt32): Int32
+func _k_SetConsoleMode(h: UInt; mode: UInt32): Int32; stdcall
 @native('kernel32.dll::SetConsoleOutputCP')
-func _k_SetConsoleOutputCP(cp: UInt32): Int32
+func _k_SetConsoleOutputCP(cp: UInt32): Int32; stdcall
 @native('kernel32.dll::GetConsoleOutputCP')
-func _k_GetConsoleOutputCP(): UInt32
+func _k_GetConsoleOutputCP(): UInt32; stdcall
 @native('kernel32.dll::GetCurrentProcess')
-func _k_GetCurrentProcess(): UInt64
+func _k_GetCurrentProcess(): UInt; stdcall
 @native('kernel32.dll::GetCurrentProcessId')
-func _k_GetCurrentProcessId(): UInt32
+func _k_GetCurrentProcessId(): UInt32; stdcall
 @native('kernel32.dll::GetCurrentThreadId')
-func _k_GetCurrentThreadId(): UInt32
+func _k_GetCurrentThreadId(): UInt32; stdcall
 @native('kernel32.dll::GetModuleHandleA')
-func _k_GetModuleHandleA(name: PChar): UInt64
+func _k_GetModuleHandleA(name: PChar): UInt; stdcall
 @native('kernel32.dll::CloseHandle')
-func _k_CloseHandle(h: UInt64): Int32
+func _k_CloseHandle(h: UInt): Int32; stdcall
 @native('kernel32.dll::WaitForSingleObject')
-func _k_WaitForSingleObject(h: UInt64; ms: UInt32): UInt32
+func _k_WaitForSingleObject(h: UInt; ms: UInt32): UInt32; stdcall
 @native('kernel32.dll::GetFileAttributesA')
-func _k_GetFileAttributesA(name: PChar): UInt32
+func _k_GetFileAttributesA(name: PChar): UInt32; stdcall
 @native('kernel32.dll::CreateFileA')
-func _k_CreateFileA(name: PChar; access, share: UInt32; security: Pointer; how, flags: UInt32; tmpl: UInt64): UInt64
+func _k_CreateFileA(name: PChar; access, share: UInt32; security: Pointer; how, flags: UInt32; tmpl: UInt): UInt; stdcall
 @native('kernel32.dll::ReadFile')
-func _k_ReadFile(h: UInt64; buf: Pointer; n: UInt32; done, overlapped: Pointer): Int32
+func _k_ReadFile(h: UInt; buf: Pointer; n: UInt32; done, overlapped: Pointer): Int32; stdcall
 @native('kernel32.dll::WriteFile')
-func _k_WriteFile(h: UInt64; buf: Pointer; n: UInt32; done, overlapped: Pointer): Int32
+func _k_WriteFile(h: UInt; buf: Pointer; n: UInt32; done, overlapped: Pointer): Int32; stdcall
 @native('kernel32.dll::OutputDebugStringA')
-func _k_OutputDebugStringA(text: PChar)
+func _k_OutputDebugStringA(text: PChar); stdcall
 
 // -- libraries ----------------------------------------------------------------
 func LoadLibrary(name: String): TLibHandle
@@ -217,12 +215,12 @@ func GetSystemInfo(ref info: TSystemInfo)
 func OutputDebugString(text: PChar)
 
 // -- memory ------------------------------------------------------------------------
-func VirtualAlloc(p: Pointer; size: UInt64; kind, protect: UInt32): Pointer
-func VirtualProtect(p: Pointer; size: UInt64; protect: UInt32; old: PDWORD): Bool
-func VirtualProtect(p: Pointer; size: UInt64; protect: UInt32; ref old: UInt32): Bool
-func VirtualFree(p: Pointer; size: UInt64; kind: UInt32): Bool
-func VirtualQuery(p: Pointer; ref info: TMemoryBasicInformation; size: UInt64): UInt64
-func FlushInstructionCache(process: THandle; p: Pointer; size: UInt64): Bool
+func VirtualAlloc(p: Pointer; size: UInt; kind, protect: UInt32): Pointer
+func VirtualProtect(p: Pointer; size: UInt; protect: UInt32; old: PDWORD): Bool
+func VirtualProtect(p: Pointer; size: UInt; protect: UInt32; ref old: UInt32): Bool
+func VirtualFree(p: Pointer; size: UInt; kind: UInt32): Bool
+func VirtualQuery(p: Pointer; ref info: TMemoryBasicInformation; size: UInt): UInt
+func FlushInstructionCache(process: THandle; p: Pointer; size: UInt): Bool
 
 // -- the console ----------------------------------------------------------------------
 func GetStdHandle(which: UInt32): THandle
@@ -303,22 +301,22 @@ func OutputDebugString(text: PChar)
   _k_OutputDebugStringA(text)
 
 // -- memory ------------------------------------------------------------------------
-func VirtualAlloc(p: Pointer; size: UInt64; kind, protect: UInt32): Pointer
+func VirtualAlloc(p: Pointer; size: UInt; kind, protect: UInt32): Pointer
   Result := _k_VirtualAlloc(p, size, kind, protect)
 
-func VirtualProtect(p: Pointer; size: UInt64; protect: UInt32; old: PDWORD): Bool
+func VirtualProtect(p: Pointer; size: UInt; protect: UInt32; old: PDWORD): Bool
   Result := _k_VirtualProtect(p, size, protect, old) != 0
 
-func VirtualProtect(p: Pointer; size: UInt64; protect: UInt32; ref old: UInt32): Bool
+func VirtualProtect(p: Pointer; size: UInt; protect: UInt32; ref old: UInt32): Bool
   Result := _k_VirtualProtect(p, size, protect, Addr(old)) != 0
 
-func VirtualFree(p: Pointer; size: UInt64; kind: UInt32): Bool
+func VirtualFree(p: Pointer; size: UInt; kind: UInt32): Bool
   Result := _k_VirtualFree(p, size, kind) != 0
 
-func VirtualQuery(p: Pointer; ref info: TMemoryBasicInformation; size: UInt64): UInt64
+func VirtualQuery(p: Pointer; ref info: TMemoryBasicInformation; size: UInt): UInt
   Result := _k_VirtualQuery(p, Addr(info), size)
 
-func FlushInstructionCache(process: THandle; p: Pointer; size: UInt64): Bool
+func FlushInstructionCache(process: THandle; p: Pointer; size: UInt): Bool
   Result := _k_FlushInstructionCache(process, p, size) != 0
 
 // -- the console ----------------------------------------------------------------------

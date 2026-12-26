@@ -41,7 +41,7 @@ func __VarRecText(ref r: TVarRec; fmt: String): String
       if r.VObject = nil then return 'nil'
       return r.VObject.ClassName()
     case vtClass: return __class_ref_name(r.VClass)
-  Result := IntToHex(Int(r.VPointer), 16)
+  Result := IntToHex(Int64(r.VPointer), SizeOf(Pointer) * 2)
 
 // digits left of the point in groups of three
 func __Grouped(s: String; dec, group: String): String
@@ -157,7 +157,7 @@ func __FormatWith(fmt: String; args: array of TVarRec; dec, group: String): Stri
         s := __VarRecText(args[next], fmt)
         if (prec >= 0) and (s.Len() > prec) then s := s.Slice(0, prec)
       case 'p':
-        s := IntToHex(Int(args[next].VPointer), 16)
+        s := IntToHex(Int64(args[next].VPointer), SizeOf(Pointer) * 2)
     else
       __FormatError('Invalid format specifier :', fmt)
     next += 1

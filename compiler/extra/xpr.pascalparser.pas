@@ -5734,7 +5734,7 @@ begin
     xtUInt8:  if High_ then V := '255' else V := '0';
     xtUInt16: if High_ then V := '65535' else V := '0';
     xtUInt32: if High_ then V := '4294967295' else V := '0';
-    xtUInt64: if High_ then V := '-1' else V := '0';
+    xtUInt64: if High_ then V := '18446744073709551615' else V := '0';
   end;
   if V = '' then
     Result := XTree_BinaryOp.Create(op_SUB,

@@ -1,6 +1,6 @@
 (*
-  FPC's ctypes, in Express: C's types by their names. (`long` has 64 bits, as
-  on every 64 bit system but Windows.)
+  FPC's ctypes, in Express: C's types by their names. (`long` is as large as an
+  address, as on every system but 64 bit Windows.)
 *)
 unit ctypes
 
@@ -32,10 +32,10 @@ type
   cslonglong = Int64
   culonglong = UInt64
   cbool = Int32
-  clong = Int64
-  cslong = Int64
-  culong = UInt64
-  csize_t = UInt64
+  clong = Int
+  cslong = Int
+  culong = UInt
+  csize_t = UInt
   coff_t = Int64
   cfloat = Single
   cdouble = Double

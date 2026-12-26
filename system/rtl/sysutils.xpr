@@ -1413,10 +1413,10 @@ func StrLIComp(a, b: PChar; n: Int): Int32
   Result := 0
 
 func StrComp(a, b: PChar): Int32
-  Result := StrLComp(a, b, $7FFFFFFFFFFFFFFF)
+  Result := StrLComp(a, b, $7FFFFFFF)
 
 func StrIComp(a, b: PChar): Int32
-  Result := StrLIComp(a, b, $7FFFFFFFFFFFFFFF)
+  Result := StrLIComp(a, b, $7FFFFFFF)
 
 func StrMove(dest, source: PChar; n: Int): PChar
   system::Memmove(Pointer(source), Pointer(dest), n)
@@ -1431,7 +1431,7 @@ func StrLCopy(dest, source: PChar; n: Int): PChar
   Result := dest
 
 func StrCopy(dest, source: PChar): PChar
-  Result := StrLCopy(dest, source, $7FFFFFFFFFFFFFFF)
+  Result := StrLCopy(dest, source, $7FFFFFFF)
 
 func StrPLCopy(dest: PChar; source: String; n: Int): PChar
   if source.Len() < n then n := source.Len()

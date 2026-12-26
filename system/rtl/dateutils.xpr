@@ -11,6 +11,7 @@ interface
 {$hints off}
 uses SysUtils, Math, Types
 
+const _DAY_MS: Int64 := 86400000 // (so that a product with it is 64-bit on every platform)
 const DaysPerWeek: Int32 := 7
 const WeeksPerFortnight: Int32 := 2
 const MonthsPerYear: Int32 := 12
@@ -491,40 +492,40 @@ func _MsOfDay(d: Double): Int64
   Result := Round(Abs(Frac(d)) * 86400000.0) % 86400000
 
 func HourOfTheYear(d: Double): UInt16
-  Result := UInt16(((DayOfTheYear(d) - 1) * 86400000 + _MsOfDay(d)) div 3600000)
+  Result := UInt16(((DayOfTheYear(d) - 1) * _DAY_MS + _MsOfDay(d)) div 3600000)
 
 func MinuteOfTheYear(d: Double): UInt32
-  Result := UInt32(((DayOfTheYear(d) - 1) * 86400000 + _MsOfDay(d)) div 60000)
+  Result := UInt32(((DayOfTheYear(d) - 1) * _DAY_MS + _MsOfDay(d)) div 60000)
 
 func SecondOfTheYear(d: Double): UInt32
-  Result := UInt32(((DayOfTheYear(d) - 1) * 86400000 + _MsOfDay(d)) div 1000)
+  Result := UInt32(((DayOfTheYear(d) - 1) * _DAY_MS + _MsOfDay(d)) div 1000)
 
 func MilliSecondOfTheYear(d: Double): Int64
-  Result := ((DayOfTheYear(d) - 1) * 86400000 + _MsOfDay(d))
+  Result := ((DayOfTheYear(d) - 1) * _DAY_MS + _MsOfDay(d))
 
 func HourOfTheMonth(d: Double): UInt16
-  Result := UInt16(((DayOf(d) - 1) * 86400000 + _MsOfDay(d)) div 3600000)
+  Result := UInt16(((DayOf(d) - 1) * _DAY_MS + _MsOfDay(d)) div 3600000)
 
 func MinuteOfTheMonth(d: Double): UInt16
-  Result := UInt16(((DayOf(d) - 1) * 86400000 + _MsOfDay(d)) div 60000)
+  Result := UInt16(((DayOf(d) - 1) * _DAY_MS + _MsOfDay(d)) div 60000)
 
 func SecondOfTheMonth(d: Double): UInt32
-  Result := UInt32(((DayOf(d) - 1) * 86400000 + _MsOfDay(d)) div 1000)
+  Result := UInt32(((DayOf(d) - 1) * _DAY_MS + _MsOfDay(d)) div 1000)
 
 func MilliSecondOfTheMonth(d: Double): UInt32
-  Result := UInt32(((DayOf(d) - 1) * 86400000 + _MsOfDay(d)))
+  Result := UInt32(((DayOf(d) - 1) * _DAY_MS + _MsOfDay(d)))
 
 func HourOfTheWeek(d: Double): UInt16
-  Result := UInt16(((DayOfTheWeek(d) - 1) * 86400000 + _MsOfDay(d)) div 3600000)
+  Result := UInt16(((DayOfTheWeek(d) - 1) * _DAY_MS + _MsOfDay(d)) div 3600000)
 
 func MinuteOfTheWeek(d: Double): UInt16
-  Result := UInt16(((DayOfTheWeek(d) - 1) * 86400000 + _MsOfDay(d)) div 60000)
+  Result := UInt16(((DayOfTheWeek(d) - 1) * _DAY_MS + _MsOfDay(d)) div 60000)
 
 func SecondOfTheWeek(d: Double): UInt32
-  Result := UInt32(((DayOfTheWeek(d) - 1) * 86400000 + _MsOfDay(d)) div 1000)
+  Result := UInt32(((DayOfTheWeek(d) - 1) * _DAY_MS + _MsOfDay(d)) div 1000)
 
 func MilliSecondOfTheWeek(d: Double): UInt32
-  Result := UInt32(((DayOfTheWeek(d) - 1) * 86400000 + _MsOfDay(d)))
+  Result := UInt32(((DayOfTheWeek(d) - 1) * _DAY_MS + _MsOfDay(d)))
 
 func HourOfTheDay(d: Double): UInt16
   Result := UInt16(_MsOfDay(d) div 3600000)
@@ -883,11 +884,11 @@ func TryModifiedJulianDateToDateTime(julian: Double; ref d: Double): Bool
 
 func DateTimeToUnix(d: Double; inputIsUTC: Bool): Int64
   if not inputIsUTC then d := IncMinute(d, GetLocalTimeOffset())
-  var ms := _Ms(d) - 25569 * 86400000
+  var ms := _Ms(d) - 25569 * _DAY_MS
   Result := (ms - (ms % 1000 + 1000) % 1000) div 1000
 
 func UnixToDateTime(v: Int64; returnUTC: Bool): Double
-  Result := _FromMs(25569 * 86400000 + v * 1000)
+  Result := _FromMs(25569 * _DAY_MS + v * 1000)
   if not returnUTC then Result := IncMinute(Result, -GetLocalTimeOffset())
 
 // the clock of old Macs starts in 1904

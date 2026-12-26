@@ -846,14 +846,14 @@ func GetMem<T>(ref p: ^T; size: Int64)
   p := system::GetMem(size)
 func ReallocMem<T>(ref p: ^T; size: Int64): Pointer
   var q: Pointer := p
-  var n := size
+  var n := Int(size)
   Result := system::ReallocMem(q, n)
   p := Result
 func FreeMem(p: Pointer; size: Int64)
   system::FreeMem(p)
 func ReallocMemory(p: Pointer; size: Int64): Pointer
   var q := p
-  var n := size
+  var n := Int(size)
   Result := system::ReallocMem(q, n)
 
 // a record of its own, which is empty

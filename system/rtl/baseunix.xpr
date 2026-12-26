@@ -23,14 +23,15 @@ type
   ssize_t = Int64
   PTime   = ^Int64
 
+// (C's long, size_t and time_t are Int and UInt: as large as an address)
 type TTimeVal = record
-  tv_sec: Int64
-  tv_usec: Int64
+  tv_sec: Int
+  tv_usec: Int
 type PTimeVal = ^TTimeVal
 
 type TTimeSpec = record
-  tv_sec: Int64
-  tv_nsec: Int64
+  tv_sec: Int
+  tv_nsec: Int
 type PTimeSpec = ^TTimeSpec
 
 type TTimeZone = record
@@ -39,13 +40,13 @@ type TTimeZone = record
 type PTimeZone = ^TTimeZone
 
 type TTms = record
-  tms_utime: Int64
-  tms_stime: Int64
-  tms_cutime: Int64
-  tms_cstime: Int64
+  tms_utime: Int
+  tms_stime: Int
+  tms_cutime: Int
+  tms_cstime: Int
 type PTms = ^TTms
 
-// as the kernel has it on x86-64
+// in the order of x86-64's; fpStat fills it on any
 type TStat = record
   st_dev: UInt64
   st_ino: UInt64
@@ -207,91 +208,91 @@ const ESysECONNREFUSED: Int32 := 111
 const ESysEINPROGRESS: Int32 := 115
 
 @native('libc.so.6::__errno_location')
-func _c_errno(): Pointer
+func _c_errno(): Pointer; cdecl
 @native('libc.so.6::open')
-func _c_open(path: Pointer; flags: Int32; mode: UInt32): Int32
+func _c_open(path: Pointer; flags: Int32; mode: UInt32): Int32; cdecl
 @native('libc.so.6::close')
-func _c_close(fd: Int32): Int32
+func _c_close(fd: Int32): Int32; cdecl
 @native('libc.so.6::read')
-func _c_read(fd: Int32; buf: Pointer; n: UInt64): Int64
+func _c_read(fd: Int32; buf: Pointer; n: UInt): Int; cdecl
 @native('libc.so.6::write')
-func _c_write(fd: Int32; buf: Pointer; n: UInt64): Int64
+func _c_write(fd: Int32; buf: Pointer; n: UInt): Int; cdecl
 @native('libc.so.6::lseek')
-func _c_lseek(fd: Int32; offset: Int64; whence: Int32): Int64
+func _c_lseek(fd: Int32; offset: Int; whence: Int32): Int; cdecl
 @native('libc.so.6::ftruncate')
-func _c_ftruncate(fd: Int32; size: Int64): Int32
+func _c_ftruncate(fd: Int32; size: Int): Int32; cdecl
 @native('libc.so.6::unlink')
-func _c_unlink(path: Pointer): Int32
+func _c_unlink(path: Pointer): Int32; cdecl
 @native('libc.so.6::rename')
-func _c_rename(a, b: Pointer): Int32
+func _c_rename(a, b: Pointer): Int32; cdecl
 @native('libc.so.6::link')
-func _c_link(a, b: Pointer): Int32
+func _c_link(a, b: Pointer): Int32; cdecl
 @native('libc.so.6::symlink')
-func _c_symlink(a, b: Pointer): Int32
+func _c_symlink(a, b: Pointer): Int32; cdecl
 @native('libc.so.6::readlink')
-func _c_readlink(path, buf: Pointer; n: UInt64): Int64
+func _c_readlink(path, buf: Pointer; n: UInt): Int; cdecl
 @native('libc.so.6::mkdir')
-func _c_mkdir(path: Pointer; mode: UInt32): Int32
+func _c_mkdir(path: Pointer; mode: UInt32): Int32; cdecl
 @native('libc.so.6::rmdir')
-func _c_rmdir(path: Pointer): Int32
+func _c_rmdir(path: Pointer): Int32; cdecl
 @native('libc.so.6::chdir')
-func _c_chdir(path: Pointer): Int32
+func _c_chdir(path: Pointer): Int32; cdecl
 @native('libc.so.6::getcwd')
-func _c_getcwd(buf: Pointer; n: UInt64): Pointer
+func _c_getcwd(buf: Pointer; n: UInt): Pointer; cdecl
 @native('libc.so.6::chmod')
-func _c_chmod(path: Pointer; mode: UInt32): Int32
+func _c_chmod(path: Pointer; mode: UInt32): Int32; cdecl
 @native('libc.so.6::chown')
-func _c_chown(path: Pointer; uid, gid: UInt32): Int32
+func _c_chown(path: Pointer; uid, gid: UInt32): Int32; cdecl
 @native('libc.so.6::umask')
-func _c_umask(mode: UInt32): UInt32
+func _c_umask(mode: UInt32): UInt32; cdecl
 @native('libc.so.6::access')
-func _c_access(path: Pointer; mode: Int32): Int32
-@native('libc.so.6::syscall')
-func _c_syscall(number, a, b, c: Int64): Int64
+func _c_access(path: Pointer; mode: Int32): Int32; cdecl
+@native('libc.so.6::statx')
+func _c_statx(dir: Int32; path: Pointer; flags: Int32; mask: UInt32; info: Pointer): Int32; cdecl
 @native('libc.so.6::fcntl')
-func _c_fcntl(fd, cmd: Int32; arg: Int64): Int32
+func _c_fcntl(fd, cmd: Int32; arg: Int): Int32; cdecl
 @native('libc.so.6::ioctl')
-func _c_ioctl(fd: Int32; request: UInt64; data: Pointer): Int32
+func _c_ioctl(fd: Int32; request: UInt; data: Pointer): Int32; cdecl
 @native('libc.so.6::pipe')
-func _c_pipe(fds: Pointer): Int32
+func _c_pipe(fds: Pointer): Int32; cdecl
 @native('libc.so.6::dup')
-func _c_dup(fd: Int32): Int32
+func _c_dup(fd: Int32): Int32; cdecl
 @native('libc.so.6::dup2')
-func _c_dup2(a, b: Int32): Int32
+func _c_dup2(a, b: Int32): Int32; cdecl
 @native('libc.so.6::poll')
-func _c_poll(fds: Pointer; n: UInt64; timeout: Int32): Int32
+func _c_poll(fds: Pointer; n: UInt; timeout: Int32): Int32; cdecl
 @native('libc.so.6::select')
-func _c_select(n: Int32; r, w, e, timeout: Pointer): Int32
+func _c_select(n: Int32; r, w, e, timeout: Pointer): Int32; cdecl
 @native('libc.so.6::getpid')
-func _c_getpid(): Int32
+func _c_getpid(): Int32; cdecl
 @native('libc.so.6::getppid')
-func _c_getppid(): Int32
+func _c_getppid(): Int32; cdecl
 @native('libc.so.6::getuid')
-func _c_getuid(): UInt32
+func _c_getuid(): UInt32; cdecl
 @native('libc.so.6::geteuid')
-func _c_geteuid(): UInt32
+func _c_geteuid(): UInt32; cdecl
 @native('libc.so.6::getgid')
-func _c_getgid(): UInt32
+func _c_getgid(): UInt32; cdecl
 @native('libc.so.6::getegid')
-func _c_getegid(): UInt32
+func _c_getegid(): UInt32; cdecl
 @native('libc.so.6::getenv')
-func _c_getenv(name: Pointer): PChar
+func _c_getenv(name: Pointer): PChar; cdecl
 @native('libc.so.6::kill')
-func _c_kill(pid, sig: Int32): Int32
+func _c_kill(pid, sig: Int32): Int32; cdecl
 @native('libc.so.6::waitpid')
-func _c_waitpid(pid: Int32; status: Pointer; options: Int32): Int32
+func _c_waitpid(pid: Int32; status: Pointer; options: Int32): Int32; cdecl
 @native('libc.so.6::time')
-func _c_time(p: Pointer): Int64
+func _c_time(p: Pointer): Int; cdecl
 @native('libc.so.6::nanosleep')
-func _c_nanosleep(req, rem: Pointer): Int32
+func _c_nanosleep(req, rem: Pointer): Int32; cdecl
 @native('libc.so.6::gettimeofday')
-func _c_gettimeofday(tv, tz: Pointer): Int32
+func _c_gettimeofday(tv, tz: Pointer): Int32; cdecl
 @native('libc.so.6::mmap')
-func _c_mmap(start: Pointer; len: UInt64; prot, flags, fd: Int32; offset: Int64): Pointer
+func _c_mmap(start: Pointer; len: UInt; prot, flags, fd: Int32; offset: Int): Pointer; cdecl
 @native('libc.so.6::munmap')
-func _c_munmap(start: Pointer; len: UInt64): Int32
+func _c_munmap(start: Pointer; len: UInt): Int32; cdecl
 @native('libc.so.6::mprotect')
-func _c_mprotect(start: Pointer; len: UInt64; prot: Int32): Int32
+func _c_mprotect(start: Pointer; len: UInt; prot: Int32): Int32; cdecl
 
 func fpGetErrno(): Int32
 func fpSetErrno(code: Int32)
@@ -453,14 +454,61 @@ func fpUmask(mode: UInt32): UInt32
 func fpAccess(path: String; mode: Int32): Int32
   Result := _c_access(PChar(path), mode)
 
+// what statx gives, which is the same on every processor
+type _TStatXTime = record
+  sec: Int64
+  nsec: UInt32
+  pad: Int32
+
+type _TStatX = record
+  mask, blksize: UInt32
+  attributes: UInt64
+  nlink, uid, gid: UInt32
+  mode, pad: UInt16
+  ino, size, blocks, attributesMask: UInt64
+  atime, btime, ctime, mtime: _TStatXTime
+  rdevMajor, rdevMinor, devMajor, devMinor: UInt32
+  spare: array[0..13] of UInt64
+
+// a device's number, as C's makedev
+func _MakeDev(major, minor: UInt32): UInt64
+  var a := UInt64(major)
+  var b := UInt64(minor)
+  Result := ((a and $FFF) shl 8) or (b and $FF) or ((b shr 8) shl 20) or ((a shr 12) shl 44)
+
+func _StatInto(dir: Int32; path: String; flags: Int32; ref info: TStat): Int32
+  var x: _TStatX
+  Result := _c_statx(dir, PChar(path), flags, $7FF, Addr(x))
+  if Result != 0 then return Result
+  info.st_dev     := _MakeDev(x.devMajor, x.devMinor)
+  info.st_ino     := x.ino
+  info.st_nlink   := UInt64(x.nlink)
+  info.st_mode    := UInt32(x.mode)
+  info.st_uid     := x.uid
+  info.st_gid     := x.gid
+  info.st_rdev    := _MakeDev(x.rdevMajor, x.rdevMinor)
+  info.st_size    := Int64(x.size)
+  info.st_blksize := Int64(x.blksize)
+  info.st_blocks  := Int64(x.blocks)
+  info.st_atime      := x.atime.sec
+  info.st_atime_nsec := Int64(x.atime.nsec)
+  info.st_mtime      := x.mtime.sec
+  info.st_mtime_nsec := Int64(x.mtime.nsec)
+  info.st_ctime      := x.ctime.sec
+  info.st_ctime_nsec := Int64(x.ctime.nsec)
+
+const _AT_FDCWD: Int32 := -100
+const _AT_SYMLINK_NOFOLLOW: Int32 := $100
+const _AT_EMPTY_PATH: Int32 := $1000
+
 func fpStat(path: String; ref info: TStat): Int32
-  Result := Int32(_c_syscall(4, Int64(PChar(path)), Int64(Addr(info)), 0))
+  Result := _StatInto(_AT_FDCWD, path, 0, info)
 
 func fpLStat(path: String; ref info: TStat): Int32
-  Result := Int32(_c_syscall(6, Int64(PChar(path)), Int64(Addr(info)), 0))
+  Result := _StatInto(_AT_FDCWD, path, _AT_SYMLINK_NOFOLLOW, info)
 
 func fpFStat(fd: Int32; ref info: TStat): Int32
-  Result := Int32(_c_syscall(5, Int64(fd), Int64(Addr(info)), 0))
+  Result := _StatInto(fd, '', _AT_EMPTY_PATH, info)
 
 func fpS_ISDIR(mode: UInt32): Bool
   Result := (mode and S_IFMT) = S_IFDIR

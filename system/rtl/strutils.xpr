@@ -612,21 +612,25 @@ func WordPosition(n: Int32; s: String; delims: set of Char): Int
       if n = 0 then return i + 1
   Result := 0
 
-func ExtractWordPos(n: Int32; s: String; delims: set of Char; ref idx: Int): String
+func _WordAt(n: Int32; s: String; delims: set of Char; ref idx: Int): String
   idx := WordPosition(n, s, delims)
   if idx = 0 then return ''
   var last := idx
   while (last <= s.Len()) and not (s[last-1] in delims) do last += 1
   Result := s.Slice(idx-1, last-1)
 
+// (these two are the same where Int is 32-bit)
+func ExtractWordPos(n: Int32; s: String; delims: set of Char; ref idx: Int): String
+  Result := _WordAt(n, s, delims, idx)
+
 func ExtractWordPos(n: Int32; s: String; delims: set of Char; ref idx: Int32): String
   var p: Int
-  Result := ExtractWordPos(n, s, delims, p)
+  Result := _WordAt(n, s, delims, p)
   idx := Int32(p)
 
 func ExtractWord(n: Int32; s: String; delims: set of Char): String
   var p: Int
-  Result := ExtractWordPos(n, s, delims, p)
+  Result := _WordAt(n, s, delims, p)
 
 func ExtractDelimited(n: Int32; s: String; delims: set of Char): String
   Result := ''
@@ -637,16 +641,19 @@ func ExtractDelimited(n: Int32; s: String; delims: set of Char): String
     elif n = 1 then
       Result += c
 
-func ExtractSubstr(s: String; ref idx: Int; delims: set of Char): String
+func _SubstrAt(s: String; ref idx: Int; delims: set of Char): String
   var i := idx
   while (i <= s.Len()) and not (s[i-1] in delims) do i += 1
   Result := _Part(s, idx, i - idx)
   while (i <= s.Len()) and (s[i-1] in delims) do i += 1
   idx := i
 
+func ExtractSubstr(s: String; ref idx: Int; delims: set of Char): String
+  Result := _SubstrAt(s, idx, delims)
+
 func ExtractSubstr(s: String; ref idx: Int32; delims: set of Char): String
   var p: Int := idx
-  Result := ExtractSubstr(s, p, delims)
+  Result := _SubstrAt(s, p, delims)
   idx := Int32(p)
 
 func IsWordPresent(word, s: String; delims: set of Char): Bool

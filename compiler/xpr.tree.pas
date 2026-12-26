@@ -4266,7 +4266,7 @@ end;
 
 function XTree_TypeCast.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
-  SourceVar: TXprVar;
+  SourceVar, Address: TXprVar;
   InstrCast: EIntermediate;
   IsReinterpretation: Boolean;
 
@@ -4461,6 +4461,19 @@ begin
       Self.Emit(GetInstr(icFILL, [Result, Immediate(Self.ResType().Size()), Immediate(0)]), FDocPos);
     end;
     if TryAssignOverload(Result, SourceVar) then Exit;
+  end;
+
+  // Int64(p), Pointer(i64) where an address has 32 bits: by way of an address-
+  // sized integer
+  if (SourceVar.VarType.BaseType = xtPointer) and (Self.ResType().BaseType in [xtInt64, xtUInt64]) and
+     (Self.ResType().Size > SizeOf(Pointer)) then
+    SourceVar.VarType := ctx.GetType(xtUInt32)
+  else if (Self.ResType().BaseType = xtPointer) and (SourceVar.VarType.BaseType in [xtInt64, xtUInt64]) and
+     (SourceVar.VarType.Size > SizeOf(Pointer)) then
+  begin
+    Address := ctx.GetTempVar(ctx.GetType(xtUInt32));
+    Self.Emit(GetInstr(Address.VarType.EvalCode(op_Asgn, SourceVar.VarType), [Address, SourceVar]), FDocPos);
+    SourceVar := Address;
   end;
 
   // It's a reinterpretation if types are compatible pointers, or if they are
@@ -8429,6 +8442,7 @@ var
   Cands: TXprVarList;
   Concrete: Boolean;
   Bound: Int64;
+  BoundNode: XTree_Int;
   ET: XType;
   CtorEntries: TVMList;
 begin
@@ -8576,9 +8590,16 @@ begin
           Bound := High(Int64) shr (64 - 8 * ET.Size());
           if Name = 'low' then Bound := -Bound - 1;
         end;
+        BoundNode := XTree_Int.Create(IntToStr(Bound), ctx, FDocPos);
+        // -1 is all 64 bits set, also where an Int has 32
+        if (ET.BaseType = xtUInt64) and (Bound < 0) then
+        begin
+          BoundNode.Expected   := xtUInt64;
+          BoundNode.IsUnsigned := True;
+        end;
         FStaticNode := XTree_Invoke.Create(
           XTree_Identifier.Create(XTree_Identifier(Args[0]).Name, ctx, FDocPos),
-          [XTree_Int.Create(IntToStr(Bound), ctx, FDocPos)], ctx, FDocPos);
+          [BoundNode], ctx, FDocPos);
         FStaticNode.FSettings := Self.FSettings;
         Exit(True);
       end;

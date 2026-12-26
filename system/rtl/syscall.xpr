@@ -9,10 +9,10 @@ interface
 {$hints off}
 
 type
-  TSysParam  = Int64
-  TSysResult = Int64
+  TSysParam  = Int
+  TSysResult = Int
 @native('libc.so.6::syscall')
-func _c_syscall(number, a, b, c, d, e, f: Int64): Int64
+func _c_syscall(number, a, b, c, d, e, f: Int): Int; cdecl
 
 func Do_SysCall(number: Int64; a: Int64 = 0; b: Int64 = 0; c: Int64 = 0; d: Int64 = 0; e: Int64 = 0; f: Int64 = 0): Int64
 

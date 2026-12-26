@@ -9,11 +9,11 @@ interface
 uses SysUtils
 
 type
-  TLibHandle       = Int64
+  TLibHandle       = Int
   TOrdinalEntry    = Int64
   HModule          = TLibHandle
   EDynLibError     = class(Exception)
-const NilHandle: Int64 := 0
+const NilHandle: Int := 0
 const SharedSuffix: String := (if(DirectorySeparator = '\') 'dll' else 'so')
 var _LastError: String
 

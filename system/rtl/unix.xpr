@@ -9,18 +9,18 @@ interface
 uses BaseUnix, SysUtils
 
 type TStatFS = record
-  fstype: Int64
-  bsize: Int64
-  blocks: Int64
-  bfree: Int64
-  bavail: Int64
-  files: Int64
-  ffree: Int64
-  fsid: Int64
-  namelen: Int64
-  frsize: Int64
-  flags: Int64
-  spare: array[0..3] of Int64
+  fstype: Int
+  bsize: Int
+  blocks: Int
+  bfree: Int
+  bavail: Int
+  files: Int
+  ffree: Int
+  fsid: array[0..1] of Int32
+  namelen: Int
+  frsize: Int
+  flags: Int
+  spare: array[0..3] of Int
 type PStatFS = ^TStatFS
 const LOCK_SH: Int32 := 1
 const LOCK_EX: Int32 := 2
@@ -28,19 +28,19 @@ const LOCK_NB: Int32 := 4
 const LOCK_UN: Int32 := 8
 
 @native('libc.so.6::system')
-func _c_system(cmd: PChar): Int32
+func _c_system(cmd: PChar): Int32; cdecl
 @native('libc.so.6::fsync')
-func _c_fsync(fd: Int32): Int32
+func _c_fsync(fd: Int32): Int32; cdecl
 @native('libc.so.6::flock')
-func _c_flock(fd, mode: Int32): Int32
+func _c_flock(fd, mode: Int32): Int32; cdecl
 @native('libc.so.6::statfs')
-func _c_statfs(path: PChar; info: Pointer): Int32
+func _c_statfs(path: PChar; info: Pointer): Int32; cdecl
 @native('libc.so.6::popen')
-func _c_popen(cmd, mode: PChar): Pointer
+func _c_popen(cmd, mode: PChar): Pointer; cdecl
 @native('libc.so.6::pclose')
-func _c_pclose(f: Pointer): Int32
+func _c_pclose(f: Pointer): Int32; cdecl
 @native('libc.so.6::fread')
-func _c_fread(buf: Pointer; size, n: UInt64; f: Pointer): UInt64
+func _c_fread(buf: Pointer; size, n: UInt; f: Pointer): UInt; cdecl
 
 func fpSystem(command: String): Int32
 func Shell(command: String): Int32
