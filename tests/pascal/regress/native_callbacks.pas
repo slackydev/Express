@@ -2,7 +2,7 @@ program native_callbacks;
 // @Routine of a cdecl or stdcall routine is a pointer that native code can
 // call, as in FPC. The convention may stand in a header only.
 const
-  {$IFDEF WINDOWS} LibC = 'msvcrt.dll'; {$ELSE} LibC = 'libc.so.6'; {$ENDIF}
+  {$IFDEF WINDOWS} LibC = 'msvcrt.dll'; {$ELSE} LibC = {$IFDEF DARWIN}'libSystem.B.dylib'{$ELSE}'libc.so.6'{$ENDIF}; {$ENDIF}
 
 type
   PInt32 = ^Int32;
@@ -15,11 +15,11 @@ type
   end;
 
 procedure qsort(base: Pointer; count, size: NativeInt; cmp: TCmp); cdecl;
-  external {$IFDEF WINDOWS}'msvcrt.dll'{$ELSE}'libc.so.6'{$ENDIF};
+  external {$IFDEF WINDOWS}'msvcrt.dll'{$ELSE}{$IFDEF DARWIN}'libSystem.B.dylib'{$ELSE}'libc.so.6'{$ENDIF}{$ENDIF};
 procedure qsort_p(base: Pointer; count, size: NativeInt; cmp: Pointer); cdecl;
-  external {$IFDEF WINDOWS}'msvcrt.dll'{$ELSE}'libc.so.6'{$ENDIF} name 'qsort';
+  external {$IFDEF WINDOWS}'msvcrt.dll'{$ELSE}{$IFDEF DARWIN}'libSystem.B.dylib'{$ELSE}'libc.so.6'{$ENDIF}{$ENDIF} name 'qsort';
 function c_abs(x: Int32): Int32; cdecl;
-  external {$IFDEF WINDOWS}'msvcrt.dll'{$ELSE}'libc.so.6'{$ENDIF} name 'abs';
+  external {$IFDEF WINDOWS}'msvcrt.dll'{$ELSE}{$IFDEF DARWIN}'libSystem.B.dylib'{$ELSE}'libc.so.6'{$ENDIF}{$ENDIF} name 'abs';
 
 function Up(a, b: PInt32): Int32; cdecl; forward;
 

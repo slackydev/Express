@@ -11,6 +11,7 @@ type EMine  = class(Exception)
 
 var lib := LoadLib('libc.so.6')
 if lib = 0 then lib := LoadLib('msvcrt.dll')
+if lib = 0 then lib := LoadLib('libSystem.B.dylib')
 assert(lib != 0, 'no C library')
 var sort: TSort := Pointer(PtrInt(GetProc(lib, 'qsort')))
 

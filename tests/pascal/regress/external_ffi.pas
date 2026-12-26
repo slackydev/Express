@@ -4,10 +4,10 @@ program external_ffi;
 // System.Copy counts from 1 as Copy does; array[..] of PSomething of another
 // name than known here stays a static array.
 const
-  {$IFDEF WINDOWS} LibC = 'msvcrt.dll'; {$ELSE} LibC = 'libc.so.6'; {$ENDIF}
+  {$IFDEF WINDOWS} LibC = 'msvcrt.dll'; {$ELSE} LibC = {$IFDEF DARWIN}'libSystem.B.dylib'{$ELSE}'libc.so.6'{$ENDIF}; {$ENDIF}
 
-function labs(x: Int32): Int32; cdecl; external {$IFDEF WINDOWS}'msvcrt.dll'{$ELSE}'libc.so.6'{$ENDIF};
-function c_abs(x: Int32): Int32; cdecl; external {$IFDEF WINDOWS}'msvcrt.dll'{$ELSE}'libc.so.6'{$ENDIF} name 'abs';
+function labs(x: Int32): Int32; cdecl; external {$IFDEF WINDOWS}'msvcrt.dll'{$ELSE}{$IFDEF DARWIN}'libSystem.B.dylib'{$ELSE}'libc.so.6'{$ENDIF}{$ENDIF};
+function c_abs(x: Int32): Int32; cdecl; external {$IFDEF WINDOWS}'msvcrt.dll'{$ELSE}{$IFDEF DARWIN}'libSystem.B.dylib'{$ELSE}'libc.so.6'{$ENDIF}{$ENDIF} name 'abs';
 
 type
   TRec = record a: Int32; n: UInt32; b: Int64; end;
