@@ -69,6 +69,7 @@ type
     // the units this file uses (and its own name), in XprCase: `Unit.Name`
     // is that unit's Name
     FLape: Boolean;      // {$mode lape}
+    FElseTaken: Boolean; // an `else` after this statement is of an if, case or except around it
     FExplicitSelf: Boolean; // {$explicitself on}, of Lape
     FNoIOChecks: Boolean; // {$I-}
     FDelphi: Boolean;    // {$mode delphi}
@@ -246,6 +247,7 @@ type
     function AtAssembler(): Boolean;
     function ParseBlock(): XTree_ExprList;
     function ParseStatement(): XTree_Node;
+    function ParseBeforeElse(): XTree_Node;
     function ParseListStatement(): XTree_Node;
 
     function ParseIf(): XTree_If;
@@ -4657,13 +4659,26 @@ begin
   end;
 end;
 
+{ The statement of a then, a case branch or an exception handler }
+function TPascalParser.ParseBeforeElse(): XTree_Node;
+var Outer: Boolean;
+begin
+  Outer := FElseTaken;
+  FElseTaken := True;
+  Result := ParseStatement();
+  FElseTaken := Outer;
+end;
+
 { A statement inside a statement sequence. An empty statement is fine, but a
   token that ends no sequence here (a stray `else`, say) must not loop. }
 function TPascalParser.ParseListStatement(): XTree_Node;
-var Start: Int32;
+var Start: Int32; Outer: Boolean;
 begin
   Start := FPos;
+  Outer := FElseTaken;
+  FElseTaken := False;
   Result := ParseStatement();
+  FElseTaken := Outer;
   if (FPos = Start) and not (Current.Token in [tkSEMI]) then
     FContext.RaiseExceptionFmt('Unexpected `%s`', [Current.Value], DocPos);
 end;
@@ -4724,7 +4739,7 @@ begin
   Consume(tkKW_IF);
   Cond := XTree_Truthy.Create(ParseExpression(), FContext, Doc);
   Consume(tkKW_THEN);
-  ThenBody := ParseStatement();
+  ThenBody := ParseBeforeElse();
   ElseBody := nil;
   if NextIf(tkKW_ELSE) then
     ElseBody := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
@@ -4732,7 +4747,8 @@ begin
 end;
 
 { while c do stmt [else stmt]
-  Lape's else runs when the body never runs; that form is lowered to
+  Lape's else runs when the body never runs (outside Lape mode an `else`
+  that an if around the loop can take is that if's); that form is lowered to
   if c then repeat stmt until not c else stmt, which tests c as often. }
 function TPascalParser.ParseWhile(): XTree_Node;
 var Cond: XTree_Node; Body, ElseBody: XTree_ExprList; Doc: TDocPos;
@@ -4742,7 +4758,7 @@ begin
   Cond := XTree_Truthy.Create(ParseExpression(), FContext, Doc);
   Consume(tkKW_DO);
   Body := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
-  if Current.Token <> tkKW_ELSE then
+  if (Current.Token <> tkKW_ELSE) or (FElseTaken and not FLape) then
     Exit(XTree_While.Create(Cond, Body, FContext, Doc));
 
   Next(); // else
@@ -4841,7 +4857,7 @@ begin
   Body := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
 
   ElseBody := nil;
-  if (Current.Token = tkKW_ELSE) then
+  if (Current.Token = tkKW_ELSE) and (FLape or not FElseTaken) then
   begin
     Next();
     ElseBody := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
@@ -4909,7 +4925,7 @@ begin
       Cur.Labels.Add(Lbl);
     until not NextIf(tkCOMMA);
     Consume(tkCOLON);
-    Cur.Body := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
+    Cur.Body := XTree_ExprList.Create(ParseBeforeElse(), FContext, DocPos);
     Branches.Add(Cur);
     NextIf(tkSEMI);
   end;
@@ -5010,7 +5026,7 @@ begin
       end;
       Consume(tkKW_DO);
       // The tree expects a statement list as the handler body
-      CurHandler.Body := XTree_ExprList.Create(ParseStatement(), FContext, DocPos);
+      CurHandler.Body := XTree_ExprList.Create(ParseBeforeElse(), FContext, DocPos);
       Handlers.Add(CurHandler);
       NextIf(tkSEMI);
     end;

@@ -3671,6 +3671,9 @@ begin
           begin
             // Pascal puts the defaults on the header only: the body keeps them
             InheritDefaults(XType_Method(Value.VarType), XType_Method(VarType));
+            // and it goes where the header is: `P: TProc = @F` may come between them
+            Value.Addr := Addr;
+            Self.Variables.Data[Result].Addr := Addr;
             declList.Delete(i);
           end;
     if exists then
@@ -4893,7 +4896,10 @@ begin
       Exit(60); // Pascal's String and UnicodeString
     if (FromType.BaseType = xtPointer) and (XType_Pointer(FromType).ItemType = nil) and
        (ToType is XType_String) then
+    begin
+      if FSettings.PascalInts then Exit(250); // no text at all in FPC: a class or a pointer comes first
       Exit(10); // nil -> String
+    end;
     if (FromType is XType_String) and (ToType.BaseType = xtPointer) and
        (XType_Pointer(ToType).ItemType = nil) then
       Exit(200); // String -> untyped Pointer

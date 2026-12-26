@@ -1157,6 +1157,8 @@ function ScanFunctionCaptures(Func: XTree_Function; ctx: TCompilerContext): TStr
 procedure ListGenerics(Node: XTree_Node; var List: XNodeArray; AndTypes: Boolean = False);
 
 var
+  // > 0 while an error is caught and never shown (TryResType)
+  GProbing: Int32 = 0;
   // > 0 while the compiler builds code that may touch private fields (default())
   GInternalFieldAccess: Int32 = 0;
 
@@ -1706,6 +1708,7 @@ var
     Result[High(Result)] := S;
   end;
 begin
+  if GProbing > 0 then Exit(nil);
   Result := nil;
   if T is XType_Record then
     for i := 0 to XType_Record(T).FieldNames.High do Add(XType_Record(T).FieldNames.Data[i]);
@@ -1732,6 +1735,7 @@ var
   cands: TStringArray;
   i: Int32;
 begin
+  if GProbing > 0 then Exit(Name);
   argStr := '';
   for i := 0 to High(Args) do
   begin
@@ -3019,6 +3023,8 @@ begin
       if Self.FResType is XType_Class then
         Self.FResType := ctx.ClassRefOf(Self.FResType);
     end
+    else if GProbing > 0 then
+      ctx.RaiseException(Format(eUndefinedIdentifier, [Self.Name]), FDocPos)
     else
       ctx.RaiseException(Format(eUndefinedIdentifier, [Self.Name]) + ctx.PrivateNote(Self.Name) + ctx.UnseenNote(Self.Name) + DidYouMean(Self.Name, ctx.VisibleNames()), FDocPos);
   end;
@@ -3808,6 +3814,8 @@ end;
 
 // 'a' where a set of chars wants an element: the char, not a string (Express)
 function SafeResType(Node: XTree_Node): XType; forward;
+function TryResType(Node: XTree_Node): XType; forward;
+function PropertyField(ctx: TCompilerContext; Node: XTree_Node): XTree_Node; forward;
 
 // Pascal: an array of characters is also a text (a String), and a PChar
 function IsCharArray(Node: XTree_Node): Boolean;
@@ -3979,6 +3987,47 @@ begin
             (ctx.GetType(XTree_Identifier(Node).Name) <> nil);
 end;
 
+// Obj.Prop, where Prop is a property that reads a field without a method: that
+// field, Obj.FProp. nil for anything else.
+function PropertyField(ctx: TCompilerContext; Node: XTree_Node): XTree_Node;
+var
+  Getter: TXprVar;
+  Prop: XTree_Node;
+  Part: string;
+begin
+  Result := nil;
+  Prop := Node;
+  if (Node is XTree_Identifier) and not ctx.TryResolveWith(XTree_Identifier(Node).Name, Node.FDocPos, Prop) then Exit;
+  if not (Prop is XTree_Field) or not (XTree_Field(Prop).Right is XTree_Identifier) then Exit;
+
+  Getter := ctx.ResolveMethod(XTree_Identifier(XTree_Field(Prop).Right).Name, [], XTree_Field(Prop).Left.ResType(), nil, [], Node.FDocPos);
+  if not (Getter.VarType is XType_Method) or (XType_Method(Getter.VarType).ReadsField = '') then Exit;
+  Result := XTree_Field(Prop).Left;
+  for Part in XType_Method(Getter.VarType).ReadsField.Split(['.']) do
+  begin
+    Result := XTree_Field.Create(Result, XTree_Identifier.Create(Part, ctx, Node.FDocPos), ctx, Node.FDocPos);
+    Result.FSettings := Node.FSettings;
+  end;
+end;
+
+// The type of an expression, or nil when it has none (yet). What the error would
+// say is not worked out: to find the names it could have meant takes long.
+function TryResType(Node: XTree_Node): XType;
+begin
+  Result := nil;
+  if Node = nil then Exit;
+  Inc(GProbing);
+  try
+    try
+      Result := Node.ResType();
+    except
+      Result := nil;
+    end;
+  finally
+    Dec(GProbing);
+  end;
+end;
+
 function SafeResType(Node: XTree_Node): XType;
 begin
   Result := nil;
@@ -3986,11 +4035,7 @@ begin
   // only what can name a static array: a literal is typed by its context later
   if not ((Node is XTree_Identifier) or (Node is XTree_Index) or (Node is XTree_Field) or
           (Node is XTree_VarStub) or (Node is XTree_Invoke) or (Node is XTree_UnaryOp)) then Exit;
-  try
-    Result := Node.ResType();
-  except
-    Result := nil;
-  end;
+  Result := TryResType(Node);
 end;
 
 // T(X) of an untyped parameter X: its memory as a T, (^T(@X))^
@@ -7800,6 +7845,9 @@ begin
       CheckFieldVisible(ctx, Self.Left, Field.Name, Field.FDocPos);
 
       LeftVar := Self.Left.CompileLValue(Dest);
+      // a field of a value, obj[i].Name with a default property, is no place either
+      if LeftVar = NullResVar then Exit(NullResVar);
+
       if (LeftVar.Reference) then
       begin
         leftVar.VarType := ctx.GetType(xtPointer);
@@ -9457,6 +9505,34 @@ var
     end;
   end;
 
+  // No place to put nil in: a property that is only read, and a field of a
+  // record that a property or a call returned, Items[i].Obj.Free()
+  function InValue(Node: XTree_Node): Boolean;
+  var
+    Rec: XTree_Node;
+    Owner: XType;
+    Name: string;
+  begin
+    Result := False;
+    if not (Node is XTree_Field) then Exit;
+    Rec   := XTree_Field(Node).Left;
+    Owner := Rec.ResType();
+    if XTree_Field(Node).Right is XTree_Identifier then
+    begin
+      Name := XTree_Identifier(XTree_Field(Node).Right).Name;
+      if ((Owner is XType_Class) and (XType_Class(Owner).FieldOffset(Name) = -1)) or
+         ((Owner is XType_Record) and (XType_Record(Owner).FieldOffset(Name) = -1)) then
+        Exit(ctx.ResolveMethod(Name, [Node.ResType()], Owner, nil, [], FDocPos) = NullVar);
+    end;
+    if not (Owner is XType_Record) then Exit;
+    if Rec is XTree_Index then
+    begin
+      Rec.ResType();
+      Exit(XTree_Index(Rec).FIsProperty);
+    end;
+    Result := (Rec is XTree_Invoke) or ((Rec is XTree_Field) and (XTree_Field(Rec).Right is XTree_Invoke)) or InValue(Rec);
+  end;
+
   // x.Free() gives up the reference that x holds: x := nil. The body of Free
   // runs when the last reference goes (__object_free, system/internals.xpr).
   // Pascal: Destroy too, on anything but self, and it runs when the last goes.
@@ -9466,7 +9542,7 @@ var
     Target: XTree_Node;
     IsPascal: Boolean;
     LetGo: XTree_Invoke;
-    Check: XTree_Node;
+    Check, Field: XTree_Node;
   begin
     Result := False;
     if (Length(Args) > 0) or not (Method is XTree_Identifier) then Exit;
@@ -9485,6 +9561,10 @@ var
     Result := True;
     Target := SelfExpr;
     if IsPascal then Target := WithoutCasts(SelfExpr);
+    // the object that a property gives is let go by the field that has it
+    Field := nil;
+    if IsPascal then Field := PropertyField(ctx, Target);
+    if Field <> nil then Target := Field;
     if IsSelf(SelfExpr) then
       ctx.RaiseException('`self` holds no reference to give up: call `Free` on the variable or field that refers to the object', FDocPos);
 
@@ -9500,12 +9580,14 @@ var
       Check.Compile(NullResVar, Flags);
     end;
 
-    if (Target is XTree_Identifier) or (Target is XTree_Field) or (Target is XTree_Index) then
+    if ((Target is XTree_Identifier) or (Target is XTree_Field) or (Target is XTree_Index)) and not InValue(Target) then
       with XTree_Assign.Create(op_Asgn, Target, XTree_Pointer.Create('nil', ctx, FDocPos), ctx, FDocPos) do
       try
         FSettings := ctx.CurrentSetting(Self.FSettings);
+        if Field <> nil then Inc(GInternalFieldAccess);
         Compile(NullResVar, Flags);
       finally
+        if Field <> nil then Dec(GInternalFieldAccess);
         Free();
       end
     else
@@ -12849,27 +12931,13 @@ function XTree_UnaryOp.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 
   // The field that a property reads without a method, as a place, or NullResVar
   function FieldOfProperty(Node: XTree_Node): TXprVar;
-  var
-    Getter: TXprVar;
-    Place, Prop: XTree_Node;
-    Part: string;
+  var Field: XTree_Node;
   begin
-    Result := NullResVar;
-    Prop := Node;
-    if (Node is XTree_Identifier) and not ctx.TryResolveWith(XTree_Identifier(Node).Name, FDocPos, Prop) then Exit;
-    if not (Prop is XTree_Field) or not (XTree_Field(Prop).Right is XTree_Identifier) then Exit;
-
-    Place  := XTree_Field(Prop).Left;
-    Getter := ctx.ResolveMethod(XTree_Identifier(XTree_Field(Prop).Right).Name, [], Place.ResType(), nil, [], FDocPos);
-    if not (Getter.VarType is XType_Method) or (XType_Method(Getter.VarType).ReadsField = '') then Exit;
-    for Part in XType_Method(Getter.VarType).ReadsField.Split(['.']) do
-    begin
-      Place := XTree_Field.Create(Place, XTree_Identifier.Create(Part, ctx, FDocPos), ctx, FDocPos);
-      Place.FSettings := Self.FSettings;
-    end;
+    Field := PropertyField(ctx, Node);
+    if Field = nil then Exit(NullResVar);
     Inc(GInternalFieldAccess); // the field is private, the property is not
     try
-      Result := Place.CompileLValue(NullResVar);
+      Result := Field.CompileLValue(NullResVar);
     finally
       Dec(GInternalFieldAccess);
     end;
@@ -13473,16 +13541,6 @@ end;
   Handles type promotion for arithmetic operations and short-circuiting for logical AND/OR.
 *)
 // Node.ResType(), or nil where it cannot be told yet
-function TryResType(Node: XTree_Node): XType;
-begin
-  Result := nil;
-  if Node = nil then Exit;
-  try
-    Result := Node.ResType();
-  except
-    Result := nil;
-  end;
-end;
 
 // The size of a typed pointer's item, for Pascal's p + n; 0 for any other type
 function PascalPtrItemSize(T: XType): SizeInt;
@@ -15683,11 +15741,7 @@ begin
   begin
     // a method of Self (or of a with subject) that takes no arguments is called
     T := nil;
-    try
-      T := FieldNode.ResType();
-    except
-      T := nil;
-    end;
+    T := TryResType(FieldNode);
     FieldNode.Free;
     if (T is XType_Method) and (XType_Method(T).ReturnType <> nil) then
     begin
