@@ -201,6 +201,8 @@ type
     // A host soft stop seen by Run. Run resets RunCode on each re-entry so
     // cleanup code can finish; this keeps the stop alive across those runs.
     SoftStopPending: Boolean;
+    StopRequested: Boolean;  // by the host: seen where a thread waits, see xpr.Waiting
+    Root: Pointer;           // the interpreter of the script that this one belongs to
     HaltRequested: Boolean;  // the soft stop is the script's own Halt()
     UnhandledError: Boolean; // set by RunSafe when a script error went unhandled
     Report: TErrorReport;    // of RunSafe, which sends it when it is done
@@ -409,6 +411,7 @@ threadvar
 // field declared in a subclass is released even when the object is freed
 // through a variable of a parent type.
 procedure XprFinalizeObject(Obj: Pointer);
+procedure XprReleaseManaged(var P: Pointer; BaseType: EExpressBaseType; const Fields: TManagedFields; Index: Int32);
 
 function XprReleaseObject(Obj: Pointer; Done: Boolean): Pointer;
 function XprFreeBody(Obj: Pointer): PtrInt;
@@ -866,6 +869,8 @@ begin
   OnOutput := nil;
   OnRuntimeError := nil;
   PauseRequested := False;
+  StopRequested  := False;
+  Root           := nil;
   IsCallback     := False;
   InNativeCall   := False;
   CallbackError  := nil;
@@ -904,6 +909,8 @@ begin
   OnOutput        := MainInterp.OnOutput;
   OnRuntimeError  := MainInterp.OnRuntimeError;
   PauseRequested  := False;
+  StopRequested   := False;
+  Root            := MainInterp.Root;
   IsCallback      := False;
   InNativeCall    := False;
   CallbackError   := nil;
@@ -1837,6 +1844,34 @@ begin
 end;
 
 procedure TInterpreter.RunThreadOpcode(pc: PBytecodeInstruction; var bc: TBytecode);
+
+  procedure Hold(P: Pointer; BaseType: EExpressBaseType; var Held: TThreadHeldArgs);
+  begin
+    if P = nil then Exit;
+    Self.IncRef(P, BaseType);
+    SetLength(Held, Length(Held) + 1);
+    Held[High(Held)].P        := P;
+    Held[High(Held)].BaseType := BaseType;
+  end;
+
+  // What a lambda uses, for as long as the thread runs: the spawner may let
+  // go of the lambda before the thread has started.
+  // Its record: [method][size][args: array of Pointer][owner: object]
+  procedure HoldLambda(Lambda: PPointer; var Held: TThreadHeldArgs);
+  begin
+    Hold(Lambda[2], xtArray, Held);
+    Hold(Lambda[3], xtClass, Held);
+  end;
+
+  // the arguments that are lambdas, by the bits of Args[3]
+  procedure HoldArgs(Count: Int32; var Held: TThreadHeldArgs);
+  var i: Int32;
+  begin
+    for i := 0 to pc^.Args[2].Data.u16 - 1 do
+      if (i < 32) and ((pc^.Args[3].Data.Addr shr i) and 1 <> 0) then
+        HoldLambda(Self.ArgStack.Data[Self.ArgStack.Count - Count + i], Held);
+  end;
+
   procedure RunFromLambda();
   var
     Lambda, argsArray: Pointer;
@@ -1862,6 +1897,8 @@ procedure TInterpreter.RunThreadOpcode(pc: PBytecodeInstruction; var bc: TByteco
         ArgStack.Push(PPointerArray(argsArray)^[ci]);
 
     // Transfer explicit args + captures, total must match lambda's full param count
+    HoldArgs(pc^.Args[2].Data.u16 + captureCount, TD^.Held);
+    HoldLambda(Lambda, TD^.Held);
     TD^.Interp^.TransferArgsFromInterp(Self, BC, pc^.Args[2].Data.u16 + captureCount, TD^.Held);
 
     InterlockedIncrement(XprVMThreads);
@@ -1882,6 +1919,7 @@ procedure TInterpreter.RunThreadOpcode(pc: PBytecodeInstruction; var bc: TByteco
     TD^.Interp^ := TInterpreter.NewForThread(Self, PtrInt(Method^), BC.Code.Size);
     TD^.BC     := @BC;
 
+    HoldArgs(pc^.Args[2].Data.u16, TD^.Held);
     // Transfer explicit args + captures, total must match method's full param count
     TD^.Interp^.TransferArgsFromInterp(Self, BC, pc^.Args[2].Data.u16, TD^.Held);
 
@@ -2250,6 +2288,8 @@ begin
   Self.RunCode := VM_RUNNING;
   Self.SoftStopPending := False;
   Self.HaltRequested := False;
+  Self.StopRequested := False;
+  if not Self.IsThread then Self.Root := @Self;
 
   //as per IEEE 754 (in a callback they are masked already, and to set it is slow)
   OldMask := GetExceptionMask;

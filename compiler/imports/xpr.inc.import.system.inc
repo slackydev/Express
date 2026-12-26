@@ -120,6 +120,60 @@ begin
   SetLength(UnicodeString(Params^[0]^), SizeInt(Params^[1]^));
 end;
 
+// UTF-8, which a String has, to UTF-16 and back. A broken sequence becomes a
+// character that stands for it, it does not raise.
+procedure _ToUTF16(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  {$IFDEF EXPRESS}
+  PUnicodeString(Result)^ := PAnsiString(Params^[0])^.ToUTF16();
+  {$ELSE}
+  PUnicodeString(Result)^ := UTF8Decode(PAnsiString(Params^[0])^);
+  {$ENDIF}
+end;
+
+procedure UnitsToUTF8(P: PUnicodeChar; Count: SizeInt; out S: AnsiString);
+var
+  n: SizeInt;
+begin
+  S := '';
+  if (P = nil) or (Count <= 0) then Exit;
+  {$IFDEF EXPRESS}
+  S := UTF16ToStr(P, Count);
+  {$ELSE}
+  SetLength(S, Count * 3);
+  n := UnicodeToUtf8(PAnsiChar(@S[1]), Length(S) + 1, P, Count);
+  SetLength(S, Max(0, n - 1)); // it counts the zero at the end
+  {$ENDIF}
+end;
+
+procedure _ToUTF8(const Params: PParamArray; const Result: Pointer); cdecl;
+var
+  S: AnsiString;
+  U: UnicodeString;
+begin
+  U := PUnicodeString(Params^[0])^;
+  UnitsToUTF8(PUnicodeChar(U), Length(U), S);
+  PAnsiString(Result)^ := S;
+end;
+
+// What native code left at an address: up to a zero, or a number of units
+procedure _UTF16ToStr(const Params: PParamArray; const Result: Pointer); cdecl;
+var
+  P: PUnicodeChar;
+  n: SizeInt;
+  S: AnsiString;
+begin
+  P := PPointer(Params^[0])^;
+  n := Int64(Params^[1]^);
+  if (n < 0) and (P <> nil) then
+  begin
+    n := 0;
+    while P[n] <> #0 do Inc(n);
+  end;
+  UnitsToUTF8(P, n, S);
+  PAnsiString(Result)^ := S;
+end;
+
 // The runtime class name of an object (TObject.ClassName): the header
 // before the fields holds the index of its class table, which carries the name.
 procedure _ClassNameOf(const Params: PParamArray; const Result: Pointer); cdecl;
@@ -232,7 +286,10 @@ end;
 
 procedure _Sleep(const Params: PParamArray); cdecl;
 begin
-  Sleep(Int64(Params^[0]^));
+  if Int64(Params^[0]^) > 0 then
+    SignalWait(nil, Int64(Params^[0]^))
+  else
+    Sleep(0);
 end;
 
 // ------------------------------
@@ -669,9 +726,33 @@ end;
 
 // ---- threading
 procedure _ThreadJoin(const Params: PParamArray; const Result: Pointer); cdecl;
+var Outside: Int32;
 begin
+  Outside := XprStepOut();
   WaitForThreadTerminate(TThreadID(Int64(Params^[0]^)), High(LongInt));
   UInt32(Result^) := CloseThread(TThreadID(Int64(Params^[0]^)));
+  XprStepIn(Outside);
+end;
+
+// The fields of a TSignal: see system/threading.xpr
+procedure _SignalSet(const Params: PParamArray); cdecl;
+begin
+  SignalSet(PPointer(Params^[0])^);
+end;
+
+procedure _MainThreadRun(const Params: PParamArray); cdecl;
+begin
+  RunOnMainThread(TMainThreadJob(PPointer(Params^[0])^));
+end;
+
+procedure _SignalReset(const Params: PParamArray); cdecl;
+begin
+  SignalReset(PPointer(Params^[0])^);
+end;
+
+procedure _SignalWait(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int32(Result^) := SignalWait(PPointer(Params^[0])^, Int64(Params^[1]^));
 end;
 
 procedure _ThreadSuspend(const Params: PParamArray; const Result: Pointer); cdecl;
@@ -702,8 +783,14 @@ begin
 end;
 
 procedure _CSLock(const Params: PParamArray); cdecl;
+var Outside: Int32;
 begin
+  {$IFNDEF EXPRESS}
+  if TryEnterCriticalSection(PRTLCriticalSection(PPointer(Params^[0])^)^) <> 0 then Exit;
+  {$ENDIF}
+  Outside := XprStepOut();
   EnterCriticalSection(PRTLCriticalSection(PPointer(Params^[0])^)^);
+  XprStepIn(Outside);
 end;
 
 procedure _CSUnlock(const Params: PParamArray); cdecl;
@@ -761,12 +848,15 @@ begin
 end;
 
 procedure _fpConnect(const Params: PParamArray; const Result: Pointer); cdecl;
+var Outside: Int32;
 begin
+  Outside := XprStepOut();
   Int32(Result^) := fpConnect(
     Int32(Params^[0]^),
     PSockAddr(Params^[1]^),
     Int32(Params^[2]^)
   );
+  XprStepIn(Outside);
 end;
 
 procedure _fpBind(const Params: PParamArray; const Result: Pointer); cdecl;
@@ -787,26 +877,34 @@ begin
 end;
 
 procedure _fpAccept(const Params: PParamArray; const Result: Pointer); cdecl;
+var Outside: Int32;
 begin
+  Outside := XprStepOut();
   Int32(Result^) := fpAccept(
     Int32(Params^[0]^),
     PSockAddr(Params^[1]^),
     PSockLen(Params^[2])
   );
+  XprStepIn(Outside);
 end;
 
 procedure _fpRecv(const Params: PParamArray; const Result: Pointer); cdecl;
+var Outside: Int32;
 begin
+  Outside := XprStepOut();
   Int32(Result^) := fpRecv(
     Int32(Params^[0]^),
     Pointer(Params^[1]^),
     Int32(Params^[2]^),
     Int32(Params^[3]^)
   );
+  XprStepIn(Outside);
 end;
 
 procedure _fpRecvFrom(const Params: PParamArray; const Result: Pointer); cdecl;
+var Outside: Int32;
 begin
+  Outside := XprStepOut();
   Int32(Result^) := fpRecvFrom(
     Int32(Params^[0]^),
     Pointer(Params^[1]^),
@@ -815,6 +913,7 @@ begin
     PSockAddr(Params^[4]^),
     PSockLen(Params^[5])
   );
+  XprStepIn(Outside);
 end;
 
 procedure _fpSend(const Params: PParamArray; const Result: Pointer); cdecl;
@@ -867,7 +966,9 @@ begin
 end;
 
 procedure _fpSelect(const Params: PParamArray; const Result: Pointer); cdecl;
+var Outside: Int32;
 begin
+  Outside := XprStepOut();
   {$IFDEF UNIX}
   Int32(Result^) := BaseUnix.fpSelect(
     Int32(Params^[0]^),
@@ -879,6 +980,7 @@ begin
   {$ELSE}
   Int32(Result^) := -1; // not available on this platform yet
   {$ENDIF}
+  XprStepIn(Outside);
 end;
 
 procedure _fpShutdown(const Params: PParamArray; const Result: Pointer); cdecl;

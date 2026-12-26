@@ -183,6 +183,7 @@ type
     Params: XTypeArray;
     Passing: TPassArgsBy;
     ParamNames: TStringArray;
+    HiddenBoxed: TBoolArray; // parallel to ParamNames: the captured variable is in a box
     ParamDefaults: array of TXprVar;  // parallel to Params; NullVar = required
     ReturnType: XType;
     TypeArgs: XTypeArray;  // of a specialized generic: Size<Int8>() is not Size<Int16>()
@@ -363,7 +364,7 @@ begin
   case Self.BaseType of
     xtBool:        Result := 'Bool';
     xtAnsiChar:    Result := 'Char';
-    xtUnicodeChar: Result := 'WideChar';
+    xtUnicodeChar: Result := 'UnicodeChar';
     xtInt8:        Result := 'Int8';
     xtInt16:       Result := 'Int16';
     xtInt32:       Result := 'Int32';
@@ -1075,7 +1076,9 @@ begin
 
   Result := (Other is XType_String) and (XType_String(Other).ItemType = Self.ItemType);
   Result := Result or ((Other.BaseType = xtPointer) and (XType_Pointer(Other).ItemType = nil));
-  Result := Result or (Other is XType_Char);   // we can assign char to string through dynamic cast
+  // we can assign char to string through dynamic cast
+  Result := Result or (Other.BaseType = xtAnsiChar) and (Self.BaseType = xtAnsiString)
+                   or (Other.BaseType = xtUnicodeChar) and (Self.BaseType = xtUnicodeString);
 end;
 
 function XType_String.ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType;

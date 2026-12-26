@@ -265,6 +265,28 @@ nums[2] := 70
 print nums.Sum().ToStr() // 100
 ```
 
+### Lambdas
+
+A lambda shares the variables it uses with the function around it, and owns them: it can be
+stored, returned or given to a thread.
+
+```pascal
+type TCounter = lambda(): Int
+
+func Counter(): TCounter
+  var n := 0
+  return lambda(): Int
+    n += 1
+    return n
+
+var next := Counter()
+print next(), next() // 1 2
+```
+
+Each call has its own `n`, and each round of a loop its own variables. A `ref` parameter belongs to
+the caller, so a lambda that uses one must not outlive the call. The same goes for `self` in a
+method of a record.
+
 ### FFI
 
 FFI allows you to load libraries and get system callbacks.
@@ -315,6 +337,13 @@ var temp := addr(Twice)  // func(Int32): Int32; cdecl. In Pascal: @Twice
 print temp(21)           // 42, through FFI
 print Twice(21)          // 42, an ordinary call
 ```
+
+`@waits` below `@native` is for a function that sleeps, such as `MsgWaitForMultipleObjects`. Other
+threads then collect cycles of objects while it does.
+
+A `UnicodeString` is UTF-16, which Windows takes, and a `String` is UTF-8. Assigning one to the other
+converts. So do `s.ToUTF16()`, `u.ToUTF8()`, and `UTF16ToStr(p, count)` for a pointer from native code
+(a count of -1 stops at the zero).
 
 Each such function has one pointer, made at its first use and freed with the script. A function without a convention, or with another one than the type has, is a compile error there, but not where a plain `Pointer` is wanted: that takes any address. A function that uses variables of the one around it still needs `create_callback`.
 
@@ -404,6 +433,26 @@ var ready := new TAtomic<Bool>(False)
 ready.Store(True)
 ```
 
+A thread waits for another with a `TSignal`. It uses no CPU while it waits, and `Script.Stop()`
+of a host wakes it.
+
+```pascal
+import 'system/threading.xpr' as *
+
+var found := new TSignal()
+var answer := 0
+var t := ThreadSpawn(lambda()
+  answer := 42
+  found.Signal())
+
+if found.Wait(1000) then print answer // False after a second. Wait() has no limit
+ThreadJoin(t)
+```
+
+One `Signal` lets one `Wait` through. `new TSignal(True)` lets all through until `Reset()`.
+`RunOnMainThread(lambda() ...)` has the main thread of the program do something, which macOS
+wants for everything with windows.
+
 ---
 
 ## Embedding in FPC
@@ -438,7 +487,9 @@ Script.OnOutput       := @Form.ScriptOutput;  // procedure(const Text: string; N
 Script.OnRuntimeError := @Form.ScriptError;   // procedure(const Msg: string; const DocPos: TDocPos; const Trace: string) of object
 ```
 
-`Script.Stop()`, called from another thread, ends a running script. `Script.Pause()` holds it until `Script.Resume()`, and `Script.Call` works meanwhile. A script sees them at the next round of a loop, so not inside a native such as a long `Sleep`, and not in a loop under `{$jit max}` that makes no calls.
+`Script.Stop()`, called from another thread, ends a running script. `Script.Pause()` holds it until `Script.Resume()`, and `Script.Call` works meanwhile. A script sees them at the next round of a loop, so not inside a native function that takes long, and not in a loop under `{$jit max}` that makes no calls. `Stop` also ends a `Sleep` and the `Wait` of a `TSignal`.
+
+On macOS only the main thread can have windows. A program without a loop of its own there starts its script with `RunBesideMainThread` (unit `xpr.MainThread`), and the main thread does what the script gives to `RunOnMainThread`. A program with one sets `OnMainThread`.
 
 ### Hosts written for Lape
 

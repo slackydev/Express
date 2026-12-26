@@ -15,3 +15,22 @@ type
 type
   TClosureBox<T> = class
     var Item: T
+
+
+// A UnicodeString is UTF-16, for native code that takes that. An assignment
+// converts; for a comparison say which one is meant: u.ToUTF8() = 'x'
+@autocast
+operator := (ref LHS: UnicodeString; RHS: String)
+  LHS := RHS.ToUTF16()
+
+@autocast
+operator := (ref LHS: String; RHS: UnicodeString)
+  LHS := RHS.ToUTF8()
+
+@autocast
+operator := (ref LHS: UnicodeString; RHS: Char)
+  LHS := ("" + RHS).ToUTF16()
+
+@autocast
+operator := (ref LHS: String; RHS: UnicodeChar)
+  LHS := "" + RHS

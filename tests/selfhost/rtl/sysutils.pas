@@ -38,6 +38,7 @@ type
   TSysCharSet = set of AnsiChar;
   THandle = Int64;
   TFloatFormat = (ffGeneral, ffExponent, ffFixed, ffNumber, ffCurrency);
+  TProcedure = procedure;
   PPointerArray = ^TPointerArray;
   PNativeInt = ^NativeInt;
   PNativeUInt = ^NativeUInt;

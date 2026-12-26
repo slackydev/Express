@@ -93,3 +93,59 @@ type
 
     func Sub(n: T): T
       Result := system::AtomicSub(Self.FValue, n)
+
+(*
+  Lets a thread wait for another one, without using the CPU.
+
+    var ready := new TSignal()
+    ThreadSpawn(lambda()
+      Work()
+      ready.Signal())
+    ready.Wait()
+
+  Signal wakes one thread. If none waits, the next Wait returns at once. With
+  manual = True it wakes all, and Wait returns at once until Reset.
+*)
+type
+  TSignal = class
+    // (these two are what the native functions work on)
+    private var FIsSet: Int32
+    private var FManual: Int32
+
+    constructor Create(manual: Bool = False)
+      if manual then Self.FManual := 1
+
+    func Signal()
+      __signal_set(addr(Self.FIsSet))
+
+    func Reset()
+      __signal_reset(addr(Self.FIsSet))
+
+    // False if it took longer than this many milliseconds; < 0 is no limit
+    func Wait(milliseconds: Int = -1): Bool
+      var r := __signal_wait(addr(Self.FIsSet), milliseconds)
+      while r < 0 do // stopped by the host: the script ends here
+        r := __signal_wait(addr(Self.FIsSet), milliseconds)
+      return r = 1
+
+(*
+  Runs job on the main thread of the program, and waits until it is done. An
+  exception of the job is raised here.
+
+  macOS lets only that thread have windows, and the host runs the script in
+  another one there. On the other systems, and in a host that has not arranged
+  for it, the job runs right here.
+*)
+type _TMainThreadJob = lambda()
+
+func RunOnMainThread(job: _TMainThreadJob)
+  var error: Exception
+  var guarded: _TMainThreadJob := lambda()
+    try
+      job()
+    except on E: Exception do
+      error := E
+  var native := create_callback(guarded, cdecl)
+  __main_thread_run(native)
+  free_callback(native)
+  if error != nil then raise error

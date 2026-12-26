@@ -75,7 +75,7 @@ uses
 
 const
   // Raise this when the format, or what the compiler puts in it, changes
-  UNIT_FILE_VERSION = 12;
+  UNIT_FILE_VERSION = 13;
   UNIT_FILE_MAGIC   = 'XPRUNIT';
   EXPORT_FILE_MAGIC = 'XPREXPORT';
   UNIT_FILE_EXT     = '.xpu';
@@ -1301,6 +1301,7 @@ var
         Out_.PutStr(ctx.NativeCalls[j].Lib);
         Out_.PutStr(ctx.NativeCalls[j].Sym);
         PutType(Out_, ctx.NativeCalls[j].Typ);
+        Out_.PutByte(Ord(PXprNativeImport(Import)^.Waits));
         Exit;
       end;
     Refuse('an unknown C function');
@@ -2307,12 +2308,13 @@ var
     Import: PXprNativeImport;
     Lib, Sym: string;
     Typ: XType;
-    OK: Boolean;
+    OK, Waits: Boolean;
     Structs: Pointer;
   begin
     Lib := List.GetStr();
     Sym := List.GetStr();
     Typ := GetType(List);
+    Waits := List.GetByte() <> 0;
     if not (Typ is XType_Method) then Damaged();
     if not FFILoaded() then
       ctx.RaiseException('FFI module is not loaded!');
@@ -2328,6 +2330,7 @@ var
       FreeMem(Import);
       ctx.RaiseException(Format('Could not load "%s" from "%s"', [Sym, Lib]));
     end;
+    Import^.Waits := Waits;
     ctx.Intermediate.AddNativeImport(Import);
     ctx.NoteNativeImport(Import, Lib, Sym, Typ);
     Result := Import;
