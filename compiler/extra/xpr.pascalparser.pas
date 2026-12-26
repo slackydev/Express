@@ -3993,7 +3993,8 @@ begin
   if (TypePrefix = '') and not (isOperator or isProperty) then
     FRoutineNames += XprCase(FuncName);
 
-  if (Length(ArgsNames) = 0) and (TypePrefix = '') and not (isOperator or isProperty) and not IsNoArgFunc(XprCase(FuncName)) then
+  if ((Length(ArgsNames) = 0) or ((Length(ArgsDefaults) > 0) and (ArgsDefaults[0] <> nil))) and
+     (TypePrefix = '') and not (isOperator or isProperty) and not IsNoArgFunc(XprCase(FuncName)) then
   begin
     SetLength(FNoArgFuncs, Length(FNoArgFuncs) + 1);
     FNoArgFuncs[High(FNoArgFuncs)] := XprCase(FuncName);

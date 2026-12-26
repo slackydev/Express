@@ -9777,6 +9777,9 @@ begin
     debug_name_id := ctx.RegConst(PlainName(XTree_Identifier(Self.Method).Name));
 
     self.ResolveMethod(Func, XType(FuncType));
+    // a property or field that holds a routine: Method is that value now
+    if not (Method is XTree_Identifier) then
+      Exit(Self.Compile(Dest, Flags));
 
     // should we deny access?
     // (what the compiler writes itself may meet a property of the program's, such
