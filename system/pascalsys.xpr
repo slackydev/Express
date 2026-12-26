@@ -5,6 +5,75 @@
 
 import 'system/pascal.xpr' as *
 
+// -- types (what pascal.xpr and the frontend do not have) --------------------------
+type
+  HRESULT       = Int32
+  PHRESULT      = ^Int32
+  THandle       = Int64
+  TDateTime     = Double
+  TDate         = Double
+  TTime         = Double
+  PDate         = ^Double
+  Comp          = Int64
+  PComp         = ^Int64
+  ValReal       = Double
+  ValSInt       = Int
+  ValUInt       = UInt
+  IntPtr        = Int
+  UIntPtr       = UInt
+  ALUSInt       = Int
+  ALUUInt       = UInt
+  CodePtrInt    = Int
+  CodePtrUInt   = UInt
+  TDynArrayIndex = Int
+  QWordBool     = Bool
+  PQWordBool    = ^Bool
+  PBoolean8     = ^Bool
+  PBoolean16    = ^Bool
+  PBoolean32    = ^Bool
+  PBoolean64    = ^Bool
+  RawByteString = String
+  UTF8String    = String
+  PRawByteString = ^String
+  PUTF8String   = ^String
+  TAnsiChar     = Char
+  UTF8Char      = Char
+  PUTF8Char     = ^Char
+  MarshaledAString = ^Char
+  WChar         = UnicodeChar
+  UCS2Char      = UnicodeChar
+  PUCS2Char     = ^UnicodeChar
+  MarshaledString = ^UnicodeChar
+  UCS4Char      = UInt32
+  PUCS4Char     = ^UInt32
+  UCS4String    = array of UInt32
+  CodePointer   = Pointer
+  PCodePointer  = ^Pointer
+  FarPointer    = Pointer
+  OpaquePointer = Pointer
+  PPPointer     = ^PPointer
+  PPByte        = ^PByte
+  PPLongint     = ^PInt32
+  PPDouble      = ^PDouble
+  PPWideChar    = ^PWideChar
+  PPPChar       = ^PPChar
+  TSystemCodePage = UInt16
+  TProcedure    = func()
+  PProcedure    = ^TProcedure
+
+const CP_ACP:   UInt16 := 0
+const CP_OEMCP: UInt16 := 1
+const CP_UTF16: UInt16 := 1200
+const CP_UTF7:  UInt16 := 65000
+const CP_UTF8:  UInt16 := 65001
+const CP_ASCII: UInt16 := 20127
+const CP_NONE:  UInt16 := 65535
+
+type TMethod = record
+  Code: Pointer
+  Data: Pointer
+type PMethod = ^TMethod
+
 type EInOutError = class(Exception)
   var ErrorCode: Int32
 
@@ -656,6 +725,29 @@ func Concat(a, b: String; c: String = ''; d: String = ''; e: String = ''): Strin
 func UniqueString(ref s: String)
   if system::__astring_refcount(s) > 1 then s := s.Copy()
 
+func UniqueString(ref s: UnicodeString)
+  s := s.Copy()
+
+func Pos(sub, s: UnicodeString; offset: Int = 1): Int32
+  var n := sub.Len()
+  if (n = 0) or (offset < 1) then return 0
+  for (var i := offset - 1; i <= s.Len() - n; i += 1) do
+    var k := 0
+    while k < n do
+      if s[i + k] != sub[k] then break
+      k += 1
+    if k = n then return Int32(i + 1)
+  Result := 0
+
+func Concat(a, b: UnicodeString): UnicodeString
+  Result := a + b
+func Concat(a, b, c: UnicodeString): UnicodeString
+  Result := a + b + c
+
+func UpCase(c: UnicodeChar): UnicodeChar
+  Result := c
+  var p := PUInt16(Addr(Result))
+  if (p^ >= 97) and (p^ <= 122) then p^ := p^ - 32
 func UpCase(c: Char): Char
   Result := c
   if (Ord(c) >= 97) and (Ord(c) <= 122) then Result := Chr(Ord(c) - 32)
@@ -728,6 +820,13 @@ func Val(s: String; ref v: Single; ref code: Int32)
 func Val<T>(s: String; ref v: T)
   var code: Int32
   Val(s, v, code)
+
+// the bits of from, as an ordinal or a set: what one is longer by is zero
+func __bitcast<T, S>(ref into: T; from: S)
+  var value := from
+  var size  := (if(SizeOf(T) < SizeOf(S)) SizeOf(T) else SizeOf(S))
+  FillByte(Addr(into), SizeOf(T), 0)
+  Move(PByte(Addr(value))^, PByte(Addr(into))^, size)
 
 func Initialize<T>(ref x: T)
   x := Default(T)
@@ -874,6 +973,15 @@ func RTLEventWaitFor(e: PRTLEvent; timeout: Int64 = -1)
     system::Sleep(1)
 
 // ===| the stack: Express keeps its frames to itself |=========================================
+// the next multiple of `alignment`, or the value itself
+func Align(addr: PtrUInt; alignment: PtrUInt): PtrUInt
+  var over := addr % alignment
+  if over = 0 then return addr
+  return addr + alignment - over
+
+func Align(addr: Pointer; alignment: PtrUInt): Pointer
+  return Pointer(Align(PtrUInt(addr), alignment))
+
 func get_frame(): Pointer
   Result := nil
 func get_caller_addr(frame: Pointer; addr: Pointer = nil): Pointer

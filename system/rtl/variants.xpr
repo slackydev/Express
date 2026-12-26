@@ -83,6 +83,7 @@ func VarArrayHighBound(v: Variant; dim: Int32): Int32
 func VarArrayLock(v: Variant): Pointer
 func VarArrayUnlock(v: Variant)
 func VarArrayRef(v: Variant): Variant
+func VarArrayAsPSafeArray(v: Variant): Pointer
 
 // -- errors ----------------------------------------------------------------------
 func VarCastError()
@@ -341,6 +342,10 @@ func _MoveItems(a: TVariantArray; toRaw: Bool)
 // The items as an array in memory, as Pascal has it; of Variants (and of what
 // has no plain memory) that is the variants. VarArrayUnlock takes over what
 // was written to it.
+// COM has a record for it; here it only says which array it is
+func VarArrayAsPSafeArray(v: Variant): Pointer
+  Result := Pointer(_ArrayOf(v))
+
 func VarArrayLock(v: Variant): Pointer
   var a := _ArrayOf(v)
   var size := _ItemSize(a.ItemType)

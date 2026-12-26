@@ -129,8 +129,8 @@ type
   PPtrUInt  = ^UInt
   PNativeInt  = ^Int
   PNativeUInt = ^UInt
-  PUnicodeChar = ^WideChar
-  PWideChar    = ^WideChar
+  PUnicodeChar = ^UnicodeChar
+  PWideChar    = ^UnicodeChar
   PShortString = ^String
   PDateTime    = ^Double
 
@@ -333,6 +333,12 @@ func Copy1(x: string; start: Int): string
 func Copy1(x: string; start, count: Int): string
   Result := system::Copy(x, start - 1, count)
 
+func Copy1(x: UnicodeString; start: Int): UnicodeString
+  Result := system::Copy(x, start - 1)
+
+func Copy1(x: UnicodeString; start, count: Int): UnicodeString
+  Result := system::Copy(x, start - 1, count)
+
 func Copy1<T>(x: T; start: Int): T
   Result := system::Copy(x, start)
 
@@ -342,8 +348,19 @@ func Copy1<T>(x: T; start, count: Int): T
 func Delete1(ref s: string; index, count: Int)
   system::Delete(s, index - 1, count)
 
+func Delete1(ref s: UnicodeString; index, count: Int)
+  system::Delete(s, index - 1, count)
+
 func Delete1<T>(ref arr: T; index, count: Int)
   system::Delete(arr, index, count)
+
+func Insert(item: UnicodeString; ref s: UnicodeString; index: Int)
+  if (index < 0) then index := 0
+  if (index > s.Len()) then index := s.Len()
+  s := s.Slice(0, index) + item + s.Slice(index)
+
+func Insert1(item: UnicodeString; ref s: UnicodeString; index: Int)
+  system::Insert(item, s, index - 1)
 
 func Insert1(item: string; ref s: string; index: Int)
   system::Insert(item, s, index - 1)

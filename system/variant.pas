@@ -166,6 +166,7 @@ operator := (x: Boolean): Variant;
 operator := (x: AnsiChar): Variant;
 operator := (x: WideChar): Variant;
 operator := (x: string): Variant;
+operator := (const x: UnicodeString): Variant;
 
 // UnicodeString is UTF-16, a String is UTF-8
 operator := (const s: string): UnicodeString;
@@ -212,6 +213,7 @@ operator := (const v: Variant): Boolean;
 operator := (const v: Variant): AnsiChar;
 operator := (const v: Variant): WideChar;
 operator := (const v: Variant): string;
+operator := (const v: Variant): UnicodeString;
 
 operator + (const a, b: Variant): Variant;
 operator - (const a, b: Variant): Variant;
@@ -566,6 +568,11 @@ begin
   SetText(Result, varString, '' + x);
 end;
 
+operator := (const x: UnicodeString): Variant;
+begin
+  SetText(Result, varString, __ToUTF8(x));
+end;
+
 operator := (x: string): Variant;
 begin
   SetText(Result, varString, x);
@@ -788,6 +795,11 @@ var S: string;
 begin
   S := __VarText(v);
   if S = '' then Result := #0 else Result := S[1];
+end;
+
+operator := (const v: Variant): UnicodeString;
+begin
+  Result := __ToWide(__VarText(v));
 end;
 
 operator := (const v: Variant): string;

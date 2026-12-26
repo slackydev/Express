@@ -75,7 +75,7 @@ uses
 
 const
   // Raise this when the format, or what the compiler puts in it, changes
-  UNIT_FILE_VERSION = 12;
+  UNIT_FILE_VERSION = 13;
   UNIT_FILE_MAGIC   = 'XPRUNIT';
   EXPORT_FILE_MAGIC = 'XPREXPORT';
   UNIT_FILE_EXT     = '.xpu';
@@ -759,6 +759,7 @@ begin
         W.Put(M_.RealParamcount);
         W.PutStr(M_.CallingConvention);
         W.PutByte(Ord(M_.AccessStyle));
+        W.PutStr(M_.ReadsField);
       end;
 
     tyEnum:
@@ -1880,6 +1881,7 @@ begin
         M_.RealParamcount    := Int32(R.Get());
         M_.CallingConvention := R.GetStr();
         M_.AccessStyle       := EMethodType(R.GetByte());
+        M_.ReadsField        := R.GetStr();
       end;
 
     tyEnum:

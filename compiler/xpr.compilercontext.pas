@@ -746,6 +746,8 @@ type
     function CurrentSetting(Default: TCompilerSettings): TCompilerSettings;
 
     // --- with X,Y,Z do ------------------------------------
+    function WriteOnlyType(const Name: string; Owner: XType): XType;
+    function HasOwnDescendant(T: XType; Owner: XType; const Document: string): Boolean;
     function TryResolveWith(const Name: string; DocPos: TDocPos; out FieldNode: XTree_Node): Boolean;
     function TryResolveWithIndexed(const Name: string; const Indices: XTypeArray; DocPos: TDocPos; out FieldNode: XTree_Node): Boolean;
 
@@ -2478,6 +2480,17 @@ const
     'insertionsort', 'sort', 'sorted', 'format', 'sum', 'min', 'max', 'mean',
     'variance', 'stddev', 'median', 'include', 'exclude', 'toarray');
 
+function IsIntrinsicName(const Name: string): Boolean;
+var
+  i: Int32;
+  Key: string;
+begin
+  Key := XprCase(Name);
+  for i := 0 to High(INTRINSIC_NAMES) do
+    if INTRINSIC_NAMES[i] = Key then Exit(True);
+  Result := False;
+end;
+
 // Has Express a variable, constant, routine or type of that plain name?
 function TCompilerContext.HasSystemName(const Name: string): Boolean;
 var
@@ -2488,8 +2501,7 @@ var
 begin
   Key := XprCase(Name);
   if (SystemGeneric(Key) <> nil) or SystemTypes.Get(Key, T) then Exit(True);
-  for i := 0 to High(INTRINSIC_NAMES) do
-    if INTRINSIC_NAMES[i] = Key then Exit(True);
+  if IsIntrinsicName(Key) then Exit(True);
   Result := False;
   if VarDecl[GLOBAL_SCOPE].Get(Key, List) then
     for i := 0 to List.High do
@@ -5534,6 +5546,12 @@ begin
     if InferTypeArgs(ExplicitTypeParams) then
       Result := Resolve(Self.GetVarList(Name, True, SelfType <> nil, First, Length(Arguments) + Ord(SelfType <> nil)));
 
+  // r.Default, where the type has a field of that name, is the field
+  if (Result = NullVar) and IsIntrinsicName(Bare) and
+     (((SelfType is XType_Record) and (XType_Record(SelfType).FieldOffset(Bare) <> -1)) or
+      ((SelfType is XType_Class) and (XType_Class(SelfType).FieldOffset(Bare) <> -1))) then
+    ConcreteOnly := True;
+
   // ConcreteOnly: look up what is declared, never instantiate an intrinsic or generic
   if (Result = NullVar) and not ConcreteOnly then
   begin
@@ -5826,6 +5844,7 @@ begin
           XType_Method(inner).CallingConvention := oldM.CallingConvention;
           XType_Method(inner).RealParamcount    := oldM.RealParamcount;
           XType_Method(inner).AccessStyle       := oldM.AccessStyle;
+          XType_Method(inner).ReadsField        := oldM.ReadsField;
           XType_Method(inner).IsNested          := oldM.IsNested;
           XType_Method(inner).NestingLevel      := oldM.NestingLevel;
           XType_Method(inner).IsAutocast        := oldM.IsAutocast;
@@ -6335,6 +6354,38 @@ begin
   end;
 end;
 
+// The type of a property that has a write routine and no read, or nil
+function TCompilerContext.WriteOnlyType(const Name: string; Owner: XType): XType;
+var
+  List: TXprVarList;
+  M: XType_Method;
+  i: Int32;
+begin
+  Result := nil;
+  if Owner = nil then Exit;
+  List := Self.GetVarList(Name, True, True, Owner, 2);
+  for i := 0 to List.High do
+  begin
+    if not (List.Data[i].VarType is XType_Method) then Continue;
+    M := XType_Method(List.Data[i].VarType);
+    if (M.AccessStyle = mtWrite) and (Length(M.Params) = 2) and M.Params[0].CanAssign(Owner) then
+      Exit(M.Params[1]);
+  end;
+end;
+
+// Pascal: TMine(x).FField is allowed where TMine is a descendant that this file
+// declares, also when it is only there for that
+function TCompilerContext.HasOwnDescendant(T: XType; Owner: XType; const Document: string): Boolean;
+begin
+  Result := False;
+  if not FSettings.PascalInts then Exit;
+  while (T is XType_Class) and (T <> Owner) do
+  begin
+    if XType_Class(T).DeclaredIn = Document then Exit(True);
+    T := XType_Class(T).Parent;
+  end;
+end;
+
 function TCompilerContext.TryResolveWith(const Name: string; DocPos: TDocPos; out FieldNode: XTree_Node): Boolean;
 var
   i: Int32;
@@ -6344,6 +6395,8 @@ var
   Shadow: XType;
   M: TXprVar;
   StaticFn: string;
+  Info: TFieldInfo;
+  DeclClass: XType_Class;
 begin
   Result := False;
   FieldNode := nil;
@@ -6362,6 +6415,12 @@ begin
 
     if typ is XType_Class then
     begin
+      // a field of the subject that this code may not use hides nothing
+      if FSettings.PascalInts and (not WithStack.Data[i].Implicit) and
+         XType_Class(typ).FieldInfoOf(Name, Info, DeclClass) and (Info.Visibility <> fvPublic) and
+         ((Info.UnitDoc = '') or (Info.UnitDoc <> DocPos.Document)) and
+         not InMethodOf(DeclClass, Info.Visibility = fvProtected) and
+         not ((Info.Visibility = fvProtected) and HasOwnDescendant(typ, DeclClass, DocPos.Document)) then Continue;
       if XType_Class(typ).FieldOffset(Name) <> -1 then found := True
       else if XType_Class(typ).VMT.Contains(XprCase(Name)) then found := True;
     end
@@ -6377,8 +6436,20 @@ begin
       Shadow := Self.TryGetVar(Name).VarType;
       // a type's own methods are not variables that hide it
       if (Shadow = nil) or ((Shadow is XType_Method) and XType_Method(Shadow).TypeMethod) then
-        found := Self.ResolveMethod(Name, [], typ, nil, [], DocPos) <> NullVar;
+        // (in Pascal a type has what it declares, not Express's s.Default and s.Pop)
+        found := Self.ResolveMethod(Name, [], typ, nil, [], DocPos, nil, False,
+                                    FSettings.PascalInts and IsIntrinsicName(Name)) <> NullVar
+      // Pascal: what a with subject has hides the variables around it
+      else if FSettings.PascalInts and (not WithStack.Data[i].Implicit) and (typ is XType_Class) then
+      begin
+        M := Self.ResolveMethod(Name, [], typ, nil, [], DocPos);
+        found := (M.VarType is XType_Method) and (XType_Method(M.VarType).AccessStyle = mtRead) and
+                 (Length(XType_Method(M.VarType).Params) > 0) and (XType_Method(M.VarType).Params[0] is XType_Class);
+      end;
     end;
+
+    if (not found) and FSettings.PascalInts then
+      found := Self.WriteOnlyType(Name, typ) <> nil;
 
     if found then
     begin
@@ -6994,6 +7065,7 @@ begin
       XType_Method(Result).CallingConvention := TM.CallingConvention;
       XType_Method(Result).ClassMethod       := TM.ClassMethod;
       XType_Method(Result).AccessStyle       := TM.AccessStyle;
+      XType_Method(Result).ReadsField        := TM.ReadsField;
       XType_Method(Result).IsNested          := TM.IsNested;
       XType_Method(Result).NestingLevel      := TM.NestingLevel;
       XType_Method(Result).IsAutocast        := TM.IsAutocast;

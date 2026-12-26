@@ -193,6 +193,7 @@ type
     RealParamcount: Int32;
     CallingConvention: string;
     AccessStyle: EMethodType;
+    ReadsField: string;    // of a Pascal `property X: T read FX`: FX, whose address @X is
     IsAutocast: Boolean;
     IsCtor: Boolean;       // a constructor (Pascal's named ones: T.CreateFmt(..) makes a T)
     // a header without a body (Pascal `forward`, a unit interface header):
@@ -272,6 +273,7 @@ type
     Interfaces: array of XType_Class;  // those this class itself names
     NestedNames: TStringArray;         // the types declared in its body
     NestedTypes: XTypeArray;
+    DeclaredIn: string; // the file; its code may use what is protected in an ancestor
     IntfMethods: TIntfMethods;         // and what it has for their methods
     FClassRef: XType;                  // `class of` this, once made
 

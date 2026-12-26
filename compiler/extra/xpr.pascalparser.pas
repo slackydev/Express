@@ -51,6 +51,7 @@ type
   TNamedParseType = record
     Name: string;
     T: XType;
+    Local: Boolean;    // a type of a routine
     Place: XTree_Node; // of a variable that is `absolute` another: that one
   end;
 
@@ -70,6 +71,7 @@ type
     FLape: Boolean;      // {$mode lape}
     FExplicitSelf: Boolean; // {$explicitself on}, of Lape
     FNoIOChecks: Boolean; // {$I-}
+    FDelphi: Boolean;    // {$mode delphi}
     FFileTypes: array of record T, Item: XType; ItemName: string; end; // each `file of T`
     FNoSelf: Boolean;    // in a method of a type under it: only Self.X is Self's
     FClasses: TStringArray; // the classes of the program, not in Lape: that is not for them
@@ -213,6 +215,8 @@ type
     function SpliceGenericMethod(const ClsName: string; Fn: XTree_Function): Boolean;
     function ParseClassProperty(const ClsName: string; const Known: XNodeArray): XNodeArray;
     function SameType(const TypeName: string; T: XType): XType;
+    function IsOwnTypeName(const TypeName: string; Found: XType): Boolean;
+    function IsDeclaredBelow(const TypeName: string): Boolean;
     function ParseEnum(const TypeName: string; Scoped: Boolean): XNodeArray;
     function ParseRecord(isPacked: Boolean; Parent: XType_Record = nil): XType_Record;
     procedure ParseRecordFields(var Fields: XStringList; var Types: XTypeList;
@@ -986,6 +990,7 @@ begin
     // The other modes change nothing.
     'mode':
       begin
+        FDelphi := (Pos('delphi', XprCase(Arg)) = 1) or (XprCase(Arg) = 'tp');
         if XprCase(Arg) = 'lape' then
         begin
           FLape := True;
@@ -1469,6 +1474,15 @@ var
     end;
   end;
 
+  // a statement of the program, after the types that it specializes in place
+  procedure AddStatement(Stmt: XTree_Node);
+  var Spec: XTree_Node;
+  begin
+    for Spec in FPendingSpecs do RootNodes += Spec;
+    FPendingSpecs := nil;
+    RootNodes += Stmt;
+  end;
+
   // statements up to `finalization`, `end.` or the end of the file
   procedure ParseSectionStatements();
   begin
@@ -1477,7 +1491,7 @@ var
       if (Current.Token = tkIDENT) and (XprCase(Current.Value) = 'finalization') then Break;
       if Current.Token = tkKW_END then begin Next(); NextIf(tkDOT); Break; end;
       if Current.Token = tkSEMI then begin Next(); Continue; end;
-      RootNodes += ParseListStatement();
+      AddStatement(ParseListStatement());
       NextIf(tkSEMI);
     end;
   end;
@@ -1625,7 +1639,7 @@ begin
       // in the host's source it is no more than statements
       if InHost then
       begin
-        RootNodes += ParseBlock();
+        AddStatement(ParseBlock());
         NextIf(tkSEMI);
         Continue;
       end;
@@ -1633,7 +1647,7 @@ begin
       DropRest();
       // a unit's `begin ... end.` is its initialization
       if IsUnit then EnterSection(2);
-      RootNodes += ParseBlock();
+      AddStatement(ParseBlock());
       NextIf(tkDOT); // end.
       Break;
     end;
@@ -1689,7 +1703,7 @@ begin
     // Lape runs statements written between declarations, outside begin..end
     if Current.Token in [tkIDENT, tkKW_IF, tkKW_FOR, tkKW_WHILE, tkKW_REPEAT, tkKW_CASE, tkKW_TRY, tkKW_WITH] then
     begin
-      RootNodes += ParseStatement();
+      AddStatement(ParseStatement());
       NextIf(tkSEMI);
       Continue;
     end;
@@ -1938,6 +1952,7 @@ begin
       Result += XTree_TypeDecl.Create(TypeName, SetT, FContext, Doc);
       SetLength(FNamedTypes, Length(FNamedTypes) + 1);
       FNamedTypes[High(FNamedTypes)].Name := XprCase(TypeName);
+      FNamedTypes[High(FNamedTypes)].Local := FRoutineDepth > 0;
       FNamedTypes[High(FNamedTypes)].T    := SetT;
       NextIf(tkSEMI);
       Continue;
@@ -1963,12 +1978,21 @@ begin
     if Current.Token = tkDEREF then
     begin
       Next(); // consume '^'
-      BaseType := ParseTypeDefinition();
+      if (Current.Token = tkIDENT) and (Peek(1).Token = tkSEMI) and (FContext.GetType(Current.Value) <> nil) and
+         IsDeclaredBelow(Current.Value) then
+      begin
+        BaseType      := XType.Create(xtUnknown);
+        BaseType.Name := Current.Value;
+        FContext.AddManagedType(BaseType);
+        Next();
+      end else
+        BaseType := ParseTypeDefinition();
       PtrType := XType_Pointer.Create(BaseType);
       FContext.AddManagedType(PtrType);
       PtrType := SameType(TypeName, PtrType) as XType_Pointer;
       SetLength(FNamedTypes, Length(FNamedTypes) + 1);
       FNamedTypes[High(FNamedTypes)].Name := XprCase(TypeName);
+      FNamedTypes[High(FNamedTypes)].Local := FRoutineDepth > 0;
       FNamedTypes[High(FNamedTypes)].T    := PtrType;
       Result += XTree_TypeDecl.Create(TypeName, PtrType, FContext, Doc);
       NextIf(tkSEMI);
@@ -2028,6 +2052,7 @@ begin
       FPendingNames := nil;
       SetLength(FNamedTypes, Length(FNamedTypes) + 1);
       FNamedTypes[High(FNamedTypes)].Name := XprCase(TypeName);
+      FNamedTypes[High(FNamedTypes)].Local := FRoutineDepth > 0;
       FNamedTypes[High(FNamedTypes)].T    := BaseType;
       Result += FPendingSpecs; FPendingSpecs := nil;
       // messages name it, instead of listing its fields
@@ -2560,6 +2585,8 @@ begin
     end;
 
     Result := FContext.GetType(TypeName);
+    // another unit's, while this one declares its own of that name
+    if (Result <> nil) and (IsOwnTypeName(TypeName, Result)) then Result := nil;
     // delayed resolution, let tree handle
     if Result = nil then
     begin
@@ -2571,6 +2598,45 @@ begin
   else
     FContext.RaiseException(
       'Invalid type definition at `' + Current.Value + '`', DocPos);
+end;
+
+// This unit has declared a type of the name, and Found is not that one
+function TPascalParser.IsOwnTypeName(const TypeName: string; Found: XType): Boolean;
+var
+  i: Int32;
+  Name: string;
+begin
+  Name := XprCase(TypeName);
+  for i := High(FNamedTypes) downto 0 do
+    if (FNamedTypes[i].Name = Name) and not FNamedTypes[i].Local then
+      Exit(FNamedTypes[i].T <> Found);
+  Result := False;
+end;
+
+// The type section goes on to declare TypeName: PItem = ^TItem; TItem = ...
+function TPascalParser.IsDeclaredBelow(const TypeName: string): Boolean;
+var
+  i: Int32;
+  Name: string;
+  Starts: Boolean;
+begin
+  Name   := XprCase(TypeName);
+  Starts := False;
+  for i := FPos to High(FTokenizer.Tokens) do
+    case FTokenizer.Tokens[i].Token of
+      tkNEWLINE: Continue;
+      tkKW_BEGIN, tkUNKNOWN: Exit(False);
+      tkSEMI: Starts := True;
+      tkIDENT:
+        begin
+          if Starts and (XprCase(FTokenizer.Tokens[i].Value) = Name) and (i < High(FTokenizer.Tokens)) and
+             (FTokenizer.Tokens[i + 1].Token = tkEQ) then Exit(True);
+          Starts := False;
+        end;
+    else
+      Starts := False;
+    end;
+  Result := False;
 end;
 
 { When the generics of a unit file are parsed again, the unit's types are there
@@ -2762,7 +2828,8 @@ begin
   Mangled := '!spec.' + SourceName + '<';
   for i := 0 to High(ExplicitTypes) do
   begin
-    if ExplicitTypes[i].Name <> '' then ArgName := ExplicitTypes[i].Name
+    // (a built-in type can have the name of an alias: TThreadID = Int64)
+    if (ExplicitTypes[i].Name <> '') and (ExplicitTypes[i] <> FContext.GetType(ExplicitTypes[i].BaseType)) then ArgName := ExplicitTypes[i].Name
     else ArgName := BaseTypeToStr(ExplicitTypes[i].BaseType);
     if i > 0 then Mangled += ',';
     Mangled += ArgName;
@@ -3269,8 +3336,8 @@ begin
     // var keyword inside class body (explicit field section)
     if Current.Token = tkKW_VAR then
     begin
-      Next(); // consume 'var'
-      // Fall through to field parsing
+      Next(); // consume 'var': fields follow, or another section
+      Continue;
     end;
 
     // Field declaration:  FField [, FField2] : Type;
@@ -3545,6 +3612,8 @@ var
   procedure BindToType(Fn: XTree_Function);
   begin
     Fn.SelfType := FContext.GetType(TypePrefix);
+    // this unit's own type of the name comes before the RTL's
+    if (Fn.SelfType <> nil) and IsOwnTypeName(TypePrefix, Fn.SelfType) then Fn.SelfType := nil;
     if Fn.SelfType = nil then
     begin
       Fn.SelfType      := XType.Create(xtUnknown);
@@ -4183,15 +4252,23 @@ var
     Result.SelfType := SelfT;
   end;
 
+  // Self.FRec.X
+  function FieldNode(const Path: string): XTree_Node;
+  var Part: string;
+  begin
+    Result := SelfNode();
+    for Part in Path.Split(['.']) do
+      Result := XTree_Field.Create(Result, XTree_Identifier.Create(Part, FContext, Doc), FContext, Doc);
+  end;
+
   procedure Emit(const Name: string);
   var
+    Fn: XTree_Function;
     Get: XTree_Node;
     Inv: XTree_Invoke;
     SetNames: TStringArray;
     SetTypes: XTypeArray;
     SetPass: TPassArgsBy;
-    Parts: TStringArray;
-    k: Int32;
   begin
     if ReadName <> '' then
     begin
@@ -4201,14 +4278,11 @@ var
         Inv.SelfExpr := SelfNode();
         Get := Inv;
       end else
-      begin
-        Parts := ReadName.Split(['.']);
-        Get := SelfNode();
-        for k := 0 to High(Parts) do
-          Get := XTree_Field.Create(Get, XTree_Identifier.Create(Parts[k], FContext, Doc), FContext, Doc);
-      end;
-      Result += MakeRoutine(Name, IdxNames, IdxTypes, IdxPass, PropType,
+        Get := FieldNode(ReadName);
+      Fn := MakeRoutine(Name, IdxNames, IdxTypes, IdxPass, PropType,
         XTree_Assign.Create(op_Asgn, XTree_Identifier.Create('Result', FContext, Doc), Get, FContext, Doc));
+      if Get is XTree_Field then Fn.ReadsField := ReadName;
+      Result += Fn;
     end;
     if WriteName <> '' then
     begin
@@ -4221,9 +4295,7 @@ var
         Inv.SelfExpr := SelfNode();
         Get := Inv;
       end else
-        Get := XTree_Assign.Create(op_Asgn,
-                 XTree_Field.Create(SelfNode(), XTree_Identifier.Create(WriteName, FContext, Doc), FContext, Doc),
-                 XTree_Identifier.Create('Value', FContext, Doc), FContext, Doc);
+        Get := XTree_Assign.Create(op_Asgn, FieldNode(WriteName), XTree_Identifier.Create('Value', FContext, Doc), FContext, Doc);
       Result += MakeRoutine(Name, SetNames, SetTypes, SetPass, nil, Get);
     end;
   end;
@@ -4280,6 +4352,10 @@ begin
     else if XprCase(Current.Value) = 'write' then
     begin
       Next(); WriteName := Current.Value; Next();
+      while (Current.Token = tkDOT) and (Peek(1).Token = tkIDENT) do
+      begin
+        Next(); WriteName += '.' + Current.Value; Next();
+      end;
     end
     else
       Next(); // index N, stored, default V, implements I: not used
@@ -4293,6 +4369,7 @@ begin
   end;
 
   SelfT := FContext.GetType(ClsName);
+  if (SelfT <> nil) and IsOwnTypeName(ClsName, SelfT) then SelfT := nil;
   if SelfT = nil then
   begin
     SelfT := XType.Create(xtUnknown);
@@ -5899,8 +5976,9 @@ begin
               Exit(XTree_Identifier.Create(TypeConstFor(FWithTypes[i], S), FContext, Doc));
           if (FSelfType <> '') and (TypeConstFor(FSelfType, S) <> '') then
             Exit(XTree_Identifier.Create(TypeConstFor(FSelfType, S), FContext, Doc));
-          // a property of the same type, bare: Self's
-          if (FSelfType <> '') and (FStaticSelf = '') and not FNoSelf and (Current.Token <> tkLPARENTHESES) and
+          // a property of the same type, bare: Self's (inside a with the subject
+          // may have one of that name: the with stack decides)
+          if (Length(FWithTypes) = 0) and (FSelfType <> '') and (FStaticSelf = '') and not FNoSelf and (Current.Token <> tkLPARENTHESES) and
              InStrList(XprCase(FSelfType + '.' + S), FTypeProps) then
             Exit(XTree_Field.Create(XTree_Identifier.Create('Self', FContext, Doc), Result, FContext, Doc));
           // a method of the same type, called bare: it shadows a free routine (Inc()).
@@ -6049,6 +6127,7 @@ begin
         Result := XTree_UnaryOp.Create(op_Addr, LValue, FContext, Doc);
         // another unit's routine, or a procedure variable: decided when compiled
         XTree_UnaryOp(Result).RoutineIsAddr := True;
+        XTree_UnaryOp(Result).ProcVarIsAddr := FDelphi or FLape;
       end
       else if StepOp = op_NOT then
         Result := XTree_DualNot.Create(RHSExpr(ParsePrimary(), 8), FContext, Doc)
