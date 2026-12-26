@@ -65,6 +65,9 @@ type
     BaseType: EExpressBaseType;
     Name: string;
     TypeOfExpr: Pointer; {XTree_Node}
+    // Lo..Hi of constants the Pascal parser did not know yet, such as another
+    // unit's: this one stands for the subrange until ResolveToFinalType
+    RangeLoExpr, RangeHiExpr: Pointer; {XTree_Node}
     DeclAs: string;      // the first name an array or a record was declared as (TCompilerContext.NominalMethods)
     StrictOf: XType;     // type TCanvas = type TBase: TBase, whose methods it has too
     // Pascal's subrange A..B: a type of the same values as SubOf, of which
@@ -98,6 +101,8 @@ type
     IsTemporary: Boolean;   // Difference is that temp vars are **unmanaged**
     NestingLevel: Int32;  // scope = nonlocal
     NonWriteable: Boolean;  // constant
+    KnownValue: Boolean;    // an ordinal constant, whose value is ConstValue
+    ConstValue: Int64;
     IsBorrowedRef: Boolean; // temp holds a borrowed pointer, does not own the allocation
 
     constructor Create(AType: XType; AAddr: PtrInt=0; AMemPos: EMemPos=mpLocal);
@@ -510,6 +515,7 @@ type
     function LinkedAddr(Addr: Int64): Int64;
     function LocalConst(const Arg: TInstructionData): Int64;
     function GetConst(Addr: Int64; out Value: TConstant): Boolean;
+    function TryGetConstOrdinal(const Name: string; out V: Int64): Boolean;
 
     function IsPastInterface(Path: string): Boolean;
     procedure EnterUnitInterface();
@@ -769,8 +775,8 @@ type
 
 
 const
-  NullVar:    TXprVar = (VarType:nil; Addr:0; MemPos:mpImm; Reference:False; IsGlobal:False; IsTemporary: False; NestingLevel: 0; NonWriteable:False; IsBorrowedRef:False);
-  NullResVar: TXprVar = (VarType:nil; Addr:0; MemPos:mpImm; Reference:False; IsGlobal:False; IsTemporary: False; NestingLevel: 0; NonWriteable:False; IsBorrowedRef:False);
+  NullVar:    TXprVar = (VarType:nil; Addr:0; MemPos:mpImm; Reference:False; IsGlobal:False; IsTemporary: False; NestingLevel: 0; NonWriteable:False; KnownValue:False; ConstValue:0; IsBorrowedRef:False);
+  NullResVar: TXprVar = (VarType:nil; Addr:0; MemPos:mpImm; Reference:False; IsGlobal:False; IsTemporary: False; NestingLevel: 0; NonWriteable:False; KnownValue:False; ConstValue:0; IsBorrowedRef:False);
 
   GLOBAL_SCOPE = 0;
 
@@ -809,6 +815,8 @@ function EncodeVarIndex(Depth: Int32; Index: Int32): Int64; inline;
 function DecodeVarIndex(Encoded: Int64): TEncodedVar; inline;
 function InternLiteral(const Value: string): string;
 function ExportedFile(const Path: string): string;
+
+function ConstantOrdinal(const C: TConstant; out V: Int64): Boolean;
 
 implementation
 
@@ -1780,6 +1788,45 @@ begin
     Result := Index <= Units[UnitID].Constants.High;
     if Result then Value := Units[UnitID].Constants.Data[Index];
   end;
+end;
+
+// The value of a constant of an ordinal type; False for any other
+function ConstantOrdinal(const C: TConstant; out V: Int64): Boolean;
+begin
+  Result := True;
+  V := 0;
+  case C.typ of
+    xtBool:        V := Ord(C.val_b);
+    xtAnsiChar:    V := Ord(C.val_c);
+    xtUnicodeChar: V := Ord(C.val_uc);
+    xtInt8:        V := C.val_i8;
+    xtInt16:       V := C.val_i16;
+    xtInt32:       V := C.val_i32;
+    xtInt64:       V := C.val_i64;
+    xtUInt8:       V := C.val_u8;
+    xtUInt16:      V := C.val_u16;
+    xtUInt32:      V := C.val_u32;
+    xtUInt64:      if C.val_u64 > UInt64(High(Int64)) then Result := False else V := Int64(C.val_u64);
+  else
+    Result := False;
+  end;
+end;
+
+// The value of the named constant, when it is an ordinal one known by now
+function TCompilerContext.TryGetConstOrdinal(const Name: string; out V: Int64): Boolean;
+var
+  X: TXprVar;
+  C: TConstant;
+begin
+  V := 0;
+  X := GetVar(Name, NoDocPos);
+  if X.KnownValue then
+  begin
+    V := X.ConstValue;
+    Exit(True);
+  end;
+  Result := (X.MemPos = mpConst) and (X.VarType <> nil) and (X.VarType.BaseType in XprOrdinalTypes) and
+            GetConst(X.Addr, C) and ConstantOrdinal(C, V);
 end;
 
 // The current unit's own copy of a constant or string of another unit
@@ -5738,6 +5785,22 @@ begin
       else
         Inc(FUnresolvedSeen);
     end;
+    // array[0..N - 1] of a constant from another unit
+    if XType_StaticArray(PseudoType).HiExpr <> nil then
+    begin
+      if TryConstOrdinal(Self, XTree_Node(XType_StaticArray(PseudoType).LoExpr), lo) and
+         TryConstOrdinal(Self, XTree_Node(XType_StaticArray(PseudoType).HiExpr), hi) then
+      begin
+        if hi < lo then
+          RaiseExceptionFmt('Static array upper bound %d is below its lower bound %d', [hi, lo],
+                            XTree_Node(XType_StaticArray(PseudoType).HiExpr).FDocPos);
+        XType_StaticArray(PseudoType).Lo := lo;
+        XType_StaticArray(PseudoType).Count := hi - lo + 1;
+        XType_StaticArray(PseudoType).LoExpr := nil;
+        XType_StaticArray(PseudoType).HiExpr := nil;
+      end else
+        RaiseException('A static array bound must be a constant', XTree_Node(XType_StaticArray(PseudoType).HiExpr).FDocPos);
+    end;
     inner := XType_StaticArray(PseudoType).ItemType;
     Self.ResolveToFinalType(inner);
     if inner <> XType_StaticArray(PseudoType).ItemType then
@@ -5758,7 +5821,20 @@ begin
   case PseudoType.BaseType of
     xtUnknown:
       begin
-        if (PseudoType.Name = '') and (PseudoType.TypeOfExpr <> nil) then
+        if PseudoType.RangeHiExpr <> nil then
+        begin
+          if not (TryConstOrdinal(Self, XTree_Node(PseudoType.RangeLoExpr), lo) and
+                  TryConstOrdinal(Self, XTree_Node(PseudoType.RangeHiExpr), hi)) then
+            RaiseException('The bounds of a subrange must be constants', XTree_Node(PseudoType.RangeLoExpr).FDocPos);
+          inner := XTree_Node(PseudoType.RangeLoExpr).ResType();
+          if not ((inner is XType_Enum) or (inner.BaseType in XprCharTypes + [xtBool])) then
+            if (hi > High(Int32)) or (lo < Low(Int32)) then
+              inner := GetType(xtInt64)
+            else
+              inner := GetType(xtInt32);
+          inner := SubrangeOf(inner, lo, hi);
+        end
+        else if (PseudoType.Name = '') and (PseudoType.TypeOfExpr <> nil) then
           inner := XTree_Node(PseudoType.TypeOfExpr).ResType()
         else
           inner := Self.GetType(PseudoType.Name);
@@ -6622,12 +6698,16 @@ end;
 constructor XType.Create(ABaseType: EExpressBaseType = xtUnknown);
 begin
   TypeOfExpr := nil;
+  RangeLoExpr := nil;
+  RangeHiExpr := nil;
   BaseType := ABaseType;
 end;
 
 destructor XType.Destroy;
 begin
   TypeOfExpr := nil;
+  RangeLoExpr := nil;
+  RangeHiExpr := nil;
   inherited;
 end;
 
@@ -6725,6 +6805,8 @@ begin
   Self.IsGlobal  := False;
   Self.NestingLevel := 0;
   Self.NonWriteable := False;
+  Self.KnownValue := False;
+  Self.ConstValue := 0;
   Self.IsTemporary := False;
   Self.IsBorrowedRef := False;
 end;

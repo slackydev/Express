@@ -44,6 +44,7 @@ type
     Lo, Hi: XTree_Node;   // Int64-valued expressions
     LoIsZero: Boolean;    // index needs no shift
     OrdIndex: Boolean;    // index is an enum (or other ordinal) and is cast to Int64
+    LateBounds: Boolean;  // bounds the parser does not know: likewise
     IndexName: string;    // array[TEnum] of a type not known yet: resolved when compiled
   end;
   TStaticDims = array of TStaticDim;
@@ -100,6 +101,7 @@ type
     FRecordCtors: TStringArray;          // 'rec.name' of every record constructor
     FGenericStatics: TStringArray;       // and of those of the generic classes
     FClassStatics: TStringArray;         // 'class.name' of every class function / procedure
+    FObjectMethods: TStringArray;        // 'class.name' of every other method declared in a class
     FStubParamNames: TStringArray;       // 'type.method' of a skipped header with defaults,
     FStubParamPos:   array of Int32;     // and the token of its '('
     FPostRoutines: XNodeArray;           // made by ParseRoutine, declared after its result
@@ -2112,40 +2114,8 @@ begin
 end;
 
 function TPascalParser.ParseSetOf(): XType;
-var
-  Lo, Hi: Int64;
-  Neg: Boolean;
-  IsChar: Boolean;
-
-  function Bound(): Int64;
-  begin
-    Neg := NextIf(tkMINUS);
-    if Current.Token = tkINTEGER then
-    begin
-      Result := StrToInt64(Current.Value);
-      IsChar := False;
-    end
-    else
-    begin
-      Result := Ord(Current.Value[1]);
-      IsChar := True;
-    end;
-    if Neg then Result := -Result;
-    Next();
-  end;
-
 begin
-  // set of 1..255, set of 'a'..'z'
-  if ((Current.Token in [tkINTEGER, tkMINUS]) or
-      ((Current.Token in [tkCHAR, tkSTRING]) and (Length(Current.Value) = 1))) and
-     ((Peek(1).Token = tkDOTDOT) or (Peek(2).Token = tkDOTDOT)) then
-  begin
-    Lo := Bound();
-    Consume(tkDOTDOT);
-    Hi := Bound();
-    if IsChar then Exit(FContext.NewSetType(FContext.GetType(xtAnsiChar), Lo, Hi, DocPos));
-    Exit(FContext.NewSetType(FContext.GetType(xtInt32), Lo, Hi, DocPos));
-  end;
+  // set of TEnum, set of 1..255, set of 'a'..'z'
   Result := FContext.NewSetType(ResolveParseType(ParseTypeDefinition()), 0, 255, DocPos);
 end;
 
@@ -2253,7 +2223,14 @@ begin
   Consume(tkDOTDOT);
   HiNode := ParseExpression();
   if not (TryConstInt(LoNode, Lo) and TryConstInt(HiNode, Hi)) then
-    FContext.RaiseException('The bounds of a subrange must be constants', LoNode.FDocPos);
+  begin
+    // constants of another unit, say: when it compiles
+    Result := XType.Create(xtUnknown);
+    Result.RangeLoExpr := Pointer(LoNode);
+    Result.RangeHiExpr := Pointer(HiNode);
+    FContext.AddManagedType(Result);
+    Exit;
+  end;
 
   Result := nil;
   if LoNode is XTree_Char then
@@ -3643,7 +3620,7 @@ var
   SelfWith: XTree_With;
   j, SavedVars, BodyStart: Int32;
   SavedInheritArgs: TStringArray;
-  SavedInheritSelf, LooseOverride, IsStatic, StubStatic, RecCtor: Boolean;
+  SavedInheritSelf, LooseOverride, IsStatic, StubStatic, SaidClass, RecCtor: Boolean;
   CtorName: string;
   CallArgs: XNodeArray;
   CtorCall: XTree_Invoke;
@@ -3661,6 +3638,9 @@ begin
                   (XprCase(Current.Value) = 'destructor');
   isOperator := Current.Token = tkKW_OPERATOR;
   isProperty := Current.Token = tkKW_PROPERTY;
+  SaidClass  := (FPos > 0) and (FTokenizer.Tokens[FPos - 1].Token = tkKW_CLASS); // class function T.Name
+  if (ClsName <> '') and (Peek(1).Token = tkIDENT) then
+    FObjectMethods += XprCase(ClsName + '.' + Peek(1).Value);
   Next(); // consume procedure / function / constructor / destructor / property
 
   if isOperator then
@@ -3921,7 +3901,8 @@ begin
       end;
 
   // a class's `class function`: static
-  if (TypePrefix <> '') and InStrArr(XprCase(TypePrefix + '.' + FuncName), FClassStatics) then
+  if (TypePrefix <> '') and InStrArr(XprCase(TypePrefix + '.' + FuncName), FClassStatics) and
+     (SaidClass or not InStrArr(XprCase(TypePrefix + '.' + FuncName), FObjectMethods)) then
   begin
     IsStatic := True;
     StubStatic := True;
@@ -5405,15 +5386,19 @@ begin
     // a member of another unit's enum
     T := FContext.TryGetVar(Name).VarType;
     if T is XType_Enum then
-      Result := XType_Enum(T).MemberValue(Name, V);
+      Result := XType_Enum(T).MemberValue(Name, V)
+    else // a constant of another unit, or of System (MaxInt)
+      Result := FContext.TryGetConstOrdinal(Name, V);
     Exit;
   end;
-  // TEnum.Member
+  // TEnum.Member, Unit.Const
   if (N is XTree_Field) and (XTree_Field(N).Left is XTree_Identifier) and (XTree_Field(N).Right is XTree_Identifier) then
   begin
     T := FContext.GetType(XTree_Identifier(XTree_Field(N).Left).Name);
     if T is XType_Enum then
-      Result := XType_Enum(T).MemberValue(XTree_Identifier(XTree_Field(N).Right).Name, V);
+      Result := XType_Enum(T).MemberValue(XTree_Identifier(XTree_Field(N).Right).Name, V)
+    else if T = nil then
+      Result := FContext.TryGetConstOrdinal(XTree_Identifier(XTree_Field(N).Left).Name + '::' + XTree_Identifier(XTree_Field(N).Right).Name, V);
     Exit;
   end;
   // Low(T), High(T) of a type
@@ -5481,7 +5466,7 @@ var
   RawLo, RawHi: XNodeArray;
   Los, His: array of Int64;
   Total: Int64;
-  Real, Trusted: Boolean;
+  Real, Trusted, Late: Boolean;
 begin
   Doc := DocPos;
   Consume(tkLSQUARE);
@@ -5490,6 +5475,7 @@ begin
   repeat
     D.LoIsZero := False;
     D.OrdIndex := False;
+    D.LateBounds := False;
     D.IndexName := '';
     if (Current.Token = tkIDENT) and (Peek(1).Token in [tkRSQUARE, tkCOMMA]) then
     begin
@@ -5562,14 +5548,23 @@ begin
   begin
     SetLength(Los, Length(Dims)); SetLength(His, Length(Dims));
     Real := True;
+    Late := False;
     for k := 0 to High(Dims) do
       if Dims[k].IndexName <> '' then
       begin
         Los[k] := 0; His[k] := 0;
       end
-      else if not (TryConstInt(RawLo[k], Los[k]) and TryConstInt(RawHi[k], His[k])) or (His[k] < Los[k]) then
+      else if not (TryConstInt(RawLo[k], Los[k]) and TryConstInt(RawHi[k], His[k])) then
+      begin
+        // array[0..N - 1] with a constant of another unit, SizeOf(T): the
+        // compiler fills in the bounds
+        Los[k] := 0; His[k] := 0;
+        Late := True;
+        Dims[k].LateBounds := True;
+      end
+      else if His[k] < Los[k] then
         Real := False;
-    if Real and not Trusted and Named.IsManagedType(FContext) then
+    if Real and not Trusted and not Late and Named.IsManagedType(FContext) then
     begin
       Total := Named.Size();
       for k := 0 to High(Dims) do
@@ -5583,6 +5578,11 @@ begin
       begin
         T := XType_StaticArray.Create(T, Los[k], His[k] - Los[k] + 1);
         XType_StaticArray(T).IndexTypeName := Dims[k].IndexName;
+        if Dims[k].LateBounds then
+        begin
+          XType_StaticArray(T).LoExpr := Pointer(RawLo[k]);
+          XType_StaticArray(T).HiExpr := Pointer(RawHi[k]);
+        end;
         FContext.AddManagedType(T);
       end;
       Exit(T);

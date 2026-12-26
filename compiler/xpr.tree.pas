@@ -1162,6 +1162,8 @@ var
   // > 0 while the compiler builds code that may touch private fields (default())
   GInternalFieldAccess: Int32 = 0;
 
+function TryConstOrdinal(ctx: TCompilerContext; N: XTree_Node; out V: Int64): Boolean;
+
 implementation
 
 uses
@@ -3240,7 +3242,8 @@ var
   CreatedIndices: array of Int32;
   stub: XTree_VarStub;
   nek: ENativeErrorKind;
-  Hidden: Boolean;
+  Hidden, Known: Boolean;
+  Value: Int64;
 begin
   if (VarType <> nil) and ((Self.VarType.BaseType = xtUnknown) or (IsTypeOf)) then
   begin
@@ -3292,6 +3295,11 @@ begin
   // Track the exact variable indices we allocate
   CreatedIndices := nil;
   SetLength(CreatedIndices, Self.Variables.Size);
+
+  // the value of an ordinal constant, for array bounds and the like
+  Known := Self.IsConst and (Self.VarType.BaseType in XprOrdinalTypes) and TryConstOrdinal(ctx, Self.Expr, Value);
+  if Known then
+    Value := WrapToType(Value, Self.VarType.BaseType);
 
   for i:=0 to Self.Variables.High do
   begin
@@ -3349,7 +3357,12 @@ begin
   end;
 
   for i:=0 to High(CreatedIndices) do
+  begin
     ctx.Variables.Data[CreatedIndices[i]].NonWriteable := Self.IsConst;
+    ctx.Variables.Data[CreatedIndices[i]].KnownValue   := Known;
+    if Known then
+      ctx.Variables.Data[CreatedIndices[i]].ConstValue := Value;
+  end;
 
   Result := NullResVar;
 end;
@@ -4036,6 +4049,132 @@ begin
   if not ((Node is XTree_Identifier) or (Node is XTree_Index) or (Node is XTree_Field) or
           (Node is XTree_VarStub) or (Node is XTree_Invoke) or (Node is XTree_UnaryOp)) then Exit;
   Result := TryResType(Node);
+end;
+
+// The value of a constant ordinal expression, worked out without compiling
+// it: numbers, characters, named constants, enum members, Low/High/Ord/SizeOf,
+// casts to an ordinal type and the integer operators over them
+function TryConstOrdinal(ctx: TCompilerContext; N: XTree_Node; out V: Int64): Boolean;
+var
+  A, B: Int64;
+  Name, Owner: string;
+  T: XType;
+  Arg: XTree_Node;
+begin
+  V := 0;
+  Result := ConstIntValue(N, V);
+  if Result or (N = nil) then Exit;
+
+  if N is XTree_Bool then
+  begin
+    V := Ord(XTree_Bool(N).Value);
+    Exit(True);
+  end;
+  if N is XTree_Char then
+  begin
+    V := Ord(XTree_Char(N).Value);
+    Exit(True);
+  end;
+
+  if N is XTree_Identifier then
+  begin
+    Name := XTree_Identifier(N).Name;
+    if ctx.TryGetConstOrdinal(Name, V) then Exit(True);
+    T := ctx.TryGetVar(Name).VarType;
+    Exit((T is XType_Enum) and XType_Enum(T).MemberValue(Name, V));
+  end;
+
+  // TEnum.Member, Unit.Const
+  if (N is XTree_Field) and (XTree_Field(N).Left is XTree_Identifier) and (XTree_Field(N).Right is XTree_Identifier) then
+  begin
+    Owner := XTree_Identifier(XTree_Field(N).Left).Name;
+    Name  := XTree_Identifier(XTree_Field(N).Right).Name;
+    T := ctx.GetType(Owner);
+    if T is XType_Enum then
+      Exit(XType_Enum(T).MemberValue(Name, V));
+    Exit(ctx.TryGetConstOrdinal(Owner + '::' + Name, V));
+  end;
+
+  if (N is XTree_Invoke) and (XTree_Invoke(N).SelfExpr = nil) and (Length(XTree_Invoke(N).Args) = 1) and
+     (XTree_Invoke(N).Method is XTree_Identifier) then
+  begin
+    Name := XprCase(XTree_Identifier(XTree_Invoke(N).Method).Name);
+    while Pos(':', Name) > 0 do Delete(Name, 1, Pos(':', Name)); // system::ord
+    Arg  := XTree_Invoke(N).Args[0];
+    T := nil;
+    if Arg is XTree_Identifier then
+      T := ctx.GetType(XTree_Identifier(Arg).Name);
+    if T <> nil then
+      ctx.ResolveToFinalType(T);
+    case Name of
+      'low', 'high':
+        begin
+          if (T = nil) and (Arg is XTree_Identifier) then
+            T := ctx.TryGetVar(XTree_Identifier(Arg).Name).VarType;
+          if T is XType_StaticArray then
+          begin
+            A := XType_StaticArray(T).Lo;
+            B := XType_StaticArray(T).Hi;
+          end
+          else if not OrdinalBounds(T, A, B) then Exit(False);
+          if Name = 'low' then V := A else V := B;
+          Exit(True);
+        end;
+      'sizeof':
+        begin
+          if T = nil then T := SafeResType(Arg);
+          if (T = nil) or (T.BaseType = xtUnknown) then Exit(False);
+          if T is XType_Class then V := SizeOf(Pointer) else V := T.Size();
+          Exit(True);
+        end;
+      'ord':  Exit(TryConstOrdinal(ctx, Arg, V));
+      'succ': begin Result := TryConstOrdinal(ctx, Arg, V); Inc(V); Exit; end;
+      'pred': begin Result := TryConstOrdinal(ctx, Arg, V); Dec(V); Exit; end;
+      'abs':  begin Result := TryConstOrdinal(ctx, Arg, V); V := Abs(V); Exit; end;
+    end;
+    T := ctx.GetType(Name);
+    if (T <> nil) and (T.BaseType in XprOrdinalTypes) and TryConstOrdinal(ctx, Arg, V) then
+    begin
+      V := WrapToType(V, T.BaseType);
+      Exit(True);
+    end;
+    Exit(False);
+  end;
+
+  if N is XTree_UnaryOp then
+  begin
+    if not TryConstOrdinal(ctx, XTree_UnaryOp(N).Left, A) then Exit(False);
+    Result := True;
+    case XTree_UnaryOp(N).OP of
+      op_ADD: V := A;
+      op_SUB, op_USUB: V := -A;
+      op_INV:          V := not A;
+    else
+      Result := False;
+    end;
+    Exit;
+  end;
+
+  if (N is XTree_BinaryOp) and not (N is XTree_Assign) and not XTree_BinaryOp(N).RealDiv then
+  begin
+    if not (TryConstOrdinal(ctx, XTree_BinaryOp(N).Left, A) and
+            TryConstOrdinal(ctx, XTree_BinaryOp(N).Right, B)) then Exit(False);
+    Result := True;
+    case XTree_BinaryOp(N).OP of
+      op_ADD:  V := A + B;
+      op_SUB:  V := A - B;
+      op_MUL:  V := A * B;
+      op_DIV:  if B <> 0 then V := A div B else Result := False;
+      op_MOD:  if B <> 0 then V := A mod B else Result := False;
+      op_SHL:  V := A shl B;
+      op_SHR:  V := A shr B;
+      op_BND:  V := A and B;
+      op_BOR:  V := A or B;
+      op_XOR:  V := A xor B;
+    else
+      Result := False;
+    end;
+  end;
 end;
 
 // T(X) of an untyped parameter X: its memory as a T, (^T(@X))^
@@ -8563,6 +8702,7 @@ var
   Plain: string;
   ArgTypes: XTypeArray;
   StaticName: string;
+  Found: TXprVar;
   SavedSelf, SavedMethod: XTree_Node;
   Saved: XNodeArray;
   SavedNamed: XNodeArray;
@@ -8594,7 +8734,15 @@ begin
   begin
     StaticName := ctx.FindStatic('', XTree_Identifier(Method).Name, ctx.TryGetVar('self').VarType);
     if StaticName <> '' then
-      Method := XTree_Identifier.Create(StaticName, ctx, Method.FDocPos);
+    begin
+      // unless an ordinary method of the name takes these arguments:
+      // Synchronize(@Tell) beside a class procedure Synchronize(Thread, Method)
+      ArgTypes := nil;
+      for i := 0 to High(Args) do ArgTypes += SafeResType(Args[i]);
+      Found := ctx.ResolveMethod(XTree_Identifier(Method).Name, ArgTypes, ctx.TryGetVar('self').VarType, nil, [], FDocPos, nil, False, True);
+      if not ((Found.VarType is XType_Method) and XType_Method(Found.VarType).TypeMethod) then
+        Method := XTree_Identifier.Create(StaticName, ctx, Method.FDocPos);
+    end;
   end;
 
   Result := ResolveMethodInner(Func, FuncType);
@@ -11058,21 +11206,7 @@ var
     if (R.MemPos <> mpConst) or (R.VarType = nil) or not (R.VarType.BaseType in XprOrdinalTypes) or
        not ctx.GetConst(R.Addr, C) then Exit;
 
-    case C.typ of
-      xtBool:        V := Ord(C.val_b);
-      xtAnsiChar:    V := Ord(C.val_c);
-      xtUnicodeChar: V := Ord(C.val_uc);
-      xtInt8:        V := C.val_i8;
-      xtInt16:       V := C.val_i16;
-      xtInt32:       V := C.val_i32;
-      xtInt64:       V := C.val_i64;
-      xtUInt8:       V := C.val_u8;
-      xtUInt16:      V := C.val_u16;
-      xtUInt32:      V := C.val_u32;
-      xtUInt64:      if C.val_u64 > UInt64(High(Int64)) then Exit else V := Int64(C.val_u64);
-      else Exit;
-    end;
-    Result := True;
+    Result := ConstantOrdinal(C, V);
   end;
 
   // Every label as a range of constants, sorted, adjacent ones of the same
@@ -12198,6 +12332,7 @@ var
   enumFunc: TXprVar;
   enumType: XType;
   enumerated: XTree_Invoke; // !col := x.GetEnumerator()
+  lo, hi: Int64;
 
   function CallOf(Target: XTree_Node; const Name: string): XTree_Invoke;
   begin
@@ -12221,21 +12356,29 @@ begin
   Self.PushCompilerSetting();
 
   // --- Type Checking --------
-  collectionType := Self.Collection.ResType();
-
-  // for e in TEnum: the members, in the order they are declared
-  if (collectionType is XType_Enum) and (Self.Collection is XTree_Identifier) and
-     (ctx.TryGetVar(XTree_Identifier(Self.Collection).Name).VarType = nil) and
-     (Length(XType_Enum(collectionType).MemberValues) > 0) then
+  // for e in TEnum: the members, in the order they are declared.
+  // for b in Boolean, for i in T with T = 1..9: the values, in order
+  collectionType := nil;
+  if (Self.Collection is XTree_Identifier) and
+     (ctx.TryGetVar(XTree_Identifier(Self.Collection).Name).VarType = nil) then
+    collectionType := ctx.GetType(XTree_Identifier(Self.Collection).Name);
+  if (collectionType <> nil) and (collectionType.BaseType in XprOrdinalTypes + [xtBool]) and
+     OrdinalBounds(collectionType, lo, hi) and (hi - lo in [0..255]) then
   begin
     members := nil;
-    SetLength(members, Length(XType_Enum(collectionType).MemberValues));
+    if collectionType is XType_Enum then
+    begin
+      for i := 0 to High(XType_Enum(collectionType).MemberValues) do
+        if (XType_Enum(collectionType).MemberValues[i] >= lo) and (XType_Enum(collectionType).MemberValues[i] <= hi) then
+          members += [XTree_Int.Create(IntToStr(XType_Enum(collectionType).MemberValues[i]), ctx, FDocPos)];
+    end else
+      for i := lo to hi do
+        members += [XTree_Int.Create(IntToStr(i), ctx, FDocPos)];
     for i := 0 to High(members) do
-      members[i] := XTree_Invoke.Create(Self.Collection.Copy(),
-        [XTree_Int.Create(IntToStr(XType_Enum(collectionType).MemberValues[i]), ctx, FDocPos)], ctx, FDocPos);
+      members[i] := XTree_Invoke.Create(Self.Collection.Copy(), [members[i]], ctx, FDocPos);
     Self.Collection := XTree_InitializerList.Create(members, ctx, Self.Collection.FDocPos);
-    collectionType := Self.Collection.ResType();
   end;
+  collectionType := Self.Collection.ResType();
 
   // a set is walked through its elements in order: s.ToArray()
   if collectionType is XType_Set then
@@ -12809,6 +12952,15 @@ end;
 function XTree_UnaryOp.ResType(): XType;
 var
   leftType: XType;
+  k: Int32;
+
+  // the name is that of no variable, only perhaps of methods
+  function NoVariable(const Name: string): Boolean;
+  var T: XType;
+  begin
+    T := ctx.TryGetVar(Name).VarType;
+    Result := (T = nil) or ((T is XType_Method) and XType_Method(T).TypeMethod);
+  end;
 
   // the name is only routines (no variable of the name hides them)
   function NamesRoutine(const Name: string): Boolean;
@@ -12837,6 +12989,18 @@ begin
       FBound := Self.Left;
     if (OP = op_Addr) and (FBound = nil) then
       FBound := XTree_BoundMethod.TryFrom(Self.Left, ctx);
+    // with a do f := @Method: of a, or else of what is around it, Self at last
+    if (OP = op_Addr) and (FBound = nil) and RoutineIsAddr and (Self.Left is XTree_Identifier) and
+       NoVariable(XTree_Identifier(Self.Left).Name) then
+      for k := ctx.WithStack.High downto 0 do
+      begin
+        leftType := ctx.WithStack.Data[k].ObjVar.VarType;
+        if (leftType is XType_Record) and (XType_Record(leftType).FieldType(XTree_Identifier(Self.Left).Name) <> nil) then Break;
+        if (leftType is XType_Class) and (XType_Class(leftType).FieldType(XTree_Identifier(Self.Left).Name) <> nil) then Break;
+        FBound := XTree_BoundMethod.TryFrom(XTree_Field.Create(
+          XTree_VarStub.Create(ctx.WithStack.Data[k].ObjVar, ctx, FDocPos), Self.Left, ctx, FDocPos), ctx);
+        if FBound <> nil then Break;
+      end;
     // Delphi: @ of a procedure variable (a field HashFunc) is its value
     if (OP = op_Addr) and (FBound = nil) and ProcVarIsAddr and
        ((Self.Left.ResType() is XType_Lambda) or

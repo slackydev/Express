@@ -75,7 +75,7 @@ uses
 
 const
   // Raise this when the format, or what the compiler puts in it, changes
-  UNIT_FILE_VERSION = 13;
+  UNIT_FILE_VERSION = 14;
   UNIT_FILE_MAGIC   = 'XPRUNIT';
   EXPORT_FILE_MAGIC = 'XPREXPORT';
   UNIT_FILE_EXT     = '.xpu';
@@ -667,7 +667,8 @@ begin
   else
     W.Put(V.Addr);
   W.PutByte(Ord(V.Reference) or (Ord(V.IsGlobal) shl 1) or (Ord(V.NonWriteable) shl 2) or
-            (Ord(V.IsBorrowedRef) shl 3) or (Ord(V.IsTemporary) shl 4));
+            (Ord(V.IsBorrowedRef) shl 3) or (Ord(V.IsTemporary) shl 4) or (Ord(V.KnownValue) shl 5));
+  if V.KnownValue then W.Put(V.ConstValue);
   W.Put(V.NestingLevel);
 end;
 
@@ -1778,6 +1779,9 @@ begin
   Result.IsGlobal      := (Flags and 2) <> 0;
   Result.NonWriteable  := (Flags and 4) <> 0;
   Result.IsBorrowedRef := (Flags and 8) <> 0;
+  Result.KnownValue    := (Flags and 32) <> 0;
+  Result.ConstValue    := 0;
+  if Result.KnownValue then Result.ConstValue := R.Get();
   Result.IsTemporary   := (Flags and 16) <> 0;
   Result.NestingLevel  := Int32(R.Get());
 end;

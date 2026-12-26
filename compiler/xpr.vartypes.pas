@@ -109,6 +109,9 @@ type
     // array[TEnum] of a TEnum the Pascal parser did not know yet: Lo and
     // Count are filled in from it by ResolveToFinalType
     IndexTypeName: string;
+    // array[0..N - 1] of an N the Pascal parser did not know yet, such as a
+    // constant of another unit: the bounds (XTree_Node), filled in there too
+    LoExpr, HiExpr: Pointer;
     constructor Create(AItemType: XType; ALo, ACount: Int64); reintroduce; virtual;
     function Hi: Int64;
     function Size: SizeInt; override;
