@@ -36,6 +36,8 @@ const
   // The namespace of all that Express itself provides: `system::X` is its X,
   // whatever a host or a script declares by that name
   SYSTEM_NS = 'system::';
+  // Pascal's `operator div`, where `operator /` is another
+  DIV_OPERATOR = '__IDIV__';
   // the same, for a routine that is called through the FFI. Its name is
   // `X:abi:consts`: see HostImport
   HOST_FFI_LIBRARY = '!hostffi';
@@ -63,8 +65,15 @@ type
     BaseType: EExpressBaseType;
     Name: string;
     TypeOfExpr: Pointer; {XTree_Node}
+    // Lo..Hi of constants the Pascal parser did not know yet, such as another
+    // unit's: this one stands for the subrange until ResolveToFinalType
+    RangeLoExpr, RangeHiExpr: Pointer; {XTree_Node}
     DeclAs: string;      // the first name an array or a record was declared as (TCompilerContext.NominalMethods)
     StrictOf: XType;     // type TCanvas = type TBase: TBase, whose methods it has too
+    // Pascal's subrange A..B: a type of the same values as SubOf, of which
+    // Low and High are RangeLo and RangeHi
+    SubOf: XType;
+    RangeLo, RangeHi: Int64;
 
     constructor Create(ABaseType: EExpressBaseType=xtUnknown);
     destructor Destroy; override;
@@ -92,6 +101,8 @@ type
     IsTemporary: Boolean;   // Difference is that temp vars are **unmanaged**
     NestingLevel: Int32;  // scope = nonlocal
     NonWriteable: Boolean;  // constant
+    KnownValue: Boolean;    // an ordinal constant, whose value is ConstValue
+    ConstValue: Int64;
     IsBorrowedRef: Boolean; // temp holds a borrowed pointer, does not own the allocation
 
     constructor Create(AType: XType; AAddr: PtrInt=0; AMemPos: EMemPos=mpLocal);
@@ -265,6 +276,15 @@ type
   end;
   TUnwindList = specialize TArrayList<TUnwindInfo>;
 
+  // A label that a goto can reach: one of a list of statements being compiled
+  TLabelInfo = record
+    Name: string;
+    UnwindSize: Int32;       // of UnwindStack, where the label is
+    FirstVar: Int32;         // variables of the list's current statement start here
+    Address: PtrInt;         // -1 until the label is compiled
+    Jumps: array of PtrInt;  // to patch when it is
+  end;
+
   // with Foo,Bar do, leave as record in case expension is needed
   TWithRecord = record
     ObjVar: TXprVar;
@@ -345,6 +365,8 @@ type
     GenericTypeUnits: TStringToIntDict; // the same for GenericTypeMap
     // Precompiled units (xpr.unitfile)
     OnLoadUnit: TLoadUnitEvent;
+    WritesProperty: Boolean; // a property's write is looked for: ResolveMethod passes its reads over
+    HasPascal: Boolean;  // what all Pascal source has is there already (a Pascal program)
     FRealDirs: array of record   // see RealPath
       Path, Real: string;
     end;
@@ -377,6 +399,7 @@ type
     // >0 while an intrinsic or generic instance is compiled at global scope
     // from some call site: the call site's blocks are not its enclosing scope
     DetachedCompile: Int32;
+    InterfaceSlots: Int32;   // how many slots of the method tables interfaces have
 
     // these relate to current scope
     VarDecl:  TScopedVars;
@@ -390,6 +413,7 @@ type
 
     // unwind and withstack
     UnwindStack: TUnwindList;
+    Labels: array of TLabelInfo;
 
     // The caught exception of each except handler being compiled, innermost
     // last: what a bare `raise` re-raises.
@@ -443,6 +467,9 @@ type
     //
     TypeIntrinsics: TIntrinsics;
     DelayedNodes: XNodeArray;
+    // routines of the prelude that are compiled if the program refers to them
+    SpareNodes: XNodeArray;
+    SpareFrom, SpareTo: Int32; // of these units
     //
     PatchPositions: specialize TArrayList<PtrInt>;
     BasicBlockID: SizeInt;
@@ -491,6 +518,7 @@ type
     function LinkedAddr(Addr: Int64): Int64;
     function LocalConst(const Arg: TInstructionData): Int64;
     function GetConst(Addr: Int64; out Value: TConstant): Boolean;
+    function TryGetConstOrdinal(const Name: string; out V: Int64): Boolean;
 
     function IsPastInterface(Path: string): Boolean;
     procedure EnterUnitInterface();
@@ -518,6 +546,7 @@ type
     function DeclaringUnit(): Int32;
     procedure NoteSystemVar(Index: Int32);
     function IsSystemVar(Index: Int32): Boolean;
+    function IsSystemGlobal(const Name: string): Boolean;
     function SystemGeneric(const Name: string): XTree_Node;
     function HasSystemName(const Name: string): Boolean;
     function UnseenNote(const Name: string): string;
@@ -594,6 +623,7 @@ type
     procedure EmitAbandonedTempCleanup(HighWater: Int32);
     procedure EmitRaisedTempCleanup(HighWater: Int32);
     procedure EmitLeaveCleanup(Kind: EUnwindKind);
+    procedure EmitTempCleanup(FirstVar: Int32);
     procedure CompileFinally(const Item: TUnwindInfo; Flags: TCompilerFlags);
     procedure EmitHandlerDone(const ExceptionVar: TXprVar);
 
@@ -605,6 +635,7 @@ type
     function NewLambdaType(Method: XType): XType;
     // `set of Elem`. Lo and Hi count for integers and chars, an enum has its
     // own. An Elem that is not declared yet is filled in by ResolveToFinalType.
+    function SubrangeOf(Base: XType; Lo, Hi: Int64): XType;
     function NewSetType(Elem: XType; Lo, Hi: Int64; DocPos: TDocPos): XType;
     // The type of a parameter without one (`var Buffer`, in {$mode lape}): any
     // variable's address is passed. A record without fields, so that nothing
@@ -634,13 +665,19 @@ type
     function GetType(Name: string; Pos: TDocPos): XType;
     function GetType(BaseType: EExpressBaseType; Pos: TDocPos): XType;
     function GetType(Name: string): XType;
+    function GetNestedType(const LName: string): XType;
     function GetType(BaseType: EExpressBaseType): XType;
 
     // ------------------------------------------------------
 
     function AddClass(Name: string; Typ: XType): TVirtualMethodTable;
+    function ClassRefOf(Typ: XType): XType;
+    function NewInterfaceSlot(DocPos: TDocPos): Int32;
     procedure FinishClasses();
     procedure AddType(Name: string; Typ:XType; Manage:Boolean=False);
+    function PrivateNamespaceOf(const UnitIdent: string): string;
+    function StaticName(const TypeName, Name: string): string;
+    function FindStatic(TypeName: string; const Name: string; T: XType = nil): string;
 
     function RegConst(Value: TXprVar): Int32; overload;
     function RegConst(constref Value: TConstant): TXprVar;
@@ -730,7 +767,10 @@ type
     function CurrentSetting(Default: TCompilerSettings): TCompilerSettings;
 
     // --- with X,Y,Z do ------------------------------------
+    function WriteOnlyType(const Name: string; Owner: XType): XType;
+    function HasOwnDescendant(T: XType; Owner: XType; const Document: string): Boolean;
     function TryResolveWith(const Name: string; DocPos: TDocPos; out FieldNode: XTree_Node): Boolean;
+    function TryResolveWithIndexed(const Name: string; const Indices: XTypeArray; DocPos: TDocPos; out FieldNode: XTree_Node): Boolean;
 
     // ------------------------------------------------------
     property StackPos: Int64 read GetStackPos;
@@ -739,8 +779,8 @@ type
 
 
 const
-  NullVar:    TXprVar = (VarType:nil; Addr:0; MemPos:mpImm; Reference:False; IsGlobal:False; IsTemporary: False; NestingLevel: 0; NonWriteable:False; IsBorrowedRef:False);
-  NullResVar: TXprVar = (VarType:nil; Addr:0; MemPos:mpImm; Reference:False; IsGlobal:False; IsTemporary: False; NestingLevel: 0; NonWriteable:False; IsBorrowedRef:False);
+  NullVar:    TXprVar = (VarType:nil; Addr:0; MemPos:mpImm; Reference:False; IsGlobal:False; IsTemporary: False; NestingLevel: 0; NonWriteable:False; KnownValue:False; ConstValue:0; IsBorrowedRef:False);
+  NullResVar: TXprVar = (VarType:nil; Addr:0; MemPos:mpImm; Reference:False; IsGlobal:False; IsTemporary: False; NestingLevel: 0; NonWriteable:False; KnownValue:False; ConstValue:0; IsBorrowedRef:False);
 
   GLOBAL_SCOPE = 0;
 
@@ -771,10 +811,16 @@ operator + (left: XNodeArray; Right: XNodeArray): XNodeArray;
 procedure OpenNodes(var Arr: XNodeArray; At, Count: Int32);
 operator + (left: XTypeArray; Right: XType): XTypeArray;
 
+var
+  // imports what ForUnit needs: see ImportPascalCompatModules
+  OnNeedPascal: procedure(ctx: TCompilerContext; const ForUnit: string);
+
 function EncodeVarIndex(Depth: Int32; Index: Int32): Int64; inline;
 function DecodeVarIndex(Encoded: Int64): TEncodedVar; inline;
 function InternLiteral(const Value: string): string;
 function ExportedFile(const Path: string): string;
+
+function ConstantOrdinal(const C: TConstant; out V: Int64): Boolean;
 
 implementation
 
@@ -874,7 +920,7 @@ begin
     op_ADD:  Result := '__ADD__';
     op_SUB:  Result := '__SUB__';
     op_MUL:  Result := '__MUL__';
-    op_DIV:  Result := '__DIV__';
+    op_DIV:  Result := '__DIV__';   // `/`: see DIV_OPERATOR
     op_MOD:  Result := '__MOD__';
     op_POW:  Result := '__POW__';
     op_EQ:   Result := '__EQ__';
@@ -995,6 +1041,9 @@ begin
   UnitFinalizers := nil;
   WithStack.Init([]);
   DelayedNodes :=[];
+  SpareNodes := nil;
+  SpareFrom := 0;
+  SpareTo := -1;
 
   ManagedNodes := nil;
   ManagedNodeCount := 0;
@@ -1079,6 +1128,9 @@ begin
   ManagedTypes.Free;
 
   DelayedNodes :=[];
+  SpareNodes := nil;
+  SpareFrom := 0;
+  SpareTo := -1;
 
   // from the end: a node that frees others takes them off the list itself
   while ManagedNodeCount > 0 do
@@ -1748,6 +1800,45 @@ begin
   end;
 end;
 
+// The value of a constant of an ordinal type; False for any other
+function ConstantOrdinal(const C: TConstant; out V: Int64): Boolean;
+begin
+  Result := True;
+  V := 0;
+  case C.typ of
+    xtBool:        V := Ord(C.val_b);
+    xtAnsiChar:    V := Ord(C.val_c);
+    xtUnicodeChar: V := Ord(C.val_uc);
+    xtInt8:        V := C.val_i8;
+    xtInt16:       V := C.val_i16;
+    xtInt32:       V := C.val_i32;
+    xtInt64:       V := C.val_i64;
+    xtUInt8:       V := C.val_u8;
+    xtUInt16:      V := C.val_u16;
+    xtUInt32:      V := C.val_u32;
+    xtUInt64:      if C.val_u64 > UInt64(High(Int64)) then Result := False else V := Int64(C.val_u64);
+  else
+    Result := False;
+  end;
+end;
+
+// The value of the named constant, when it is an ordinal one known by now
+function TCompilerContext.TryGetConstOrdinal(const Name: string; out V: Int64): Boolean;
+var
+  X: TXprVar;
+  C: TConstant;
+begin
+  V := 0;
+  X := GetVar(Name, NoDocPos);
+  if X.KnownValue then
+  begin
+    V := X.ConstValue;
+    Exit(True);
+  end;
+  Result := (X.MemPos = mpConst) and (X.VarType <> nil) and (X.VarType.BaseType in XprOrdinalTypes) and
+            GetConst(X.Addr, C) and ConstantOrdinal(C, V);
+end;
+
 // The current unit's own copy of a constant or string of another unit
 function TCompilerContext.LocalConst(const Arg: TInstructionData): Int64;
 var C: TConstant;
@@ -1910,11 +2001,15 @@ begin
 end;
 {$ENDIF}
 
-// The file an import names, '' if there is none
+// The file an import names, '' if there is none. A unit that a `uses` names is
+// one of the program's own first, then one of FPC's by that name (system/rtl),
+// then one of Express's (system).
 function TCompilerContext.FindUnitFile(const UnitPath, ImportingFileDir: string; UsesUnit: Boolean): string;
+const
+  FOLDERS: array[0..2] of string = ('', 'system/rtl/', 'system/');
 var
-  Ext: string;
-  i: Int32;
+  Ext, Name: string;
+  i, f: Int32;
 begin
   Self.LibrarySearchPaths.Add(GetCurrentDir);
   Result := ResolveUnitPath(UnitPath, ImportingFileDir, Self.LibrarySearchPaths);
@@ -1923,15 +2018,23 @@ begin
   // (a dotted unit name, xpr.Types, has no source extension either)
   Ext := LowerCase(ExtractFileExt(UnitPath));
   if (Result = '') and ((Ext = '') or not ((Ext = '.xpr') or (Ext = '.pas') or (Ext = '.pp') or (Ext = '.inc'))) then
-    for i := 0 to High(UNIT_EXTENSIONS) do
+    for f := 0 to High(FOLDERS) do
     begin
-      // a Pascal `uses` looks for Pascal source first (serial.pas, not system/serial.xpr)
-      if UsesUnit then Ext := UNIT_EXTENSIONS[(i + 1) mod Length(UNIT_EXTENSIONS)]
-      else Ext := UNIT_EXTENSIONS[i];
-      Result := ResolveUnitPath(UnitPath + Ext, ImportingFileDir, Self.LibrarySearchPaths);
-      if Result = '' then
-        Result := ResolveUnitPath(LowerCase(UnitPath) + Ext, ImportingFileDir, Self.LibrarySearchPaths);
-      if Result <> '' then Break;
+      if (Result <> '') or ((f > 0) and not UsesUnit) then Break;
+      Name := FOLDERS[f] + UnitPath;
+      for i := 0 to High(UNIT_EXTENSIONS) do
+      begin
+        // a Pascal `uses` looks for Pascal source first
+        if UsesUnit then Ext := UNIT_EXTENSIONS[(i + 1) mod Length(UNIT_EXTENSIONS)]
+        else Ext := UNIT_EXTENSIONS[i];
+        Result := ResolveUnitPath(Name + Ext, ImportingFileDir, Self.LibrarySearchPaths);
+        if Result = '' then
+          Result := ResolveUnitPath(LowerCase(Name) + Ext, ImportingFileDir, Self.LibrarySearchPaths);
+        // the search path has 'system' in it: that one is last
+        if UsesUnit and (f = 0) and (Result <> '') and
+           (ExtractFileName(ExtractFileDir(Result)) = 'system') then Result := '';
+        if Result <> '' then Break;
+      end;
     end;
   // no source: an exported unit (xpr.unitfile)
   if Result = '' then
@@ -1965,6 +2068,17 @@ begin
   Units[UnitID].Key := Key;
   if not UnitIDs.Contains(Key) then UnitIDs[Key] := UnitID;
   UnitIDs[UnitKey(Key, Units[UnitID].Name)] := UnitID;
+end;
+
+// Pascal source, and the units of FPC's in Express, stand on what
+// OnNeedPascal imports
+function NeedsPascal(const Path: string): Boolean;
+var Ext: string;
+begin
+  Ext := XprCase(ExtractFileExt(Path));
+  Result := (Ext = '.simba') or (Ext = '.pas') or (Ext = '.inc') or (Ext = '.pp') or
+            (Pos('/system/rtl/', StringReplace(XprCase(Path), '\', '/', [rfReplaceAll])) > 0) or
+            Path.EndsWith('format.xpr', True) and (ExtractFileName(ExtractFileDir(Path)) = 'system');
 end;
 
 // ResolvedPath: when it is known (what a unit from a file imports)
@@ -2077,6 +2191,8 @@ begin
     //    the same name in the same namespace is not compiled again (its body
     //    would run twice, its functions clash). Add and DelayedImportUnit use
     //    the same key.
+    if not HasPascal and NeedsPascal(ResolvedPath) then
+      OnNeedPascal(Self, ResolvedPath);
     UnitCode := LoadFileContents(ResolvedPath);
     if UnitCode = '' then
       RaiseExceptionFmt('Cannot find or read unit file: %s', [ResolvedPath], DocPos);
@@ -2414,6 +2530,20 @@ begin
   Result := (Index <= High(SystemVars)) and SystemVars[Index];
 end;
 
+// The global variable of that plain name that is in sight is Express's own
+function TCompilerContext.IsSystemGlobal(const Name: string): Boolean;
+var
+  k: Int32;
+  List: ^XIntList;
+begin
+  Result := False;
+  List := Self.VarDecl[GLOBAL_SCOPE].GetRef(XprCase(Name));
+  if List = nil then Exit;
+  for k := 0 to List^.High do
+    if VarInSight(DecodeVarIndex(List^.Data[k]).Index) then
+      Exit(IsSystemVar(DecodeVarIndex(List^.Data[k]).Index));
+end;
+
 // Express's newest generic of that plain name, or nil
 function TCompilerContext.SystemGeneric(const Name: string): XTree_Node;
 begin
@@ -2432,6 +2562,17 @@ const
     'insertionsort', 'sort', 'sorted', 'format', 'sum', 'min', 'max', 'mean',
     'variance', 'stddev', 'median', 'include', 'exclude', 'toarray');
 
+function IsIntrinsicName(const Name: string): Boolean;
+var
+  i: Int32;
+  Key: string;
+begin
+  Key := XprCase(Name);
+  for i := 0 to High(INTRINSIC_NAMES) do
+    if INTRINSIC_NAMES[i] = Key then Exit(True);
+  Result := False;
+end;
+
 // Has Express a variable, constant, routine or type of that plain name?
 function TCompilerContext.HasSystemName(const Name: string): Boolean;
 var
@@ -2442,8 +2583,7 @@ var
 begin
   Key := XprCase(Name);
   if (SystemGeneric(Key) <> nil) or SystemTypes.Get(Key, T) then Exit(True);
-  for i := 0 to High(INTRINSIC_NAMES) do
-    if INTRINSIC_NAMES[i] = Key then Exit(True);
+  if IsIntrinsicName(Key) then Exit(True);
   Result := False;
   if VarDecl[GLOBAL_SCOPE].Get(Key, List) then
     for i := 0 to List.High do
@@ -2591,8 +2731,8 @@ var
   i: Int32;
   LocalType: Boolean;
   Where: SizeInt;
-  LName, LPrefixed, LPrivate, NS, Bare: string;
-  PList: ^XIntList;
+  LName, LPrefixed, LPrivate, Bare: string;
+  Used: TXprVar;
 
   // the first variable of the key in scope i that is in sight
   function Find(const Key: string; var V: TXprVar): Boolean;
@@ -2613,6 +2753,26 @@ var
         V.NestingLevel := Self.Scope - i;
         if (not IsInsideFunction(i)) then
           V.IsGlobal := True;
+        Exit(True);
+      end;
+    end;
+  end;
+
+  // Name of a used unit, the last used first
+  function FindUsed(var V: TXprVar): Boolean;
+  var
+    NS: string;
+    List: ^XIntList;
+  begin
+    Result := False;
+    for NS in UsedNamespacesLower() do
+    begin
+      List := Self.VarDecl[GLOBAL_SCOPE].GetRef(NS + LName);
+      if (List <> nil) and (List^.Data <> nil) and VarInSight(DecodeVarIndex(List^.Data[0]).Index) then
+      begin
+        V := Self.Variables.Data[DecodeVarIndex(List^.Data[0]).Index];
+        V.NestingLevel := Self.Scope - GLOBAL_SCOPE;
+        V.IsGlobal := True;
         Exit(True);
       end;
     end;
@@ -2660,7 +2820,12 @@ begin
       // the unit's private names first, then local w/ namespace
       if (LPrivate <> '') and Find(LPrivate, Result) then Exit;
       if (LPrefixed <> '') and Find(LPrefixed, Result) then Exit;
-      if Find(LName, Result) then Exit;
+      if Find(LName, Result) then
+      begin
+        // Express's own gives way to the same name of a used unit
+        if (i > GLOBAL_SCOPE) or not IsSystemGlobal(LName) or not FindUsed(Used) then Exit;
+        Exit(Used);
+      end;
 
       // a routine's own type, such as T of a generic, hides the variables of
       // that name further out: SizeOf(T) is not that of a global t
@@ -2675,19 +2840,7 @@ begin
     end;
 
     // then the used units, the last used first
-    if Where and 1 <> 0 then
-      for NS in UsedNamespacesLower() do
-      begin
-        PList := Self.VarDecl[GLOBAL_SCOPE].GetRef(NS + LName);
-        if (PList <> nil) and (PList^.Data <> nil) and
-           VarInSight(DecodeVarIndex(PList^.Data[0]).Index) then
-        begin
-          Result := Self.Variables.Data[DecodeVarIndex(PList^.Data[0]).Index];
-          Result.NestingLevel := Self.Scope - GLOBAL_SCOPE;
-          Result.IsGlobal := True;
-          Exit;
-        end;
-      end;
+    if (Where and 1 <> 0) and FindUsed(Result) then Exit;
   end;
 
   // NoDocPos = No raise, we have no where to raise this..
@@ -2743,7 +2896,7 @@ var
   Where: SizeInt;
   PList: ^XIntList;
 
-  procedure AddVarsFromIndexList(const IndexList: XIntList; IsGlobal: Boolean; CostDistance: Int32; SystemOnly: Boolean = False);
+  procedure AddVarsFromIndexList(const IndexList: XIntList; IsGlobal: Boolean; CostDistance: Int32; SystemOnly: Boolean = False; NoSystem: Boolean = False);
   var
     j: Int32;
     temp: TXprVar;
@@ -2755,6 +2908,7 @@ var
       begin
         Decoded := DecodeVarIndex(IndexList.Data[j]);
         if SystemOnly and not IsSystemVar(Decoded.Index) then Continue;
+        if NoSystem and IsSystemVar(Decoded.Index) then Continue;
         if (Decoded.Depth <= NameScopeDepth) and VarInSight(Decoded.Index) then
         begin
           Found := True;
@@ -2813,7 +2967,9 @@ begin
     end;
 
     PList := Self.VarDecl[i].GetRef(LName);
-    if PList <> nil then AddVarsFromIndexList(PList^, not IsInsideFunction(i), Penalty + (Self.Scope - i));
+    if PList <> nil then
+      AddVarsFromIndexList(PList^, not IsInsideFunction(i), Penalty + (Self.Scope - i), False,
+                           (i = GLOBAL_SCOPE) and (Length(UsedNamespacesLower()) > 0));
   end;
 
   // then the used units, the last used first: a later unit's routine hides an
@@ -2828,6 +2984,13 @@ begin
       AddVarsFromIndexList(PList^, True, Penalty);
       Inc(Penalty);
     end;
+  end;
+
+  // and Express's own last: SysUtils has a StrToInt of its own
+  if Length(UsedNamespacesLower()) > 0 then
+  begin
+    PList := Self.VarDecl[GLOBAL_SCOPE].GetRef(LName);
+    if PList <> nil then AddVarsFromIndexList(PList^, True, Penalty, True);
   end;
 
   // SysUtils.Now (Pascal), where the unit has no Now: Express's own Now
@@ -2857,6 +3020,7 @@ begin
 
   if M.TypeMethod <> HasSelf then Exit;
   if ArgCount > M.RealParamcount then Exit;
+  if WritesProperty and (M.AccessStyle = mtRead) then Exit;
 
   if (First <> nil) and (M.Passing[0] = pbRef) then
   begin
@@ -2866,7 +3030,8 @@ begin
     if (First.BaseType <> P.BaseType) and
        ((First.BaseType in [xtClass, xtArray]) or (P.BaseType in [xtClass, xtArray])) then Exit;
     if not First.Equals(P) and
-       not ((First is XType_Class) and (P is XType_Class) and P.CanAssign(First)) then
+       not (((First is XType_Class) and (P is XType_Class) or
+             (First is XType_ClassRef) and (P is XType_ClassRef)) and P.CanAssign(First)) then
       Exit;
   end;
   Result := True;
@@ -2892,6 +3057,29 @@ end;
 // ----------------------------------------------------------------------------
 //
 
+// TFoo.TItem: a type declared in the body of the class TFoo or of an ancestor.
+// Of A.B where A is no class (a unit that is not used by its name): B
+function TCompilerContext.GetNestedType(const LName: string): XType;
+var
+  i, Dot: Int32;
+  C: XType;
+  Inner: string;
+begin
+  Result := nil;
+  Dot := Length(LName);
+  while (Dot > 0) and (LName[Dot] <> '.') do Dec(Dot);
+  if (Dot <= 1) or ((LName[1] = '!') and (Copy(LName, 1, 6) <> '!spec.')) then Exit;
+  Inner := Copy(LName, Dot + 1, Length(LName));
+  C := GetType(Copy(LName, 1, Dot - 1));
+  if not (C is XType_Class) then Exit(GetType(Inner));
+  while C <> nil do
+  begin
+    for i := 0 to High(XType_Class(C).NestedNames) do
+      if XType_Class(C).NestedNames[i] = Inner then Exit(XType_Class(C).NestedTypes[i]);
+    C := XType_Class(C).Parent;
+  end;
+end;
+
 function TCompilerContext.GetType(Name: string): XType;
 var
   i: Int32;
@@ -2905,7 +3093,7 @@ begin
   if IsSystemName(LName, NS) and SystemTypes.Get(NS, Result) then Exit;
   Result := nil;
   Where := WhereDeclared(DeclaredTypes, LName);
-  if Where = 0 then Exit;
+  if Where = 0 then Exit(GetNestedType(LName));
 
   LPrivate := '';
   if PrivateNamespace <> '' then LPrivate := XprCase(PrivateNamespace) + LName;
@@ -3036,6 +3224,27 @@ begin
   Self.Intermediate.ClassVMTs.Add(Table);
 end;
 
+// `class of Typ`
+function TCompilerContext.ClassRefOf(Typ: XType): XType;
+begin
+  if (Typ is XType_Class) and (XType_Class(Typ).FClassRef <> nil) then
+    Exit(XType_Class(Typ).FClassRef);
+  Result := XType_ClassRef.Create(Typ);
+  Self.AddManagedType(Result);
+  if Typ is XType_Class then XType_Class(Typ).FClassRef := Result;
+end;
+
+// The slot of a method of an interface: no other method of the program has it
+function TCompilerContext.NewInterfaceSlot(DocPos: TDocPos): Int32;
+var i: Int32;
+begin
+  Inc(InterfaceSlots);
+  Result := VMT_INIT_SLOT - InterfaceSlots;
+  for i := 0 to Intermediate.ClassVMTs.High do
+    if (Result < 0) or (XType_Class(Intermediate.ClassVMTs.Data[i].DeclType).VirtualCount > Result) then
+      RaiseException('Maximum number of virtual and interface methods exceeded', DocPos);
+end;
+
 function TCompilerContext.AddClass(Name: string; Typ: XType): TVirtualMethodTable;
 begin
   AddClassTable(Typ, Name);
@@ -3069,7 +3278,8 @@ var
     begin
       Rec := XType_Record(Typ);
       for k := 0 to Rec.FieldTypes.High do
-        AddManaged(Rec.FieldTypes.Data[k], Offset + Rec.FieldOffset(Rec.FieldNames.Data[k]));
+        if not Rec.IsOverlaid(k) then
+          AddManaged(Rec.FieldTypes.Data[k], Offset + Rec.FieldOffset(Rec.FieldNames.Data[k]));
     end
     else if (Typ <> nil) and Typ.IsManagedType(Self) then // a static array too: one entry
     begin
@@ -3099,11 +3309,44 @@ var
     for k := 0 to High(T.ManagedFields) do
       if T.ManagedFields[k].BaseType = xtClass then
         for c := 0 to Intermediate.ClassVMTs.High do // the class or a descendant
-          if (not Seen[c]) and XType_Class(Intermediate.ClassVMTs.Data[c].DeclType).IsOrInherits(T.ManagedFields[k].ClassID) then
+          if (not Seen[c]) and (T.ManagedFields[k].ClassID >= 0) and
+             XType_Class(Intermediate.ClassVMTs.Data[c].DeclType).IsA(
+               XType_Class(Intermediate.ClassVMTs.Data[T.ManagedFields[k].ClassID].DeclType)) then
           begin
             Seen[c] := True;
             if (c = Target) or Reaches(c, Target) then Exit(True);
           end;
+  end;
+
+  // the interfaces that C implements by itself, or that an ancestor does
+  procedure AddInterfaces(C: XType_Class);
+  var
+    k, n: Int32;
+    Known: Boolean;
+  begin
+    if C = nil then Exit;
+    AddInterfaces(C.Parent);
+    if C.IsInterface then
+    begin
+      Known := False;
+      for k := 0 to High(Table.Interfaces) do
+        if Table.Interfaces[k] = C.ClassID then Known := True;
+      if Known then Exit;
+      n := Length(Table.Interfaces);
+      SetLength(Table.Interfaces, n + 1);
+      Table.Interfaces[n] := C.ClassID;
+      Exit;
+    end;
+    for k := 0 to High(C.Interfaces) do
+      AddInterfaces(C.Interfaces[k]);
+    for k := 0 to High(C.IntfMethods) do
+    begin
+      n := Length(Table.IntfMethods);
+      SetLength(Table.IntfMethods, n + 1);
+      Table.IntfMethods[n] := C.IntfMethods[k];
+      if Table.IntfMethods[n].FromSlot < 0 then
+        Table.IntfMethods[n].Addr := LinkedAddr(Table.IntfMethods[n].Addr);
+    end;
   end;
 
 begin
@@ -3114,6 +3357,11 @@ begin
     Types := nil;
 
     C   := XType_Class(Table.DeclType);
+    Table.ObjectSize   := C.GetInstanceSize();
+    Table.GUID         := C.GUID;
+    Table.Interfaces   := nil;
+    Table.IntfMethods  := nil;
+    AddInterfaces(C);
     Cur := C;
     while Cur <> nil do
     begin
@@ -3199,28 +3447,80 @@ begin
     Self.AddManagedType(Typ);
 end;
 
+// The prefix of the private names of the unit that is being compiled.
+// `!` cannot be written in a name, so no other code can reach these (the
+// number is of the unit, so it is the same in every compile)
+function TCompilerContext.PrivateNamespaceOf(const UnitIdent: string): string;
+begin
+  Result := CurrentNamespace + '!' + XprCase(UnitIdent) +
+    IntToStr(HashText(Units[CurrentUnit].Name + '|' + Units[CurrentUnit].Key)) + '::';
+end;
+
+// The name of the static function TypeName.Name: a plain function `!TypeName.Name`.
+// A built-in type has one name for it, whichever of its names is written.
+function TCompilerContext.StaticName(const TypeName, Name: string): string;
+var T: XType;
+begin
+  T := GetType(TypeName);
+  if (T <> nil) and not ((T is XType_Record) or (T is XType_Enum)) and (T.BaseType in (XprSimpleTypes + XprStringTypes)) then
+    Result := '!' + BT2S(T.BaseType) + '.' + Name
+  else
+    Result := '!' + TypeName + '.' + Name;
+end;
+
+// The static function Name of a type, by its name, or that of an ancestor:
+// what to look up, or '' when there is none
+function TCompilerContext.FindStatic(TypeName: string; const Name: string; T: XType = nil): string;
+begin
+  if T = nil then T := GetType(TypeName);
+  if TypeName <> '' then
+  begin
+    Result := StaticName(TypeName, Name);
+    if TryGetVar(Result).VarType <> nil then Exit;
+  end;
+  while T <> nil do
+  begin
+    if T.Name <> '' then
+    begin
+      Result := '!' + T.Name + '.' + Name;
+      if TryGetVar(Result).VarType <> nil then Exit;
+    end;
+    if T is XType_Class then T := XType_Class(T).Parent else T := nil;
+  end;
+  Result := '';
+end;
+
 // The type of a closure (Pascal's `of object`): the function, the number of
 // hidden arguments, and a pointer to each. Owner keeps alive what those point
 // to, where that is not a variable: the box of a bound method (object.xpr).
+// Lo..Hi of the ordinal type Base
+function TCompilerContext.SubrangeOf(Base: XType; Lo, Hi: Int64): XType;
+begin
+  if Base.SubOf <> nil then Base := Base.SubOf;
+  if Base is XType_Enum then
+  begin
+    Result := XType_Enum.Create(XType_Enum(Base).MemberNames, XType_Enum(Base).MemberValues);
+    XType_Enum(Result).Scope   := XType_Enum(Base).Scope;
+    XType_Enum(Result).Invalid := XType_Enum(Base).Invalid;
+    Result.BaseType := Base.BaseType;
+  end
+  else if Base is XType_Char then Result := XType_Char.Create(Base.BaseType)
+  else if Base is XType_Bool then Result := XType_Bool.Create(Base.BaseType)
+  else                            Result := XType_Integer.Create(Base.BaseType);
+  Result.SubOf   := Base;
+  Result.RangeLo := Lo;
+  Result.RangeHi := Hi;
+  Self.AddManagedType(Result);
+end;
+
 function TCompilerContext.NewSetType(Elem: XType; Lo, Hi: Int64; DocPos: TDocPos): XType;
-var i: Int32;
 begin
   if (Elem = nil) or not (Elem.BaseType in XprOrdinalTypes + [xtBool, xtUnknown]) then
     RaiseException('A set holds ordinals (integers, chars, booleans, enums)', DocPos);
 
-  if Elem is XType_Enum then
-  begin
-    Lo := High(Int64); Hi := Low(Int64);
-    for i := 0 to High(XType_Enum(Elem).MemberValues) do
-    begin
-      if XType_Enum(Elem).MemberValues[i] < Lo then Lo := XType_Enum(Elem).MemberValues[i];
-      if XType_Enum(Elem).MemberValues[i] > Hi then Hi := XType_Enum(Elem).MemberValues[i];
-    end;
-  end
-  else if Elem.BaseType = xtBool then
-  begin
-    Lo := 0; Hi := 1;
-  end;
+  if (Elem is XType_Enum) or (Elem.BaseType = xtBool) or (Elem.SubOf <> nil) then
+    OrdinalBounds(Elem, Lo, Hi);
+  if Elem.SubOf <> nil then Elem := Elem.SubOf;
   if Lo < 0   then Lo := 0;
   if Hi > 255 then Hi := 255;
 
@@ -3456,6 +3756,9 @@ begin
           begin
             // Pascal puts the defaults on the header only: the body keeps them
             InheritDefaults(XType_Method(Value.VarType), XType_Method(VarType));
+            // and it goes where the header is: `P: TProc = @F` may come between them
+            Value.Addr := Addr;
+            Self.Variables.Data[Result].Addr := Addr;
             declList.Delete(i);
           end;
     if exists then
@@ -3994,13 +4297,19 @@ end;
 // that releases them at the end of the statement may still run, for a break.
 procedure TCompilerContext.EmitLeaveCleanup(Kind: EUnwindKind);
 var
-  i, k: Int32;
-  V: TXprVar;
+  k: Int32;
 begin
   k := UnwindStack.High;
   while (k >= 0) and (UnwindStack.Data[k].Kind <> Kind) do Dec(k);
-  if k < 0 then Exit;
-  for i := UnwindStack.Data[k].FirstVar to Self.Variables.High do
+  if k >= 0 then EmitTempCleanup(UnwindStack.Data[k].FirstVar);
+end;
+
+procedure TCompilerContext.EmitTempCleanup(FirstVar: Int32);
+var
+  i: Int32;
+  V: TXprVar;
+begin
+  for i := FirstVar to Self.Variables.High do
   begin
     V := Self.Variables.Data[i];
     if (not V.IsTemporary) or V.Reference or V.IsBorrowedRef or (V.VarType = nil) then Continue;
@@ -4247,7 +4556,7 @@ begin
       try
         for i := 0 to RecType.FieldTypes.High do
         begin
-          if RecType.FieldTypes.Data[i].IsManagedType(Self) then
+          if RecType.FieldTypes.Data[i].IsManagedType(Self) and not RecType.IsOverlaid(i) then
           begin
             FieldNode := XTree_Field.Create(VarNode,
               XTree_Identifier.Create(RecType.FieldNames.Data[i], Self, CurrentDocPos),
@@ -4293,7 +4602,7 @@ begin
       try
         for i := 0 to RecType.FieldTypes.High do
         begin
-          if RecType.FieldTypes.Data[i].IsManagedType(Self) then
+          if RecType.FieldTypes.Data[i].IsManagedType(Self) and not RecType.IsOverlaid(i) then
           begin
             FieldNode := XTree_Field.Create(VarNode,
               XTree_Identifier.Create(RecType.FieldNames.Data[i], Self, CurrentDocPos),
@@ -4668,9 +4977,14 @@ begin
   begin
     if (FromType is XType_Char) and (ToType is XType_String) then
       Exit(50); // allowed via bcCh2Str, less preferred than Char overload
+    if FSettings.PascalInts and (FromType is XType_String) and (ToType is XType_String) and ToType.CanAssign(FromType) then
+      Exit(60); // Pascal's String and UnicodeString
     if (FromType.BaseType = xtPointer) and (XType_Pointer(FromType).ItemType = nil) and
        (ToType is XType_String) then
+    begin
+      if FSettings.PascalInts then Exit(250); // no text at all in FPC: a class or a pointer comes first
       Exit(10); // nil -> String
+    end;
     if (FromType is XType_String) and (ToType.BaseType = xtPointer) and
        (XType_Pointer(ToType).ItemType = nil) then
       Exit(200); // String -> untyped Pointer
@@ -4722,14 +5036,17 @@ begin
   // --- Raw pointer logic (only pure xtPointer) ---
   if (FromType.BaseType = xtPointer) and (ToType.BaseType = xtPointer) then
   begin
+    // nil is assignable to any pointer (a plain one first)
     if (XType_Pointer(FromType).ItemType = nil) then
-      Exit(0); // nil is assignable to any pointer
+      if (XType_Pointer(ToType).ItemType = nil) and not (ToType is XType_ClassRef) then Exit(0) else Exit(1);
 
     if (XType_Pointer(ToType).ItemType = nil) then
       Exit(200); // "wild" pointer, less ideal, but still legal
 
     Result := GetConversionCost(XType_Pointer(FromType).ItemType,
                                 XType_Pointer(ToType).ItemType);
+    // (^Char is no ^UInt8, though a Char is a number)
+    if (Result > 0) and not ToType.CanAssign(FromType) then Result := -1;
     Exit;
   end;
 
@@ -4745,8 +5062,16 @@ begin
   if (FromType.BaseType in XprIntTypes) and (ToType.BaseType in XprIntTypes) and
      (FromType.Size < ToType.Size) then
   begin
-    if (FromType.BaseType in XprSignedInts) = (ToType.BaseType in XprSignedInts) then Exit(10);
-    if ToType.BaseType in XprSignedInts then Exit(11);
+    // (the closest size comes first: an Int8 is an Int32 before it is an Int64)
+    Result := 8;
+    i := FromType.Size;
+    while i < ToType.Size do
+    begin
+      i := i * 2;
+      Inc(Result);
+    end;
+    if (FromType.BaseType in XprSignedInts) = (ToType.BaseType in XprSignedInts) then Exit;
+    if ToType.BaseType in XprSignedInts then Exit(Result + 3);
     Exit(150); // a negative value does not fit: after Int -> Float
   end;
 
@@ -4759,13 +5084,33 @@ begin
   if (FromType.BaseType = xtUInt64) and (ToType.BaseType = xtInt64) then
     Exit(90);
 
+  // --- Pascal: any whole number type comes before a float ---
+  if FSettings.PascalInts and (FromType.BaseType in XprIntTypes) and (ToType.BaseType in XprIntTypes) and
+     (FromType.Size > ToType.Size) then
+  begin
+    Result := 92;
+    i := ToType.Size;
+    while i < FromType.Size do
+    begin
+      i := i * 2;
+      Inc(Result);
+    end;
+    if (FromType.BaseType in XprSignedInts) <> (ToType.BaseType in XprSignedInts) then Inc(Result, 4);
+    Exit;
+  end;
+
   // --- Int → Float ---
   if (FromType.BaseType in XprIntTypes) and (ToType.BaseType in XprFloatTypes) then
     Exit(100);
 
   // --- Fallback ---
   if ToType.CanAssign(FromType) then
+  begin
+    // a number for a Bool or a Char: another number type comes first
+    if (ToType.BaseType in XprBoolTypes + XprCharTypes) <> (FromType.BaseType in XprBoolTypes + XprCharTypes) then
+      Exit(300);
     Exit(200);
+  end;
 
   // --- Autocast [operator overload] ---
   Result := Autocast();
@@ -4899,7 +5244,8 @@ const
     if IsUntyped(ParamType) then
       Exit(200);
 
-    if (ArgType is XType_Class) and (ParamType is XType_Class) then
+    if ((ArgType is XType_Class) and (ParamType is XType_Class)) or
+       ((ArgType is XType_ClassRef) and (ParamType is XType_ClassRef)) then
     begin
       if ParamType.CanAssign(ArgType) then
         Result := 10;
@@ -4946,8 +5292,11 @@ const
     begin
       if (Arguments[j] = nil) or (j + off > High(FType.Params)) then Continue;
       P := FType.Params[j + off];
-      if (P = nil) or P.Equals(Arguments[j]) or not (P.BaseType in XprNumericTypes) or
-         not (Arguments[j].BaseType in XprNumericTypes) then Continue;
+      if (P = nil) or P.Equals(Arguments[j]) or
+         not ((P.BaseType in XprNumericTypes) and (Arguments[j].BaseType in XprNumericTypes) or
+              (P.BaseType in XprStringTypes)  and (Arguments[j].BaseType in XprStringTypes) or
+              // a small set where a large one is given
+              (P is XType_Set) and (Arguments[j] is XType_Set)) then Continue;
       for k := 0 to High(FType.TypeArgs) do
         if P.Equals(FType.TypeArgs[k]) then Exit(True);
     end;
@@ -5010,10 +5359,22 @@ const
     if Declared.DeclAs <> '' then Result := -1;
   end;
 
+  // of how many record arguments is the very type the parameter's
+  function SameRecords(F: XType_Method; const Given: XTypeArray): Int32;
+  var j: Int32;
+  begin
+    Result := 0;
+    for j := 0 to Min(High(Given), High(F.Params)) do
+      if (Given[j] is XType_Record) and (F.Params[j] is XType_Record) and
+         ((Given[j] = F.Params[j]) or
+          ((Given[j].Name <> '') and (Given[j].Name = F.Params[j].Name))) then
+        Inc(Result);
+  end;
+
   function Resolve(const CandidateList: TXprVarList; ForThisName: Boolean = False): TXprVar;
   var
     i, j: Int32;
-    BestScore, CurrentScore, TotalScore: Int32;
+    BestScore, BestSame, CurrentScore, TotalScore: Int32;
     FType: XType_Method;
     EffectiveArgs, CandArgs: XTypeArray;
     EffectiveNames: TStringArray;
@@ -5027,6 +5388,7 @@ const
     EffectiveArgs :=[];
     BestCandidate := NullVar;
     BestScore := MaxInt;
+    BestSame := 0;
 
     if (SelfType <> nil) then
     begin
@@ -5062,6 +5424,9 @@ const
         FType := XType_Method(CandidateVar.VarType);
 
       if (SelfType <> nil) and not FType.TypeMethod then Continue;
+      // what a class has for a method of its interface is a method of its own
+      if (SelfType is XType_Class) and (Length(FType.Params) > 0) and (FType.Params[0] is XType_Class) and
+         XType_Class(FType.Params[0]).IsInterface and not XType_Class(SelfType).IsInterface then Continue;
       if ForThisName and (Length(FType.Params) > 0) and (NameDistance(FType.Params[0]) < 0) then Continue;
       // a method needs its self: Foo(arr) is not arr.Foo()
       if (SelfType = nil) and FType.TypeMethod then Continue;
@@ -5141,8 +5506,19 @@ const
       if TotalScore < BestScore then
       begin
         BestScore := TotalScore;
+        BestSame := SameRecords(FType, CandArgs);
         BestCandidate := CandidateVar;
         Ambiguous := False;
+      end
+      // two records with the same fields, TPoint and TSize: the one meant
+      else if (TotalScore = BestScore) and (SameRecords(FType, CandArgs) <> BestSame) then
+      begin
+        if SameRecords(FType, CandArgs) > BestSame then
+        begin
+          BestSame := SameRecords(FType, CandArgs);
+          BestCandidate := CandidateVar;
+          Ambiguous := False;
+        end;
       end
       else if TotalScore = BestScore then
       begin
@@ -5277,6 +5653,12 @@ begin
   if (Result <> NullVar) and (not ConcreteOnly) and ConvertsToTypeArg(Result.VarType) then
     if InferTypeArgs(ExplicitTypeParams) then
       Result := Resolve(Self.GetVarList(Name, True, SelfType <> nil, First, Length(Arguments) + Ord(SelfType <> nil)));
+
+  // r.Default, where the type has a field of that name, is the field
+  if (Result = NullVar) and IsIntrinsicName(Bare) and
+     (((SelfType is XType_Record) and (XType_Record(SelfType).FieldOffset(Bare) <> -1)) or
+      ((SelfType is XType_Class) and (XType_Class(SelfType).FieldOffset(Bare) <> -1))) then
+    ConcreteOnly := True;
 
   // ConcreteOnly: look up what is declared, never instantiate an intrinsic or generic
   if (Result = NullVar) and not ConcreteOnly then
@@ -5427,14 +5809,8 @@ begin
     if XType_StaticArray(PseudoType).IndexTypeName <> '' then
     begin
       inner := Self.GetType(XType_StaticArray(PseudoType).IndexTypeName);
-      if inner is XType_Enum then
+      if OrdinalBounds(inner, lo, hi) then
       begin
-        lo := High(Int64); hi := Low(Int64);
-        for i := 0 to High(XType_Enum(inner).MemberValues) do
-        begin
-          if XType_Enum(inner).MemberValues[i] < lo then lo := XType_Enum(inner).MemberValues[i];
-          if XType_Enum(inner).MemberValues[i] > hi then hi := XType_Enum(inner).MemberValues[i];
-        end;
         if hi >= lo then
         begin
           XType_StaticArray(PseudoType).Lo := lo;
@@ -5446,6 +5822,22 @@ begin
         RaiseExceptionFmt('Static array index type `%s` is not supported', [inner.ToString()], NoDocPos)
       else
         Inc(FUnresolvedSeen);
+    end;
+    // array[0..N - 1] of a constant from another unit
+    if XType_StaticArray(PseudoType).HiExpr <> nil then
+    begin
+      if TryConstOrdinal(Self, XTree_Node(XType_StaticArray(PseudoType).LoExpr), lo) and
+         TryConstOrdinal(Self, XTree_Node(XType_StaticArray(PseudoType).HiExpr), hi) then
+      begin
+        if hi < lo then
+          RaiseExceptionFmt('Static array upper bound %d is below its lower bound %d', [hi, lo],
+                            XTree_Node(XType_StaticArray(PseudoType).HiExpr).FDocPos);
+        XType_StaticArray(PseudoType).Lo := lo;
+        XType_StaticArray(PseudoType).Count := hi - lo + 1;
+        XType_StaticArray(PseudoType).LoExpr := nil;
+        XType_StaticArray(PseudoType).HiExpr := nil;
+      end else
+        RaiseException('A static array bound must be a constant', XTree_Node(XType_StaticArray(PseudoType).HiExpr).FDocPos);
     end;
     inner := XType_StaticArray(PseudoType).ItemType;
     Self.ResolveToFinalType(inner);
@@ -5467,7 +5859,20 @@ begin
   case PseudoType.BaseType of
     xtUnknown:
       begin
-        if (PseudoType.Name = '') and (PseudoType.TypeOfExpr <> nil) then
+        if PseudoType.RangeHiExpr <> nil then
+        begin
+          if not (TryConstOrdinal(Self, XTree_Node(PseudoType.RangeLoExpr), lo) and
+                  TryConstOrdinal(Self, XTree_Node(PseudoType.RangeHiExpr), hi)) then
+            RaiseException('The bounds of a subrange must be constants', XTree_Node(PseudoType.RangeLoExpr).FDocPos);
+          inner := XTree_Node(PseudoType.RangeLoExpr).ResType();
+          if not ((inner is XType_Enum) or (inner.BaseType in XprCharTypes + [xtBool])) then
+            if (hi > High(Int32)) or (lo < Low(Int32)) then
+              inner := GetType(xtInt64)
+            else
+              inner := GetType(xtInt32);
+          inner := SubrangeOf(inner, lo, hi);
+        end
+        else if (PseudoType.Name = '') and (PseudoType.TypeOfExpr <> nil) then
           inner := XTree_Node(PseudoType.TypeOfExpr).ResType()
         else
           inner := Self.GetType(PseudoType.Name);
@@ -5492,7 +5897,10 @@ begin
         if inner <> nil then
         begin
           Self.ResolveToFinalType(inner);
-          if inner <> XType_Pointer(PseudoType).ItemType then
+          // `class of TFoo` before TFoo: that type itself is completed
+          if PseudoType is XType_ClassRef then
+            XType_Pointer(PseudoType).ItemType := inner
+          else if inner <> XType_Pointer(PseudoType).ItemType then
           begin
             PseudoType := XType_Pointer.Create(inner);
             Self.AddManagedType(PseudoType);
@@ -5573,6 +5981,7 @@ begin
           XType_Method(inner).CallingConvention := oldM.CallingConvention;
           XType_Method(inner).RealParamcount    := oldM.RealParamcount;
           XType_Method(inner).AccessStyle       := oldM.AccessStyle;
+          XType_Method(inner).ReadsField        := oldM.ReadsField;
           XType_Method(inner).IsNested          := oldM.IsNested;
           XType_Method(inner).NestingLevel      := oldM.NestingLevel;
           XType_Method(inner).IsAutocast        := oldM.IsAutocast;
@@ -5904,6 +6313,10 @@ begin
   AddType('SizeInt',   self.GetType(xtInt));
   AddType('NativeInt', self.GetType(xtInt));
   AddType('PtrInt',    self.GetType(xtInt));
+  AddType('UInt',       self.GetType(xtUInt));
+  AddType('SizeUInt',   self.GetType(xtUInt));
+  AddType('NativeUInt', self.GetType(xtUInt));
+  AddType('PtrUInt',    self.GetType(xtUInt));
 
   (* complex and special internals *)
   AddType('!ClosureArray',   XType_Array.Create(self.GetType(xtPointer)), True);
@@ -5978,6 +6391,13 @@ begin
       else
         RaiseException('Unknown JIT mode', DocPos);
       end;
+    'scopedenums':
+      case DirectiveValue of
+        'on', 'true':  FSettings.UnscopedEnums := False;
+        'off','false': FSettings.UnscopedEnums := True;
+      else
+        RaiseException('Unknown scopedenums setting', DocPos);
+      end;
     'hints':
       case DirectiveValue of
         'on', 'true':  FSettings.NoHints := False;
@@ -6045,6 +6465,64 @@ end;
 // -----------------------------
 // --- with X,Y,Z resolution ---
 // -----------------------------
+// Prop[i] where Prop is an indexed property of a with subject, or of Self
+function TCompilerContext.TryResolveWithIndexed(const Name: string; const Indices: XTypeArray; DocPos: TDocPos; out FieldNode: XTree_Node): Boolean;
+var
+  i: Int32;
+  Typ: XType;
+  M: TXprVar;
+begin
+  Result := False;
+  FieldNode := nil;
+  if IsSystemName(Name) then Exit;
+  for i := WithStack.High downto 0 do
+  begin
+    Typ := WithStack.Data[i].ObjVar.VarType;
+    M := Self.TryGetVar(Name);
+    if (M.VarType <> nil) and not (M.VarType is XType_Method) and (WithStack.Data[i].Implicit or not M.IsGlobal) then Continue;
+    if (Typ is XType_Class) and (XType_Class(Typ).FieldOffset(Name) <> -1) then Exit;
+    if (Typ is XType_Record) and (XType_Record(Typ).FieldOffset(Name) <> -1) then Exit;
+
+    M := Self.ResolveMethod(Name, Indices, Typ, nil, [], DocPos);
+    if (M = NullVar) or not (M.VarType is XType_Method) or (XType_Method(M.VarType).AccessStyle <> mtRead) then Continue;
+    FieldNode := XTree_Field.Create(XTree_VarStub.Create(WithStack.Data[i].ObjVar, Self, DocPos),
+                                    XTree_Identifier.Create(Name, Self, DocPos), Self, DocPos);
+    Exit(True);
+  end;
+end;
+
+// The type of a property that has a write routine and no read, or nil
+function TCompilerContext.WriteOnlyType(const Name: string; Owner: XType): XType;
+var
+  List: TXprVarList;
+  M: XType_Method;
+  i: Int32;
+begin
+  Result := nil;
+  if Owner = nil then Exit;
+  List := Self.GetVarList(Name, True, True, Owner, 2);
+  for i := 0 to List.High do
+  begin
+    if not (List.Data[i].VarType is XType_Method) then Continue;
+    M := XType_Method(List.Data[i].VarType);
+    if (M.AccessStyle = mtWrite) and (Length(M.Params) = 2) and M.Params[0].CanAssign(Owner) then
+      Exit(M.Params[1]);
+  end;
+end;
+
+// Pascal: TMine(x).FField is allowed where TMine is a descendant that this file
+// declares, also when it is only there for that
+function TCompilerContext.HasOwnDescendant(T: XType; Owner: XType; const Document: string): Boolean;
+begin
+  Result := False;
+  if not FSettings.PascalInts then Exit;
+  while (T is XType_Class) and (T <> Owner) do
+  begin
+    if SameUnitFile(XType_Class(T).DeclaredIn, Document) then Exit(True);
+    T := XType_Class(T).Parent;
+  end;
+end;
+
 function TCompilerContext.TryResolveWith(const Name: string; DocPos: TDocPos; out FieldNode: XTree_Node): Boolean;
 var
   i: Int32;
@@ -6053,6 +6531,9 @@ var
   VarStub: XTree_VarStub;
   Shadow: XType;
   M: TXprVar;
+  StaticFn: string;
+  Info: TFieldInfo;
+  DeclClass: XType_Class;
 begin
   Result := False;
   FieldNode := nil;
@@ -6071,6 +6552,12 @@ begin
 
     if typ is XType_Class then
     begin
+      // a field of the subject that this code may not use hides nothing
+      if FSettings.PascalInts and (not WithStack.Data[i].Implicit) and
+         XType_Class(typ).FieldInfoOf(Name, Info, DeclClass) and (Info.Visibility <> fvPublic) and
+         ((Info.UnitDoc = '') or not SameUnitFile(Info.UnitDoc, DocPos.Document)) and
+         not InMethodOf(DeclClass, Info.Visibility = fvProtected) and
+         not ((Info.Visibility = fvProtected) and HasOwnDescendant(typ, DeclClass, DocPos.Document)) then Continue;
       if XType_Class(typ).FieldOffset(Name) <> -1 then found := True
       else if XType_Class(typ).VMT.Contains(XprCase(Name)) then found := True;
     end
@@ -6086,8 +6573,20 @@ begin
       Shadow := Self.TryGetVar(Name).VarType;
       // a type's own methods are not variables that hide it
       if (Shadow = nil) or ((Shadow is XType_Method) and XType_Method(Shadow).TypeMethod) then
-        found := Self.ResolveMethod(Name, [], typ, nil, [], DocPos) <> NullVar;
+        // (in Pascal a type has what it declares, not Express's s.Default and s.Pop)
+        found := Self.ResolveMethod(Name, [], typ, nil, [], DocPos, nil, False,
+                                    FSettings.PascalInts and IsIntrinsicName(Name)) <> NullVar
+      // Pascal: what a with subject has hides the variables around it
+      else if FSettings.PascalInts and (not WithStack.Data[i].Implicit) and (typ is XType_Class) then
+      begin
+        M := Self.ResolveMethod(Name, [], typ, nil, [], DocPos);
+        found := (M.VarType is XType_Method) and (XType_Method(M.VarType).AccessStyle = mtRead) and
+                 (Length(XType_Method(M.VarType).Params) > 0) and (XType_Method(M.VarType).Params[0] is XType_Class);
+      end;
     end;
+
+    if (not found) and FSettings.PascalInts then
+      found := Self.WriteOnlyType(Name, typ) <> nil;
 
     if found then
     begin
@@ -6112,6 +6611,17 @@ begin
       );
       Result := True;
       Exit;
+    end;
+
+    // a static function of Self's class that a used unit declares
+    if FSettings.PascalInts and WithStack.Data[i].Implicit and (typ is XType_Class) and (Self.TryGetVar(Name).VarType = nil) then
+    begin
+      StaticFn := FindStatic('', Name, typ);
+      if StaticFn <> '' then
+      begin
+        FieldNode := XTree_Invoke.Create(XTree_Identifier.Create(StaticFn, Self, DocPos), [], Self, DocPos);
+        Exit(True);
+      end;
     end;
   end;
 end;
@@ -6226,12 +6736,16 @@ end;
 constructor XType.Create(ABaseType: EExpressBaseType = xtUnknown);
 begin
   TypeOfExpr := nil;
+  RangeLoExpr := nil;
+  RangeHiExpr := nil;
   BaseType := ABaseType;
 end;
 
 destructor XType.Destroy;
 begin
   TypeOfExpr := nil;
+  RangeLoExpr := nil;
+  RangeHiExpr := nil;
   inherited;
 end;
 
@@ -6329,6 +6843,8 @@ begin
   Self.IsGlobal  := False;
   Self.NestingLevel := 0;
   Self.NonWriteable := False;
+  Self.KnownValue := False;
+  Self.ConstValue := 0;
   Self.IsTemporary := False;
   Self.IsBorrowedRef := False;
 end;
@@ -6606,6 +7122,7 @@ begin
     inner := SubstTypeParams(XType_Pointer(T).ItemType, Params, Concretes);
     if inner <> XType_Pointer(T).ItemType then
     begin
+      if T is XType_ClassRef then Exit(ClassRefOf(inner));
       Result := XType_Pointer.Create(inner);
       Self.AddManagedType(Result);
       Exit;
@@ -6691,6 +7208,7 @@ begin
       XType_Method(Result).CallingConvention := TM.CallingConvention;
       XType_Method(Result).ClassMethod       := TM.ClassMethod;
       XType_Method(Result).AccessStyle       := TM.AccessStyle;
+      XType_Method(Result).ReadsField        := TM.ReadsField;
       XType_Method(Result).IsNested          := TM.IsNested;
       XType_Method(Result).NestingLevel      := TM.NestingLevel;
       XType_Method(Result).IsAutocast        := TM.IsAutocast;
@@ -6739,7 +7257,7 @@ var
     for i := 0 to High(Own) do
     begin
       T := XTree_TypeDecl(Own[i]).TypeDef;
-      if (T.BaseType = xtPointer) and (XType_Pointer(T).ItemType <> nil) then
+      if (T.BaseType = xtPointer) and (XType_Pointer(T).ItemType <> nil) and not (T is XType_ClassRef) then
       begin
         // PNode = ^TNode comes before TNode, which can hold a PNode: what it
         // points to is filled in when all are there
@@ -6843,6 +7361,21 @@ begin
     SetLength(ExplicitParams, oldLen + 1);
     TypeParams[oldLen] := SourceName;
     ExplicitParams[oldLen] := selfTyp;      // "TSet_Int64" --> "TSet"
+
+    // type TItems = specialize TList<T> in the class: each specialization of
+    // the class has its own, and that is what the name stands for in it
+    for i := 0 to High(cloneClass.TypeDecls) do
+      if cloneClass.TypeDecls[i] is XTree_Specialize then
+      begin
+        specNode := XTree_Specialize(cloneClass.TypeDecls[i]);
+        if not specNode.IsTypeSpecialization then Continue;
+        selfTyp := XType.Create(xtUnknown);
+        selfTyp.Name := ConcreteTypeName + '.' + specNode.ConcreteTypeName;
+        Self.AddManagedType(selfTyp);
+        TypeParams     += specNode.ConcreteTypeName;
+        ExplicitParams += selfTyp;
+        specNode.ConcreteTypeName := selfTyp.Name;
+      end;
 
     BindOwnTypes(DependentTypes(cloneClass.TypeDecls, TypeParams));
 
@@ -7016,7 +7549,9 @@ initialization
     BaseTypeKeys[BaseTypeKeyOf] := XprCase(BT2S(BaseTypeKeyOf));
 
 finalization
-  FreeLiteralPool();
+  // (run by Express, objects in cycles go after this, and they hold uncounted
+  // references into the pool: there it is left)
+  {$IFNDEF EXPRESS}FreeLiteralPool();{$ENDIF}
   DoneCriticalSection(LiteralPoolLock);
 
 end.

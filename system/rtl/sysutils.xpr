@@ -1,0 +1,4025 @@
+(*
+  FPC's SysUtils, in Express. String positions count from 1 here (Pos,
+  LastDelimiter, ...), as Pascal code expects; the string methods that FPC has
+  in TStringHelper count from 0, as they do there.
+
+  Strings are UTF-8 of one kind, so what FPC has for wide strings is the same
+  routine by another name.
+*)
+unit SysUtils
+
+interface
+{$scopedenums off}
+{$hints off}
+
+// -- types ---------------------------------------------------------------------
+type
+  THandle   = Int64
+  TFileName = String
+  TBytes    = array of UInt8
+  TCharArray = array of Char
+  TStringArray = array of String
+  TPointerArray = array [0..134217726] of Pointer
+  PPointerArray = ^TPointerArray
+  TByteArray = array [0..32767] of UInt8
+  PByteArray = ^TByteArray
+  TWordArray = array [0..16383] of UInt16
+  PWordArray = ^TWordArray
+  TProcedure = func()
+  RawByteString = String
+  UTF8String = String
+  TDateTime  = Double
+
+  TSysCharSet  = set of Char
+  TReplaceFlag = enum(rfReplaceAll, rfIgnoreCase)
+  TReplaceFlags = set of TReplaceFlag
+  TFloatFormat = enum(ffGeneral, ffExponent, ffFixed, ffNumber, ffCurrency)
+  TLocaleOptions = enum(loInvariantLocale, loUserLocale)
+  TStringSplitOptions = enum(None, ExcludeEmpty, ExcludeLastEmpty)
+
+  TFormatSettings = record
+    CurrencyFormat: UInt8
+    NegCurrFormat: UInt8
+    ThousandSeparator: Char
+    DecimalSeparator: Char
+    CurrencyDecimals: UInt8
+    DateSeparator: Char
+    TimeSeparator: Char
+    ListSeparator: Char
+    CurrencyString: String
+    ShortDateFormat: String
+    LongDateFormat: String
+    TimeAMString: String
+    TimePMString: String
+    ShortTimeFormat: String
+    LongTimeFormat: String
+    ShortMonthNames: array [1..12] of String
+    LongMonthNames: array [1..12] of String
+    ShortDayNames: array [1..7] of String
+    LongDayNames: array [1..7] of String
+    TwoDigitYearCenturyWindow: UInt16
+
+  TTimeStamp = record
+    Time: Int32   // milliseconds since midnight
+    Date: Int32   // 1 + the days since 1/1/0001
+
+  TSystemTime = record
+    Year: UInt16
+    Month: UInt16
+    Day: UInt16
+    DayOfWeek: UInt16
+    Hour: UInt16
+    Minute: UInt16
+    Second: UInt16
+    MilliSecond: UInt16
+
+  TSearchRec = record
+    Time: Int64
+    Size: Int64
+    Attr: Int32
+    Name: String
+    ExcludeAttr: Int32
+    FindHandle: Int64
+    // what FindFirst found: name, attributes, size and age of each file
+    FFound: TStringArray
+    FNext: Int32
+
+type EIntError    = class(EExternal)
+type EOSError     = class(Exception)
+  var ErrorCode: Int32
+type EHeapMemoryError = class(Exception)
+type EInvalidPointer  = class(EHeapMemoryError)
+type EFormatError  = class(Exception)
+type EAbort        = class(Exception)
+type EPropReadOnly = class(Exception)
+type EPropWriteOnly = class(Exception)
+type EIntfCastError = class(Exception)
+type EInvalidContainer = class(Exception)
+type EInvalidInsert = class(Exception)
+type EPackageError = class(Exception)
+type ESafecallException = class(Exception)
+type ENoThreadSupport = class(Exception)
+type EThreadError  = class(Exception)
+type EControlC     = class(EExternal)
+type EObjectCheck  = class(Exception)
+type ENoWideStringSupport = class(Exception)
+type ENotImplemented = class(Exception)
+type EArgumentException = class(Exception)
+type EArgumentOutOfRangeException = class(EArgumentException)
+type EArgumentNilException = class(EArgumentException)
+type ENotSupportedException = class(Exception)
+type EPathTooLongException = class(Exception)
+type EDirectoryNotFoundException = class(Exception)
+type EFileNotFoundException = class(Exception)
+type EPathNotFoundException = class(Exception)
+type EInvalidOpException = class(Exception)
+type ENoConstructException = class(Exception)
+type EProgrammerNotFound = class(Exception)
+
+type ExceptClass = class of Exception
+
+// Text is UTF-8 here. An encoding turns other bytes into it and back.
+type TEncoding = class
+  var FName: String
+  constructor Create(aName: String)
+    self.FName := aName
+  func EncodingName(): String
+    Result := self.FName
+  func GetString(bytes: TBytes): String
+  func GetBytes(s: String): TBytes
+
+// -- constants -----------------------------------------------------------------
+const HoursPerDay: Int32 = 24
+const MinsPerHour: Int32 = 60
+const SecsPerMin: Int32 = 60
+const MSecsPerSec: Int32 = 1000
+const MinsPerDay: Int32 = 1440
+const SecsPerHour: Int32 = 3600
+const SecsPerDay: Int32 = 86400
+const MSecsPerDay: Int32 = 86400000
+const DateDelta: Int32 = 693594
+const UnixDateDelta: Int32 = 25569
+const UnixEpoch: Double = 25569.0
+const MinDateTime: Double = -693593.99999999
+const MaxDateTime: Double = 2958465.99999999
+const EmptyStr: String = ''
+
+const fmOpenRead: Int32 = 0
+const fmOpenWrite: Int32 = 1
+const fmOpenReadWrite: Int32 = 2
+const fmExclusive: Int32 = $40
+const fmShareCompat: Int32 = 0
+const fmShareExclusive: Int32 = $10
+const fmShareDenyWrite: Int32 = $20
+const fmShareDenyRead: Int32 = $30
+const fmShareDenyNone: Int32 = $40
+const fsFromBeginning: Int32 = 0
+const fsFromCurrent: Int32 = 1
+const fsFromEnd: Int32 = 2
+const feInvalidHandle: Int64 = -1
+
+const faReadOnly: Int32 = 1
+const faHidden: Int32 = 2
+const faSysFile: Int32 = 4
+const faVolumeId: Int32 = 8
+const faDirectory: Int32 = $10
+const faArchive: Int32 = $20
+const faNormal: Int32 = $80
+const faTemporary: Int32 = $100
+const faSymLink: Int32 = $400
+const faAnyFile: Int32 = $1FF
+
+var PathDelim: Char
+var DirectorySeparator: Char
+var DriveDelim: Char
+var PathSep: Char
+var PathSeparator: Char
+var DefaultFormatSettings: TFormatSettings
+var FormatSettings: TFormatSettings
+var TrueBoolStrs: TStringArray
+var FalseBoolStrs: TStringArray
+var HexDisplayPrefix: String
+
+type
+  TMbcsByteType = enum(mbSingleByte, mbLeadByte, mbTrailByte)
+  TFloatValue   = enum(fvExtended, fvCurrency, fvSingle, fvReal, fvDouble, fvComp)
+  TEventType    = enum(etCustom, etInfo, etWarning, etError, etDebug)
+  TEventTypes   = set of TEventType
+  TCompareOption = enum(coLingIgnoreCase, coLingIgnoreDiacritic, coIgnoreCase, coIgnoreKanaType, coIgnoreNonSpace, coIgnoreSymbols, coIgnoreWidth, coLingCasing, coDigitAsNumbers, coStringSort)
+  TCompareOptions = set of TCompareOption
+  TFilenameCaseMatch = enum(mkNone, mkExactMatch, mkSingleMatch, mkAmbiguous)
+  TFileSearchOption  = enum(sfoImplicitCurrentDir, sfoStripQuotes)
+  TFileSearchOptions = set of TFileSearchOption
+  TExecuteFlag  = enum(ExecInheritsHandles)
+  TExecuteFlags = set of TExecuteFlag
+  TFormatDateTimeOption  = enum(fdoInterval)
+  TFormatDateTimeOptions = set of TFormatDateTimeOption
+  TEndian = enum(Little, Big)
+  TDayTable = array [1..12] of UInt16
+  PDayTable = ^TDayTable
+  TMonthNameArray = array [1..12] of String
+  TWeekNameArray  = array [1..7] of String
+  PSysCharSet = ^TSysCharSet
+
+  WordRec = packed record
+    Lo: UInt8
+    Hi: UInt8
+
+  LongRec = packed record
+    Lo: UInt16
+    Hi: UInt16
+
+  Int64Rec = packed record
+    Lo: UInt32
+    Hi: UInt32
+
+  TFloatRec = record
+    Exponent: Int32
+    Negative: Bool
+    Digits: array [0..18] of Char
+
+  TSymLinkRec = record
+    TargetName: String
+    Attr: Int32
+    Size: Int64
+
+  TSysLocale = record
+    DefaultLCID: Int32
+    PriLangID: Int32
+    SubLangID: Int32
+    FarEast: Bool
+    MiddleEast: Bool
+    MBCS: Bool
+    RightToLeft: Bool
+
+  TBeepHandler        = func()
+  TGetVendorNameEvent = func(): String
+  TGetAppNameEvent    = func(): String
+  TGetTempDirEvent    = func(Bool): String
+  TGetTempFileEvent   = func(String, String): String
+  TTerminateProc      = func(): Bool
+
+type EExternalException = class(EExternal)
+type EBusError      = class(EAccessViolation)
+type EPrivilege     = class(EExternal)
+type ESigQuit       = class(EExternal)
+type EEncodingError = class(Exception)
+type ENoDynLibsSupport = class(Exception)
+type TMREWException = class(Exception)
+
+// Text that is built piece by piece. Positions count from 0.
+type TStringBuilder = class
+  var FData: String
+  constructor Create()
+    self.FData := ''
+  constructor Create(capacity: Int32)
+    self.FData := ''
+  constructor Create(value: String)
+    self.FData := value
+  constructor Create(value: String; start, count, capacity: Int32)
+    self.FData := value.Slice(start, start + count)
+  @virtual
+  func ToString(): String
+    Result := self.FData
+  property Length(): Int32
+    Result := self.FData.Len()
+  property Length(value: Int32)
+    var n := self.FData.Len()
+    self.FData.SetLen(value)
+    for (var i := n; i < value; i += 1) do self.FData[i] := #0
+  property Capacity(): Int32
+    Result := self.FData.Len()
+  property Capacity(value: Int32)
+    pass
+  property MaxCapacity(): Int32
+    Result := High(Int32)
+  property __index__(index: Int32): Char
+    Result := self.FData[index]
+  property __index__(index: Int32; c: Char)
+    self.FData[index] := c
+  property Chars(index: Int32): Char
+    Result := self.FData[index]
+  property Chars(index: Int32; c: Char)
+    self.FData[index] := c
+type TAnsiStringBuilder    = TStringBuilder
+type TUnicodeStringBuilder = TStringBuilder
+
+// Many may read at a time, or one write
+type IReadWriteSync = class
+  var FLock: TCriticalSection
+  var FReaders: Int32
+  var FWriter: Int64
+  var FNested: Int32
+  constructor Create()
+    self.FLock := self.FLock.Create()
+  func Free()
+    self.FLock.Destroy()
+type TSimpleRWSync = class(IReadWriteSync)
+type TMultiReadExclusiveWriteSynchronizer = class(TSimpleRWSync)
+type TMREWSync = class(TMultiReadExclusiveWriteSynchronizer)
+const JulianEpoch: Double = -2415018.5
+const MaxEraCount: Int32 = 7
+const MAX_PATH: Int32 = 4096
+const faVirtual: Int32 = $10000
+const faCompressed: Int32 = $800
+const faEncrypted: Int32 = $4000
+const MinCurrency: Double = -922337203685477.5807
+const MaxCurrency: Double = 922337203685477.5807
+const EmptyWideStr: String = ''
+const ConfigExtension: String = '.cfg'
+const CPUEndian: TEndian = TEndian.Little
+
+var MonthDays: array [0..1] of TDayTable
+var SwitchChars: TSysCharSet
+var LeadBytes: TSysCharSet
+var GUID_NULL: TGUID
+var NullStr: String
+var SysLocale: TSysLocale
+var SysConfigDir: String
+var OnBeep: TBeepHandler
+var OnGetVendorName: TGetVendorNameEvent
+var OnGetApplicationName: TGetAppNameEvent
+var OnGetTempDir: TGetTempDirEvent
+var OnGetTempFile: TGetTempFileEvent
+var _Terminate: array of TTerminateProc
+
+constructor Exception.CreateFmt(fmt: String; args: array of TVarRec)
+constructor Exception.CreateHelp(msg: String; helpContext: Int32)
+
+// -- strings -------------------------------------------------------------------
+func Trim(s: String): String
+func TrimLeft(s: String): String
+func TrimRight(s: String): String
+func CompareStr(a, b: String): Int32
+func CompareText(a, b: String): Int32
+func SameStr(a, b: String): Bool
+func SameText(a, b: String): Bool
+func AnsiUpperCase(s: String): String
+func AnsiLowerCase(s: String): String
+func AnsiCompareStr(a, b: String): Int32
+func AnsiCompareText(a, b: String): Int32
+func AnsiSameStr(a, b: String): Bool
+func AnsiSameText(a, b: String): Bool
+func WideUpperCase(s: String): String
+func WideLowerCase(s: String): String
+func WideCompareStr(a, b: String): Int32
+func WideCompareText(a, b: String): Int32
+func WideSameStr(a, b: String): Bool
+func WideSameText(a, b: String): Bool
+func WideFormat(fmt: String; args: array of TVarRec): String
+func WideStringReplace(s, old, new_: String; flags: TReplaceFlags): String
+func UnicodeUpperCase(s: String): String
+func UnicodeLowerCase(s: String): String
+func UnicodeCompareStr(a, b: String): Int32
+func UnicodeCompareText(a, b: String): Int32
+func UnicodeSameStr(a, b: String): Bool
+func UnicodeSameText(a, b: String): Bool
+func UnicodeFormat(fmt: String; args: array of TVarRec): String
+func UnicodeStringReplace(s, old, new_: String; flags: TReplaceFlags): String
+func StringReplace(s, old, new_: String; flags: TReplaceFlags): String
+func QuotedStr(s: String): String
+func AnsiQuotedStr(s: String; quote: Char): String
+func AnsiDequotedStr(s: String; quote: Char): String
+func AdjustLineBreaks(s: String): String
+func WrapText(s, breakStr: String; breakChars: TSysCharSet; maxCol: Int32): String
+func WrapText(s: String; maxCol: Int32): String
+func IsValidIdent(ident: String; allowDots: Bool = False; strictDots: Bool = False): Bool
+func LastDelimiter(delimiters, s: String): Int32
+func IsDelimiter(delimiters, s: String; index: Int32): Bool
+func CharInSet(c: Char; chars: TSysCharSet): Bool
+func AppendStr(ref dest: String; s: String)
+func StringRefCount(s: String): Int
+func ByteType(s: String; index: Int32): TMbcsByteType
+func UTF8Encode(s: String): String
+func UTF8Decode(s: String): String
+func UTF8ToString(s: String): String
+func UTF8ToAnsi(s: String): String
+func AnsiToUtf8(s: String): String
+func LowerCase(c: Char): Char
+func LowerCase(s: String): String
+func UpperCase(s: String): String
+
+func StrLen(p: PChar): Int
+func StrPas(p: PChar): String
+func StrComp(a, b: PChar): Int32
+func StrIComp(a, b: PChar): Int32
+func StrLComp(a, b: PChar; n: Int): Int32
+func StrLIComp(a, b: PChar; n: Int): Int32
+func StrCopy(dest, source: PChar): PChar
+func StrLCopy(dest, source: PChar; n: Int): PChar
+func StrPCopy(dest: PChar; source: String): PChar
+func StrPLCopy(dest: PChar; source: String; n: Int): PChar
+func StrCat(dest, source: PChar): PChar
+func StrEnd(p: PChar): PChar
+func StrScan(p: PChar; c: Char): PChar
+func StrRScan(p: PChar; c: Char): PChar
+func StrPos(p, sub: PChar): PChar
+func StrMove(dest, source: PChar; n: Int): PChar
+func StrAlloc(n: Int): PChar
+func StrNew(p: PChar): PChar
+func StrDispose(p: PChar)
+func CompareMem(p1, p2: Pointer; n: Int): Bool
+func CompareMemRange(p1, p2: Pointer; n: Int): Int32
+
+// -- numbers -------------------------------------------------------------------
+func IntToStr(v: Int64): String
+func IntToStr(v: UInt64): String
+func IntToHex(v: Int32; digits: Int32): String
+func IntToHex(v: Int64; digits: Int32): String
+func IntToHex(v: UInt64; digits: Int32): String
+func IntToHex(v: Int8): String
+func IntToHex(v: UInt8): String
+func IntToHex(v: Int16): String
+func IntToHex(v: UInt16): String
+func IntToHex(v: Int32): String
+func IntToHex(v: UInt32): String
+func IntToHex(v: Int64): String
+func IntToHex(v: UInt64): String
+func TryStrToInt(s: String; ref v: Int32): Bool
+func TryStrToInt64(s: String; ref v: Int64): Bool
+func TryStrToUInt(s: String; ref v: UInt32): Bool
+func TryStrToDWord(s: String; ref v: UInt32): Bool
+func TryStrToUInt64(s: String; ref v: UInt64): Bool
+func TryStrToQWord(s: String; ref v: UInt64): Bool
+func StrToInt(s: String): Int32
+func StrToInt64(s: String): Int64
+func StrToUInt(s: String): UInt32
+func StrToDWord(s: String): UInt32
+func StrToUInt64(s: String): UInt64
+func StrToQWord(s: String): UInt64
+func StrToIntDef(s: String; def: Int32): Int32
+func StrToInt64Def(s: String; def: Int64): Int64
+func StrToUIntDef(s: String; def: UInt32): UInt32
+func StrToDWordDef(s: String; def: UInt32): UInt32
+func StrToUInt64Def(s: String; def: UInt64): UInt64
+func StrToQWordDef(s: String; def: UInt64): UInt64
+func BoolToStr(b: Bool; useBoolStrs: Bool = False): String
+func BoolToStr(b: Bool; trueS, falseS: String): String
+func TryStrToBool(s: String; ref v: Bool): Bool
+func StrToBool(s: String): Bool
+func StrToBoolDef(s: String; def: Bool): Bool
+func FloatToStr(v: Double): String
+func FloatToStr(v: Double; fs: TFormatSettings): String
+func FloatToStr(v: Single): String
+func FloatToStr(v: Single; fs: TFormatSettings): String
+func FloatToStrF(v: Double; format: TFloatFormat; precision, digits: Int32): String
+func FloatToStrF(v: Double; format: TFloatFormat; precision, digits: Int32; fs: TFormatSettings): String
+func FormatFloat(fmt: String; v: Double): String
+func FormatFloat(fmt: String; v: Double; fs: TFormatSettings): String
+func TryStrToFloat(s: String; ref v: Double): Bool
+func TryStrToFloat(s: String; ref v: Double; fs: TFormatSettings): Bool
+func TryStrToFloat(s: String; ref v: Single): Bool
+func TryStrToFloat(s: String; ref v: Single; fs: TFormatSettings): Bool
+func StrToFloat(s: String): Double
+func StrToFloat(s: String; fs: TFormatSettings): Double
+func StrToFloatDef(s: String; def: Double): Double
+func StrToFloatDef(s: String; def: Double; fs: TFormatSettings): Double
+func CurrToStr(v: Double): String
+func CurrToStr(v: Double; fs: TFormatSettings): String
+func CurrToStrF(v: Double; format: TFloatFormat; digits: Int32): String
+func FormatCurr(fmt: String; v: Double): String
+func FormatCurr(fmt: String; v: Double; fs: TFormatSettings): String
+func StrToCurr(s: String): Double
+func StrToCurr(s: String; fs: TFormatSettings): Double
+func StrToCurrDef(s: String; def: Double): Double
+func StrToCurrDef(s: String; def: Double; fs: TFormatSettings): Double
+func TryStrToCurr(s: String; ref v: Double): Bool
+func Format(fmt: String; args: array of TVarRec): String
+func Format(fmt: String; args: array of TVarRec; fs: TFormatSettings): String
+func FmtStr(ref s: String; fmt: String; args: array of TVarRec)
+
+// -- date and time -------------------------------------------------------------
+func IsLeapYear(year: Int32): Bool
+func TryEncodeDate(year, month, day: Int32; ref d: Double): Bool
+func TryEncodeTime(hour, min, sec, msec: Int32; ref t: Double): Bool
+func EncodeDate(year, month, day: Int32): Double
+func EncodeTime(hour, min, sec, msec: Int32): Double
+func ComposeDateTime(date, time: Double): Double
+func DecodeDate(d: Double; ref year, month, day: UInt16)
+func DecodeDateFully(d: Double; ref year, month, day, dow: UInt16): Bool
+func DecodeTime(d: Double; ref hour, min, sec, msec: UInt16)
+func DateTimeToTimeStamp(d: Double): TTimeStamp
+func TimeStampToDateTime(t: TTimeStamp): Double
+func MSecsToTimeStamp(ms: Double): TTimeStamp
+func TimeStampToMSecs(t: TTimeStamp): Double
+func DateTimeToSystemTime(d: Double; ref st: TSystemTime)
+func SystemTimeToDateTime(st: TSystemTime): Double
+func GetLocalTime(ref st: TSystemTime)
+func DayOfWeek(d: Double): Int32
+func IncMonth(d: Double; months: Int32 = 1): Double
+func IncAMonth(ref year, month, day: UInt16; months: Int32 = 1)
+func CurrentYear(): UInt16
+func ReplaceTime(ref d: Double; time: Double)
+func ReplaceDate(ref d: Double; date: Double)
+func FormatDateTime(fmt: String; d: Double): String
+func FormatDateTime(fmt: String; d: Double; fs: TFormatSettings): String
+func DateTimeToString(ref s: String; fmt: String; d: Double)
+func DateTimeToString(ref s: String; fmt: String; d: Double; fs: TFormatSettings)
+func DateToStr(d: Double): String
+func DateToStr(d: Double; fs: TFormatSettings): String
+func TimeToStr(d: Double): String
+func TimeToStr(d: Double; fs: TFormatSettings): String
+func DateTimeToStr(d: Double; forceTimeIfZero: Bool = False): String
+func DateTimeToStr(d: Double; fs: TFormatSettings; forceTimeIfZero: Bool = False): String
+func TryStrToDate(s: String; ref d: Double): Bool
+func TryStrToDate(s: String; ref d: Double; fs: TFormatSettings): Bool
+func TryStrToDate(s: String; ref d: Double; useFormat: String; separator: Char = #0): Bool
+func TryStrToTime(s: String; ref d: Double): Bool
+func TryStrToTime(s: String; ref d: Double; fs: TFormatSettings): Bool
+func TryStrToDateTime(s: String; ref d: Double): Bool
+func TryStrToDateTime(s: String; ref d: Double; fs: TFormatSettings): Bool
+func StrToDate(s: String): Double
+func StrToDate(s: String; fs: TFormatSettings): Double
+func StrToDate(s, useFormat: String; separator: Char = #0): Double
+func StrToTime(s: String): Double
+func StrToTime(s: String; fs: TFormatSettings): Double
+func StrToDateTime(s: String): Double
+func StrToDateTime(s: String; fs: TFormatSettings): Double
+func StrToDateDef(s: String; def: Double): Double
+func StrToTimeDef(s: String; def: Double): Double
+func StrToDateTimeDef(s: String; def: Double): Double
+func StrToDateTimeDef(s: String; def: Double; fs: TFormatSettings): Double
+func FileDateToDateTime(age: Int64): Double
+func DateTimeToFileDate(d: Double): Int64
+func GetTickCount64(): UInt64
+func GetTickCount(): UInt32
+func GetLocalTimeOffset(): Int32
+func UniversalTimeToLocal(utc: Double): Double
+func LocalTimeToUniversal(local: Double): Double
+
+// -- file names ----------------------------------------------------------------
+func ChangeFileExt(name, ext: String): String
+func ExtractFilePath(name: String): String
+func ExtractFileDir(name: String): String
+func ExtractFileDrive(name: String): String
+func ExtractFileName(name: String): String
+func ExtractFileExt(name: String): String
+func ExtractRelativePath(base, dest: String): String
+func ExpandFileName(name: String): String
+func ExpandUNCFileName(name: String): String
+func SetDirSeparators(name: String): String
+func DoDirSeparators(ref name: String)
+func IsPathDelimiter(path: String; index: Int32): Bool
+func IncludeTrailingPathDelimiter(path: String): String
+func ExcludeTrailingPathDelimiter(path: String): String
+func IncludeTrailingBackslash(path: String): String
+func ExcludeTrailingBackslash(path: String): String
+func IncludeLeadingPathDelimiter(path: String): String
+func ExcludeLeadingPathDelimiter(path: String): String
+func ConcatPaths(paths: array of String): String
+func SameFileName(a, b: String): Bool
+func AnsiCompareFileName(a, b: String): Int32
+func CompareFileName(a, b: String): Int32
+
+// -- files and folders ---------------------------------------------------------
+func FileOpen(name: String; mode: Int32): Int64
+func FileCreate(name: String): Int64
+func FileCreate(name: String; rights: Int32): Int64
+func FileCreate(name: String; share, rights: Int32): Int64
+func FileRead(handle: Int64; ref buffer: UInt8; count: Int64): Int64
+func FileWrite(handle: Int64; ref buffer: UInt8; count: Int64): Int64
+func FileRead(handle: Int64; buffer: Pointer; count: Int64): Int64
+func FileWrite(handle: Int64; buffer: Pointer; count: Int64): Int64
+func FileSeek(handle, offset: Int64; origin: Int32): Int64
+func FileClose(handle: Int64)
+func FileTruncate(handle, size: Int64): Bool
+func FileAge(name: String): Int64
+func FileAge(name: String; ref d: Double): Bool
+func FileSetDate(name: String; age: Int64): Int64
+func FileGetAttr(name: String): Int32
+func FileIsReadOnly(name: String): Bool
+func FileSize(name: String): Int64
+func RenameFile(old, new_: String): Bool
+func CreateDir(path: String): Bool
+func RemoveDir(path: String): Bool
+func ForceDirectories(path: String): Bool
+func GetCurrentDir(): String
+func SetCurrentDir(path: String): Bool
+func FindFirst(mask: String; attr: Int32; ref found: TSearchRec): Int32
+func FindNext(ref found: TSearchRec): Int32
+func FindClose(ref found: TSearchRec)
+func FileSearch(name, dirs: String; implicitCurrentDir: Bool = True): String
+func GetTempDir(global: Bool = False): String
+func GetTempFileName(dir, prefix: String): String
+func GetTempFileName(): String
+func GetUserDir(): String
+
+// -- the program and its surroundings ------------------------------------------
+func GetEnvironmentVariable(name: String): String
+func GetProcessID(): Int32
+func GetLastOSError(): Int32
+func SysErrorMessage(code: Int32): String
+func RaiseLastOSError()
+func RaiseLastOSError(code: Int32)
+func ApplicationName(): String
+func Abort()
+func Beep()
+func ExceptionErrorMessage(e: Exception): String
+func FreeAndNil<T>(ref obj: T)
+func GetLocaleFormatSettings(locale: Int32; ref fs: TFormatSettings)
+
+// -- string methods (FPC's TStringHelper): positions count from 0 --------------
+func string.IsEmpty(): Bool
+func string.StartsWith(value: String): Bool
+func string.StartsWith(value: String; ignoreCase: Bool): Bool
+func string.EndsWith(value: String): Bool
+func string.EndsWith(value: String; ignoreCase: Bool): Bool
+func string.Contains(value: String): Bool
+func string.IndexOf(value: String): Int
+func string.IndexOf(value: String; start: Int): Int
+func string.LastIndexOf(value: String): Int
+func string.IndexOfAny(chars: array of Char): Int
+func string.CountChar(c: Char): Int
+func string.Substring(start: Int): String
+func string.Substring(start, count: Int): String
+func string.Remove(start: Int): String
+func string.Remove(start, count: Int): String
+func string.Trim(): String
+func string.TrimLeft(): String
+func string.TrimRight(): String
+func string.ToLower(): String
+func string.ToUpper(): String
+func string.PadLeft(width: Int): String
+func string.PadLeft(width: Int; c: Char): String
+func string.PadRight(width: Int): String
+func string.PadRight(width: Int; c: Char): String
+func string.QuotedString(): String
+func string.QuotedString(quote: Char): String
+func string.DeQuotedString(): String
+func string.DeQuotedString(quote: Char): String
+func string.Replace(old, new_: String): String
+func string.Replace(old, new_: String; flags: TReplaceFlags): String
+func string.Split(separator: String): TStringArray
+func string.Split(separators: array of String): TStringArray
+func string.Split(separators: array of Char): TStringArray
+func string.Split(separators: array of String; options: TStringSplitOptions): TStringArray
+func string.CompareTo(other: String): Int32
+func string.ToInteger(): Int32
+func string.ToInt64(): Int64
+func string.ToBoolean(): Bool
+func string.ToDouble(): Double
+func string.ToExtended(): Double
+func string.ToSingle(): Single
+func string.ToCharArray(): TCharArray
+func Bool.ToString(): String
+
+// -- more on strings -----------------------------------------------------------
+func LeftStr(s: String; count: Int32): String
+func RightStr(s: String; count: Int32): String
+func AssignStr(ref dest: String; s: String)
+func NewStr(s: String): PString
+func DisposeStr(p: PString)
+func StringOf(bytes: TBytes): String
+func BytesOf(s: String): TBytes
+func WideStringOf(bytes: TBytes): String
+func WideBytesOf(s: String): TBytes
+func ByteLength(s: String): Int32
+func IsLeadChar(c: Char): Bool
+func ByteToCharLen(s: String; maxLen: Int32): Int32
+func CharToByteLen(s: String; maxLen: Int32): Int32
+func ByteToCharIndex(s: String; index: Int32): Int32
+func AnsiPos(sub, s: String): Int32
+func AnsiLastChar(s: String): PChar
+func AnsiLowerCaseFileName(s: String): String
+func AnsiUpperCaseFileName(s: String): String
+func AnsiExtractQuotedStr(ref src: PChar; quote: Char): String
+func HashName(name: PChar): UInt32
+func LoadStr(ident: Int32): String
+func FmtLoadStr(ident: Int32; args: array of TVarRec): String
+func SScanf(s, fmt: String; pointers: array of Pointer): Int32
+
+// -- more on PChar -------------------------------------------------------------
+func StrLower(p: PChar): PChar
+func StrUpper(p: PChar): PChar
+func StrECopy(dest, source: PChar): PChar
+func StrLCat(dest, source: PChar; maxLen: Int): PChar
+func StrBufSize(p: PChar): UInt32
+func StrIPos(p, sub: PChar): PChar
+func StrByteType(p: PChar; index: Int): TMbcsByteType
+func StrCharLength(p: PChar): Int
+func StrNextChar(p: PChar): PChar
+func AnsiStrComp(a, b: PChar): Int32
+func AnsiStrIComp(a, b: PChar): Int32
+func AnsiStrLComp(a, b: PChar; n: Int): Int32
+func AnsiStrLIComp(a, b: PChar; n: Int): Int32
+func AnsiStrLower(p: PChar): PChar
+func AnsiStrUpper(p: PChar): PChar
+func AnsiStrPos(p, sub: PChar): PChar
+func AnsiStrScan(p: PChar; c: Char): PChar
+func AnsiStrRScan(p: PChar; c: Char): PChar
+func AnsiStrLastChar(p: PChar): PChar
+func WideStrAlloc(size: UInt32): PWideChar
+func StrFmt(buffer, fmt: PChar; args: array of TVarRec): PChar
+func StrFmt(buffer, fmt: PChar; args: array of TVarRec; fs: TFormatSettings): PChar
+func StrLFmt(buffer: PChar; maxLen: UInt32; fmt: PChar; args: array of TVarRec): PChar
+func StrLFmt(buffer: PChar; maxLen: UInt32; fmt: PChar; args: array of TVarRec; fs: TFormatSettings): PChar
+func FormatBuf(ref buffer: Char; bufLen: UInt32; fmt: String; fmtLen: UInt32; args: array of TVarRec): UInt32
+func FormatBuf(ref buffer: Char; bufLen: UInt32; fmt: String; fmtLen: UInt32; args: array of TVarRec; fs: TFormatSettings): UInt32
+func WideFmtStr(ref s: String; fmt: String; args: array of TVarRec)
+func UnicodeFmtStr(ref s: String; fmt: String; args: array of TVarRec)
+
+// -- more on numbers -----------------------------------------------------------
+func BCDToInt(value: Int32): Int32
+func FloatToText(buffer: PChar; value: Double; format: TFloatFormat; precision, digits: Int32): Int32
+func FloatToText(buffer: PChar; value: Double; format: TFloatFormat; precision, digits: Int32; fs: TFormatSettings): Int32
+func FloatToTextFmt(buffer: PChar; value: Double; format: PChar): Int32
+func FloatToTextFmt(buffer: PChar; value: Double; format: PChar; fs: TFormatSettings): Int32
+func TextToFloat(buffer: PChar; ref value: Double): Bool
+func TextToFloat(buffer: PChar; ref value: Double; fs: TFormatSettings): Bool
+func FloatToDecimal(ref rec: TFloatRec; value: Double; precision, decimals: Int32)
+func FloatToDateTime(value: Double): Double
+func TryFloatToCurr(value: Double; ref c: Double): Bool
+func FloatToCurr(value: Double): Double
+property WordRec.Bytes(index: Int32): UInt8
+property WordRec.Bytes(index: Int32; value: UInt8)
+property LongRec.Bytes(index: Int32): UInt8
+property LongRec.Bytes(index: Int32; value: UInt8)
+property Int64Rec.Bytes(index: Int32): UInt8
+property Int64Rec.Bytes(index: Int32; value: UInt8)
+property Int64Rec.Words(index: Int32): UInt16
+property Int64Rec.Words(index: Int32; value: UInt16)
+
+// -- GUIDs ---------------------------------------------------------------------
+func CreateGUID(ref guid: TGUID): Int32
+func GuidCase(guid: TGUID; list: array of TGUID): Int32
+@static func TGUID.NewGuid(): TGUID
+@static func TGUID.Create(s: String): TGUID
+@static func TGUID.Empty(): TGUID
+func TGUID.ToString(): String
+
+// -- encodings -----------------------------------------------------------------
+@static func TEncoding.UTF8(): TEncoding
+@static func TEncoding.ANSI(): TEncoding
+@static func TEncoding.ASCII(): TEncoding
+@static func TEncoding.Unicode(): TEncoding
+@static func TEncoding.BigEndianUnicode(): TEncoding
+@static func TEncoding.Default(): TEncoding
+@static func TEncoding.SystemEncoding(): TEncoding
+@static func TEncoding.GetEncoding(codePage: Int32): TEncoding
+@static func TEncoding.GetEncoding(name: String): TEncoding
+@static func TEncoding.IsStandardEncoding(encoding: TEncoding): Bool
+@static func TEncoding.FreeEncodings()
+@static func TEncoding.Convert(source, dest: TEncoding; bytes: TBytes): TBytes
+func TEncoding.CodePage(): Int32
+func TEncoding.IsSingleByte(): Bool
+func TEncoding.GetPreamble(): TBytes
+func TEncoding.GetByteCount(s: String): Int32
+func TEncoding.GetCharCount(bytes: TBytes): Int32
+func TEncoding.GetMaxByteCount(charCount: Int32): Int32
+func TEncoding.GetString(bytes: TBytes; start, count: Int32): String
+func TEncoding.GetChars(bytes: TBytes): TCharArray
+func TEncoding.Clone(): TEncoding
+
+// -- TStringBuilder ------------------------------------------------------------
+func TStringBuilder.Append(value: String): TStringBuilder
+func TStringBuilder.Append(value: Char): TStringBuilder
+func TStringBuilder.Append(value: Char; count: Int32): TStringBuilder
+func TStringBuilder.Append(value: String; start, count: Int32): TStringBuilder
+func TStringBuilder.Append(value: Int64): TStringBuilder
+func TStringBuilder.Append(value: UInt64): TStringBuilder
+func TStringBuilder.Append(value: Double): TStringBuilder
+func TStringBuilder.Append(value: Bool): TStringBuilder
+func TStringBuilder.Append(value: TObject): TStringBuilder
+func TStringBuilder.Append(value: TCharArray): TStringBuilder
+func TStringBuilder.Append(fmt: String; args: array of TVarRec): TStringBuilder
+func TStringBuilder.AppendFormat(fmt: String; args: array of TVarRec): TStringBuilder
+func TStringBuilder.AppendLine(): TStringBuilder
+func TStringBuilder.AppendLine(value: String): TStringBuilder
+func TStringBuilder.Clear()
+func TStringBuilder.EnsureCapacity(capacity: Int32): Int32
+func TStringBuilder.Equals(other: TStringBuilder): Bool
+func TStringBuilder.CopyTo(sourceIndex: Int32; ref destination: TCharArray; destinationIndex, count: Int32)
+func TStringBuilder.ToString(start, count: Int32): String
+func TStringBuilder._Check(start, count: Int32)
+func TStringBuilder.Insert(index: Int32; value: String): TStringBuilder
+func TStringBuilder.Insert(index: Int32; value: String; count: Int32): TStringBuilder
+func TStringBuilder.Insert(index: Int32; value: Char): TStringBuilder
+func TStringBuilder.Insert(index: Int32; value: Int64): TStringBuilder
+func TStringBuilder.Insert(index: Int32; value: Double): TStringBuilder
+func TStringBuilder.Insert(index: Int32; value: Bool): TStringBuilder
+func TStringBuilder.Remove(start, count: Int32): TStringBuilder
+func TStringBuilder.Replace(old, new_: String): TStringBuilder
+func TStringBuilder.Replace(old, new_: String; start, count: Int32): TStringBuilder
+
+// -- more on files -------------------------------------------------------------
+func DeleteFile(name: String): Bool
+func FileExists(name: String; followLink: Bool = True): Bool
+func DirectoryExists(path: String; followLink: Bool = True): Bool
+func FileSetAttr(name: String; attr: Int32): Int32
+func FileGetDate(handle: Int64): Int64
+func FileFlush(handle: Int64): Bool
+func FileGetSymLinkTarget(name: String; ref target: String): Bool
+func FileGetSymLinkTarget(name: String; ref link: TSymLinkRec): Bool
+func DiskFree(drive: UInt8): Int64
+func DiskSize(drive: UInt8): Int64
+func GetDriveIDFromLetter(letter: String): UInt8
+func ExpandFileNameCase(name: String; ref match: TFilenameCaseMatch): String
+func ExtractShortPathName(name: String): String
+func FileSearch(name, dirs: String; options: TFileSearchOptions): String
+func ExeSearch(name: String; dirs: String = ''): String
+func GetFileContents(name: String): TBytes
+func GetFileAsString(name: String): String
+
+// -- the program and its surroundings, more ------------------------------------
+func Sleep(milliseconds: UInt32)
+func ExecuteProcess(path: String; args: array of String; flags: TExecuteFlags = []): Int32
+func ExecuteProcess(path, comLine: String; flags: TExecuteFlags = []): Int32
+func GetEnvironmentVariableCount(): Int32
+func GetEnvironmentString(index: Int32): String
+func FindCmdLineSwitch(switch_: String; chars: TSysCharSet; ignoreCase: Bool): Bool
+func FindCmdLineSwitch(switch_: String; ignoreCase: Bool): Bool
+func FindCmdLineSwitch(switch_: String): Bool
+func VendorName(): String
+func GetAppConfigDir(global: Bool): String
+func GetAppConfigFile(global: Bool; subDir: Bool): String
+func GetAppConfigFile(global: Bool): String
+func ShowException(e: TObject; address: Pointer)
+func ExceptAddr(): Pointer
+func ExceptFrameCount(): Int32
+func ExceptFrames(): PPointer
+func OutOfMemoryError()
+func CheckOSError(code: Int32)
+func AddTerminateProc(proc: TTerminateProc)
+func CallTerminateProcs(): Bool
+func FreeMemAndNil(ref p: Pointer)
+func SafeLoadLibrary(name: String; errorMode: UInt32 = 0): Int64
+
+// -- locks ---------------------------------------------------------------------
+func IReadWriteSync.BeginRead()
+func IReadWriteSync.EndRead()
+func IReadWriteSync.BeginWrite(): Bool
+func IReadWriteSync.EndWrite()
+
+// -- more string methods (FPC's TStringHelper) ---------------------------------
+@static func string.Compare(a, b: String): Int32
+@static func string.Compare(a, b: String; ignoreCase: Bool): Int32
+@static func string.Compare(a: String; indexA: Int; b: String; indexB, count: Int): Int32
+@static func string.CompareOrdinal(a, b: String): Int32
+@static func string.CompareText(a, b: String): Int32
+@static func string.Copy(s: String): String
+@static func string.Create(c: Char; count: Int): String
+@static func string.Create(chars: array of Char): String
+@static func string.Create(chars: array of Char; start, count: Int): String
+@static func string.EndsText(sub, s: String): Bool
+@static func string.Equals(a, b: String): Bool
+@static func string.Format(fmt: String; args: array of TVarRec): String
+@static func string.IsNullOrEmpty(s: String): Bool
+@static func string.IsNullOrWhiteSpace(s: String): Bool
+@static func string.Join(separator: String; values: array of String): String
+@static func string.Join(separator: String; values: array of String; start, count: Int): String
+@static func string.Join(separator: String; values: array of TVarRec): String
+@static func string.LowerCase(s: String): String
+@static func string.UpperCase(s: String): String
+@static func string.Parse(value: Int64): String
+@static func string.Parse(value: Double): String
+@static func string.Parse(value: Bool): String
+@static func string.ToBoolean(s: String): Bool
+@static func string.ToDouble(s: String): Double
+@static func string.ToInteger(s: String): Int32
+@static func string.ToInt64(s: String): Int64
+func string.CopyTo(sourceIndex: Int; ref destination: TCharArray; destinationIndex, count: Int)
+func string.Equals(value: String): Bool
+func string.GetHashCode(): Int32
+func string.IndexOf(value: String; start, count: Int): Int
+func string.IndexOfAny(chars: array of Char; start: Int): Int
+func string.IndexOfAny(values: array of String): Int
+func string.IndexOfUnQuoted(value: String; startQuote, endQuote: Char; start: Int = 0): Int
+func string.IndexOfAnyUnquoted(chars: array of Char; startQuote, endQuote: Char; start: Int = 0): Int
+func string.LastIndexOf(value: String; start: Int): Int
+func string.LastIndexOfAny(chars: array of Char): Int
+func string.IsDelimiter(delimiters: String; index: Int): Bool
+func string.LastDelimiter(delimiters: String): Int
+func string.Insert(index: Int; value: String): String
+func string.ToLowerInvariant(): String
+func string.ToUpperInvariant(): String
+func string.ToCharArray(start, count: Int): TCharArray
+func string.Trim(chars: array of Char): String
+func string.TrimLeft(chars: array of Char): String
+func string.TrimRight(chars: array of Char): String
+func string.TrimStart(chars: array of Char): String
+func string.TrimEnd(chars: array of Char): String
+property string.Length(): Int
+property string.Chars(index: Int): Char
+func string.Split(separators: array of Char; count: Int): TStringArray
+func string.Split(separators: array of Char; options: TStringSplitOptions): TStringArray
+
+// -- integers as FPC's type helpers have them ------------------------------------
+@static func Int8.MaxValue(): Int8
+@static func Int8.MinValue(): Int8
+@static func Int8.Size(): Int32
+@static func Int8.Parse(s: String): Int8
+@static func Int8.TryParse(s: String; ref value: Int8): Bool
+@static func Int8.ToString(value: Int8): String
+func Int8.ToString(): String
+func Int8.ToHexString(digits: Int32): String
+func Int8.ToHexString(): String
+func Int8.ToBinString(): String
+func Int8.ToBoolean(): Bool
+func Int8.ToDouble(): Double
+func Int8.ToExtended(): Double
+func Int8.ToSingle(): Single
+func Int8.TestBit(index: Int32): Bool
+func Int8.SetBit(index: Int32): Int8
+func Int8.ClearBit(index: Int32): Int8
+func Int8.ToggleBit(index: Int32): Int8
+@static func UInt8.MaxValue(): UInt8
+@static func UInt8.MinValue(): UInt8
+@static func UInt8.Size(): Int32
+@static func UInt8.Parse(s: String): UInt8
+@static func UInt8.TryParse(s: String; ref value: UInt8): Bool
+@static func UInt8.ToString(value: UInt8): String
+func UInt8.ToString(): String
+func UInt8.ToHexString(digits: Int32): String
+func UInt8.ToHexString(): String
+func UInt8.ToBinString(): String
+func UInt8.ToBoolean(): Bool
+func UInt8.ToDouble(): Double
+func UInt8.ToExtended(): Double
+func UInt8.ToSingle(): Single
+func UInt8.TestBit(index: Int32): Bool
+func UInt8.SetBit(index: Int32): UInt8
+func UInt8.ClearBit(index: Int32): UInt8
+func UInt8.ToggleBit(index: Int32): UInt8
+@static func Int16.MaxValue(): Int16
+@static func Int16.MinValue(): Int16
+@static func Int16.Size(): Int32
+@static func Int16.Parse(s: String): Int16
+@static func Int16.TryParse(s: String; ref value: Int16): Bool
+@static func Int16.ToString(value: Int16): String
+func Int16.ToString(): String
+func Int16.ToHexString(digits: Int32): String
+func Int16.ToHexString(): String
+func Int16.ToBinString(): String
+func Int16.ToBoolean(): Bool
+func Int16.ToDouble(): Double
+func Int16.ToExtended(): Double
+func Int16.ToSingle(): Single
+func Int16.TestBit(index: Int32): Bool
+func Int16.SetBit(index: Int32): Int16
+func Int16.ClearBit(index: Int32): Int16
+func Int16.ToggleBit(index: Int32): Int16
+@static func UInt16.MaxValue(): UInt16
+@static func UInt16.MinValue(): UInt16
+@static func UInt16.Size(): Int32
+@static func UInt16.Parse(s: String): UInt16
+@static func UInt16.TryParse(s: String; ref value: UInt16): Bool
+@static func UInt16.ToString(value: UInt16): String
+func UInt16.ToString(): String
+func UInt16.ToHexString(digits: Int32): String
+func UInt16.ToHexString(): String
+func UInt16.ToBinString(): String
+func UInt16.ToBoolean(): Bool
+func UInt16.ToDouble(): Double
+func UInt16.ToExtended(): Double
+func UInt16.ToSingle(): Single
+func UInt16.TestBit(index: Int32): Bool
+func UInt16.SetBit(index: Int32): UInt16
+func UInt16.ClearBit(index: Int32): UInt16
+func UInt16.ToggleBit(index: Int32): UInt16
+@static func Int32.MaxValue(): Int32
+@static func Int32.MinValue(): Int32
+@static func Int32.Size(): Int32
+@static func Int32.Parse(s: String): Int32
+@static func Int32.TryParse(s: String; ref value: Int32): Bool
+@static func Int32.ToString(value: Int32): String
+func Int32.ToString(): String
+func Int32.ToHexString(digits: Int32): String
+func Int32.ToHexString(): String
+func Int32.ToBinString(): String
+func Int32.ToBoolean(): Bool
+func Int32.ToDouble(): Double
+func Int32.ToExtended(): Double
+func Int32.ToSingle(): Single
+func Int32.TestBit(index: Int32): Bool
+func Int32.SetBit(index: Int32): Int32
+func Int32.ClearBit(index: Int32): Int32
+func Int32.ToggleBit(index: Int32): Int32
+@static func UInt32.MaxValue(): UInt32
+@static func UInt32.MinValue(): UInt32
+@static func UInt32.Size(): Int32
+@static func UInt32.Parse(s: String): UInt32
+@static func UInt32.TryParse(s: String; ref value: UInt32): Bool
+@static func UInt32.ToString(value: UInt32): String
+func UInt32.ToString(): String
+func UInt32.ToHexString(digits: Int32): String
+func UInt32.ToHexString(): String
+func UInt32.ToBinString(): String
+func UInt32.ToBoolean(): Bool
+func UInt32.ToDouble(): Double
+func UInt32.ToExtended(): Double
+func UInt32.ToSingle(): Single
+func UInt32.TestBit(index: Int32): Bool
+func UInt32.SetBit(index: Int32): UInt32
+func UInt32.ClearBit(index: Int32): UInt32
+func UInt32.ToggleBit(index: Int32): UInt32
+@static func Int64.MaxValue(): Int64
+@static func Int64.MinValue(): Int64
+@static func Int64.Size(): Int32
+@static func Int64.Parse(s: String): Int64
+@static func Int64.TryParse(s: String; ref value: Int64): Bool
+@static func Int64.ToString(value: Int64): String
+func Int64.ToString(): String
+func Int64.ToHexString(digits: Int32): String
+func Int64.ToHexString(): String
+func Int64.ToBinString(): String
+func Int64.ToBoolean(): Bool
+func Int64.ToDouble(): Double
+func Int64.ToExtended(): Double
+func Int64.ToSingle(): Single
+func Int64.TestBit(index: Int32): Bool
+func Int64.SetBit(index: Int32): Int64
+func Int64.ClearBit(index: Int32): Int64
+func Int64.ToggleBit(index: Int32): Int64
+@static func UInt64.MaxValue(): UInt64
+@static func UInt64.MinValue(): UInt64
+@static func UInt64.Size(): Int32
+@static func UInt64.Parse(s: String): UInt64
+@static func UInt64.TryParse(s: String; ref value: UInt64): Bool
+@static func UInt64.ToString(value: UInt64): String
+func UInt64.ToString(): String
+func UInt64.ToHexString(digits: Int32): String
+func UInt64.ToHexString(): String
+func UInt64.ToBinString(): String
+func UInt64.ToBoolean(): Bool
+func UInt64.ToDouble(): Double
+func UInt64.ToExtended(): Double
+func UInt64.ToSingle(): Single
+func UInt64.TestBit(index: Int32): Bool
+func UInt64.SetBit(index: Int32): UInt64
+func UInt64.ClearBit(index: Int32): UInt64
+func UInt64.ToggleBit(index: Int32): UInt64
+@static func Single.MaxValue(): Single
+@static func Single.MinValue(): Single
+@static func Single.Epsilon(): Single
+@static func Single.NaN(): Single
+@static func Single.PositiveInfinity(): Single
+@static func Single.NegativeInfinity(): Single
+@static func Single.Size(): Int32
+@static func Single.Parse(s: String): Single
+@static func Single.Parse(s: String; fs: TFormatSettings): Single
+@static func Single.TryParse(s: String; ref value: Single): Bool
+@static func Single.TryParse(s: String; ref value: Single; fs: TFormatSettings): Bool
+@static func Single.IsNan(value: Single): Bool
+@static func Single.IsInfinity(value: Single): Bool
+@static func Single.IsPositiveInfinity(value: Single): Bool
+@static func Single.IsNegativeInfinity(value: Single): Bool
+func Single.IsNan(): Bool
+func Single.IsInfinity(): Bool
+func Single.IsPositiveInfinity(): Bool
+func Single.IsNegativeInfinity(): Bool
+func Single.ToString(): String
+func Single.ToString(fs: TFormatSettings): String
+func Single.ToString(format: TFloatFormat; precision, digits: Int32): String
+func Single.ToString(format: TFloatFormat; precision, digits: Int32; fs: TFormatSettings): String
+@static func Double.MaxValue(): Double
+@static func Double.MinValue(): Double
+@static func Double.Epsilon(): Double
+@static func Double.NaN(): Double
+@static func Double.PositiveInfinity(): Double
+@static func Double.NegativeInfinity(): Double
+@static func Double.Size(): Int32
+@static func Double.Parse(s: String): Double
+@static func Double.Parse(s: String; fs: TFormatSettings): Double
+@static func Double.TryParse(s: String; ref value: Double): Bool
+@static func Double.TryParse(s: String; ref value: Double; fs: TFormatSettings): Bool
+@static func Double.IsNan(value: Double): Bool
+@static func Double.IsInfinity(value: Double): Bool
+@static func Double.IsPositiveInfinity(value: Double): Bool
+@static func Double.IsNegativeInfinity(value: Double): Bool
+func Double.IsNan(): Bool
+func Double.IsInfinity(): Bool
+func Double.IsPositiveInfinity(): Bool
+func Double.IsNegativeInfinity(): Bool
+func Double.ToString(): String
+func Double.ToString(fs: TFormatSettings): String
+func Double.ToString(format: TFloatFormat; precision, digits: Int32): String
+func Double.ToString(format: TFloatFormat; precision, digits: Int32; fs: TFormatSettings): String
+func Bool.ToInteger(): Int32
+func Bool.ToString(useBoolStrs: Bool): String
+@static func Bool.Parse(s: String): Bool
+@static func Bool.TryToParse(s: String; ref value: Bool): Bool
+
+implementation
+
+constructor Exception.CreateFmt(fmt: String; args: array of TVarRec)
+  self.Message := Format(fmt, args)
+
+constructor Exception.CreateHelp(msg: String; helpContext: Int32)
+  self.Message := msg
+
+// -- strings -------------------------------------------------------------------
+func TrimLeft(s: String): String
+  var a := 0
+  while (a < s.Len()) and (Ord(s[a]) <= 32) do a += 1
+  if a = 0 then return s
+  Result := s.Slice(a)
+
+func TrimRight(s: String): String
+  var b := s.Len()
+  while (b > 0) and (Ord(s[b-1]) <= 32) do b -= 1
+  if b = s.Len() then return s
+  Result := s.Slice(0, b)
+
+func Trim(s: String): String
+  var a := 0
+  var b := s.Len()
+  while (b > 0) and (Ord(s[b-1]) <= 32) do b -= 1
+  while (a < b) and (Ord(s[a]) <= 32) do a += 1
+  if (a = 0) and (b = s.Len()) then return s
+  if a = b then return ''
+  Result := s.Slice(a, b)
+
+func CompareStr(a, b: String): Int32
+  var n := a.Len()
+  if b.Len() < n then n := b.Len()
+  for (var i := 0; i < n; i += 1) do
+    if a[i] != b[i] then return Ord(a[i]) - Ord(b[i])
+  Result := a.Len() - b.Len()
+
+func _Lower(c: Char): Int32
+  Result := Ord(c)
+  if (Result >= 65) and (Result <= 90) then Result += 32
+
+func CompareText(a, b: String): Int32
+  var n := a.Len()
+  if b.Len() < n then n := b.Len()
+  for (var i := 0; i < n; i += 1) do
+    var d := _Lower(a[i]) - _Lower(b[i])
+    if d != 0 then return d
+  Result := a.Len() - b.Len()
+
+func SameStr(a, b: String): Bool
+  Result := a = b
+
+func SameText(a, b: String): Bool
+  Result := (a.Len() = b.Len()) and (CompareText(a, b) = 0)
+
+func UpperCase(s: String): String
+  Result := system::Uppercase(s)
+
+func LowerCase(s: String): String
+  Result := system::Lowercase(s)
+
+func LowerCase(c: Char): Char
+  Result := Chr(_Lower(c))
+
+func AnsiUpperCase(s: String): String
+  Result := UpperCase(s)
+func AnsiLowerCase(s: String): String
+  Result := LowerCase(s)
+func AnsiCompareStr(a, b: String): Int32
+  Result := CompareStr(a, b)
+func AnsiCompareText(a, b: String): Int32
+  Result := CompareText(a, b)
+func AnsiSameStr(a, b: String): Bool
+  Result := a = b
+func AnsiSameText(a, b: String): Bool
+  Result := SameText(a, b)
+func WideUpperCase(s: String): String
+  Result := UpperCase(s)
+func WideLowerCase(s: String): String
+  Result := LowerCase(s)
+func WideCompareStr(a, b: String): Int32
+  Result := CompareStr(a, b)
+func WideCompareText(a, b: String): Int32
+  Result := CompareText(a, b)
+func WideSameStr(a, b: String): Bool
+  Result := a = b
+func WideSameText(a, b: String): Bool
+  Result := SameText(a, b)
+func WideFormat(fmt: String; args: array of TVarRec): String
+  Result := Format(fmt, args)
+func WideStringReplace(s, old, new_: String; flags: TReplaceFlags): String
+  Result := StringReplace(s, old, new_, flags)
+func UnicodeUpperCase(s: String): String
+  Result := UpperCase(s)
+func UnicodeLowerCase(s: String): String
+  Result := LowerCase(s)
+func UnicodeCompareStr(a, b: String): Int32
+  Result := CompareStr(a, b)
+func UnicodeCompareText(a, b: String): Int32
+  Result := CompareText(a, b)
+func UnicodeSameStr(a, b: String): Bool
+  Result := a = b
+func UnicodeSameText(a, b: String): Bool
+  Result := SameText(a, b)
+func UnicodeFormat(fmt: String; args: array of TVarRec): String
+  Result := Format(fmt, args)
+func UnicodeStringReplace(s, old, new_: String; flags: TReplaceFlags): String
+  Result := StringReplace(s, old, new_, flags)
+
+// where sub starts in s at or after start, both from 0; -1 for nowhere
+func _Find(ref sub, s: String; start: Int): Int
+  var n := sub.Len()
+  var last := s.Len() - n
+  if (n = 0) or (start < 0) then return -1
+  var first := sub[0]
+  for (var i := start; i <= last; i += 1) do
+    if s[i] = first then
+      var k := 1
+      while (k < n) and (s[i+k] = sub[k]) do k += 1
+      if k = n then return i
+  Result := -1
+
+func StringReplace(s, old, new_: String; flags: TReplaceFlags): String
+  if old.Len() = 0 then return s
+  var text := s
+  var what := old
+  if rfIgnoreCase in flags then
+    text := UpperCase(s)
+    what := UpperCase(old)
+  var idx := 0
+  while True do
+    var i := _Find(what, text, idx)
+    if i < 0 then break
+    if i > idx then Result += s.Slice(idx, i)
+    Result += new_
+    idx := i + old.Len()
+    if not (rfReplaceAll in flags) then break
+  if idx = 0 then return s
+  if idx < s.Len() then Result += s.Slice(idx)
+
+func AnsiQuotedStr(s: String; quote: Char): String
+  Result := '' + quote
+  for (var i := 0; i < s.Len(); i += 1) do
+    if s[i] = quote then Result += quote
+    Result += s[i]
+  Result += quote
+
+func QuotedStr(s: String): String
+  Result := AnsiQuotedStr(s, Chr(39))
+
+func AnsiDequotedStr(s: String; quote: Char): String
+  var n := s.Len()
+  if (n < 2) or (s[0] != quote) or (s[n-1] != quote) then return s
+  var i := 1
+  while i < n - 1 do
+    Result += s[i]
+    if (s[i] = quote) and (i + 1 < n - 1) and (s[i+1] = quote) then i += 1
+    i += 1
+
+func AdjustLineBreaks(s: String): String
+  for (var i := 0; i < s.Len(); i += 1) do
+    if s[i] = #13 then
+      Result += LineEnding
+      if (i + 1 < s.Len()) and (s[i+1] = #10) then i += 1
+    elif s[i] = #10 then Result += LineEnding
+    else Result += s[i]
+
+func WrapText(s, breakStr: String; breakChars: TSysCharSet; maxCol: Int32): String
+  // a line ends after its last break character that fits, if it has one
+  var start := 0
+  var brk := -1
+  var i := 0
+  while i < s.Len() do
+    if (s[i] = #10) then
+      Result += s.Slice(start, i + 1)
+      start := i + 1
+      brk := -1
+    else
+      if s[i] in breakChars then brk := i
+      if (i - start + 1 >= maxCol) and (brk >= 0) and (i + 1 < s.Len()) then
+        Result += s.Slice(start, brk + 1) + breakStr
+        start := brk + 1
+        brk := -1
+    i += 1
+  if start < s.Len() then Result += s.Slice(start)
+
+func WrapText(s: String; maxCol: Int32): String
+  var chars: TSysCharSet
+  chars.Include(#32)
+  chars.Include(#45)
+  chars.Include(#9)
+  Result := WrapText(s, LineEnding, chars, maxCol)
+
+func IsValidIdent(ident: String; allowDots: Bool; strictDots: Bool): Bool
+  var first := True
+  for (var i := 0; i < ident.Len(); i += 1) do
+    var c := ident[i]
+    var letter := ((c >= 'a') and (c <= 'z')) or ((c >= 'A') and (c <= 'Z')) or (c = '_')
+    if letter then first := False
+    elif (c >= '0') and (c <= '9') then
+      if first then return False
+    elif (c = '.') and allowDots then
+      if strictDots and first then return False
+      first := strictDots
+    else return False
+  Result := (ident.Len() > 0) and not (strictDots and first)
+
+func LastDelimiter(delimiters, s: String): Int32
+  for (var i := s.Len() - 1; i >= 0; i -= 1) do
+    for (var k := 0; k < delimiters.Len(); k += 1) do
+      if s[i] = delimiters[k] then return i + 1
+  Result := 0
+
+func IsDelimiter(delimiters, s: String; index: Int32): Bool
+  if (index <= 0) or (index > s.Len()) then return False
+  for (var k := 0; k < delimiters.Len(); k += 1) do
+    if s[index-1] = delimiters[k] then return True
+  Result := False
+
+func CharInSet(c: Char; chars: TSysCharSet): Bool
+  Result := c in chars
+
+func AppendStr(ref dest: String; s: String)
+  dest += s
+
+// (the parameter is a reference itself)
+func StringRefCount(s: String): Int
+  Result := system::__astring_refcount(s) - 1
+
+func ByteType(s: String; index: Int32): TMbcsByteType
+  Result := mbSingleByte
+func UTF8Encode(s: String): String
+  Result := s
+func UTF8Decode(s: String): String
+  Result := s
+func UTF8ToString(s: String): String
+  Result := s
+func UTF8ToAnsi(s: String): String
+  Result := s
+func AnsiToUtf8(s: String): String
+  Result := s
+
+func TEncoding.GetString(bytes: TBytes): String
+  var start := 0
+  var n := bytes.Len()
+  if self.FName = 'UTF-8' then
+    if (n >= 3) and (bytes[0] = $EF) and (bytes[1] = $BB) and (bytes[2] = $BF) then start := 3
+    for (var i := start; i < n; i += 1) do Result += Chr(bytes[i])
+  elif (self.FName = 'UTF-16LE') or (self.FName = 'UTF-16BE') then
+    var hi := 1
+    if self.FName = 'UTF-16BE' then hi := 0
+    var high := 0
+    for (var i := 0; i + 1 < n; i += 2) do
+      var u: Int := bytes[i+hi] * 256 + bytes[i+1-hi]
+      if (i = 0) and (u = $FEFF) then continue
+      if (u >= $D800) and (u < $DC00) then
+        high := u
+        continue
+      if (u >= $DC00) and (u < $E000) and (high != 0) then u := $10000 + (high - $D800) * 1024 + (u - $DC00)
+      high := 0
+      if u < $80 then Result += Chr(u)
+      elif u < $800 then
+        Result += Chr($C0 or (u shr 6))
+        Result += Chr($80 or (u and $3F))
+      elif u < $10000 then
+        Result += Chr($E0 or (u shr 12))
+        Result += Chr($80 or ((u shr 6) and $3F))
+        Result += Chr($80 or (u and $3F))
+      else
+        Result += Chr($F0 or (u shr 18))
+        Result += Chr($80 or ((u shr 12) and $3F))
+        Result += Chr($80 or ((u shr 6) and $3F))
+        Result += Chr($80 or (u and $3F))
+  else
+    for (var i := 0; i < n; i += 1) do Result += Chr(bytes[i])
+
+func TEncoding.GetBytes(s: String): TBytes
+  if (self.FName != 'UTF-16LE') and (self.FName != 'UTF-16BE') then
+    Result.SetLen(s.Len())
+    for (var i := 0; i < s.Len(); i += 1) do Result[i] := Ord(s[i])
+    return Result
+  var i := 0
+  while i < s.Len() do
+    var u: Int := Ord(s[i])
+    var more := 0
+    if u >= $F0 then
+      u := u and 7
+      more := 3
+    elif u >= $E0 then
+      u := u and 15
+      more := 2
+    elif u >= $C0 then
+      u := u and 31
+      more := 1
+    i += 1
+    while (more > 0) and (i < s.Len()) do
+      u := (u shl 6) or (Ord(s[i]) and $3F)
+      i += 1
+      more -= 1
+    var units: array of Int
+    if u >= $10000 then units := [$D800 + ((u - $10000) shr 10), $DC00 + ((u - $10000) and $3FF)]
+    else units := [u]
+    for (var k := 0; k < units.Len(); k += 1) do
+      if self.FName = 'UTF-16LE' then
+        Result.Append(units[k] and 255)
+        Result.Append(units[k] shr 8)
+      else
+        Result.Append(units[k] shr 8)
+        Result.Append(units[k] and 255)
+
+// -- PChar ---------------------------------------------------------------------
+func StrLen(p: PChar): Int
+  if p = nil then return 0
+  while p[Result] != #0 do Result += 1
+
+func StrPas(p: PChar): String
+  var n := StrLen(p)
+  if n = 0 then return ''
+  Result.SetLen(n)
+  system::Memmove(Pointer(p), system::Addr(Result[0]), n)
+
+func StrLComp(a, b: PChar; n: Int): Int32
+  for (var i := 0; i < n; i += 1) do
+    var d := Ord(a[i]) - Ord(b[i])
+    if (d != 0) or (a[i] = #0) then return d
+  Result := 0
+
+func StrLIComp(a, b: PChar; n: Int): Int32
+  for (var i := 0; i < n; i += 1) do
+    var d := _Lower(a[i]) - _Lower(b[i])
+    if (d != 0) or (a[i] = #0) then return d
+  Result := 0
+
+func StrComp(a, b: PChar): Int32
+  Result := StrLComp(a, b, $7FFFFFFF)
+
+func StrIComp(a, b: PChar): Int32
+  Result := StrLIComp(a, b, $7FFFFFFF)
+
+func StrMove(dest, source: PChar; n: Int): PChar
+  system::Memmove(Pointer(source), Pointer(dest), n)
+  Result := dest
+
+func StrLCopy(dest, source: PChar; n: Int): PChar
+  var i := 0
+  while (i < n) and (source[i] != #0) do
+    dest[i] := source[i]
+    i += 1
+  dest[i] := #0
+  Result := dest
+
+func StrCopy(dest, source: PChar): PChar
+  Result := StrLCopy(dest, source, $7FFFFFFF)
+
+func StrPLCopy(dest: PChar; source: String; n: Int): PChar
+  if source.Len() < n then n := source.Len()
+  for (var i := 0; i < n; i += 1) do dest[i] := source[i]
+  dest[n] := #0
+  Result := dest
+
+func StrPCopy(dest: PChar; source: String): PChar
+  Result := StrPLCopy(dest, source, source.Len())
+
+func StrEnd(p: PChar): PChar
+  Result := PChar(Int(Pointer(p)) + StrLen(p))
+
+func StrCat(dest, source: PChar): PChar
+  StrCopy(StrEnd(dest), source)
+  Result := dest
+
+func StrScan(p: PChar; c: Char): PChar
+  var i := 0
+  while True do
+    if p[i] = c then return PChar(Int(Pointer(p)) + i)
+    if p[i] = #0 then return nil
+    i += 1
+
+func StrRScan(p: PChar; c: Char): PChar
+  for (var i := StrLen(p); i >= 0; i -= 1) do
+    if p[i] = c then return PChar(Int(Pointer(p)) + i)
+  Result := nil
+
+func StrPos(p, sub: PChar): PChar
+  var n := StrLen(sub)
+  var last := StrLen(p) - n
+  if n = 0 then return nil
+  for (var i := 0; i <= last; i += 1) do
+    if StrLComp(PChar(Int(Pointer(p)) + i), sub, n) = 0 then return PChar(Int(Pointer(p)) + i)
+  Result := nil
+
+func StrAlloc(n: Int): PChar
+  Result := PChar(system::AllocMem(n))
+
+func StrNew(p: PChar): PChar
+  if p = nil then return nil
+  Result := StrCopy(StrAlloc(StrLen(p) + 1), p)
+
+func StrDispose(p: PChar)
+  var q := Pointer(p)
+  if q != nil then system::FreeMem(q)
+
+func CompareMemRange(p1, p2: Pointer; n: Int): Int32
+  var a: ^UInt8 := p1
+  var b: ^UInt8 := p2
+  for (var i := 0; i < n; i += 1) do
+    if a[i] != b[i] then return Int32(a[i]) - Int32(b[i])
+  Result := 0
+
+func CompareMem(p1, p2: Pointer; n: Int): Bool
+  Result := (p1 = p2) or (CompareMemRange(p1, p2, n) = 0)
+
+// -- integers ------------------------------------------------------------------
+func IntToStr(v: Int64): String
+  Result := system::IntToStr(v)
+
+func IntToStr(v: UInt64): String
+  Result := system::UIntToStr(v)
+
+func IntToHex(v: Int32; digits: Int32): String
+  Result := system::IntToHex(Int64(v) and $FFFFFFFF, digits)
+func IntToHex(v: Int64; digits: Int32): String
+  Result := system::IntToHex(v, digits)
+func IntToHex(v: UInt64; digits: Int32): String
+  Result := system::IntToHex(Int64(v), digits)
+func IntToHex(v: Int8): String
+  Result := system::IntToHex(Int64(v) and $FF, 2)
+func IntToHex(v: UInt8): String
+  Result := system::IntToHex(Int64(v), 2)
+func IntToHex(v: Int16): String
+  Result := system::IntToHex(Int64(v) and $FFFF, 4)
+func IntToHex(v: UInt16): String
+  Result := system::IntToHex(Int64(v), 4)
+func IntToHex(v: Int32): String
+  Result := system::IntToHex(Int64(v) and $FFFFFFFF, 8)
+func IntToHex(v: UInt32): String
+  Result := system::IntToHex(Int64(v), 8)
+func IntToHex(v: Int64): String
+  Result := system::IntToHex(v, 16)
+func IntToHex(v: UInt64): String
+  Result := system::IntToHex(Int64(v), 16)
+
+// FPC's Val on integers: blanks before the number, a sign, then digits in the
+// base that $, 0x, x, & or % name. Gives where it goes wrong, 0 for nowhere.
+func _ParseInt(ref s: String; ref neg: Bool; ref v: UInt64): Int32
+  var n := s.Len()
+  var i := 0
+  neg := False
+  v := 0
+  while (i < n) and ((s[i] = ' ') or (s[i] = #9)) do i += 1
+  if i >= n then return n + 1
+  if (s[i] = '-') or (s[i] = '+') then
+    neg := s[i] = '-'
+    i += 1
+  var base: UInt64 := 10
+  if i < n then
+    var c := s[i]
+    if (c = '0') and (i + 1 < n) and ((s[i+1] = 'x') or (s[i+1] = 'X')) then
+      base := 16
+      i += 2
+    elif (c = '$') or (c = 'x') or (c = 'X') then
+      base := 16
+      i += 1
+    elif c = '&' then
+      base := 8
+      i += 1
+    elif c = '%' then
+      base := 2
+      i += 1
+  if i >= n then return n + 1
+  while i < n do
+    var d: Int := Ord(s[i])
+    if (d >= 48) and (d <= 57) then d -= 48
+    elif (d >= 97) and (d <= 102) then d -= 87
+    elif (d >= 65) and (d <= 70) then d -= 55
+    else return i + 1
+    if d >= Int(base) then return i + 1
+    var next: UInt64 := v * base + UInt64(d)
+    if (v > UInt64($1999999999999999)) and (next div base != v) then return i + 1
+    v := next
+    i += 1
+  Result := 0
+
+func TryStrToInt64(s: String; ref v: Int64): Bool
+  var neg := False
+  var u: UInt64 := 0
+  v := 0
+  if _ParseInt(s, neg, u) != 0 then return False
+  var based := (s.Trim().Len() > 0) and not ((s.Trim()[0] >= '0') and (s.Trim()[0] <= '9') and (_Find('x', s, 0) < 0) and (_Find('X', s, 0) < 0)) and not neg and (s.Trim()[0] != '+')
+  if neg then
+    if u > UInt64($8000000000000000) then return False
+    v := -Int64(u)
+  else
+    // $FFFFFFFFFFFFFFFF is -1; the same in decimal does not fit
+    if (Int64(u) < 0) and not based then return False
+    v := Int64(u)
+  Result := True
+
+func TryStrToInt(s: String; ref v: Int32): Bool
+  var wide: Int64 := 0
+  v := 0
+  if not TryStrToInt64(s, wide) then return False
+  if (wide >= 2147483648) and (wide <= 4294967295) and not ((s.Trim()[0] >= '0') and (s.Trim()[0] <= '9') and (_Find('x', s, 0) < 0)) and (s.Trim()[0] != '+') then
+    wide -= 4294967296
+  if (wide < -2147483648) or (wide > 2147483647) then return False
+  v := Int32(wide)
+  Result := True
+
+func TryStrToUInt64(s: String; ref v: UInt64): Bool
+  var neg := False
+  v := 0
+  Result := (_ParseInt(s, neg, v) = 0) and ((not neg) or (v = 0))
+  if not Result then v := 0
+
+func TryStrToQWord(s: String; ref v: UInt64): Bool
+  Result := TryStrToUInt64(s, v)
+
+func TryStrToUInt(s: String; ref v: UInt32): Bool
+  var wide: UInt64 := 0
+  v := 0
+  Result := TryStrToUInt64(s, wide) and (wide <= UInt64(4294967295))
+  if Result then v := UInt32(wide)
+
+func TryStrToDWord(s: String; ref v: UInt32): Bool
+  Result := TryStrToUInt(s, v)
+
+func _NotAnInteger(s: String)
+  raise new EConvertError('"' + s + '" is an invalid integer')
+
+func StrToInt(s: String): Int32
+  if not TryStrToInt(s, Result) then _NotAnInteger(s)
+func StrToInt64(s: String): Int64
+  if not TryStrToInt64(s, Result) then _NotAnInteger(s)
+func StrToUInt(s: String): UInt32
+  if not TryStrToUInt(s, Result) then _NotAnInteger(s)
+func StrToDWord(s: String): UInt32
+  if not TryStrToUInt(s, Result) then _NotAnInteger(s)
+func StrToUInt64(s: String): UInt64
+  if not TryStrToUInt64(s, Result) then _NotAnInteger(s)
+func StrToQWord(s: String): UInt64
+  if not TryStrToUInt64(s, Result) then _NotAnInteger(s)
+func StrToIntDef(s: String; def: Int32): Int32
+  if not TryStrToInt(s, Result) then Result := def
+func StrToInt64Def(s: String; def: Int64): Int64
+  if not TryStrToInt64(s, Result) then Result := def
+func StrToUIntDef(s: String; def: UInt32): UInt32
+  if not TryStrToUInt(s, Result) then Result := def
+func StrToDWordDef(s: String; def: UInt32): UInt32
+  if not TryStrToUInt(s, Result) then Result := def
+func StrToUInt64Def(s: String; def: UInt64): UInt64
+  if not TryStrToUInt64(s, Result) then Result := def
+func StrToQWordDef(s: String; def: UInt64): UInt64
+  if not TryStrToUInt64(s, Result) then Result := def
+
+// -- booleans ------------------------------------------------------------------
+func BoolToStr(b: Bool; trueS, falseS: String): String
+  Result := falseS
+  if b then Result := trueS
+
+func BoolToStr(b: Bool; useBoolStrs: Bool): String
+  if not useBoolStrs then return BoolToStr(b, '-1', '0')
+  var names := FalseBoolStrs
+  if b then names := TrueBoolStrs
+  if names.Len() > 0 then return names[0]
+  Result := BoolToStr(b, 'True', 'False')
+
+func TryStrToBool(s: String; ref v: Bool): Bool
+  var d: Double := 0
+  v := False
+  if TryStrToFloat(s, d) then
+    v := d != 0
+    return True
+  var t := TrueBoolStrs
+  var f := FalseBoolStrs
+  if t.Len() = 0 then t := ['True']
+  if f.Len() = 0 then f := ['False']
+  for (var i := 0; i < t.Len(); i += 1) do
+    if SameText(t[i], s) then
+      v := True
+      return True
+  for (var i := 0; i < f.Len(); i += 1) do
+    if SameText(f[i], s) then return True
+  Result := False
+
+func StrToBool(s: String): Bool
+  if not TryStrToBool(s, Result) then
+    raise new EConvertError('"' + s + '" is not a valid boolean.')
+
+func StrToBoolDef(s: String; def: Bool): Bool
+  if not TryStrToBool(s, Result) then Result := def
+
+// -- floats --------------------------------------------------------------------
+func FloatToStrF(v: Double; format: TFloatFormat; precision, digits: Int32; fs: TFormatSettings): String
+  if format = ffCurrency then
+    // the sign and the currency go where the settings say
+    var s := __FloatText(system::Abs(v), 3, precision, digits, fs.DecimalSeparator, fs.ThousandSeparator)
+    var cur := fs.CurrencyString
+    if v >= 0 then
+      switch fs.CurrencyFormat of
+        case 0: return cur + s
+        case 1: return s + cur
+        case 2: return cur + ' ' + s
+      return s + ' ' + cur
+    switch fs.NegCurrFormat of
+      case 0: return '(' + cur + s + ')'
+      case 1: return '-' + cur + s
+      case 2: return cur + '-' + s
+      case 3: return cur + s + '-'
+      case 4: return '(' + s + cur + ')'
+      case 5: return '-' + s + cur
+      case 6: return s + '-' + cur
+      case 7: return s + cur + '-'
+      case 8: return '-' + s + ' ' + cur
+      case 9: return '-' + cur + ' ' + s
+      case 10: return s + ' ' + cur + '-'
+      case 11: return cur + ' ' + s + '-'
+      case 12: return cur + ' ' + '-' + s
+      case 13: return s + '-' + ' ' + cur
+      case 14: return '(' + cur + ' ' + s + ')'
+    return '(' + s + ' ' + cur + ')'
+  Result := __FloatText(v, Ord(format), precision, digits, fs.DecimalSeparator, fs.ThousandSeparator)
+
+func FloatToStrF(v: Double; format: TFloatFormat; precision, digits: Int32): String
+  Result := FloatToStrF(v, format, precision, digits, DefaultFormatSettings)
+
+func FloatToStr(v: Double; fs: TFormatSettings): String
+  Result := FloatToStrF(v, ffGeneral, 15, 0, fs)
+func FloatToStr(v: Double): String
+  Result := FloatToStrF(v, ffGeneral, 15, 0, DefaultFormatSettings)
+func FloatToStr(v: Single; fs: TFormatSettings): String
+  Result := FloatToStrF(Double(v), ffGeneral, 7, 0, fs)
+func FloatToStr(v: Single): String
+  Result := FloatToStrF(Double(v), ffGeneral, 7, 0, DefaultFormatSettings)
+
+func FormatFloat(fmt: String; v: Double; fs: TFormatSettings): String
+  // the host's picture has `.` for the point and `,` for the groups
+  Result := system::FormatFloat(fmt, v)
+  if (fs.DecimalSeparator != '.') or (fs.ThousandSeparator != ',') then
+    var s := Result
+    Result := ''
+    for (var i := 0; i < s.Len(); i += 1) do
+      if s[i] = '.' then Result += fs.DecimalSeparator
+      elif s[i] = ',' then
+        if fs.ThousandSeparator != #0 then Result += fs.ThousandSeparator
+      else Result += s[i]
+
+func FormatFloat(fmt: String; v: Double): String
+  Result := FormatFloat(fmt, v, DefaultFormatSettings)
+
+func TryStrToFloat(s: String; ref v: Double; fs: TFormatSettings): Bool
+  var t := Trim(s)
+  if t.Len() = 0 then return False
+  if fs.DecimalSeparator != '.' then
+    if _Find('.', t, 0) >= 0 then return False
+    var idx := _Find('' + fs.DecimalSeparator, t, 0)
+    if idx >= 0 then t[idx] := '.'
+  // (a number is what both defaults leave alone)
+  v := system::StrToFloat(t, 1.0)
+  Result := (v != 1) or (system::StrToFloat(t, 2.0) = 1)
+  if not Result then v := 0
+
+func TryStrToFloat(s: String; ref v: Double): Bool
+  Result := TryStrToFloat(s, v, DefaultFormatSettings)
+
+func TryStrToFloat(s: String; ref v: Single; fs: TFormatSettings): Bool
+  var d: Double := 0
+  Result := TryStrToFloat(s, d, fs)
+  v := d
+
+func TryStrToFloat(s: String; ref v: Single): Bool
+  Result := TryStrToFloat(s, v, DefaultFormatSettings)
+
+func StrToFloat(s: String; fs: TFormatSettings): Double
+  if not TryStrToFloat(s, Result, fs) then
+    raise new EConvertError('"' + s + '" is an invalid float')
+
+func StrToFloat(s: String): Double
+  Result := StrToFloat(s, DefaultFormatSettings)
+
+func StrToFloatDef(s: String; def: Double; fs: TFormatSettings): Double
+  if not TryStrToFloat(s, Result, fs) then Result := def
+
+func StrToFloatDef(s: String; def: Double): Double
+  Result := StrToFloatDef(s, def, DefaultFormatSettings)
+
+func CurrToStr(v: Double; fs: TFormatSettings): String
+  Result := FloatToStrF(system::Round(v * 10000) / 10000.0, ffGeneral, 15, 0, fs)
+func CurrToStr(v: Double): String
+  Result := CurrToStr(v, DefaultFormatSettings)
+func CurrToStrF(v: Double; format: TFloatFormat; digits: Int32): String
+  Result := FloatToStrF(v, format, 19, digits)
+func FormatCurr(fmt: String; v: Double; fs: TFormatSettings): String
+  Result := FormatFloat(fmt, v, fs)
+func FormatCurr(fmt: String; v: Double): String
+  Result := FormatFloat(fmt, v)
+func StrToCurr(s: String; fs: TFormatSettings): Double
+  Result := StrToFloat(s, fs)
+func StrToCurr(s: String): Double
+  Result := StrToFloat(s)
+func StrToCurrDef(s: String; def: Double; fs: TFormatSettings): Double
+  Result := StrToFloatDef(s, def, fs)
+func StrToCurrDef(s: String; def: Double): Double
+  Result := StrToFloatDef(s, def)
+func TryStrToCurr(s: String; ref v: Double): Bool
+  Result := TryStrToFloat(s, v)
+
+func Format(fmt: String; args: array of TVarRec; fs: TFormatSettings): String
+  Result := __FormatWith(fmt, args, '' + fs.DecimalSeparator, '' + fs.ThousandSeparator)
+func Format(fmt: String; args: array of TVarRec): String
+  Result := Format(fmt, args, DefaultFormatSettings)
+func FmtStr(ref s: String; fmt: String; args: array of TVarRec)
+  s := Format(fmt, args)
+
+// -- dates ---------------------------------------------------------------------
+func IsLeapYear(year: Int32): Bool
+  Result := (year % 4 = 0) and ((year % 100 != 0) or (year % 400 = 0))
+
+func _DaysIn(year, month: Int32): Int32
+  if month = 2 then
+    if IsLeapYear(year) then return 29
+    return 28
+  if (month = 4) or (month = 6) or (month = 9) or (month = 11) then return 30
+  Result := 31
+
+func TryEncodeDate(year, month, day: Int32; ref d: Double): Bool
+  if (year < 1) or (year > 9999) or (month < 1) or (month > 12) then return False
+  if (day < 1) or (day > _DaysIn(year, month)) then return False
+  // days since 1/1/0001 of a year that starts in March
+  var y: Int := year
+  var m: Int := month - 3
+  if m < 0 then
+    m += 12
+    y -= 1
+  d := Double((146097 * (y div 100)) div 4 + (1461 * (y % 100)) div 4 + (153 * m + 2) div 5 + day - 693900)
+  Result := True
+
+func TryEncodeTime(hour, min, sec, msec: Int32; ref t: Double): Bool
+  if (hour < 0) or (hour > 23) or (min < 0) or (min > 59) or (sec < 0) or (sec > 59) or (msec < 0) or (msec > 999) then
+    return False
+  t := Double(hour * 3600000 + min * 60000 + sec * 1000 + msec) / 86400000.0
+  Result := True
+
+func EncodeDate(year, month, day: Int32): Double
+  if not TryEncodeDate(year, month, day, Result) then
+    raise new EConvertError(Format('%d-%d-%d is not a valid date specification', [__VarRec(year), __VarRec(month), __VarRec(day)]))
+
+func EncodeTime(hour, min, sec, msec: Int32): Double
+  if not TryEncodeTime(hour, min, sec, msec, Result) then
+    raise new EConvertError(Format('%d:%d:%d.%d is not a valid time specification', [__VarRec(hour), __VarRec(min), __VarRec(sec), __VarRec(msec)]))
+
+func ComposeDateTime(date, time: Double): Double
+  if date < 0 then Result := system::Trunc(date) - system::Abs(system::Frac(time))
+  else Result := system::Trunc(date) + system::Abs(system::Frac(time))
+
+func DateTimeToTimeStamp(d: Double): TTimeStamp
+  // to the nearest millisecond, which may be the next day
+  var ms := d * 86400000.0
+  var whole: Int64 := 0
+  if ms < 0 then whole := system::Trunc(ms - 0.5)
+  else whole := system::Trunc(ms + 0.5)
+  Result.Time := Int32(system::Abs(whole) % 86400000)
+  Result.Date := Int32(693594 + whole div 86400000)
+
+func TimeStampToDateTime(t: TTimeStamp): Double
+  Result := ComposeDateTime(Double(t.Date - 693594), t.Time / 86400000.0)
+
+func MSecsToTimeStamp(ms: Double): TTimeStamp
+  var whole := system::Trunc(ms)
+  Result.Date := Int32(whole div 86400000)
+  Result.Time := Int32(whole % 86400000)
+
+func TimeStampToMSecs(t: TTimeStamp): Double
+  Result := t.Time + Double(t.Date) * 86400000.0
+
+func DecodeDate(d: Double; ref year, month, day: UInt16)
+  var n: Int := DateTimeToTimeStamp(d).Date
+  year := 0
+  month := 0
+  day := 0
+  if n <= 0 then return
+  // days since 1/3/0000, in fourths of a day
+  var j: Int := (n + 306) * 4 - 1
+  var century := j div 146097
+  var rest := ((j % 146097) div 4) * 4 + 3
+  var y := century * 100 + rest div 1461
+  rest := ((rest % 1461) div 4) * 5 + 2
+  var m := rest div 153
+  day := (rest % 153) div 5 + 1
+  if m < 10 then m += 3
+  else
+    m -= 9
+    y += 1
+  year := y
+  month := m
+
+func DecodeDateFully(d: Double; ref year, month, day, dow: UInt16): Bool
+  DecodeDate(d, year, month, day)
+  dow := DayOfWeek(d)
+  Result := IsLeapYear(year)
+
+func DecodeTime(d: Double; ref hour, min, sec, msec: UInt16)
+  var t: Int := DateTimeToTimeStamp(d).Time
+  hour := t div 3600000
+  min  := (t div 60000) % 60
+  sec  := (t div 1000) % 60
+  msec := t % 1000
+
+func DateTimeToSystemTime(d: Double; ref st: TSystemTime)
+  DecodeDateFully(d, st.Year, st.Month, st.Day, st.DayOfWeek)
+  DecodeTime(d, st.Hour, st.Minute, st.Second, st.MilliSecond)
+  st.DayOfWeek := st.DayOfWeek - 1
+
+func SystemTimeToDateTime(st: TSystemTime): Double
+  Result := ComposeDateTime(EncodeDate(st.Year, st.Month, st.Day), EncodeTime(st.Hour, st.Minute, st.Second, st.MilliSecond))
+
+func GetLocalTime(ref st: TSystemTime)
+  DateTimeToSystemTime(system::Now(), st)
+
+func DayOfWeek(d: Double): Int32
+  Result := 1 + Int32((system::Trunc(d) - 1) % 7)
+  if Result <= 0 then Result += 7
+
+func IncAMonth(ref year, month, day: UInt16; months: Int32)
+  var m: Int := Int(year) * 12 + month - 1 + months
+  year := m div 12
+  month := m % 12 + 1
+  var last := _DaysIn(year, month)
+  if day > last then day := last
+
+func IncMonth(d: Double; months: Int32): Double
+  var y, m, day: UInt16
+  DecodeDate(d, y, m, day)
+  IncAMonth(y, m, day, months)
+  Result := ComposeDateTime(EncodeDate(y, m, day), d)
+
+func CurrentYear(): UInt16
+  var st: TSystemTime
+  GetLocalTime(st)
+  Result := st.Year
+
+func ReplaceTime(ref d: Double; time: Double)
+  d := ComposeDateTime(d, time)
+
+func ReplaceDate(ref d: Double; date: Double)
+  d := ComposeDateTime(date, d)
+
+func _Digits(v, width: Int): String
+  Result := system::IntToStr(v)
+  while Result.Len() < width do Result := '0' + Result
+
+func _DateText(ref fmt: String; d: Double; ref fs: TFormatSettings; depth: Int): String
+  var year, month, day, dow, hour, min, sec, msec: UInt16
+  DecodeDateFully(d, year, month, day, dow)
+  DecodeTime(d, hour, min, sec, msec)
+  var n := fmt.Len()
+  var upper := UpperCase(fmt)
+
+  // am/pm anywhere makes the hours those of a clock of 12
+  var clock12 := False
+  for (var k := 0; k < n; k += 1) do
+    if (fmt[k] = '"') or (fmt[k] = #39) then
+      var q := fmt[k]
+      k += 1
+      while (k < n) and (fmt[k] != q) do k += 1
+    elif upper[k] = 'A' then
+      if (upper.Slice(k, k + 3) = 'A/P') or (upper.Slice(k, k + 5) = 'AM/PM') or (upper.Slice(k, k + 4) = 'AMPM') then clock12 := True
+
+  var i := 0
+  var last := ' '
+  while i < n do
+    var c := upper[i]
+    var count := 1
+    if (c = '"') or (c = #39) then
+      var start := i + 1
+      i += 1
+      while (i < n) and (fmt[i] != c) do i += 1
+      if i > start then Result += fmt.Slice(start, i)
+      i += 1
+      continue
+    if c = '/' then Result += fs.DateSeparator
+    elif c = ':' then Result += fs.TimeSeparator
+    elif c = 'A' then
+      if upper.Slice(i, i + 3) = 'A/P' then
+        count := 3
+        if hour < 12 then Result += fmt[i]
+        else Result += fmt[i+2]
+      elif upper.Slice(i, i + 5) = 'AM/PM' then
+        count := 5
+        if hour < 12 then Result += fmt.Slice(i, i + 2)
+        else Result += fmt.Slice(i + 3, i + 5)
+      elif upper.Slice(i, i + 4) = 'AMPM' then
+        count := 4
+        if hour < 12 then Result += fs.TimeAMString
+        else Result += fs.TimePMString
+      else
+        raise new EConvertError('Illegal character in format string')
+    elif (c = 'Y') or (c = 'M') or (c = 'D') or (c = 'H') or (c = 'N') or (c = 'S') or (c = 'Z') or (c = 'T') or (c = 'C') or (c = 'F') then
+      while (i + count < n) and (upper[i+count] = c) do count += 1
+      switch c of
+        case 'Y':
+          if count > 2 then Result += _Digits(year, 4)
+          else Result += _Digits(year % 100, 2)
+        case 'M':
+          if last = 'H' then
+            if count = 1 then Result += _Digits(min, 0)
+            else Result += _Digits(min, 2)
+          elif count <= 2 then Result += _Digits(month, count)
+          elif count = 3 then Result += fs.ShortMonthNames[month]
+          else Result += fs.LongMonthNames[month]
+        case 'D':
+          if count <= 2 then Result += _Digits(day, count)
+          elif count = 3 then Result += fs.ShortDayNames[dow]
+          elif count = 4 then Result += fs.LongDayNames[dow]
+          elif count = 5 then Result += _DateText(fs.ShortDateFormat, d, fs, depth + 1)
+          else Result += _DateText(fs.LongDateFormat, d, fs, depth + 1)
+        case 'H':
+          var h: Int := hour
+          if clock12 then
+            h := h % 12
+            if h = 0 then h := 12
+          if count > 2 then Result += _Digits(h, 2)
+          else Result += _Digits(h, count)
+        case 'N': Result += _Digits(min, if(count = 1) 1 else 2)
+        case 'S': Result += _Digits(sec, if(count = 1) 1 else 2)
+        case 'Z': Result += _Digits(msec, if(count = 1) 1 else 3)
+        case 'T':
+          if count = 1 then Result += _DateText(fs.ShortTimeFormat, d, fs, depth + 1)
+          else Result += _DateText(fs.LongTimeFormat, d, fs, depth + 1)
+        case 'C', 'F':
+          if depth < 2 then
+            Result += _DateText(fs.ShortDateFormat, d, fs, depth + 1)
+            if (hour != 0) or (min != 0) or (sec != 0) or (c = 'F') then
+              Result += ' ' + _DateText(fs.LongTimeFormat, d, fs, depth + 1)
+      last := c
+    else Result += fmt[i]
+    i += count
+
+func FormatDateTime(fmt: String; d: Double; fs: TFormatSettings): String
+  Result := _DateText(fmt, d, fs, 0)
+func FormatDateTime(fmt: String; d: Double): String
+  Result := FormatDateTime(fmt, d, DefaultFormatSettings)
+func DateTimeToString(ref s: String; fmt: String; d: Double; fs: TFormatSettings)
+  s := FormatDateTime(fmt, d, fs)
+func DateTimeToString(ref s: String; fmt: String; d: Double)
+  s := FormatDateTime(fmt, d)
+func DateToStr(d: Double; fs: TFormatSettings): String
+  Result := FormatDateTime(fs.ShortDateFormat, d, fs)
+func DateToStr(d: Double): String
+  Result := DateToStr(d, DefaultFormatSettings)
+func TimeToStr(d: Double; fs: TFormatSettings): String
+  Result := FormatDateTime(fs.LongTimeFormat, d, fs)
+func TimeToStr(d: Double): String
+  Result := TimeToStr(d, DefaultFormatSettings)
+func DateTimeToStr(d: Double; fs: TFormatSettings; forceTimeIfZero: Bool): String
+  Result := FormatDateTime(if(forceTimeIfZero) 'f' else 'c', d, fs)
+func DateTimeToStr(d: Double; forceTimeIfZero: Bool): String
+  Result := DateTimeToStr(d, DefaultFormatSettings, forceTimeIfZero)
+
+func TryStrToDate(s: String; ref d: Double; fs: TFormatSettings; useFormat: String; separator: Char): Bool
+  if separator = #0 then separator := fs.DateSeparator
+  // the order of the parts in the format
+  var order := ''
+  var f := UpperCase(useFormat)
+  for (var i := 0; i < f.Len(); i += 1) do
+    if ((f[i] = 'Y') or (f[i] = 'M') or (f[i] = 'D')) and (_Find('' + f[i], order, 0) < 0) then order += f[i]
+  var parts: array of Int
+  var widths: array of Int
+  var t := Trim(s)
+  var width := 0
+  var v := 0
+  for (var i := 0; i <= t.Len(); i += 1) do
+    if (i < t.Len()) and (t[i] >= '0') and (t[i] <= '9') then
+      v := v * 10 + Ord(t[i]) - 48
+      width += 1
+      if width > 5 then return False
+    elif (i < t.Len()) and (t[i] = ' ') and (separator != ' ') then continue
+    elif (i = t.Len()) or (t[i] = separator) then
+      if width = 0 then return False
+      parts.Append(v)
+      widths.Append(width)
+      v := 0
+      width := 0
+    else return False
+  if (parts.Len() = 0) or (parts.Len() > 3) then return False
+
+  var now: TSystemTime
+  GetLocalTime(now)
+  var y: Int := now.Year
+  var m: Int := now.Month
+  var day: Int := parts[0]
+  var short := False
+  if parts.Len() = 3 then
+    for (var i := 0; i < order.Len(); i += 1) do
+      if i > 2 then break
+      if order[i] = 'Y' then
+        y := parts[i]
+        short := widths[i] <= 2
+      elif order[i] = 'M' then m := parts[i]
+      else day := parts[i]
+  elif parts.Len() = 2 then
+    var dayFirst := _Find('D', order, 0) < _Find('M', order, 0)
+    day := if(dayFirst) parts[0] else parts[1]
+    m   := if(dayFirst) parts[1] else parts[0]
+  if short then
+    // the century that puts it in the window
+    var from: Int := now.Year - fs.TwoDigitYearCenturyWindow
+    y += from div 100 * 100
+    if (fs.TwoDigitYearCenturyWindow > 0) and (y < from) then y += 100
+  Result := TryEncodeDate(y, m, day, d)
+
+func TryStrToDate(s: String; ref d: Double; fs: TFormatSettings): Bool
+  Result := TryStrToDate(s, d, fs, fs.ShortDateFormat, #0)
+func TryStrToDate(s: String; ref d: Double; useFormat: String; separator: Char): Bool
+  Result := TryStrToDate(s, d, DefaultFormatSettings, useFormat, separator)
+func TryStrToDate(s: String; ref d: Double): Bool
+  Result := TryStrToDate(s, d, DefaultFormatSettings)
+
+func TryStrToTime(s: String; ref d: Double; fs: TFormatSettings): Bool
+  var parts: array of Int
+  var half := 0      // 1 for am, 2 for pm
+  var pending := True // a number has to come
+  var i := 0
+  var n := s.Len()
+  while i < n do
+    var c := s[i]
+    if c = ' ' then
+      i += 1
+    elif (c >= '0') and (c <= '9') then
+      if (not pending) or (parts.Len() > 3) then return False
+      var v := 0
+      while (i < n) and (s[i] >= '0') and (s[i] <= '9') do
+        v := v * 10 + Ord(s[i]) - 48
+        if v > 999 then return False
+        i += 1
+      if (v > 99) and (parts.Len() < 3) then return False
+      parts.Append(v)
+      pending := False
+    elif c = fs.TimeSeparator then
+      if pending or (parts.Len() > 2) or ((half != 0) and (parts.Len() = 0)) then return False
+      pending := True
+      i += 1
+    elif c = fs.DecimalSeparator then
+      if pending or (parts.Len() != 3) then return False
+      pending := True
+      i += 1
+    else
+      if (half != 0) or (pending and (parts.Len() > 0)) then return False
+      var start := i
+      while (i < n) and (s[i] != ' ') and (s[i] != fs.TimeSeparator) and not ((s[i] >= '0') and (s[i] <= '9')) do i += 1
+      var word := s.Slice(start, i)
+      if SameText(word, fs.TimeAMString) or SameText(word, 'AM') then half := 1
+      elif SameText(word, fs.TimePMString) or SameText(word, 'PM') then half := 2
+      else return False
+  if pending or (parts.Len() = 0) then return False
+  while parts.Len() < 4 do parts.Append(0)
+  if (half != 0) and ((parts[0] > 12) or (parts[0] = 0)) then return False
+  if (half = 2) and (parts[0] != 12) then parts[0] := parts[0] + 12
+  if (half = 1) and (parts[0] = 12) then parts[0] := 0
+  Result := TryEncodeTime(parts[0], parts[1], parts[2], parts[3], d)
+
+func TryStrToTime(s: String; ref d: Double): Bool
+  Result := TryStrToTime(s, d, DefaultFormatSettings)
+
+func TryStrToDateTime(s: String; ref d: Double; fs: TFormatSettings): Bool
+  var t := Trim(s)
+  if t.Len() = 0 then return False
+  var i := 0
+  while (i < t.Len()) and (t[i] != ' ') and (t[i] != #9) do i += 1
+  var date := t.Slice(0, i)
+  if i >= t.Len() then
+    // one part: the time separator tells a time
+    if (fs.DateSeparator != fs.TimeSeparator) and (_Find('' + fs.TimeSeparator, date, 0) >= 0) then
+      return TryStrToTime(date, d, fs)
+    return TryStrToDate(date, d, fs) or TryStrToTime(date, d, fs)
+  var time := Trim(t.Slice(i))
+  if _Find('' + fs.TimeSeparator, date, 0) >= 0 then
+    if fs.DateSeparator != fs.TimeSeparator then return TryStrToTime(t, d, fs)
+  var a, b: Double
+  Result := TryStrToDate(date, a, fs) and TryStrToTime(time, b, fs)
+  if Result then d := ComposeDateTime(a, b)
+
+func TryStrToDateTime(s: String; ref d: Double): Bool
+  Result := TryStrToDateTime(s, d, DefaultFormatSettings)
+
+func _NotADate(s, what: String)
+  raise new EConvertError('"' + s + '" is not a valid ' + what)
+
+func StrToDate(s: String; fs: TFormatSettings): Double
+  if not TryStrToDate(s, Result, fs) then _NotADate(s, 'date format')
+func StrToDate(s: String): Double
+  Result := StrToDate(s, DefaultFormatSettings)
+func StrToDate(s, useFormat: String; separator: Char): Double
+  if not TryStrToDate(s, Result, useFormat, separator) then _NotADate(s, 'date format')
+func StrToTime(s: String; fs: TFormatSettings): Double
+  if not TryStrToTime(s, Result, fs) then _NotADate(s, 'time')
+func StrToTime(s: String): Double
+  Result := StrToTime(s, DefaultFormatSettings)
+func StrToDateTime(s: String; fs: TFormatSettings): Double
+  if not TryStrToDateTime(s, Result, fs) then _NotADate(s, 'date format')
+func StrToDateTime(s: String): Double
+  Result := StrToDateTime(s, DefaultFormatSettings)
+func StrToDateDef(s: String; def: Double): Double
+  if not TryStrToDate(s, Result) then Result := def
+func StrToTimeDef(s: String; def: Double): Double
+  if not TryStrToTime(s, Result) then Result := def
+func StrToDateTimeDef(s: String; def: Double; fs: TFormatSettings): Double
+  if not TryStrToDateTime(s, Result, fs) then Result := def
+func StrToDateTimeDef(s: String; def: Double): Double
+  if not TryStrToDateTime(s, Result) then Result := def
+
+func FileDateToDateTime(age: Int64): Double
+  Result := system::__FileDateToDateTime(age)
+func DateTimeToFileDate(d: Double): Int64
+  Result := system::__DateTimeToFileDate(d)
+func GetTickCount64(): UInt64
+  Result := UInt64(system::GetTickCount())
+func GetTickCount(): UInt32
+  Result := UInt32(system::GetTickCount() and $FFFFFFFF)
+func GetLocalTimeOffset(): Int32
+  Result := Int32(system::__LocalTimeOffset())
+func UniversalTimeToLocal(utc: Double): Double
+  Result := utc - system::__LocalTimeOffset() / 1440.0
+func LocalTimeToUniversal(local: Double): Double
+  Result := local + system::__LocalTimeOffset() / 1440.0
+
+// -- file names ----------------------------------------------------------------
+func _IsSep(c: Char): Bool
+  Result := (c = '/') or (c = '\')
+
+// the character before the name: a separator, or the drive's colon
+func _IsEnd(c: Char): Bool
+  Result := (c = '/') or (c = '\') or ((c = ':') and (PathDelim = '\'))
+
+func _NameStart(ref name: String): Int
+  Result := name.Len()
+  while (Result > 0) and not _IsEnd(name[Result-1]) do Result -= 1
+
+// where the extension starts, or the end of the name. A dot in front (.git)
+// starts a name, not an extension
+func _ExtStart(ref name: String): Int
+  var first := _NameStart(name)
+  for (var i := name.Len() - 1; i > first; i -= 1) do
+    if name[i] = '.' then return i
+  Result := name.Len()
+
+func ChangeFileExt(name, ext: String): String
+  var idx := _ExtStart(name)
+  if idx = 0 then return ext
+  Result := name.Slice(0, idx) + ext
+
+func ExtractFileExt(name: String): String
+  var idx := _ExtStart(name)
+  if idx < name.Len() then Result := name.Slice(idx)
+
+func ExtractFilePath(name: String): String
+  var idx := _NameStart(name)
+  if idx > 0 then Result := name.Slice(0, idx)
+
+func ExtractFileDir(name: String): String
+  var idx := _NameStart(name)
+  if (idx > 1) and _IsSep(name[idx-1]) and not _IsEnd(name[idx-2]) then idx -= 1
+  if idx > 0 then Result := name.Slice(0, idx)
+
+func ExtractFileName(name: String): String
+  var idx := _NameStart(name)
+  if idx < name.Len() then Result := name.Slice(idx)
+
+func ExtractFileDrive(name: String): String
+  if name.Len() < 2 then return ''
+  if (name[1] = ':') and (PathDelim = '\') then return name.Slice(0, 2)
+  if _IsSep(name[0]) and _IsSep(name[1]) then
+    // \\host\share
+    var i := 2
+    var parts := 0
+    while i < name.Len() do
+      if _IsSep(name[i]) then parts += 1
+      if parts = 2 then break
+      i += 1
+    return name.Slice(0, i)
+  Result := ''
+
+func SetDirSeparators(name: String): String
+  Result := name.Copy()
+  for (var i := 0; i < Result.Len(); i += 1) do
+    if _IsSep(Result[i]) then Result[i] := PathDelim
+
+func DoDirSeparators(ref name: String)
+  name := SetDirSeparators(name)
+
+func ExpandFileName(name: String): String
+  var full := SetDirSeparators(name)
+  var drive := ExtractFileDrive(full)
+  if drive != '' then full := full.Slice(drive.Len())
+  if (full = '') or (full[0] != PathDelim) then
+    full := IncludeTrailingPathDelimiter(GetCurrentDir()) + full
+    if drive = '' then
+      drive := ExtractFileDrive(full)
+      if drive != '' then full := full.Slice(drive.Len())
+  // take out the . and .. parts
+  var parts: TStringArray
+  var i := 0
+  while i < full.Len() do
+    var start := i
+    while (i < full.Len()) and (full[i] != PathDelim) do i += 1
+    var part := ''
+    if i > start then part := full.Slice(start, i)
+    i += 1
+    if (part = '') or (part = '.') then continue
+    if part = '..' then
+      if parts.Len() > 0 then parts.SetLen(parts.Len() - 1)
+      continue
+    parts.Append(part)
+  Result := drive
+  for (var k := 0; k < parts.Len(); k += 1) do Result += PathDelim + parts[k]
+  if (parts.Len() = 0) or ((full.Len() > 0) and (full[full.Len()-1] = PathDelim)) then Result += PathDelim
+
+func ExpandUNCFileName(name: String): String
+  Result := ExpandFileName(name)
+
+func _Dirs(path: String): TStringArray
+  var i := 0
+  while i < path.Len() do
+    var start := i
+    while (i < path.Len()) and not _IsSep(path[i]) do i += 1
+    if i > start then Result.Append(path.Slice(start, i))
+    i += 1
+
+func ExtractRelativePath(base, dest: String): String
+  if not SameText(ExtractFileDrive(base), ExtractFileDrive(dest)) then return dest
+  var a := _Dirs(ExtractFilePath(base))
+  var b := _Dirs(ExtractFilePath(dest))
+  var same := 0
+  while (same < a.Len()) and (same < b.Len()) and SameText(a[same], b[same]) do same += 1
+  for (var i := same; i < a.Len(); i += 1) do Result += '..' + PathDelim
+  for (var i := same; i < b.Len(); i += 1) do Result += b[i] + PathDelim
+  Result += ExtractFileName(dest)
+
+func IsPathDelimiter(path: String; index: Int32): Bool
+  Result := (index > 0) and (index <= path.Len()) and _IsSep(path[index-1])
+
+func IncludeTrailingPathDelimiter(path: String): String
+  Result := path
+  if (path.Len() = 0) or not _IsSep(path[path.Len()-1]) then Result += PathDelim
+
+func ExcludeTrailingPathDelimiter(path: String): String
+  var n := path.Len()
+  if (n > 0) and _IsSep(path[n-1]) then
+    if n = 1 then return ''
+    return path.Slice(0, n - 1)
+  Result := path
+
+func IncludeTrailingBackslash(path: String): String
+  Result := IncludeTrailingPathDelimiter(path)
+func ExcludeTrailingBackslash(path: String): String
+  Result := ExcludeTrailingPathDelimiter(path)
+
+func IncludeLeadingPathDelimiter(path: String): String
+  Result := path
+  if (path.Len() = 0) or not _IsSep(path[0]) then Result := PathDelim + path
+
+func ExcludeLeadingPathDelimiter(path: String): String
+  Result := path
+  if (path.Len() > 0) and _IsSep(path[0]) then
+    Result := if(path.Len() = 1) '' else path.Slice(1)
+
+func ConcatPaths(paths: array of String): String
+  if paths.Len() = 0 then return ''
+  Result := paths[0]
+  for (var i := 1; i < paths.Len(); i += 1) do
+    if (i < paths.Len() - 1) or (paths[i] != '') then
+      Result := IncludeTrailingPathDelimiter(Result) + ExcludeLeadingPathDelimiter(paths[i])
+
+func CompareFileName(a, b: String): Int32
+  if PathDelim = '\' then return CompareText(a, b)
+  Result := CompareStr(a, b)
+func AnsiCompareFileName(a, b: String): Int32
+  Result := CompareFileName(a, b)
+func SameFileName(a, b: String): Bool
+  Result := CompareFileName(a, b) = 0
+
+// -- files and folders ---------------------------------------------------------
+func FileOpen(name: String; mode: Int32): Int64
+  Result := system::__FileOpen(name, mode)
+func FileCreate(name: String): Int64
+  Result := system::__FileCreate(name)
+func FileCreate(name: String; rights: Int32): Int64
+  Result := system::__FileCreate(name)
+func FileCreate(name: String; share, rights: Int32): Int64
+  Result := system::__FileCreate(name)
+func FileRead(handle: Int64; ref buffer: UInt8; count: Int64): Int64
+  Result := system::__FileRead(handle, system::Addr(buffer), count)
+func FileWrite(handle: Int64; ref buffer: UInt8; count: Int64): Int64
+  Result := system::__FileWrite(handle, system::Addr(buffer), count)
+func FileRead(handle: Int64; buffer: Pointer; count: Int64): Int64
+  Result := system::__FileRead(handle, buffer, count)
+func FileWrite(handle: Int64; buffer: Pointer; count: Int64): Int64
+  Result := system::__FileWrite(handle, buffer, count)
+func FileSeek(handle, offset: Int64; origin: Int32): Int64
+  Result := system::__FileSeek(handle, offset, origin)
+func FileClose(handle: Int64)
+  system::__FileClose(handle)
+func FileTruncate(handle, size: Int64): Bool
+  Result := system::__FileTruncate(handle, size)
+func FileAge(name: String): Int64
+  Result := system::__FileAge(name)
+func FileAge(name: String; ref d: Double): Bool
+  var age := system::__FileAge(name)
+  Result := age != -1
+  if Result then d := FileDateToDateTime(age)
+func FileSetDate(name: String; age: Int64): Int64
+  Result := system::__FileSetDate(name, age)
+
+func FileGetAttr(name: String): Int32
+  var found: TSearchRec
+  Result := -1
+  if FindFirst(ExcludeTrailingPathDelimiter(name), faAnyFile, found) = 0 then Result := found.Attr
+  FindClose(found)
+
+func FileIsReadOnly(name: String): Bool
+  var attr := FileGetAttr(name)
+  Result := (attr != -1) and ((attr and faReadOnly) != 0)
+
+func FileSize(name: String): Int64
+  Result := system::GetFileSize(name)
+
+func RenameFile(old, new_: String): Bool
+  Result := system::__RenameFile(old, new_)
+func CreateDir(path: String): Bool
+  Result := system::__CreateDir(path)
+func RemoveDir(path: String): Bool
+  Result := system::__RemoveDir(path)
+
+func ForceDirectories(path: String): Bool
+  if path = '' then return False
+  var dir := ExcludeTrailingPathDelimiter(path)
+  if (dir = '') or system::DirectoryExists(dir) then return True
+  var parent := ExtractFileDir(dir)
+  if (parent != '') and (parent != dir) and not ForceDirectories(parent) then return False
+  Result := CreateDir(dir)
+
+func GetCurrentDir(): String
+  Result := system::__GetCurrentDir()
+func SetCurrentDir(path: String): Bool
+  Result := system::__SetCurrentDir(path)
+
+func FindFirst(mask: String; attr: Int32; ref found: TSearchRec): Int32
+  found := Default(TSearchRec)
+  // of the kinds that only come when they are asked for, those that are not
+  found.ExcludeAttr := (not attr) and (faHidden or faSysFile or faVolumeId or faDirectory)
+  var list := system::__ListDir(mask)
+  var start := 0
+  for (var i := 0; i < list.Len(); i += 1) do
+    if list[i] = #0 then
+      found.FFound.Append(if(i > start) list.Slice(start, i) else '')
+      start := i + 1
+  found.FindHandle := 1
+  Result := FindNext(found)
+
+func FindNext(ref found: TSearchRec): Int32
+  while found.FNext + 3 < found.FFound.Len() do
+    var i := found.FNext
+    found.FNext := i + 4
+    found.Name := found.FFound[i]
+    found.Attr := Int32(system::StrToInt(found.FFound[i+1]))
+    found.Size := system::StrToInt64(found.FFound[i+2])
+    found.Time := system::StrToInt64(found.FFound[i+3])
+    if (found.Attr and found.ExcludeAttr) = 0 then return 0
+  Result := -1
+
+func FindClose(ref found: TSearchRec)
+  found.FFound.SetLen(0)
+  found.FNext := 0
+  found.FindHandle := 0
+
+func FileSearch(name, dirs: String; implicitCurrentDir: Bool): String
+  if implicitCurrentDir and system::FileExists(name) then return name
+  var i := 0
+  while i < dirs.Len() do
+    var start := i
+    while (i < dirs.Len()) and (dirs[i] != PathSep) do i += 1
+    if i > start then
+      Result := IncludeTrailingPathDelimiter(dirs.Slice(start, i)) + name
+      if system::FileExists(Result) then return Result
+    i += 1
+  Result := ''
+
+func GetTempDir(global: Bool): String
+  for var name in ['TEMP', 'TMP', 'TMPDIR'] do
+    Result := GetEnvironmentVariable(name)
+    if Result != '' then return IncludeTrailingPathDelimiter(Result)
+  Result := if(PathDelim = '\') 'C:\Windows\Temp\' else '/tmp/'
+
+func GetTempFileName(dir, prefix: String): String
+  if dir = '' then dir := GetTempDir()
+  if prefix = '' then prefix := 'TMP'
+  for (var i := 0; i < 100000; i += 1) do
+    Result := IncludeTrailingPathDelimiter(dir) + prefix + _Digits(i, 5) + '.tmp'
+    if not (system::FileExists(Result) or system::DirectoryExists(Result)) then return Result
+
+func GetTempFileName(): String
+  Result := GetTempFileName('', '')
+
+func GetUserDir(): String
+  Result := GetEnvironmentVariable(if(PathDelim = '\') 'USERPROFILE' else 'HOME')
+  if Result != '' then Result := IncludeTrailingPathDelimiter(Result)
+
+// -- the program and its surroundings ------------------------------------------
+func GetEnvironmentVariable(name: String): String
+  Result := system::__GetEnv(name)
+func GetProcessID(): Int32
+  Result := Int32(system::__GetProcessID())
+func GetLastOSError(): Int32
+  Result := Int32(system::__GetLastOSError())
+func SysErrorMessage(code: Int32): String
+  Result := system::__SysErrorMessage(code)
+
+func RaiseLastOSError(code: Int32)
+  var e: EOSError
+  if code = 0 then e := new EOSError('An unknown OS error has occurred')
+  else e := new EOSError('System error, (OS Code ' + system::IntToStr(code) + '):' + LineEnding + SysErrorMessage(code))
+  e.ErrorCode := code
+  raise e
+
+func RaiseLastOSError()
+  RaiseLastOSError(GetLastOSError())
+
+func ApplicationName(): String
+  Result := ChangeFileExt(ExtractFileName(ParamStr(0)), '')
+
+func Abort()
+  raise new EAbort('Operation aborted')
+
+func Beep()
+  system::__WriteNoLn(#7)
+
+func ExceptionErrorMessage(e: Exception): String
+  Result := 'Exception class: ' + e.ClassName() + LineEnding + 'Message: ' + e.Message
+
+func FreeAndNil<T>(ref obj: T)
+  obj := nil
+
+func GetLocaleFormatSettings(locale: Int32; ref fs: TFormatSettings)
+  fs := DefaultFormatSettings
+
+// -- string methods ------------------------------------------------------------
+func string.IsEmpty(): Bool
+  Result := self.Len() = 0
+
+func string.StartsWith(value: String): Bool
+  var n := value.Len()
+  if n > self.Len() then return False
+  for (var i := 0; i < n; i += 1) do
+    if self[i] != value[i] then return False
+  Result := True
+
+func string.StartsWith(value: String; ignoreCase: Bool): Bool
+  if ignoreCase then return LowerCase(self).StartsWith(LowerCase(value))
+  Result := self.StartsWith(value)
+
+func string.EndsWith(value: String): Bool
+  var n := value.Len()
+  var idx := self.Len() - n
+  if idx < 0 then return False
+  for (var i := 0; i < n; i += 1) do
+    if self[idx+i] != value[i] then return False
+  Result := True
+
+func string.EndsWith(value: String; ignoreCase: Bool): Bool
+  if ignoreCase then return LowerCase(self).EndsWith(LowerCase(value))
+  Result := self.EndsWith(value)
+
+func string.Contains(value: String): Bool
+  Result := _Find(value, self, 0) >= 0
+func string.IndexOf(value: String): Int
+  Result := _Find(value, self, 0)
+func string.IndexOf(value: String; start: Int): Int
+  Result := _Find(value, self, start)
+
+func string.LastIndexOf(value: String): Int
+  Result := -1
+  var idx := _Find(value, self, 0)
+  while idx >= 0 do
+    Result := idx
+    idx := _Find(value, self, idx + 1)
+
+func string.IndexOfAny(chars: array of Char): Int
+  for (var i := 0; i < self.Len(); i += 1) do
+    for (var k := 0; k < chars.Len(); k += 1) do
+      if self[i] = chars[k] then return i
+  Result := -1
+
+func string.CountChar(c: Char): Int
+  for (var i := 0; i < self.Len(); i += 1) do
+    if self[i] = c then Result += 1
+
+func string.Substring(start, count: Int): String
+  if start < 0 then start := 0
+  if (count <= 0) or (start >= self.Len()) then return ''
+  if count > self.Len() - start then count := self.Len() - start
+  Result := self.Slice(start, start + count)
+
+func string.Substring(start: Int): String
+  Result := self.Substring(start, self.Len())
+
+func string.Remove(start, count: Int): String
+  Result := self.Substring(0, start) + self.Substring(start + count)
+func string.Remove(start: Int): String
+  Result := self.Substring(0, start)
+
+func string.Trim(): String
+  Result := Trim(self)
+func string.TrimLeft(): String
+  Result := TrimLeft(self)
+func string.TrimRight(): String
+  Result := TrimRight(self)
+func string.ToLower(): String
+  Result := LowerCase(self)
+func string.ToUpper(): String
+  Result := UpperCase(self)
+
+func string.PadLeft(width: Int; c: Char): String
+  Result := self
+  if width > self.Len() then Result := StringOfChar(c, width - self.Len()) + self
+func string.PadLeft(width: Int): String
+  Result := self.PadLeft(width, #32)
+func string.PadRight(width: Int; c: Char): String
+  Result := self
+  if width > self.Len() then Result := self + StringOfChar(c, width - self.Len())
+func string.PadRight(width: Int): String
+  Result := self.PadRight(width, #32)
+
+func string.QuotedString(): String
+  Result := QuotedStr(self)
+func string.QuotedString(quote: Char): String
+  Result := AnsiQuotedStr(self, quote)
+func string.DeQuotedString(): String
+  Result := AnsiDequotedStr(self, #39)
+func string.DeQuotedString(quote: Char): String
+  Result := AnsiDequotedStr(self, quote)
+
+func string.Replace(old, new_: String; flags: TReplaceFlags): String
+  Result := StringReplace(self, old, new_, flags)
+func string.Replace(old, new_: String): String
+  Result := StringReplace(self, old, new_, [rfReplaceAll])
+
+// at each place one of the separators starts: the first that fits wins
+func string.Split(separators: array of String): TStringArray
+  var start := 0
+  var i := 0
+  while i < self.Len() do
+    var hit := 0
+    for (var k := 0; k < separators.Len(); k += 1) do
+      var n := separators[k].Len()
+      if (n > 0) and (i + n <= self.Len()) then
+        var j := 0
+        while (j < n) and (self[i+j] = separators[k][j]) do j += 1
+        if j = n then
+          hit := n
+          break
+    if hit > 0 then
+      Result.Append(self.Substring(start, i - start))
+      i += hit
+      start := i
+    else i += 1
+  Result.Append(self.Substring(start))
+
+func string.Split(separators: array of String; options: TStringSplitOptions): TStringArray
+  var all := self.Split(separators)
+  if options = None then return all
+  for (var i := 0; i < all.Len(); i += 1) do
+    if (all[i] != '') or ((options = ExcludeLastEmpty) and (i < all.Len() - 1)) then Result.Append(all[i])
+
+func string.Split(separators: array of Char): TStringArray
+  var names: array of String
+  for (var i := 0; i < separators.Len(); i += 1) do names.Append('' + separators[i])
+  Result := self.Split(names)
+
+func string.Split(separator: String): TStringArray
+  Result := self.Split([separator])
+
+
+func string.CompareTo(other: String): Int32
+  Result := CompareStr(self, other)
+func string.ToInteger(): Int32
+  Result := StrToInt(self)
+func string.ToInt64(): Int64
+  Result := StrToInt64(self)
+func string.ToBoolean(): Bool
+  Result := StrToBool(self)
+func string.ToDouble(): Double
+  Result := StrToFloat(self)
+func string.ToExtended(): Double
+  Result := StrToFloat(self)
+func string.ToSingle(): Single
+  Result := StrToFloat(self)
+func string.ToCharArray(): TCharArray
+  for (var i := 0; i < self.Len(); i += 1) do Result.Append(self[i])
+func Bool.ToString(): String
+  Result := BoolToStr(self, True)
+
+// -- more on strings -----------------------------------------------------------
+func LeftStr(s: String; count: Int32): String
+  if count <= 0 then return ''
+  if count >= s.Len() then return s
+  Result := s.Slice(0, count)
+
+func RightStr(s: String; count: Int32): String
+  if count <= 0 then return ''
+  if count >= s.Len() then return s
+  Result := s.Slice(s.Len() - count)
+
+func AssignStr(ref dest: String; s: String)
+  dest := s
+
+func NewStr(s: String): PString
+  if s = '' then return nil
+  Result := PString(system::AllocMem(SizeOf(String)))
+  Result^ := s
+
+func DisposeStr(p: PString)
+  if p = nil then return
+  p^ := ''
+  system::FreeMem(p)
+
+func StringOf(bytes: TBytes): String
+  Result.SetLen(bytes.Len())
+  for (var i := 0; i < bytes.Len(); i += 1) do Result[i] := Chr(bytes[i])
+
+func BytesOf(s: String): TBytes
+  Result.SetLen(s.Len())
+  for (var i := 0; i < s.Len(); i += 1) do Result[i] := Ord(s[i])
+
+func WideStringOf(bytes: TBytes): String
+  Result := TEncoding.Unicode().GetString(bytes)
+
+func WideBytesOf(s: String): TBytes
+  Result := TEncoding.Unicode().GetBytes(s)
+
+func ByteLength(s: String): Int32
+  Result := s.Len()
+
+func IsLeadChar(c: Char): Bool
+  Result := False
+
+func ByteToCharLen(s: String; maxLen: Int32): Int32
+  Result := if(s.Len() < maxLen) s.Len() else maxLen
+func CharToByteLen(s: String; maxLen: Int32): Int32
+  Result := if(s.Len() < maxLen) s.Len() else maxLen
+func ByteToCharIndex(s: String; index: Int32): Int32
+  Result := index
+
+func AnsiPos(sub, s: String): Int32
+  Result := Pos(sub, s)
+
+func AnsiLastChar(s: String): PChar
+  if s.Len() = 0 then return nil
+  Result := Addr(s[s.Len() - 1])
+
+func AnsiLowerCaseFileName(s: String): String
+  Result := AnsiLowerCase(s)
+func AnsiUpperCaseFileName(s: String): String
+  Result := AnsiUpperCase(s)
+
+// the quoted text at src, which moves past it; '' when it starts with no quote
+func AnsiExtractQuotedStr(ref src: PChar; quote: Char): String
+  if (src = nil) or (src^ != quote) then return ''
+  src += 1
+  while src^ != #0 do
+    if src^ = quote then
+      src += 1
+      if src^ != quote then return Result
+    Result += src^
+    src += 1
+
+func HashName(name: PChar): UInt32
+  while name^ != #0 do
+    Result := ((Result shl 5) or (Result shr 27)) xor Ord(system::UpperCase('' + name^)[0])
+    name += 1
+
+func LoadStr(ident: Int32): String
+  Result := ''
+
+func FmtLoadStr(ident: Int32; args: array of TVarRec): String
+  Result := ''
+
+// Reads values out of s by a format like that of Format; gives how many
+func SScanf(s, fmt: String; pointers: array of Pointer): Int32
+  var i := 0
+  var f := 0
+  while f < fmt.Len() do
+    if fmt[f] != '%' then
+      if Ord(fmt[f]) <= 32 then
+        while (i < s.Len()) and (Ord(s[i]) <= 32) do i += 1
+      else
+        if (i >= s.Len()) or (s[i] != fmt[f]) then return Result
+        i += 1
+      f += 1
+      continue
+    f += 1
+    var width := 0
+    while (f < fmt.Len()) and (fmt[f] >= '0') and (fmt[f] <= '9') do
+      width := width * 10 + Ord(fmt[f]) - 48
+      f += 1
+    if f >= fmt.Len() then return Result
+    var kind := LowerCase(fmt[f])
+    f += 1
+    if Result >= pointers.Len() then return Result
+    if kind != 'c' then
+      while (i < s.Len()) and (Ord(s[i]) <= 32) do i += 1
+    if width = 0 then width := if(kind = 'c') 1 else s.Len()
+    var start := i
+    while (i < s.Len()) and (i - start < width) do
+      var c := s[i]
+      var fits := kind = 'c'
+      if kind = 's' then fits := Ord(c) > 32
+      if (kind = 'd') or (kind = 'f') then fits := ((c >= '0') and (c <= '9')) or (c = '-') or (c = '+')
+      if (kind = 'f') and not fits then fits := (c = '.') or (c = 'e') or (c = 'E')
+      if kind = 'x' then fits := ((c >= '0') and (c <= '9')) or ((c >= 'a') and (c <= 'f')) or ((c >= 'A') and (c <= 'F'))
+      if not fits then break
+      i += 1
+    var text := s.Slice(start, i)
+    if text = '' then return Result
+    if kind = 'd' then
+      var n: Int64
+      if not TryStrToInt64(text, n) then return Result
+      PInt32(pointers[Result])^ := Int32(n)
+    elif kind = 'x' then
+      PInt32(pointers[Result])^ := Int32(StrToInt64('$' + text))
+    elif kind = 'f' then
+      var d: Double
+      if not TryStrToFloat(text, d) then return Result
+      PDouble(pointers[Result])^ := d
+    elif kind = 's' then PString(pointers[Result])^ := text
+    elif kind = 'c' then PChar(pointers[Result])^ := text[0]
+    else return Result
+    Result += 1
+
+// -- more on PChar -------------------------------------------------------------
+func StrLower(p: PChar): PChar
+  Result := p
+  while p^ != #0 do
+    p^ := LowerCase(p^)
+    p += 1
+
+func StrUpper(p: PChar): PChar
+  Result := p
+  while p^ != #0 do
+    p^ := UpCase(p^)
+    p += 1
+
+// copies source, and gives the end of the copy
+func StrECopy(dest, source: PChar): PChar
+  StrCopy(dest, source)
+  Result := StrEnd(dest)
+
+func StrLCat(dest, source: PChar; maxLen: Int): PChar
+  var n := StrLen(dest)
+  if n < maxLen then StrLCopy(dest + n, source, maxLen - n)
+  Result := dest
+
+func StrBufSize(p: PChar): UInt32
+  Result := StrLen(p) + 1
+
+func StrIPos(p, sub: PChar): PChar
+  var n := StrLen(sub)
+  if n = 0 then return nil
+  while p^ != #0 do
+    if StrLIComp(p, sub, n) = 0 then return p
+    p += 1
+  Result := nil
+
+func StrByteType(p: PChar; index: Int): TMbcsByteType
+  Result := mbSingleByte
+func StrCharLength(p: PChar): Int
+  Result := if(p^ = #0) 0 else 1
+func StrNextChar(p: PChar): PChar
+  Result := p + 1
+
+func AnsiStrComp(a, b: PChar): Int32
+  Result := AnsiCompareStr(StrPas(a), StrPas(b))
+func AnsiStrIComp(a, b: PChar): Int32
+  Result := AnsiCompareText(StrPas(a), StrPas(b))
+func AnsiStrLComp(a, b: PChar; n: Int): Int32
+  Result := StrLComp(a, b, n)
+func AnsiStrLIComp(a, b: PChar; n: Int): Int32
+  Result := StrLIComp(a, b, n)
+func AnsiStrLower(p: PChar): PChar
+  Result := StrLower(p)
+func AnsiStrUpper(p: PChar): PChar
+  Result := StrUpper(p)
+func AnsiStrPos(p, sub: PChar): PChar
+  Result := StrPos(p, sub)
+func AnsiStrScan(p: PChar; c: Char): PChar
+  Result := StrScan(p, c)
+func AnsiStrRScan(p: PChar; c: Char): PChar
+  Result := StrRScan(p, c)
+func AnsiStrLastChar(p: PChar): PChar
+  if StrLen(p) = 0 then return nil
+  Result := StrEnd(p) - 1
+
+func WideStrAlloc(size: UInt32): PWideChar
+  Result := PWideChar(system::AllocMem(size * 2))
+
+// Formats into a buffer: what fits, and a #0 where the text ends
+func StrFmt(buffer, fmt: PChar; args: array of TVarRec): PChar
+  Result := StrPCopy(buffer, Format(StrPas(fmt), args))
+func StrFmt(buffer, fmt: PChar; args: array of TVarRec; fs: TFormatSettings): PChar
+  Result := StrPCopy(buffer, Format(StrPas(fmt), args, fs))
+func StrLFmt(buffer: PChar; maxLen: UInt32; fmt: PChar; args: array of TVarRec): PChar
+  Result := StrPLCopy(buffer, Format(StrPas(fmt), args), maxLen)
+func StrLFmt(buffer: PChar; maxLen: UInt32; fmt: PChar; args: array of TVarRec; fs: TFormatSettings): PChar
+  Result := StrPLCopy(buffer, Format(StrPas(fmt), args, fs), maxLen)
+
+// (without the #0; gives the characters written)
+func _IntoBuffer(buffer: PChar; bufLen: Int; text: String): Int
+  Result := if(text.Len() < bufLen) text.Len() else bufLen
+  for (var i := 0; i < Result; i += 1) do buffer[i] := text[i]
+
+func FormatBuf(ref buffer: Char; bufLen: UInt32; fmt: String; fmtLen: UInt32; args: array of TVarRec): UInt32
+  Result := _IntoBuffer(Addr(buffer), bufLen, Format(LeftStr(fmt, fmtLen), args))
+func FormatBuf(ref buffer: Char; bufLen: UInt32; fmt: String; fmtLen: UInt32; args: array of TVarRec; fs: TFormatSettings): UInt32
+  Result := _IntoBuffer(Addr(buffer), bufLen, Format(LeftStr(fmt, fmtLen), args, fs))
+
+func WideFmtStr(ref s: String; fmt: String; args: array of TVarRec)
+  s := Format(fmt, args)
+func UnicodeFmtStr(ref s: String; fmt: String; args: array of TVarRec)
+  s := Format(fmt, args)
+
+// -- more on numbers -----------------------------------------------------------
+func BCDToInt(value: Int32): Int32
+  var scale := 1
+  while value > 0 do
+    Result += (value and 15) * scale
+    scale *= 10
+    value := value shr 4
+
+func FloatToText(buffer: PChar; value: Double; format: TFloatFormat; precision, digits: Int32): Int32
+  Result := _IntoBuffer(buffer, 1000, FloatToStrF(value, format, precision, digits))
+func FloatToText(buffer: PChar; value: Double; format: TFloatFormat; precision, digits: Int32; fs: TFormatSettings): Int32
+  Result := _IntoBuffer(buffer, 1000, FloatToStrF(value, format, precision, digits, fs))
+func FloatToTextFmt(buffer: PChar; value: Double; format: PChar): Int32
+  Result := _IntoBuffer(buffer, 1000, FormatFloat(StrPas(format), value))
+func FloatToTextFmt(buffer: PChar; value: Double; format: PChar; fs: TFormatSettings): Int32
+  Result := _IntoBuffer(buffer, 1000, FormatFloat(StrPas(format), value, fs))
+
+func TextToFloat(buffer: PChar; ref value: Double): Bool
+  Result := TryStrToFloat(StrPas(buffer), value)
+func TextToFloat(buffer: PChar; ref value: Double; fs: TFormatSettings): Bool
+  Result := TryStrToFloat(StrPas(buffer), value, fs)
+
+// value as digits and a decimal exponent: 0.Digits * 10^Exponent
+func FloatToDecimal(ref rec: TFloatRec; value: Double; precision, decimals: Int32)
+  if precision > 15 then precision := 15
+  var s := FloatToStrF(system::Abs(value), ffExponent, precision, 0)
+  var e := s.IndexOf('E')
+  rec.Negative := value < 0
+  rec.Exponent := if(value = 0) 0 else StrToInt(s.Slice(e + 1)) + 1
+  var digits := StringReplace(s.Slice(0, e), '' + DefaultFormatSettings.DecimalSeparator, '', [])
+  var keep := rec.Exponent + decimals
+  if keep < digits.Len() then
+    var rounded := FloatToStrF(system::Abs(value), ffFixed, precision, decimals)
+    digits := StringReplace(rounded, '' + DefaultFormatSettings.DecimalSeparator, '', [])
+    while (digits.Len() > 0) and (digits[0] = '0') do digits := digits.Slice(1)
+    var whole := rounded.IndexOf(DefaultFormatSettings.DecimalSeparator)
+    if whole < 0 then whole := rounded.Len()
+    if rounded[0] != '0' then rec.Exponent := whole
+  while (digits.Len() > 0) and (digits[digits.Len()-1] = '0') do digits := digits.Slice(0, digits.Len() - 1)
+  for (var i := 0; i < 19; i += 1) do
+    rec.Digits[i] := if(i < digits.Len()) digits[i] else #0
+
+func FloatToDateTime(value: Double): Double
+  if (value < MinDateTime) or (value > MaxDateTime) then
+    raise new EConvertError('"' + FloatToStr(value) + '" is not a valid date/time value')
+  Result := value
+
+func TryFloatToCurr(value: Double; ref c: Double): Bool
+  Result := (value >= MinCurrency) and (value <= MaxCurrency)
+  if Result then c := system::Round(value * 10000) / 10000.0
+
+func FloatToCurr(value: Double): Double
+  if not TryFloatToCurr(value, Result) then
+    raise new EConvertError('"' + FloatToStr(value) + '" is not a valid currency value')
+
+property WordRec.Bytes(index: Int32): UInt8
+  Result := if(index = 0) self.Lo else self.Hi
+property WordRec.Bytes(index: Int32; value: UInt8)
+  if index = 0 then self.Lo := value
+  else self.Hi := value
+property LongRec.Bytes(index: Int32): UInt8
+  Result := PUInt8(Addr(self.Lo))[index]
+property LongRec.Bytes(index: Int32; value: UInt8)
+  PUInt8(Addr(self.Lo))[index] := value
+property Int64Rec.Bytes(index: Int32): UInt8
+  Result := PUInt8(Addr(self.Lo))[index]
+property Int64Rec.Bytes(index: Int32; value: UInt8)
+  PUInt8(Addr(self.Lo))[index] := value
+property Int64Rec.Words(index: Int32): UInt16
+  Result := PUInt16(Addr(self.Lo))[index]
+property Int64Rec.Words(index: Int32; value: UInt16)
+  PUInt16(Addr(self.Lo))[index] := value
+
+// -- GUIDs ---------------------------------------------------------------------
+func CreateGUID(ref guid: TGUID): Int32
+  guid.D1 := UInt32(system::RandInt(0, $FFFFFFFF))
+  guid.D2 := UInt16(system::RandInt(0, $FFFF))
+  guid.D3 := UInt16(system::RandInt(0, $FFF)) or $4000
+  for (var i := 0; i < 8; i += 1) do guid.D4[i] := UInt8(system::RandInt(0, 255))
+  guid.D4[0] := (guid.D4[0] and $3F) or $80
+  Result := 0
+
+func GuidCase(guid: TGUID; list: array of TGUID): Int32
+  for (var i := list.Len() - 1; i >= 0; i -= 1) do
+    if IsEqualGUID(guid, list[i]) then return i
+  Result := -1
+
+@static func TGUID.NewGuid(): TGUID
+  CreateGUID(Result)
+@static func TGUID.Create(s: String): TGUID
+  Result := StringToGUID(s)
+@static func TGUID.Empty(): TGUID
+  Result := GUID_NULL
+func TGUID.ToString(): String
+  Result := GUIDToString(self)
+
+// -- encodings -----------------------------------------------------------------
+@static func TEncoding.UTF8(): TEncoding
+  Result := new TEncoding('UTF-8')
+@static func TEncoding.ANSI(): TEncoding
+  Result := new TEncoding('ANSI')
+@static func TEncoding.ASCII(): TEncoding
+  Result := new TEncoding('US-ASCII')
+@static func TEncoding.Unicode(): TEncoding
+  Result := new TEncoding('UTF-16LE')
+@static func TEncoding.BigEndianUnicode(): TEncoding
+  Result := new TEncoding('UTF-16BE')
+@static func TEncoding.Default(): TEncoding
+  Result := new TEncoding('ANSI')
+@static func TEncoding.SystemEncoding(): TEncoding
+  Result := new TEncoding('ANSI')
+@static func TEncoding.GetEncoding(codePage: Int32): TEncoding
+  switch codePage of
+    case 1200: Result := TEncoding.Unicode()
+    case 1201: Result := TEncoding.BigEndianUnicode()
+    case 65001: Result := TEncoding.UTF8()
+    case 20127: Result := TEncoding.ASCII()
+    case 0, 28591, 1252: Result := TEncoding.ANSI()
+  else
+    raise new EEncodingError('Invalid code page')
+@static func TEncoding.GetEncoding(name: String): TEncoding
+  name := UpperCase(name)
+  switch name of
+    case 'UTF-8', 'UTF8': Result := TEncoding.UTF8()
+    case 'UTF-16', 'UTF-16LE', 'UNICODE': Result := TEncoding.Unicode()
+    case 'UTF-16BE': Result := TEncoding.BigEndianUnicode()
+    case 'US-ASCII', 'ASCII': Result := TEncoding.ASCII()
+    case 'ANSI', 'ISO-8859-1', 'WINDOWS-1252': Result := TEncoding.ANSI()
+  else
+    raise new EEncodingError('Invalid code page')
+@static func TEncoding.IsStandardEncoding(encoding: TEncoding): Bool
+  Result := encoding != nil
+@static func TEncoding.FreeEncodings()
+  pass
+@static func TEncoding.Convert(source, dest: TEncoding; bytes: TBytes): TBytes
+  Result := dest.GetBytes(source.GetString(bytes))
+func TEncoding.CodePage(): Int32
+  switch self.FName of
+    case 'UTF-8': Result := 65001
+    case 'UTF-16LE': Result := 1200
+    case 'UTF-16BE': Result := 1201
+    case 'US-ASCII': Result := 20127
+  else
+    Result := 0
+func TEncoding.IsSingleByte(): Bool
+  Result := (self.FName = 'ANSI') or (self.FName = 'US-ASCII')
+func TEncoding.GetPreamble(): TBytes
+  switch self.FName of
+    case 'UTF-8': Result := [$EF, $BB, $BF]
+    case 'UTF-16LE': Result := [$FF, $FE]
+    case 'UTF-16BE': Result := [$FE, $FF]
+func TEncoding.GetByteCount(s: String): Int32
+  Result := self.GetBytes(s).Len()
+func TEncoding.GetCharCount(bytes: TBytes): Int32
+  Result := self.GetString(bytes).Len()
+func TEncoding.GetMaxByteCount(charCount: Int32): Int32
+  Result := if(self.IsSingleByte()) charCount else charCount * 4
+func TEncoding.GetString(bytes: TBytes; start, count: Int32): String
+  Result := self.GetString(bytes.Slice(start, start + count))
+func TEncoding.GetChars(bytes: TBytes): TCharArray
+  Result := self.GetString(bytes).ToCharArray()
+func TEncoding.Clone(): TEncoding
+  Result := new TEncoding(self.FName)
+
+// -- TStringBuilder ------------------------------------------------------------
+func TStringBuilder.Append(value: String): TStringBuilder
+  self.FData += value
+  Result := self
+func TStringBuilder.Append(value: Char): TStringBuilder
+  self.FData += value
+  Result := self
+func TStringBuilder.Append(value: Char; count: Int32): TStringBuilder
+  Result := self.Append(StringOfChar(value, count))
+func TStringBuilder.Append(value: String; start, count: Int32): TStringBuilder
+  Result := self.Append(value.Slice(start, start + count))
+func TStringBuilder.Append(value: Int64): TStringBuilder
+  Result := self.Append(system::IntToStr(value))
+func TStringBuilder.Append(value: UInt64): TStringBuilder
+  Result := self.Append(system::UIntToStr(value))
+func TStringBuilder.Append(value: Double): TStringBuilder
+  Result := self.Append(FloatToStr(value))
+func TStringBuilder.Append(value: Bool): TStringBuilder
+  Result := self.Append(BoolToStr(value, True))
+func TStringBuilder.Append(value: TObject): TStringBuilder
+  Result := self.Append(value.ClassName())
+func TStringBuilder.Append(value: TCharArray): TStringBuilder
+  for (var i := 0; i < value.Len(); i += 1) do self.FData += value[i]
+  Result := self
+func TStringBuilder.Append(fmt: String; args: array of TVarRec): TStringBuilder
+  Result := self.Append(Format(fmt, args))
+func TStringBuilder.AppendFormat(fmt: String; args: array of TVarRec): TStringBuilder
+  Result := self.Append(Format(fmt, args))
+func TStringBuilder.AppendLine(): TStringBuilder
+  Result := self.Append(LineEnding)
+func TStringBuilder.AppendLine(value: String): TStringBuilder
+  Result := self.Append(value + LineEnding)
+func TStringBuilder.Clear()
+  self.FData := ''
+func TStringBuilder.EnsureCapacity(capacity: Int32): Int32
+  Result := capacity
+func TStringBuilder.Equals(other: TStringBuilder): Bool
+  Result := (other != nil) and (self.FData = other.FData)
+func TStringBuilder.CopyTo(sourceIndex: Int32; ref destination: TCharArray; destinationIndex, count: Int32)
+  for (var i := 0; i < count; i += 1) do destination[destinationIndex+i] := self.FData[sourceIndex+i]
+func TStringBuilder.ToString(start, count: Int32): String
+  self._Check(start, count)
+  Result := self.FData.Slice(start, start + count)
+func TStringBuilder._Check(start, count: Int32)
+  if (start < 0) or (count < 0) or (start + count > self.FData.Len()) then
+    raise new ERangeError('Index ' + system::IntToStr(start) + ' + Length ' + system::IntToStr(count) + ' exceeds ' + system::IntToStr(self.FData.Len()))
+func TStringBuilder.Insert(index: Int32; value: String): TStringBuilder
+  self._Check(index, 0)
+  self.FData := self.FData.Slice(0, index) + value + self.FData.Slice(index)
+  Result := self
+func TStringBuilder.Insert(index: Int32; value: String; count: Int32): TStringBuilder
+  for (var i := 0; i < count; i += 1) do self.Insert(index, value)
+  Result := self
+func TStringBuilder.Insert(index: Int32; value: Char): TStringBuilder
+  Result := self.Insert(index, '' + value)
+func TStringBuilder.Insert(index: Int32; value: Int64): TStringBuilder
+  Result := self.Insert(index, system::IntToStr(value))
+func TStringBuilder.Insert(index: Int32; value: Double): TStringBuilder
+  Result := self.Insert(index, FloatToStr(value))
+func TStringBuilder.Insert(index: Int32; value: Bool): TStringBuilder
+  Result := self.Insert(index, BoolToStr(value, True))
+func TStringBuilder.Remove(start, count: Int32): TStringBuilder
+  self._Check(start, count)
+  self.FData := self.FData.Slice(0, start) + self.FData.Slice(start + count)
+  Result := self
+func TStringBuilder.Replace(old, new_: String): TStringBuilder
+  self.FData := StringReplace(self.FData, old, new_, [rfReplaceAll])
+  Result := self
+func TStringBuilder.Replace(old, new_: String; start, count: Int32): TStringBuilder
+  self._Check(start, count)
+  self.FData := self.FData.Slice(0, start) + StringReplace(self.FData.Slice(start, start + count), old, new_, [rfReplaceAll]) + self.FData.Slice(start + count)
+  Result := self
+
+// -- more on files -------------------------------------------------------------
+func DeleteFile(name: String): Bool
+  if not system::FileExists(name) then return False
+  Result := system::DeleteFile(name)
+func FileExists(name: String; followLink: Bool): Bool
+  Result := system::FileExists(name)
+func DirectoryExists(path: String; followLink: Bool): Bool
+  Result := system::DirectoryExists(path)
+
+func FileSetAttr(name: String; attr: Int32): Int32
+  Result := Int32(system::__FileSetAttr(name, attr))
+func FileGetDate(handle: Int64): Int64
+  Result := DateTimeToFileDate(Now())
+func FileFlush(handle: Int64): Bool
+  Result := True
+func FileGetSymLinkTarget(name: String; ref target: String): Bool
+  target := system::__ReadLink(name)
+  Result := target != ''
+func FileGetSymLinkTarget(name: String; ref link: TSymLinkRec): Bool
+  Result := FileGetSymLinkTarget(name, link.TargetName)
+  link.Attr := FileGetAttr(name)
+  link.Size := FileSize(name)
+
+func DiskFree(drive: UInt8): Int64
+  Result := system::__DiskFree(drive)
+func DiskSize(drive: UInt8): Int64
+  Result := system::__DiskSize(drive)
+func GetDriveIDFromLetter(letter: String): UInt8
+  Result := Ord(UpperCase(letter)[0]) - 64
+
+func ExpandFileNameCase(name: String; ref match: TFilenameCaseMatch): String
+  Result := ExpandFileName(name)
+  match := mkNone
+  if system::FileExists(Result) or system::DirectoryExists(Result) then
+    match := mkExactMatch
+    return Result
+  var found: TSearchRec
+  var folder := ExtractFilePath(Result)
+  var want := ExtractFileName(Result)
+  if FindFirst(folder + '*', faAnyFile, found) = 0 then
+    repeat
+      if SameText(found.Name, want) then
+        match := if(match = mkNone) mkSingleMatch else mkAmbiguous
+        Result := folder + found.Name
+    until FindNext(found) != 0
+  FindClose(found)
+
+func ExtractShortPathName(name: String): String
+  Result := name
+
+func FileSearch(name, dirs: String; options: TFileSearchOptions): String
+  if sfoStripQuotes in options then dirs := StringReplace(dirs, '"', '', [rfReplaceAll])
+  Result := FileSearch(name, dirs, sfoImplicitCurrentDir in options)
+
+func ExeSearch(name: String; dirs: String): String
+  if dirs = '' then dirs := GetEnvironmentVariable('PATH')
+  Result := FileSearch(name, dirs, PathDelim = '\')
+
+func GetFileContents(name: String): TBytes
+  Result := BytesOf(GetFileAsString(name))
+func GetFileAsString(name: String): String
+  var h := FileOpen(name, fmOpenRead)
+  if h = feInvalidHandle then raise new EInOutError('Unable to open file "' + name + '"')
+  var n := FileSeek(h, 0, fsFromEnd)
+  FileSeek(h, 0, fsFromBeginning)
+  Result.SetLen(n)
+  if n > 0 then FileRead(h, Pointer(Addr(Result[0])), n)
+  FileClose(h)
+
+// -- the program and its surroundings, more ------------------------------------
+func Sleep(milliseconds: UInt32)
+  system::Sleep(milliseconds)
+
+// Runs a program, waits for it, and gives its exit code
+func ExecuteProcess(path: String; args: array of String; flags: TExecuteFlags): Int32
+  var line := ''
+  for (var i := 0; i < args.Len(); i += 1) do
+    if i > 0 then line += #0
+    line += args[i]
+  try
+    Result := Int32(system::__Execute(path, line))
+  except
+    raise new EOSError('Failed to execute "' + path + '"')
+
+// (arguments apart by spaces; those with a space in quotes)
+func ExecuteProcess(path, comLine: String; flags: TExecuteFlags): Int32
+  var args: TStringArray
+  var arg := ''
+  var quote := #0
+  var inside := False
+  for (var i := 0; i < comLine.Len(); i += 1) do
+    var c := comLine[i]
+    if quote != #0 then
+      if c = quote then quote := #0
+      else arg += c
+    elif (c = '"') or (c = #39) then
+      quote := c
+      inside := True
+    elif Ord(c) <= 32 then
+      if inside then args.Append(arg)
+      arg := ''
+      inside := False
+    else
+      arg += c
+      inside := True
+  if inside then args.Append(arg)
+  Result := ExecuteProcess(path, args, flags)
+
+func GetEnvironmentVariableCount(): Int32
+  Result := Int32(system::__EnvCount())
+func GetEnvironmentString(index: Int32): String
+  Result := system::__EnvString(index)
+
+func FindCmdLineSwitch(switch_: String; chars: TSysCharSet; ignoreCase: Bool): Bool
+  for (var i := 1; i <= ParamCount(); i += 1) do
+    var p := ParamStr(i)
+    if (p.Len() > 1) and (p[0] in chars) then
+      var name := p.Slice(1)
+      if (name = switch_) or (ignoreCase and SameText(name, switch_)) then return True
+  Result := False
+func FindCmdLineSwitch(switch_: String; ignoreCase: Bool): Bool
+  Result := FindCmdLineSwitch(switch_, SwitchChars, ignoreCase)
+func FindCmdLineSwitch(switch_: String): Bool
+  Result := FindCmdLineSwitch(switch_, SwitchChars, False)
+
+func VendorName(): String
+  if OnGetVendorName != nil then return OnGetVendorName()
+  Result := ''
+
+func GetAppConfigDir(global: Bool): String
+  if PathDelim = '\' then
+    Result := GetEnvironmentVariable(if(global) 'ProgramData' else 'LOCALAPPDATA')
+  elif global then Result := '/etc'
+  else
+    Result := GetEnvironmentVariable('XDG_CONFIG_HOME')
+    if Result = '' then Result := IncludeTrailingPathDelimiter(GetEnvironmentVariable('HOME')) + '.config'
+  if VendorName() != '' then Result := IncludeTrailingPathDelimiter(Result) + VendorName()
+  Result := IncludeTrailingPathDelimiter(IncludeTrailingPathDelimiter(Result) + ApplicationName())
+func GetAppConfigFile(global: Bool; subDir: Bool): String
+  if global and (PathDelim != '\') and not subDir then return '/etc/' + ApplicationName() + ConfigExtension
+  Result := GetAppConfigDir(global)
+  if subDir then Result := IncludeTrailingPathDelimiter(Result + 'config')
+  Result += ApplicationName() + ConfigExtension
+func GetAppConfigFile(global: Bool): String
+  Result := GetAppConfigFile(global, False)
+
+func ShowException(e: TObject; address: Pointer)
+  system::__WriteNoLn(ExceptionErrorMessage(Exception(e)) + LineEnding)
+func ExceptAddr(): Pointer
+  Result := nil
+func ExceptFrameCount(): Int32
+  Result := 0
+func ExceptFrames(): PPointer
+  Result := nil
+func OutOfMemoryError()
+  raise new EOutOfMemory('Out of memory')
+func CheckOSError(code: Int32)
+  if code != 0 then RaiseLastOSError(code)
+
+func AddTerminateProc(proc: TTerminateProc)
+  _Terminate.Append(proc)
+func CallTerminateProcs(): Bool
+  for (var i := _Terminate.Len() - 1; i >= 0; i -= 1) do
+    if not _Terminate[i]() then return False
+  Result := True
+
+func FreeMemAndNil(ref p: Pointer)
+  var old := p
+  p := nil
+  system::FreeMem(old)
+
+func SafeLoadLibrary(name: String; errorMode: UInt32): Int64
+  Result := Int64(system::LoadLib(name))
+
+// -- locks ---------------------------------------------------------------------
+func IReadWriteSync.BeginRead()
+  while True do
+    self.FLock.Lock()
+    if (self.FWriter = 0) or (self.FWriter = system::GetThreadID()) then
+      self.FReaders += 1
+      self.FLock.Unlock()
+      return
+    self.FLock.Unlock()
+    system::Sleep(1)
+func IReadWriteSync.EndRead()
+  self.FLock.Lock()
+  self.FReaders -= 1
+  self.FLock.Unlock()
+func IReadWriteSync.BeginWrite(): Bool
+  var me := system::GetThreadID()
+  while True do
+    self.FLock.Lock()
+    if (self.FWriter = me) or ((self.FWriter = 0) and (self.FReaders = 0)) then
+      self.FWriter := me
+      self.FNested += 1
+      self.FLock.Unlock()
+      return True
+    self.FLock.Unlock()
+    system::Sleep(1)
+func IReadWriteSync.EndWrite()
+  self.FLock.Lock()
+  self.FNested -= 1
+  if self.FNested = 0 then self.FWriter := 0
+  self.FLock.Unlock()
+
+// -- more string methods (FPC's TStringHelper) ---------------------------------
+@static func string.Compare(a, b: String): Int32
+  Result := CompareStr(a, b)
+@static func string.Compare(a, b: String; ignoreCase: Bool): Int32
+  Result := if(ignoreCase) CompareText(a, b) else CompareStr(a, b)
+@static func string.Compare(a: String; indexA: Int; b: String; indexB, count: Int): Int32
+  Result := CompareStr(a.Substring(indexA, count), b.Substring(indexB, count))
+@static func string.CompareOrdinal(a, b: String): Int32
+  Result := CompareStr(a, b)
+@static func string.CompareText(a, b: String): Int32
+  Result := CompareText(a, b)
+@static func string.Copy(s: String): String
+  Result := system::Copy(s)
+@static func string.Create(c: Char; count: Int): String
+  Result := StringOfChar(c, count)
+@static func string.Create(chars: array of Char): String
+  for (var i := 0; i < chars.Len(); i += 1) do Result += chars[i]
+@static func string.Create(chars: array of Char; start, count: Int): String
+  for (var i := start; i < start + count; i += 1) do Result += chars[i]
+@static func string.EndsText(sub, s: String): Bool
+  Result := s.EndsWith(sub, True)
+@static func string.Equals(a, b: String): Bool
+  Result := a = b
+@static func string.Format(fmt: String; args: array of TVarRec): String
+  Result := Format(fmt, args)
+@static func string.IsNullOrEmpty(s: String): Bool
+  Result := s.Len() = 0
+@static func string.IsNullOrWhiteSpace(s: String): Bool
+  Result := Trim(s) = ''
+@static func string.Join(separator: String; values: array of String): String
+  for (var i := 0; i < values.Len(); i += 1) do
+    if i > 0 then Result += separator
+    Result += values[i]
+@static func string.Join(separator: String; values: array of String; start, count: Int): String
+  for (var i := start; i < start + count; i += 1) do
+    if i > start then Result += separator
+    Result += values[i]
+@static func string.Join(separator: String; values: array of TVarRec): String
+  for (var i := 0; i < values.Len(); i += 1) do
+    if i > 0 then Result += separator
+    Result += Format('%s', [Variant(values[i])])
+@static func string.LowerCase(s: String): String
+  Result := LowerCase(s)
+@static func string.UpperCase(s: String): String
+  Result := UpperCase(s)
+@static func string.Parse(value: Int64): String
+  Result := system::IntToStr(value)
+@static func string.Parse(value: Double): String
+  Result := FloatToStr(value)
+@static func string.Parse(value: Bool): String
+  Result := BoolToStr(value)
+@static func string.ToBoolean(s: String): Bool
+  Result := StrToBool(s)
+@static func string.ToDouble(s: String): Double
+  Result := StrToFloat(s)
+@static func string.ToInteger(s: String): Int32
+  Result := StrToInt(s)
+@static func string.ToInt64(s: String): Int64
+  Result := StrToInt64(s)
+func string.CopyTo(sourceIndex: Int; ref destination: TCharArray; destinationIndex, count: Int)
+  for (var i := 0; i < count; i += 1) do destination[destinationIndex+i] := self[sourceIndex+i]
+func string.Equals(value: String): Bool
+  Result := self = value
+func string.GetHashCode(): Int32
+  var h: UInt32 := 0
+  for (var i := 0; i < self.Len(); i += 1) do h := ((h shl 5) or (h shr 27)) xor Ord(self[i])
+  Result := Int32(h and $7FFFFFFF)
+func string.IndexOf(value: String; start, count: Int): Int
+  var upTo := if(start + count < self.Len()) self.Slice(0, start + count) else self
+  Result := _Find(value, upTo, start)
+func string.IndexOfAny(chars: array of Char; start: Int): Int
+  for (var i := start; i < self.Len(); i += 1) do
+    for (var k := 0; k < chars.Len(); k += 1) do
+      if self[i] = chars[k] then return i
+  Result := -1
+func string.IndexOfAny(values: array of String): Int
+  Result := -1
+  for (var k := 0; k < values.Len(); k += 1) do
+    var i := _Find(values[k], self, 0)
+    if (i >= 0) and ((Result < 0) or (i < Result)) then Result := i
+// (what is between a startQuote and an endQuote does not count)
+func string.IndexOfUnQuoted(value: String; startQuote, endQuote: Char; start: Int): Int
+  var depth := 0
+  for (var i := start; i < self.Len(); i += 1) do
+    var c := self[i]
+    if (depth > 0) and (c = endQuote) then depth -= 1
+    elif c = startQuote then depth += 1
+    elif (depth = 0) and (self.Slice(i, if(i + value.Len() < self.Len()) i + value.Len() else self.Len()) = value) then return i
+  Result := -1
+func string.IndexOfAnyUnquoted(chars: array of Char; startQuote, endQuote: Char; start: Int): Int
+  var depth := 0
+  for (var i := start; i < self.Len(); i += 1) do
+    var c := self[i]
+    if (depth > 0) and (c = endQuote) then depth -= 1
+    elif c = startQuote then depth += 1
+    elif depth = 0 then
+      for (var k := 0; k < chars.Len(); k += 1) do
+        if c = chars[k] then return i
+  Result := -1
+func string.LastIndexOf(value: String; start: Int): Int
+  Result := self.Substring(0, start + 1).LastIndexOf(value)
+func string.LastIndexOfAny(chars: array of Char): Int
+  for (var i := self.Len() - 1; i >= 0; i -= 1) do
+    for (var k := 0; k < chars.Len(); k += 1) do
+      if self[i] = chars[k] then return i
+  Result := -1
+func string.IsDelimiter(delimiters: String; index: Int): Bool
+  Result := (index >= 0) and (index < self.Len()) and delimiters.Contains(self[index])
+func string.LastDelimiter(delimiters: String): Int
+  Result := LastDelimiter(delimiters, self) - 1
+func string.Insert(index: Int; value: String): String
+  system::Insert(value, self, index)
+  Result := self
+func string.ToLowerInvariant(): String
+  Result := LowerCase(self)
+func string.ToUpperInvariant(): String
+  Result := UpperCase(self)
+func string.ToCharArray(start, count: Int): TCharArray
+  Result := self.Substring(start, count).ToCharArray()
+func string.Trim(chars: array of Char): String
+  Result := self.TrimLeft(chars).TrimRight(chars)
+func string.TrimLeft(chars: array of Char): String
+  var i := 0
+  while (i < self.Len()) and (chars.IndexOf(self[i]) >= 0) do i += 1
+  Result := self.Slice(i)
+func string.TrimRight(chars: array of Char): String
+  var i := self.Len()
+  while (i > 0) and (chars.IndexOf(self[i-1]) >= 0) do i -= 1
+  Result := self.Slice(0, i)
+func string.TrimStart(chars: array of Char): String
+  Result := self.TrimLeft(chars)
+func string.TrimEnd(chars: array of Char): String
+  Result := self.TrimRight(chars)
+property string.Length(): Int
+  Result := self.Len()
+property string.Chars(index: Int): Char
+  Result := self[index]
+// (as FPC has them: `count` is the most parts to give)
+func string.Split(separators: array of Char; count: Int): TStringArray
+  Result := self.Split(separators)
+  if Result.Len() > count then Result.SetLen(count)
+func string.Split(separators: array of Char; options: TStringSplitOptions): TStringArray
+  var names: array of String
+  for (var i := 0; i < separators.Len(); i += 1) do names.Append('' + separators[i])
+  Result := self.Split(names, options)
+
+// -- integers as FPC's type helpers have them ------------------------------------
+@static func Int8.MaxValue(): Int8
+  Result := 127
+@static func Int8.MinValue(): Int8
+  Result := -128
+@static func Int8.Size(): Int32
+  Result := 1
+@static func Int8.Parse(s: String): Int8
+  var v := StrToInt64(s)
+  if (v < -128) or (v > 127) then raise new EConvertError('"' + s + '" is an invalid integer')
+  Result := Int8(v)
+@static func Int8.TryParse(s: String; ref value: Int8): Bool
+  var v: Int64
+  value := 0
+  if not TryStrToInt64(s, v) then return False
+  if (v < -128) or (v > 127) then return False
+  value := Int8(v)
+  Result := True
+@static func Int8.ToString(value: Int8): String
+  Result := system::IntToStr(value)
+func Int8.ToString(): String
+  Result := system::IntToStr(self)
+func Int8.ToHexString(digits: Int32): String
+  Result := IntToHex(Int64(self), digits)
+func Int8.ToHexString(): String
+  Result := IntToHex(UInt8(self), 2)
+func Int8.ToBinString(): String
+  Result := system::Copy(_Binary(UInt8(self)), 56)
+func Int8.ToBoolean(): Bool
+  Result := self != 0
+func Int8.ToDouble(): Double
+  Result := self
+func Int8.ToExtended(): Double
+  Result := self
+func Int8.ToSingle(): Single
+  Result := self
+func Int8.TestBit(index: Int32): Bool
+  Result := ((UInt64(self) shr index) and 1) != 0
+func Int8.SetBit(index: Int32): Int8
+  self := Int8(UInt64(self) or (UInt64(1) shl index))
+  Result := self
+func Int8.ClearBit(index: Int32): Int8
+  self := Int8(UInt64(self) and (High(UInt64) xor (UInt64(1) shl index)))
+  Result := self
+func Int8.ToggleBit(index: Int32): Int8
+  self := Int8(UInt64(self) xor (UInt64(1) shl index))
+  Result := self
+
+@static func UInt8.MaxValue(): UInt8
+  Result := 255
+@static func UInt8.MinValue(): UInt8
+  Result := 0
+@static func UInt8.Size(): Int32
+  Result := 1
+@static func UInt8.Parse(s: String): UInt8
+  var v := StrToQWord(s)
+  if v > 255 then raise new EConvertError('"' + s + '" is an invalid integer')
+  Result := UInt8(v)
+@static func UInt8.TryParse(s: String; ref value: UInt8): Bool
+  var v: UInt64
+  value := 0
+  if not TryStrToQWord(s, v) then return False
+  if v > 255 then return False
+  value := UInt8(v)
+  Result := True
+@static func UInt8.ToString(value: UInt8): String
+  Result := system::UIntToStr(value)
+func UInt8.ToString(): String
+  Result := system::UIntToStr(self)
+func UInt8.ToHexString(digits: Int32): String
+  Result := IntToHex(UInt64(self), digits)
+func UInt8.ToHexString(): String
+  Result := IntToHex(UInt8(self), 2)
+func UInt8.ToBinString(): String
+  Result := system::Copy(_Binary(UInt8(self)), 56)
+func UInt8.ToBoolean(): Bool
+  Result := self != 0
+func UInt8.ToDouble(): Double
+  Result := self
+func UInt8.ToExtended(): Double
+  Result := self
+func UInt8.ToSingle(): Single
+  Result := self
+func UInt8.TestBit(index: Int32): Bool
+  Result := ((UInt64(self) shr index) and 1) != 0
+func UInt8.SetBit(index: Int32): UInt8
+  self := UInt8(UInt64(self) or (UInt64(1) shl index))
+  Result := self
+func UInt8.ClearBit(index: Int32): UInt8
+  self := UInt8(UInt64(self) and (High(UInt64) xor (UInt64(1) shl index)))
+  Result := self
+func UInt8.ToggleBit(index: Int32): UInt8
+  self := UInt8(UInt64(self) xor (UInt64(1) shl index))
+  Result := self
+
+@static func Int16.MaxValue(): Int16
+  Result := 32767
+@static func Int16.MinValue(): Int16
+  Result := -32768
+@static func Int16.Size(): Int32
+  Result := 2
+@static func Int16.Parse(s: String): Int16
+  var v := StrToInt64(s)
+  if (v < -32768) or (v > 32767) then raise new EConvertError('"' + s + '" is an invalid integer')
+  Result := Int16(v)
+@static func Int16.TryParse(s: String; ref value: Int16): Bool
+  var v: Int64
+  value := 0
+  if not TryStrToInt64(s, v) then return False
+  if (v < -32768) or (v > 32767) then return False
+  value := Int16(v)
+  Result := True
+@static func Int16.ToString(value: Int16): String
+  Result := system::IntToStr(value)
+func Int16.ToString(): String
+  Result := system::IntToStr(self)
+func Int16.ToHexString(digits: Int32): String
+  Result := IntToHex(Int64(self), digits)
+func Int16.ToHexString(): String
+  Result := IntToHex(UInt16(self), 4)
+func Int16.ToBinString(): String
+  Result := system::Copy(_Binary(UInt16(self)), 48)
+func Int16.ToBoolean(): Bool
+  Result := self != 0
+func Int16.ToDouble(): Double
+  Result := self
+func Int16.ToExtended(): Double
+  Result := self
+func Int16.ToSingle(): Single
+  Result := self
+func Int16.TestBit(index: Int32): Bool
+  Result := ((UInt64(self) shr index) and 1) != 0
+func Int16.SetBit(index: Int32): Int16
+  self := Int16(UInt64(self) or (UInt64(1) shl index))
+  Result := self
+func Int16.ClearBit(index: Int32): Int16
+  self := Int16(UInt64(self) and (High(UInt64) xor (UInt64(1) shl index)))
+  Result := self
+func Int16.ToggleBit(index: Int32): Int16
+  self := Int16(UInt64(self) xor (UInt64(1) shl index))
+  Result := self
+
+@static func UInt16.MaxValue(): UInt16
+  Result := 65535
+@static func UInt16.MinValue(): UInt16
+  Result := 0
+@static func UInt16.Size(): Int32
+  Result := 2
+@static func UInt16.Parse(s: String): UInt16
+  var v := StrToQWord(s)
+  if v > 65535 then raise new EConvertError('"' + s + '" is an invalid integer')
+  Result := UInt16(v)
+@static func UInt16.TryParse(s: String; ref value: UInt16): Bool
+  var v: UInt64
+  value := 0
+  if not TryStrToQWord(s, v) then return False
+  if v > 65535 then return False
+  value := UInt16(v)
+  Result := True
+@static func UInt16.ToString(value: UInt16): String
+  Result := system::UIntToStr(value)
+func UInt16.ToString(): String
+  Result := system::UIntToStr(self)
+func UInt16.ToHexString(digits: Int32): String
+  Result := IntToHex(UInt64(self), digits)
+func UInt16.ToHexString(): String
+  Result := IntToHex(UInt16(self), 4)
+func UInt16.ToBinString(): String
+  Result := system::Copy(_Binary(UInt16(self)), 48)
+func UInt16.ToBoolean(): Bool
+  Result := self != 0
+func UInt16.ToDouble(): Double
+  Result := self
+func UInt16.ToExtended(): Double
+  Result := self
+func UInt16.ToSingle(): Single
+  Result := self
+func UInt16.TestBit(index: Int32): Bool
+  Result := ((UInt64(self) shr index) and 1) != 0
+func UInt16.SetBit(index: Int32): UInt16
+  self := UInt16(UInt64(self) or (UInt64(1) shl index))
+  Result := self
+func UInt16.ClearBit(index: Int32): UInt16
+  self := UInt16(UInt64(self) and (High(UInt64) xor (UInt64(1) shl index)))
+  Result := self
+func UInt16.ToggleBit(index: Int32): UInt16
+  self := UInt16(UInt64(self) xor (UInt64(1) shl index))
+  Result := self
+
+@static func Int32.MaxValue(): Int32
+  Result := 2147483647
+@static func Int32.MinValue(): Int32
+  Result := -2147483648
+@static func Int32.Size(): Int32
+  Result := 4
+@static func Int32.Parse(s: String): Int32
+  var v := StrToInt64(s)
+  if (v < -2147483648) or (v > 2147483647) then raise new EConvertError('"' + s + '" is an invalid integer')
+  Result := Int32(v)
+@static func Int32.TryParse(s: String; ref value: Int32): Bool
+  var v: Int64
+  value := 0
+  if not TryStrToInt64(s, v) then return False
+  if (v < -2147483648) or (v > 2147483647) then return False
+  value := Int32(v)
+  Result := True
+@static func Int32.ToString(value: Int32): String
+  Result := system::IntToStr(value)
+func Int32.ToString(): String
+  Result := system::IntToStr(self)
+func Int32.ToHexString(digits: Int32): String
+  Result := IntToHex(Int64(self), digits)
+func Int32.ToHexString(): String
+  Result := IntToHex(UInt32(self), 8)
+func Int32.ToBinString(): String
+  Result := system::Copy(_Binary(UInt32(self)), 32)
+func Int32.ToBoolean(): Bool
+  Result := self != 0
+func Int32.ToDouble(): Double
+  Result := self
+func Int32.ToExtended(): Double
+  Result := self
+func Int32.ToSingle(): Single
+  Result := self
+func Int32.TestBit(index: Int32): Bool
+  Result := ((UInt64(self) shr index) and 1) != 0
+func Int32.SetBit(index: Int32): Int32
+  self := Int32(UInt64(self) or (UInt64(1) shl index))
+  Result := self
+func Int32.ClearBit(index: Int32): Int32
+  self := Int32(UInt64(self) and (High(UInt64) xor (UInt64(1) shl index)))
+  Result := self
+func Int32.ToggleBit(index: Int32): Int32
+  self := Int32(UInt64(self) xor (UInt64(1) shl index))
+  Result := self
+
+@static func UInt32.MaxValue(): UInt32
+  Result := 4294967295
+@static func UInt32.MinValue(): UInt32
+  Result := 0
+@static func UInt32.Size(): Int32
+  Result := 4
+@static func UInt32.Parse(s: String): UInt32
+  var v := StrToQWord(s)
+  if v > 4294967295 then raise new EConvertError('"' + s + '" is an invalid integer')
+  Result := UInt32(v)
+@static func UInt32.TryParse(s: String; ref value: UInt32): Bool
+  var v: UInt64
+  value := 0
+  if not TryStrToQWord(s, v) then return False
+  if v > 4294967295 then return False
+  value := UInt32(v)
+  Result := True
+@static func UInt32.ToString(value: UInt32): String
+  Result := system::UIntToStr(value)
+func UInt32.ToString(): String
+  Result := system::UIntToStr(self)
+func UInt32.ToHexString(digits: Int32): String
+  Result := IntToHex(UInt64(self), digits)
+func UInt32.ToHexString(): String
+  Result := IntToHex(UInt32(self), 8)
+func UInt32.ToBinString(): String
+  Result := system::Copy(_Binary(UInt32(self)), 32)
+func UInt32.ToBoolean(): Bool
+  Result := self != 0
+func UInt32.ToDouble(): Double
+  Result := self
+func UInt32.ToExtended(): Double
+  Result := self
+func UInt32.ToSingle(): Single
+  Result := self
+func UInt32.TestBit(index: Int32): Bool
+  Result := ((UInt64(self) shr index) and 1) != 0
+func UInt32.SetBit(index: Int32): UInt32
+  self := UInt32(UInt64(self) or (UInt64(1) shl index))
+  Result := self
+func UInt32.ClearBit(index: Int32): UInt32
+  self := UInt32(UInt64(self) and (High(UInt64) xor (UInt64(1) shl index)))
+  Result := self
+func UInt32.ToggleBit(index: Int32): UInt32
+  self := UInt32(UInt64(self) xor (UInt64(1) shl index))
+  Result := self
+
+@static func Int64.MaxValue(): Int64
+  Result := High(Int64)
+@static func Int64.MinValue(): Int64
+  Result := Low(Int64)
+@static func Int64.Size(): Int32
+  Result := 8
+@static func Int64.Parse(s: String): Int64
+  var v := StrToInt64(s)
+  Result := Int64(v)
+@static func Int64.TryParse(s: String; ref value: Int64): Bool
+  var v: Int64
+  value := 0
+  if not TryStrToInt64(s, v) then return False
+  value := Int64(v)
+  Result := True
+@static func Int64.ToString(value: Int64): String
+  Result := system::IntToStr(value)
+func Int64.ToString(): String
+  Result := system::IntToStr(self)
+func Int64.ToHexString(digits: Int32): String
+  Result := IntToHex(Int64(self), digits)
+func Int64.ToHexString(): String
+  Result := IntToHex(UInt64(self), 16)
+func Int64.ToBinString(): String
+  Result := system::Copy(_Binary(UInt64(self)), 0)
+func Int64.ToBoolean(): Bool
+  Result := self != 0
+func Int64.ToDouble(): Double
+  Result := self
+func Int64.ToExtended(): Double
+  Result := self
+func Int64.ToSingle(): Single
+  Result := self
+func Int64.TestBit(index: Int32): Bool
+  Result := ((UInt64(self) shr index) and 1) != 0
+func Int64.SetBit(index: Int32): Int64
+  self := Int64(UInt64(self) or (UInt64(1) shl index))
+  Result := self
+func Int64.ClearBit(index: Int32): Int64
+  self := Int64(UInt64(self) and (High(UInt64) xor (UInt64(1) shl index)))
+  Result := self
+func Int64.ToggleBit(index: Int32): Int64
+  self := Int64(UInt64(self) xor (UInt64(1) shl index))
+  Result := self
+
+@static func UInt64.MaxValue(): UInt64
+  Result := High(UInt64)
+@static func UInt64.MinValue(): UInt64
+  Result := 0
+@static func UInt64.Size(): Int32
+  Result := 8
+@static func UInt64.Parse(s: String): UInt64
+  var v := StrToQWord(s)
+  Result := UInt64(v)
+@static func UInt64.TryParse(s: String; ref value: UInt64): Bool
+  var v: UInt64
+  value := 0
+  if not TryStrToQWord(s, v) then return False
+  value := UInt64(v)
+  Result := True
+@static func UInt64.ToString(value: UInt64): String
+  Result := system::UIntToStr(value)
+func UInt64.ToString(): String
+  Result := system::UIntToStr(self)
+func UInt64.ToHexString(digits: Int32): String
+  Result := IntToHex(UInt64(self), digits)
+func UInt64.ToHexString(): String
+  Result := IntToHex(UInt64(self), 16)
+func UInt64.ToBinString(): String
+  Result := system::Copy(_Binary(UInt64(self)), 0)
+func UInt64.ToBoolean(): Bool
+  Result := self != 0
+func UInt64.ToDouble(): Double
+  Result := self
+func UInt64.ToExtended(): Double
+  Result := self
+func UInt64.ToSingle(): Single
+  Result := self
+func UInt64.TestBit(index: Int32): Bool
+  Result := ((UInt64(self) shr index) and 1) != 0
+func UInt64.SetBit(index: Int32): UInt64
+  self := UInt64(UInt64(self) or (UInt64(1) shl index))
+  Result := self
+func UInt64.ClearBit(index: Int32): UInt64
+  self := UInt64(UInt64(self) and (High(UInt64) xor (UInt64(1) shl index)))
+  Result := self
+func UInt64.ToggleBit(index: Int32): UInt64
+  self := UInt64(UInt64(self) xor (UInt64(1) shl index))
+  Result := self
+
+func _Infinity(): Double
+  var zero := 0.0
+  Result := 1.0 / zero
+func _Nan(): Double
+  var zero := 0.0
+  Result := zero / zero
+
+func _Binary(v: UInt64): String
+  for (var i := 63; i >= 0; i -= 1) do
+    Result += if(((v shr i) and 1) = 0) '0' else '1'
+
+@static func Single.MaxValue(): Single
+  Result := 3.4028234663852885E+38
+@static func Single.MinValue(): Single
+  Result := -3.4028234663852885E+38
+@static func Single.Epsilon(): Single
+  Result := 1.401298464324817E-45
+@static func Single.NaN(): Single
+  Result := _Nan()
+@static func Single.PositiveInfinity(): Single
+  Result := _Infinity()
+@static func Single.NegativeInfinity(): Single
+  Result := -_Infinity()
+@static func Single.Size(): Int32
+  Result := 4
+@static func Single.Parse(s: String): Single
+  Result := StrToFloat(s)
+@static func Single.Parse(s: String; fs: TFormatSettings): Single
+  Result := StrToFloat(s, fs)
+@static func Single.TryParse(s: String; ref value: Single): Bool
+  Result := TryStrToFloat(s, value)
+@static func Single.TryParse(s: String; ref value: Single; fs: TFormatSettings): Bool
+  Result := TryStrToFloat(s, value, fs)
+@static func Single.IsNan(value: Single): Bool
+  Result := value != value
+@static func Single.IsInfinity(value: Single): Bool
+  Result := value.IsInfinity()
+@static func Single.IsPositiveInfinity(value: Single): Bool
+  Result := value > 3.4028234663852885E+38
+@static func Single.IsNegativeInfinity(value: Single): Bool
+  Result := value < -3.4028234663852885E+38
+func Single.IsNan(): Bool
+  Result := self != self
+func Single.IsInfinity(): Bool
+  Result := (self > 3.4028234663852885E+38) or (self < -3.4028234663852885E+38)
+func Single.IsPositiveInfinity(): Bool
+  Result := self > 3.4028234663852885E+38
+func Single.IsNegativeInfinity(): Bool
+  Result := self < -3.4028234663852885E+38
+func Single.ToString(): String
+  Result := FloatToStr(self)
+func Single.ToString(fs: TFormatSettings): String
+  Result := FloatToStr(self, fs)
+func Single.ToString(format: TFloatFormat; precision, digits: Int32): String
+  Result := FloatToStrF(self, format, precision, digits)
+func Single.ToString(format: TFloatFormat; precision, digits: Int32; fs: TFormatSettings): String
+  Result := FloatToStrF(self, format, precision, digits, fs)
+
+@static func Double.MaxValue(): Double
+  Result := 1.7976931348623157E+308
+@static func Double.MinValue(): Double
+  Result := -1.7976931348623157E+308
+@static func Double.Epsilon(): Double
+  Result := 4.9406564584124654E-324
+@static func Double.NaN(): Double
+  Result := _Nan()
+@static func Double.PositiveInfinity(): Double
+  Result := _Infinity()
+@static func Double.NegativeInfinity(): Double
+  Result := -_Infinity()
+@static func Double.Size(): Int32
+  Result := 8
+@static func Double.Parse(s: String): Double
+  Result := StrToFloat(s)
+@static func Double.Parse(s: String; fs: TFormatSettings): Double
+  Result := StrToFloat(s, fs)
+@static func Double.TryParse(s: String; ref value: Double): Bool
+  Result := TryStrToFloat(s, value)
+@static func Double.TryParse(s: String; ref value: Double; fs: TFormatSettings): Bool
+  Result := TryStrToFloat(s, value, fs)
+@static func Double.IsNan(value: Double): Bool
+  Result := value != value
+@static func Double.IsInfinity(value: Double): Bool
+  Result := value.IsInfinity()
+@static func Double.IsPositiveInfinity(value: Double): Bool
+  Result := value > 1.7976931348623157E+308
+@static func Double.IsNegativeInfinity(value: Double): Bool
+  Result := value < -1.7976931348623157E+308
+func Double.IsNan(): Bool
+  Result := self != self
+func Double.IsInfinity(): Bool
+  Result := (self > 1.7976931348623157E+308) or (self < -1.7976931348623157E+308)
+func Double.IsPositiveInfinity(): Bool
+  Result := self > 1.7976931348623157E+308
+func Double.IsNegativeInfinity(): Bool
+  Result := self < -1.7976931348623157E+308
+func Double.ToString(): String
+  Result := FloatToStr(self)
+func Double.ToString(fs: TFormatSettings): String
+  Result := FloatToStr(self, fs)
+func Double.ToString(format: TFloatFormat; precision, digits: Int32): String
+  Result := FloatToStrF(self, format, precision, digits)
+func Double.ToString(format: TFloatFormat; precision, digits: Int32; fs: TFormatSettings): String
+  Result := FloatToStrF(self, format, precision, digits, fs)
+
+func Bool.ToInteger(): Int32
+  Result := if(self) 1 else 0
+func Bool.ToString(useBoolStrs: Bool): String
+  Result := BoolToStr(self, useBoolStrs)
+@static func Bool.Parse(s: String): Bool
+  Result := StrToBool(s)
+@static func Bool.TryToParse(s: String; ref value: Bool): Bool
+  Result := TryStrToBool(s, value)
+
+initialization
+  PathDelim := '/'
+  DriveDelim := #0
+  PathSep := ':'
+  if system::__GetCurrentDir().Len() > 1 then
+    if system::__GetCurrentDir()[1] = ':' then
+      PathDelim := '\'
+      DriveDelim := ':'
+      PathSep := ';'
+  DirectorySeparator := PathDelim
+  PathSeparator := PathSep
+  HexDisplayPrefix := '$'
+  with DefaultFormatSettings do
+    CurrencyFormat := 1
+    NegCurrFormat := 5
+    ThousandSeparator := ','
+    DecimalSeparator := '.'
+    CurrencyDecimals := 2
+    DateSeparator := '-'
+    TimeSeparator := ':'
+    ListSeparator := ','
+    CurrencyString := '$'
+    ShortDateFormat := 'd/m/y'
+    LongDateFormat := 'dd" "mmmm" "yyyy'
+    TimeAMString := 'AM'
+    TimePMString := 'PM'
+    ShortTimeFormat := 'hh:nn'
+    LongTimeFormat := 'hh:nn:ss'
+    TwoDigitYearCenturyWindow := 50
+  var months := ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+  for (var i := 0; i < 12; i += 1) do
+    DefaultFormatSettings.LongMonthNames[i+1] := months[i]
+    DefaultFormatSettings.ShortMonthNames[i+1] := months[i].Slice(0, 3)
+  var days := ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+  for (var i := 0; i < 7; i += 1) do
+    DefaultFormatSettings.LongDayNames[i+1] := days[i]
+    DefaultFormatSettings.ShortDayNames[i+1] := days[i].Slice(0, 3)
+  FormatSettings := DefaultFormatSettings
+  SwitchChars := ['-']
+  if PathDelim = '\' then SwitchChars := ['/', '-']
+  MonthDays[0] := [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+  MonthDays[1] := [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]

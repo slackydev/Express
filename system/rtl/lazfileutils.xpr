@@ -1,0 +1,210 @@
+(*
+  Lazarus' LazFileUtils (and FileUtil), in Express. File names are UTF-8, as
+  all of Express's strings: the ...UTF8 routines are SysUtils' own.
+*)
+unit LazFileUtils
+
+interface
+{$scopedenums off}
+{$hints off}
+uses SysUtils, Classes
+
+func FilenameIsAbsolute(name: String): Bool
+func CleanAndExpandFilename(name: String): String
+func CleanAndExpandDirectory(name: String): String
+func AppendPathDelim(path: String): String
+func ChompPathDelim(path: String): String
+func TrimFilename(name: String): String
+func CreateAbsolutePath(name, base: String): String
+func CreateAbsoluteSearchPath(paths, base: String): String
+func CreateRelativePath(name, base: String): String
+func CompareFilenames(a, b: String): Int32
+func FileIsInDirectory(name, dir: String): Bool
+func FileIsInPath(name, dir: String): Bool
+func ExtractFileNameOnly(name: String): String
+func ExtractFileNameWithoutExt(name: String): String
+func FilenameExtIs(name, ext: String; caseSensitive: Bool = False): Bool
+func DirPathExists(name: String): Bool
+func FileExistsUTF8(name: String): Bool
+func DirectoryExistsUTF8(name: String): Bool
+func DeleteFileUTF8(name: String): Bool
+func RenameFileUTF8(old, name: String): Bool
+func CreateDirUTF8(name: String): Bool
+func RemoveDirUTF8(name: String): Bool
+func ForceDirectoriesUTF8(name: String): Bool
+func GetCurrentDirUTF8(): String
+func SetCurrentDirUTF8(name: String): Bool
+func ExpandFileNameUTF8(name: String): String
+func FileAgeUTF8(name: String): Int64
+func FileSizeUtf8(name: String): Int64
+func ReadFileToString(name: String): String
+func FindAllFiles(dir: String; mask: String = '*'; searchSubDirs: Bool = True): TStringList
+func MatchesMask(name, mask: String): Bool
+
+implementation
+
+func FilenameIsAbsolute(name: String): Bool
+  if name = '' then return False
+  if DirectorySeparator = '\' then
+    return ((Length(name) >= 2) and (name[1] = ':')) or (name[0] = '\')
+  Result := name[0] = '/'
+
+func CleanAndExpandFilename(name: String): String
+  Result := ExpandFileName(Trim(name))
+
+func CleanAndExpandDirectory(name: String): String
+  Result := AppendPathDelim(CleanAndExpandFilename(name))
+
+func AppendPathDelim(path: String): String
+  Result := path
+  if path != '' then Result := IncludeTrailingPathDelimiter(path)
+
+func ChompPathDelim(path: String): String
+  Result := path
+  while (Length(Result) > 1) and (Result[Result.High()] = DirectorySeparator) do Result.SetLen(Length(Result) - 1)
+
+func TrimFilename(name: String): String
+  Result := Trim(name)
+  while Pos('//', Result) > 0 do Result := StringReplace(Result, '//', '/', [rfReplaceAll])
+  while Pos('/./', Result) > 0 do Result := StringReplace(Result, '/./', '/', [rfReplaceAll])
+
+func CreateAbsolutePath(name, base: String): String
+  if (base = '') or FilenameIsAbsolute(name) then return TrimFilename(name)
+  Result := TrimFilename(AppendPathDelim(base) + name)
+
+// each of the paths that `;` separates
+func CreateAbsoluteSearchPath(paths, base: String): String
+  Result := ''
+  var rest := paths
+  while rest != '' do
+    var p    := Pos(';', rest)
+    var path := rest
+    if p > 0 then
+      path := rest.Slice(0, p - 1)
+      rest := rest.Slice(p)
+    else
+      rest := ''
+    if path = '' then continue
+    if Result != '' then Result += ';'
+    Result += CreateAbsolutePath(path, base)
+
+func CreateRelativePath(name, base: String): String
+  Result := name
+  var dir := AppendPathDelim(base)
+  if CompareFilenames(ChompPathDelim(name), ChompPathDelim(base)) = 0 then return ''
+  if FilenameIsAbsolute(name) and FilenameIsAbsolute(base) then Result := ExtractRelativePath(dir, name)
+
+func CompareFilenames(a, b: String): Int32
+  Result := Int32((if(DirectorySeparator = '\') CompareText(a, b) else CompareStr(a, b)))
+
+func FileIsInDirectory(name, dir: String): Bool
+  Result := CompareFilenames(ChompPathDelim(ExtractFilePath(name)), ChompPathDelim(dir)) = 0
+
+// at any depth
+func FileIsInPath(name, dir: String): Bool
+  var full := AppendPathDelim(dir)
+  Result := (Length(name) > Length(full)) and (CompareFilenames(name.Slice(0, Length(full)), full) = 0)
+
+func ExtractFileNameOnly(name: String): String
+  Result := ChangeFileExt(ExtractFileName(name), '')
+
+func ExtractFileNameWithoutExt(name: String): String
+  Result := ChangeFileExt(name, '')
+
+func FilenameExtIs(name, ext: String; caseSensitive: Bool): Bool
+  var a := ExtractFileExt(name)
+  var b := ext
+  if (b != '') and (b[0] != '.') then b := '.' + b
+  Result := (if(caseSensitive) a = b else CompareText(a, b) = 0)
+
+func DirPathExists(name: String): Bool
+  Result := DirectoryExists(ChompPathDelim(name))
+
+func FileExistsUTF8(name: String): Bool
+  Result := FileExists(name)
+
+func DirectoryExistsUTF8(name: String): Bool
+  Result := DirectoryExists(name)
+
+func DeleteFileUTF8(name: String): Bool
+  Result := DeleteFile(name)
+
+func RenameFileUTF8(old, name: String): Bool
+  Result := RenameFile(old, name)
+
+func CreateDirUTF8(name: String): Bool
+  Result := CreateDir(name)
+
+func RemoveDirUTF8(name: String): Bool
+  Result := RemoveDir(name)
+
+func ForceDirectoriesUTF8(name: String): Bool
+  Result := ForceDirectories(name)
+
+func GetCurrentDirUTF8(): String
+  Result := GetCurrentDir()
+
+func SetCurrentDirUTF8(name: String): Bool
+  Result := SetCurrentDir(name)
+
+func ExpandFileNameUTF8(name: String): String
+  Result := ExpandFileName(name)
+
+func FileAgeUTF8(name: String): Int64
+  Result := Int64(FileAge(name))
+
+func FileSizeUtf8(name: String): Int64
+  Result := FileSize(name)
+
+func ReadFileToString(name: String): String
+  Result := ''
+  var s := new TStringStream('')
+  s.LoadFromFile(name)
+  Result := s.DataString
+
+func FindAllFiles(dir: String; mask: String; searchSubDirs: Bool): TStringList
+  Result := new TStringList()
+  _FindAll(Result, AppendPathDelim(dir), mask, searchSubDirs)
+
+func _FindAll(list: TStringList; dir, mask: String; deep: Bool)
+  var info: TSearchRec
+  if FindFirst(dir + '*', faAnyFile, info) = 0 then
+    repeat
+      if (info.Name = '.') or (info.Name = '..') then continue
+      if (info.Attr and faDirectory) != 0 then
+        if deep then _FindAll(list, dir + info.Name + DirectorySeparator, mask, deep)
+      else
+        var rest := mask
+        while rest != '' do
+          var p   := Pos(';', rest)
+          var one := (if(p > 0) rest.Slice(0, p - 1) else rest)
+          rest := (if(p > 0) rest.Slice(p) else '')
+          if MatchesMask(info.Name, one) then
+            list.Add(dir + info.Name)
+            break
+    until FindNext(info) != 0
+  FindClose(info)
+
+// `*` any run of characters, `?` any one
+func MatchesMask(name, mask: String): Bool
+  var a := name
+  var b := mask
+  if DirectorySeparator = '\' then
+    a := LowerCase(a)
+    b := LowerCase(b)
+  if b = '*.*' then return True
+  Result := _Match(a, b, 0, 0)
+
+func _Match(a, b: String; i, j: Int): Bool
+  var x := i
+  var y := j
+  while y < Length(b) do
+    if b[y] = '*' then
+      for (var k := x; k <= Length(a); k += 1) do
+        if _Match(a, b, k, y + 1) then return True
+      return False
+    if x >= Length(a) then return False
+    if (b[y] != '?') and (b[y] != a[x]) then return False
+    x += 1
+    y += 1
+  Result := x = Length(a)

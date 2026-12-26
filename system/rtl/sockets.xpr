@@ -1,0 +1,281 @@
+(*
+  FPC's Sockets, in Express: BSD sockets on Express's own (which are Winsock's
+  on Windows), with FPC's address records and names. Addresses in the `Host`
+  routines have the machine's byte order, those in the `Net` ones the wire's.
+*)
+unit Sockets
+
+interface
+{$scopedenums off}
+{$hints off}
+uses SysUtils
+
+type
+  TSockLen    = UInt32
+  PSockLen    = ^TSockLen
+  sa_family_t = UInt16
+  TSocket     = Int32
+
+type TInAddr = record
+  s_addr: UInt32
+
+// FPC's bytes count from 1
+property TInAddr.s_bytes(i: Int): UInt8
+  Result := UInt8((self.s_addr shr ((i - 1) * 8)) and 255)
+
+property TInAddr.s_bytes(i: Int; value: UInt8)
+  var shift := (i - 1) * 8
+  var mask  := UInt32(255) shl shift
+  self.s_addr := ((self.s_addr or mask) xor mask) or (UInt32(value) shl shift)
+
+type
+  in_addr  = TInAddr
+  PInAddr  = ^TInAddr
+  pin_addr = ^TInAddr
+
+type TInetSockAddr = record
+  sin_family: UInt16
+  sin_port: UInt16
+  sin_addr: TInAddr
+  sin_zero: array[0..7] of UInt8
+
+property TInetSockAddr.sa_family(): UInt16
+  Result := self.sin_family
+
+property TInetSockAddr.sa_family(value: UInt16)
+  self.sin_family := value
+
+type
+  sockaddr_in   = TInetSockAddr
+  psockaddr_in  = ^TInetSockAddr
+  PInetSockAddr = ^TInetSockAddr
+  TSockAddr     = TInetSockAddr
+  sockaddr      = TInetSockAddr
+  PSockAddr     = ^TInetSockAddr
+
+type TIn6Addr = record
+  u6_addr8: array[0..15] of UInt8
+type
+  in6_addr = TIn6Addr
+  PIn6Addr = ^TIn6Addr
+
+type TInetSockAddr6 = record
+  sin6_family: UInt16
+  sin6_port: UInt16
+  sin6_flowinfo: UInt32
+  sin6_addr: TIn6Addr
+  sin6_scope_id: UInt32
+type
+  sockaddr_in6   = TInetSockAddr6
+  TSockAddr6     = TInetSockAddr6
+  PInetSockAddr6 = ^TInetSockAddr6
+
+type TUnixSockAddr = record
+  sun_family: UInt16
+  sun_path: array[0..107] of Char
+type
+  sockaddr_un  = TUnixSockAddr
+  psockaddr_un = ^TUnixSockAddr
+
+type TLinger = record
+  l_onoff: Int32
+  l_linger: Int32
+const AF_UNSPEC: Int32 := 0
+const PF_UNIX: Int32 := 1
+const PF_INET: Int32 := 2
+const SOCK_RDM: Int32 := 4
+const SOCK_SEQPACKET: Int32 := 5
+const IPPROTO_IP: Int32 := 0
+const IPPROTO_ICMP: Int32 := 1
+const SO_DEBUG: Int32 := 1
+const SO_TYPE: Int32 := 3
+const SO_ERROR: Int32 := 4
+const SO_BROADCAST: Int32 := 6
+const SO_LINGER: Int32 := 13
+const SO_REUSEPORT: Int32 := 15
+const TCP_NODELAY: Int32 := 1
+const MSG_OOB: Int32 := 1
+const MSG_NOSIGNAL: Int32 := $4000
+const SOMAXCONN: Int32 := 128
+const INADDR_NONE: UInt32 := 4294967295
+
+func SocketError(): Int32
+func CloseSocket(s: Int32): Int32
+func fpAccept(s: Int32; addr: PSockAddr; addrlen: PSockLen): Int32
+func fpRecvFrom(s: Int32; buf: Pointer; len, flags: Int32; from: PSockAddr; fromlen: PSockLen): Int32
+func fpGetSockOpt(s, level, optname: Int32; optval: Pointer; optlen: PSockLen): Int32
+
+// -- addresses as text ------------------------------------------------------------
+func HostAddrToStr(entry: TInAddr): String
+func NetAddrToStr(entry: TInAddr): String
+func TryStrToHostAddr(ip: String; ref addr: TInAddr): Bool
+func StrToHostAddr(ip: String): TInAddr
+func StrToNetAddr(ip: String): TInAddr
+func HostToNet(host: TInAddr): TInAddr
+func NetToHost(net: TInAddr): TInAddr
+func NetAddrToStr6(entry: TIn6Addr): String
+func HostAddrToStr6(entry: TIn6Addr): String
+func TryStrToHostAddr6(ip: String; ref addr: TIn6Addr): Bool
+func StrToHostAddr6(ip: String): TIn6Addr
+func StrToNetAddr6(ip: String): TIn6Addr
+
+implementation
+
+func SocketError(): Int32
+  Result := Int32(GetLastOSError())
+
+func CloseSocket(s: Int32): Int32
+  Result := fpClose(s)
+
+func fpAccept(s: Int32; addr: PSockAddr; addrlen: PSockLen): Int32
+  var len: Int32
+  if addrlen != nil then len := Int32(addrlen^)
+  Result := system::fpAccept(s, addr, len)
+  if addrlen != nil then addrlen^ := UInt32(len)
+
+func fpRecvFrom(s: Int32; buf: Pointer; len, flags: Int32; from: PSockAddr; fromlen: PSockLen): Int32
+  var n: Int32
+  if fromlen != nil then n := Int32(fromlen^)
+  Result := system::fpRecvFrom(s, buf, len, flags, from, n)
+  if fromlen != nil then fromlen^ := UInt32(n)
+
+func fpGetSockOpt(s, level, optname: Int32; optval: Pointer; optlen: PSockLen): Int32
+  var n: Int32
+  if optlen != nil then n := Int32(optlen^)
+  Result := system::fpGetSockOpt(s, level, optname, optval, n)
+  if optlen != nil then optlen^ := UInt32(n)
+
+// -- addresses as text ------------------------------------------------------------
+func HostAddrToStr(entry: TInAddr): String
+  var a := Int(entry.s_addr)
+  Result := ((a shr 24) and 255).ToString() + '.' + ((a shr 16) and 255).ToString() + '.' + ((a shr 8) and 255).ToString() + '.' + (a and 255).ToString()
+
+func NetAddrToStr(entry: TInAddr): String
+  Result := HostAddrToStr(NetToHost(entry))
+
+func TryStrToHostAddr(ip: String; ref addr: TInAddr): Bool
+  addr.s_addr := 0
+  var value := 0
+  var part  := 0
+  var dots  := 0
+  var digits := 0
+  for var c in ip do
+    if (c >= '0') and (c <= '9') then
+      part   := part * 10 + (Ord(c) - 48)
+      digits += 1
+      if (part > 255) or (digits > 3) then return False
+    elif (c = '.') and (digits > 0) then
+      value  := value * 256 + part
+      part   := 0
+      digits := 0
+      dots   += 1
+    else
+      return False
+  if (dots != 3) or (digits = 0) then return False
+  addr.s_addr := UInt32(value * 256 + part)
+  Result := True
+
+// 0.0.0.0 when the text is no address
+func StrToHostAddr(ip: String): TInAddr
+  TryStrToHostAddr(ip, Result)
+
+func StrToNetAddr(ip: String): TInAddr
+  Result := HostToNet(StrToHostAddr(ip))
+
+func HostToNet(host: TInAddr): TInAddr
+  Result.s_addr := htonl(host.s_addr)
+
+func NetToHost(net: TInAddr): TInAddr
+  Result.s_addr := ntohl(net.s_addr)
+
+func _Hex(v: Int): String
+  var digits := '0123456789abcdef'
+  Result := ''
+  var started := False
+  for (var shift := 3; shift >= 0; shift -= 1) do
+    var d := (v shr (shift * 4)) and 15
+    if (d != 0) or started or (shift = 0) then
+      Result += digits[d]
+      started := True
+
+// the longest run of zeros is written ::
+func NetAddrToStr6(entry: TIn6Addr): String
+  var words: array[0..7] of Int
+  for (var i := 0; i <= 7; i += 1) do words[i] := Int(entry.u6_addr8[i * 2]) * 256 + Int(entry.u6_addr8[i * 2 + 1])
+  var best := -1
+  var most := 1
+  var at_  := 0
+  while at_ < 8 do
+    var n := 0
+    while (at_ + n < 8) and (words[(if(at_ + n < 8) at_ + n else 7)] = 0) do n += 1
+    if n > most then
+      best := at_
+      most := n
+    at_ += (if(n > 0) n else 1)
+  Result := ''
+  at_ := 0
+  while at_ < 8 do
+    if at_ = best then
+      Result += '::'
+      at_ += most
+      continue
+    if (at_ > 0) and (at_ != best + (if(best >= 0) most else 9)) then Result += ':'
+    Result += _Hex(words[at_])
+    at_ += 1
+
+func HostAddrToStr6(entry: TIn6Addr): String
+  Result := NetAddrToStr6(entry)
+
+func TryStrToHostAddr6(ip: String; ref addr: TIn6Addr): Bool
+  for (var i := 0; i <= 15; i += 1) do addr.u6_addr8[i] := 0
+  var before: array of Int
+  var after:  array of Int
+  var gap    := False
+  var value  := 0
+  var digits := 0
+  var i := 0
+  while i < ip.Len() do
+    var c := ip[i]
+    if c = ':' then
+      if digits > 0 then
+        if gap then
+          after.Append(value)
+        else
+          before.Append(value)
+        digits := 0
+        value  := 0
+        if (i = ip.Len() - 1) then return False
+      if (i + 1 < ip.Len()) then
+        if ip[i + 1] = ':' then
+          if gap then return False
+          gap := True
+          i += 1
+        elif i = 0 then
+          return False
+    else
+      var d := Pos(LowerCase(c), '0123456789abcdef')
+      if (d <= 0) or (digits = 4) then return False
+      value  := value * 16 + (d - 1)
+      digits += 1
+    i += 1
+  if digits > 0 then
+    if gap then
+      after.Append(value)
+    else
+      before.Append(value)
+  var n := before.Len() + after.Len()
+  if (n > 8) or ((n < 8) and not gap) or ((n = 8) and gap) then return False
+  for (var k := 0; k <= before.Len() - 1; k += 1) do
+    addr.u6_addr8[k * 2]     := UInt8(before[k] shr 8)
+    addr.u6_addr8[k * 2 + 1] := UInt8(before[k] and 255)
+  for (var k := 0; k <= after.Len() - 1; k += 1) do
+    var w := 8 - after.Len() + k
+    addr.u6_addr8[w * 2]     := UInt8(after[k] shr 8)
+    addr.u6_addr8[w * 2 + 1] := UInt8(after[k] and 255)
+  Result := True
+
+func StrToHostAddr6(ip: String): TIn6Addr
+  TryStrToHostAddr6(ip, Result)
+
+func StrToNetAddr6(ip: String): TIn6Addr
+  TryStrToHostAddr6(ip, Result)

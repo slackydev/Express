@@ -7,7 +7,7 @@ program cprobe;
 *)
 {$i header.inc}
 uses {$IFDEF UNIX}cthreads,{$ENDIF} SysUtils, Classes, xpr.Utils, xpr.Types, xpr.Express, xpr.PascalTokenizer;
-const Dirs: array[0..6] of string = ('compiler', 'compiler/includes', 'compiler/imports', 'compiler/backends', 'compiler/ffi', 'compiler/extra', 'tests/selfhost/rtl');
+const Dirs: array[0..5] of string = ('compiler', 'compiler/includes', 'compiler/imports', 'compiler/backends', 'compiler/ffi', 'compiler/extra');
 var Script: TExpress; i, k: Integer;
 begin
   PascalIncludePaths := ['compiler', 'compiler/includes', 'compiler/imports', 'compiler/backends', 'compiler/ffi', 'compiler/extra'];

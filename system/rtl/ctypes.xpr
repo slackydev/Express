@@ -1,0 +1,68 @@
+(*
+  FPC's ctypes, in Express: C's types by their names. (`long` is as large as an
+  address, as on every system but 64 bit Windows.)
+*)
+unit ctypes
+
+interface
+{$scopedenums off}
+{$hints off}
+
+type
+  cint8 = Int8
+  cuint8 = UInt8
+  cchar = Int8
+  cschar = Int8
+  cuchar = UInt8
+  cint16 = Int16
+  cuint16 = UInt16
+  cshort = Int16
+  csshort = Int16
+  cushort = UInt16
+  cint32 = Int32
+  cuint32 = UInt32
+  cint = Int32
+  csint = Int32
+  cuint = UInt32
+  csigned = Int32
+  cunsigned = UInt32
+  cint64 = Int64
+  cuint64 = UInt64
+  clonglong = Int64
+  cslonglong = Int64
+  culonglong = UInt64
+  cbool = Int32
+  clong = Int
+  cslong = Int
+  culong = UInt
+  csize_t = UInt
+  coff_t = Int64
+  cfloat = Single
+  cdouble = Double
+  pcint8 = ^cint8
+  pcuint8 = ^cuint8
+  pcchar = ^cchar
+  pcschar = ^cschar
+  pcuchar = ^cuchar
+  pcint16 = ^cint16
+  pcuint16 = ^cuint16
+  pcshort = ^cshort
+  pcushort = ^cushort
+  pcint32 = ^cint32
+  pcuint32 = ^cuint32
+  pcint = ^cint
+  pcuint = ^cuint
+  pcint64 = ^cint64
+  pcuint64 = ^cuint64
+  pclonglong = ^clonglong
+  pculonglong = ^culonglong
+  pcbool = ^cbool
+  pclong = ^clong
+  pculong = ^culong
+  pcsize_t = ^csize_t
+  pcfloat = ^cfloat
+  pcdouble = ^cdouble
+
+
+
+implementation

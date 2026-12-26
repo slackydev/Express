@@ -141,6 +141,133 @@ begin
     PAnsiString(Result)^ := PBytecode(BC)^.ClassVMTs.Data[ID].Name;
 end;
 
+// -----------------------------------
+// Class references: a class's number + 1, nil is none
+// -----------------------------------
+
+// The table of a class, nil when Ref holds none
+function ClassTable(Ref: Pointer): TVirtualMethodTable;
+var
+  Interp, BC: Pointer;
+begin
+  Result := nil;
+  XprGetCurrentContext(Interp, BC);
+  if (BC <> nil) and (PtrInt(Ref) > 0) and (PtrInt(Ref) <= PBytecode(BC)^.ClassVMTs.Size) then
+    Result := PBytecode(BC)^.ClassVMTs.Data[PtrInt(Ref) - 1];
+end;
+
+function RefOfObject(Obj: Pointer): Pointer;
+begin
+  Result := nil;
+  if Obj <> nil then
+    Result := Pointer(PSizeInt(Obj - 3*SizeOf(SizeInt))^ + 1);
+end;
+
+function RefInherits(Ref, Other: Pointer): Boolean;
+var
+  Table: TVirtualMethodTable;
+  i: Int32;
+begin
+  Table := ClassTable(Ref);
+  if (Table = nil) or (Other = nil) then Exit(False);
+  for i := 0 to High(Table.Interfaces) do
+    if Table.Interfaces[i] = PtrInt(Other) - 1 then Exit(True);
+  while Table <> nil do
+  begin
+    if Table.SelfID = PtrInt(Other) - 1 then Exit(True);
+    Table := ClassTable(Pointer(PtrInt(Table.ParentID) + 1));
+  end;
+  Result := False;
+end;
+
+procedure _ClassRefOf(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  PPointer(Result)^ := RefOfObject(PPointer(Params^[0])^);
+end;
+
+procedure _ClassRefName(const Params: PParamArray; const Result: Pointer); cdecl;
+var Table: TVirtualMethodTable;
+begin
+  Table := ClassTable(PPointer(Params^[0])^);
+  if Table = nil then PAnsiString(Result)^ := ''
+  else                PAnsiString(Result)^ := Table.Name;
+end;
+
+procedure _ClassRefParent(const Params: PParamArray; const Result: Pointer); cdecl;
+var Table: TVirtualMethodTable;
+begin
+  PPointer(Result)^ := nil;
+  Table := ClassTable(PPointer(Params^[0])^);
+  if Table <> nil then PPointer(Result)^ := Pointer(PtrInt(Table.ParentID) + 1);
+end;
+
+procedure _ClassRefInherits(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  PBoolean(Result)^ := RefInherits(PPointer(Params^[0])^, PPointer(Params^[1])^);
+end;
+
+procedure _ClassRefSize(const Params: PParamArray; const Result: Pointer); cdecl;
+var Table: TVirtualMethodTable;
+begin
+  PSizeInt(Result)^ := 0;
+  Table := ClassTable(PPointer(Params^[0])^);
+  if Table <> nil then PSizeInt(Result)^ := Table.ObjectSize;
+end;
+
+procedure _ClassRefGUID(const Params: PParamArray; const Result: Pointer); cdecl;
+var Table: TVirtualMethodTable;
+begin
+  Table := ClassTable(PPointer(Params^[0])^);
+  if Table = nil then PAnsiString(Result)^ := ''
+  else                PAnsiString(Result)^ := Table.GUID;
+end;
+
+procedure _ClassIs(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  PBoolean(Result)^ := RefInherits(RefOfObject(PPointer(Params^[0])^), PPointer(Params^[1])^);
+end;
+
+procedure _ClassNew(const Params: PParamArray; const Result: Pointer); cdecl;
+type
+  PInterpreter = ^TInterpreter;
+var
+  Table: TVirtualMethodTable;
+  Interp, BC: Pointer;
+begin
+  Table := ClassTable(PPointer(Params^[0])^);
+  if Table = nil then
+    raise RuntimeError.Create('Cannot create an object: the class reference is nil');
+  XprGetCurrentContext(Interp, BC);
+  PPointer(Result)^ := PInterpreter(Interp)^.NewObject(PBytecode(BC)^, Table.SelfID, Table.ObjectSize);
+end;
+
+// does it, or an ancestor, give its fields values where they are declared?
+procedure _ClassHasInit(const Params: PParamArray; const Result: Pointer); cdecl;
+var Table: TVirtualMethodTable;
+begin
+  Table := ClassTable(PPointer(Params^[0])^);
+  PBoolean(Result)^ := (Table <> nil) and (Table.Methods[VMT_INIT_SLOT] <> -1);
+end;
+
+// does the object's class implement the interface with that GUID?
+procedure _ClassHasGUID(const Params: PParamArray; const Result: Pointer); cdecl;
+var
+  Table: TVirtualMethodTable;
+  i: Int32;
+  GUID: string;
+begin
+  PBoolean(Result)^ := False;
+  GUID  := UpperCase(PAnsiString(Params^[1])^);
+  Table := ClassTable(RefOfObject(PPointer(Params^[0])^));
+  if (Table = nil) or (GUID = '') then Exit;
+  for i := 0 to High(Table.Interfaces) do
+    if ClassTable(Pointer(PtrInt(Table.Interfaces[i]) + 1)).GUID = GUID then
+    begin
+      PBoolean(Result)^ := True;
+      Exit;
+    end;
+end;
+
 procedure _AnsiRefcount(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
   PSizeInt(Result)^ := StringRefCount(AnsiString(Params^[0]^));
@@ -694,6 +821,12 @@ begin
   UInt64(Result^) := UInt64(PtrUInt(GetThreadID)); // pthread_t is 64-bit on Unix
 end;
 
+// the exception that is being handled, without a reference of its own
+procedure _HandledException(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  PPointer(Result)^ := GHandledException;
+end;
+
 procedure _CSInit(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
   Pointer(Result^) := GetMem(SizeOf(TRTLCriticalSection));
@@ -704,6 +837,11 @@ end;
 procedure _CSLock(const Params: PParamArray); cdecl;
 begin
   EnterCriticalSection(PRTLCriticalSection(PPointer(Params^[0])^)^);
+end;
+
+procedure _CSTryLock(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  PBoolean(Result)^ := TryEnterCriticalSection(PRTLCriticalSection(PPointer(Params^[0])^)^) <> 0;
 end;
 
 procedure _CSUnlock(const Params: PParamArray); cdecl;
@@ -889,6 +1027,24 @@ begin
   );
 end;
 
+procedure _fpGetSockName(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int32(Result^) := fpGetSockName(
+    Int32(Params^[0]^),
+    PSockAddr(Params^[1]^),
+    PSockLen(Params^[2]^)
+  );
+end;
+
+procedure _fpGetPeerName(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int32(Result^) := fpGetPeerName(
+    Int32(Params^[0]^),
+    PSockAddr(Params^[1]^),
+    PSockLen(Params^[2]^)
+  );
+end;
+
 
 // ------------------------------
 // Networking
@@ -968,4 +1124,240 @@ end;
 procedure _SerFlushOutput(const Params: PParamArray); cdecl;
 begin
   SerFlushOutput(Int32(Params^[0]^));
+end;
+
+
+
+// ------------------------------
+// What the units in system/rtl are made of: number formatting, files by
+// handle, folders and the process
+// ------------------------------
+
+// Fmt is Ord(TFloatFormat). The separators are the unit's to put in
+procedure _FloatToStrF(const Params: PParamArray; const Result: Pointer); cdecl;
+var Settings: TFormatSettings;
+begin
+  Settings := DefaultFormatSettings;
+  Settings.DecimalSeparator  := '.';
+  Settings.ThousandSeparator := ',';
+  AnsiString(Result^) := FloatToStrF(Double(Params^[0]^), TFloatFormat(Int64(Params^[1]^)),
+    Int64(Params^[2]^), Int64(Params^[3]^), Settings);
+end;
+
+procedure _FileOpen(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int64(Result^) := Int64(FileOpen(AnsiString(Params^[0]^), Int64(Params^[1]^)));
+end;
+
+procedure _FileCreate(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int64(Result^) := Int64(FileCreate(AnsiString(Params^[0]^)));
+end;
+
+procedure _StdHandle(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  case Int64(Params^[0]^) of
+    0: Int64(Result^) := Int64(StdInputHandle);
+    1: Int64(Result^) := Int64(StdOutputHandle);
+  else
+    Int64(Result^) := Int64(StdErrorHandle);
+  end;
+end;
+
+procedure _FileRead(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int64(Result^) := FileRead(THandle(Int64(Params^[0]^)), PByte(Params^[1]^)^, Int64(Params^[2]^));
+end;
+
+procedure _FileWrite(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int64(Result^) := FileWrite(THandle(Int64(Params^[0]^)), PByte(Params^[1]^)^, Int64(Params^[2]^));
+end;
+
+procedure _FileSeek(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int64(Result^) := FileSeek(THandle(Int64(Params^[0]^)), Int64(Params^[1]^), Int64(Params^[2]^));
+end;
+
+procedure _FileClose(const Params: PParamArray); cdecl;
+begin
+  FileClose(THandle(Int64(Params^[0]^)));
+end;
+
+procedure _FileTruncate(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Boolean(Result^) := FileTruncate(THandle(Int64(Params^[0]^)), Int64(Params^[1]^));
+end;
+
+procedure _RenameFile(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Boolean(Result^) := RenameFile(AnsiString(Params^[0]^), AnsiString(Params^[1]^));
+end;
+
+procedure _CreateDir(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Boolean(Result^) := CreateDir(AnsiString(Params^[0]^));
+end;
+
+procedure _RemoveDir(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Boolean(Result^) := RemoveDir(AnsiString(Params^[0]^));
+end;
+
+procedure _GetCurrentDir(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  AnsiString(Result^) := GetCurrentDir();
+end;
+
+procedure _SetCurrentDir(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Boolean(Result^) := SetCurrentDir(AnsiString(Params^[0]^));
+end;
+
+procedure _FileAge(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int64(Result^) := FileAge(AnsiString(Params^[0]^));
+end;
+
+procedure _FileSetDate(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int64(Result^) := FileSetDate(AnsiString(Params^[0]^), Int64(Params^[1]^));
+end;
+
+procedure _FileDateToDateTime(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Double(Result^) := FileDateToDateTime(Int64(Params^[0]^));
+end;
+
+procedure _DateTimeToFileDate(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int64(Result^) := DateTimeToFileDate(Double(Params^[0]^));
+end;
+
+// All that is in a folder: name, attributes, size and age of each entry, with
+// a #0 after every one of the four
+procedure _ListDir(const Params: PParamArray; const Result: Pointer); cdecl;
+var
+  Found: TSearchRec;
+  S: AnsiString;
+begin
+  S := '';
+  if FindFirst(AnsiString(Params^[0]^), faAnyFile, Found) = 0 then
+    repeat
+      S := S + Found.Name + #0 + IntToStr(Found.Attr) + #0 + IntToStr(Found.Size) + #0 + IntToStr(Found.Time) + #0;
+    until FindNext(Found) <> 0;
+  FindClose(Found);
+  AnsiString(Result^) := S;
+end;
+
+procedure _GetEnv(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  AnsiString(Result^) := GetEnvironmentVariable(AnsiString(Params^[0]^));
+end;
+
+procedure _ProgramArgCount(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int64(Result^) := ParamCount();
+end;
+
+procedure _ProgramArg(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  AnsiString(Result^) := ParamStr(Int64(Params^[0]^));
+end;
+
+procedure _GetProcessID(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int64(Result^) := GetProcessID();
+end;
+
+procedure _GetLastOSError(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int64(Result^) := GetLastOSError();
+end;
+
+procedure _SysErrorMessage(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  AnsiString(Result^) := SysErrorMessage(Int64(Params^[0]^));
+end;
+
+// Runs a program and waits for it. Its arguments come joined by #0.
+procedure _Execute(const Params: PParamArray; const Result: Pointer); cdecl;
+var
+  Args: TStringArray;
+begin
+  Args := nil;
+  if AnsiString(Params^[1]^) <> '' then Args := AnsiString(Params^[1]^).Split([#0]);
+  Int64(Result^) := ExecuteProcess(AnsiString(Params^[0]^), Args);
+end;
+
+// bytes on the drive (0: the current one), or -1
+procedure _DiskFree(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int64(Result^) := DiskFree(Int64(Params^[0]^));
+end;
+
+procedure _DiskSize(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int64(Result^) := DiskSize(Int64(Params^[0]^));
+end;
+
+procedure _FileSetAttr(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int64(Result^) := FileSetAttr(AnsiString(Params^[0]^), Int64(Params^[1]^));
+end;
+
+// what a symbolic link points at, or ''
+procedure _ReadLink(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  AnsiString(Result^) := {$IFDEF UNIX}fpReadLink(AnsiString(Params^[0]^)){$ELSE}''{$ENDIF};
+end;
+
+procedure _EnvCount(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int64(Result^) := GetEnvironmentVariableCount();
+end;
+
+procedure _EnvString(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  AnsiString(Result^) := GetEnvironmentString(Int64(Params^[0]^));
+end;
+
+// String (UTF-8) and UnicodeString (UTF-16)
+procedure _ToWide(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  UnicodeString(Result^) := UTF8Decode(AnsiString(Params^[0]^));
+end;
+
+procedure _ToUTF8(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  AnsiString(Result^) := RawByteString(UTF8Encode(UnicodeString(Params^[0]^)));
+  SetCodePage(RawByteString(Result^), CP_ACP, False);
+end;
+
+procedure _WideAdd(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  UnicodeString(Result^) := UnicodeString(Params^[0]^) + UnicodeString(Params^[1]^);
+end;
+
+// by the numbers of the characters
+procedure _WideCompare(const Params: PParamArray; const Result: Pointer); cdecl;
+var
+  A, B: UnicodeString;
+  i: SizeInt;
+begin
+  A := UnicodeString(Params^[0]^);
+  B := UnicodeString(Params^[1]^);
+  Int64(Result^) := Length(A) - Length(B);
+  for i := 1 to Min(Length(A), Length(B)) do
+    if A[i] <> B[i] then
+    begin
+      Int64(Result^) := Ord(A[i]) - Ord(B[i]);
+      Exit;
+    end;
+end;
+
+// minutes to add to local time for UTC
+procedure _LocalTimeOffset(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Int64(Result^) := GetLocalTimeOffset();
 end;

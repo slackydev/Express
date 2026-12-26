@@ -75,7 +75,7 @@ uses
 
 const
   // Raise this when the format, or what the compiler puts in it, changes
-  UNIT_FILE_VERSION = 12;
+  UNIT_FILE_VERSION = 14;
   UNIT_FILE_MAGIC   = 'XPRUNIT';
   EXPORT_FILE_MAGIC = 'XPREXPORT';
   UNIT_FILE_EXT     = '.xpu';
@@ -531,7 +531,7 @@ begin
   Flags := Ord(S.RangeChecks) or (Ord(S.CanInline) shl 1) or (Ord(S.InlineMarked) shl 2) or
            (Ord(S.Assertions) shl 3) or (Ord(S.NoHints) shl 4) or (Ord(S.NoWarnings) shl 5) or
            (Ord(S.OneBasedStrings) shl 6) or (Ord(S.PascalInts) shl 7) or
-           (Ord(S.NoCallbacks) shl 8);
+           (Ord(S.NoCallbacks) shl 8) or (Ord(S.UnscopedEnums) shl 9);
   W.Put(Flags);
   W.Put(S.JIT);
   W.Put(S.Optimizations);
@@ -553,6 +553,7 @@ begin
   Result.OneBasedStrings := (Flags and 64) <> 0;
   Result.PascalInts      := (Flags and 128) <> 0;
   Result.NoCallbacks     := (Flags and 256) <> 0;
+  Result.UnscopedEnums   := (Flags and 512) <> 0;
   Result.JIT           := Int8(R.Get());
   Result.Optimizations := Int32(R.Get());
   Result.LoopDepth     := Int32(R.Get());
@@ -666,7 +667,8 @@ begin
   else
     W.Put(V.Addr);
   W.PutByte(Ord(V.Reference) or (Ord(V.IsGlobal) shl 1) or (Ord(V.NonWriteable) shl 2) or
-            (Ord(V.IsBorrowedRef) shl 3) or (Ord(V.IsTemporary) shl 4));
+            (Ord(V.IsBorrowedRef) shl 3) or (Ord(V.IsTemporary) shl 4) or (Ord(V.KnownValue) shl 5));
+  if V.KnownValue then W.Put(V.ConstValue);
   W.Put(V.NestingLevel);
 end;
 
@@ -680,6 +682,12 @@ var
 begin
   W.PutStr(T.DeclAs);
   PutType(W, T.StrictOf);
+  PutType(W, T.SubOf);
+  if T.SubOf <> nil then
+  begin
+    W.Put(T.RangeLo);
+    W.Put(T.RangeHi);
+  end;
   case KindOf(T) of
     tyRecord, tyLambda, tySet:
       begin
@@ -720,7 +728,6 @@ begin
     tyArray:
       begin
         PutType(W, XType_Array(T).ItemType);
-        W.PutBool(XType_Array(T).AnyItems);
       end;
 
     tyMethod:
@@ -753,6 +760,7 @@ begin
         W.Put(M_.RealParamcount);
         W.PutStr(M_.CallingConvention);
         W.PutByte(Ord(M_.AccessStyle));
+        W.PutStr(M_.ReadsField);
       end;
 
     tyEnum:
@@ -773,6 +781,12 @@ begin
         if C.IsForwardShell and not Listing then
           Refuse('class ' + C.Name + ' has no body');
         PutType(W, C.Parent);
+        W.Put(Length(C.NestedNames));
+        for i := 0 to High(C.NestedNames) do
+        begin
+          W.PutStr(C.NestedNames[i]);
+          PutType(W, C.NestedTypes[i]);
+        end;
         PutType(W, C.ItemType);
         W.PutStr(C.UID);
         W.PutBool(C.IsPascal);
@@ -1195,7 +1209,7 @@ const
 function ClassArg(Code: EIntermediate): Int32;
 begin
   case Code of
-    icNEW:            Result := 1;
+    icNEW, icCLASSREF: Result := 1;
     icDYNCAST, icIS:  Result := 2;
   else
     Result := -1;
@@ -1765,6 +1779,9 @@ begin
   Result.IsGlobal      := (Flags and 2) <> 0;
   Result.NonWriteable  := (Flags and 4) <> 0;
   Result.IsBorrowedRef := (Flags and 8) <> 0;
+  Result.KnownValue    := (Flags and 32) <> 0;
+  Result.ConstValue    := 0;
+  if Result.KnownValue then Result.ConstValue := R.Get();
   Result.IsTemporary   := (Flags and 16) <> 0;
   Result.NestingLevel  := Int32(R.Get());
 end;
@@ -1783,6 +1800,12 @@ var
 begin
   T.DeclAs   := R.GetStr();
   T.StrictOf := GetType(R);
+  T.SubOf    := GetType(R);
+  if T.SubOf <> nil then
+  begin
+    T.RangeLo := R.Get();
+    T.RangeHi := R.Get();
+  end;
   case KindOf(T) of
     tyRecord, tyLambda, tySet:
       begin
@@ -1825,7 +1848,6 @@ begin
     tyArray:
       begin
         XType_Array(T).ItemType := GetType(R);
-        XType_Array(T).AnyItems := R.GetBool();
       end;
 
     tyMethod:
@@ -1863,6 +1885,7 @@ begin
         M_.RealParamcount    := Int32(R.Get());
         M_.CallingConvention := R.GetStr();
         M_.AccessStyle       := EMethodType(R.GetByte());
+        M_.ReadsField        := R.GetStr();
       end;
 
     tyEnum:
@@ -1883,6 +1906,13 @@ begin
       begin
         C := XType_Class(T);
         C.Parent   := XType_Class(GetType(R));
+        SetLength(C.NestedNames, R.GetCount());
+        SetLength(C.NestedTypes, Length(C.NestedNames));
+        for i := 0 to High(C.NestedNames) do
+        begin
+          C.NestedNames[i] := R.GetStr();
+          C.NestedTypes[i] := GetType(R);
+        end;
         C.ItemType := GetType(R);
         C.UID      := R.GetStr();
         C.IsPascal := R.GetBool();

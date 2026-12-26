@@ -72,6 +72,7 @@ type
     OneBasedStrings: Boolean; // {$zerobasedstrings off}: s[1] is the first char (Pascal frontend)
     PascalInts: Boolean;      // Pascal source: a signed and an unsigned int compare as Int64
     NoCallbacks: Boolean;     // {$callbacks off}: a routine's calling convention is ignored
+    UnscopedEnums: Boolean;   // {$scopedenums off}: the members of an Express enum are constants too
   end;
   PCompilerSettings = ^TCompilerSettings;
 
@@ -134,6 +135,9 @@ type
   // cdecl routine type is a C routine, called through the FFI
   TExternalProc = procedure(const Params: PParamArray){$IFNDEF EXPRESS}; cdecl{$ENDIF};
   TExternalFunc = procedure(const Params: PParamArray; const Result: Pointer){$IFNDEF EXPRESS}; cdecl{$ENDIF};
+
+type
+  TBaseTypeSet = set of EExpressBaseType;
 
 const
   XprTypeSize : array[EExpressBaseType] of SizeInt = (
@@ -261,16 +265,36 @@ type
   end;
   TManagedFields = array of TManagedField;
 
+const
+  // the last slots of a method table: `!init_defaults` (the initializers of
+  // the fields), and from there down the methods of interfaces
+  VMT_SLOTS     = 512;
+  VMT_INIT_SLOT = VMT_SLOTS - 1;
+
+type
+  // What a class puts in a slot that belongs to a method of an interface:
+  // what it has in another slot, or a function (its data location until
+  // emitted, then its code)
+  TIntfMethod = record
+    Slot, FromSlot: Int32;
+    Addr: PtrInt;
+  end;
+  TIntfMethods = array of TIntfMethod;
+
   TVirtualMethodTable = class(TObject)
     ParentID: Int32;
     SelfID: Int32;
     Name: string; // the class name as declared, for TObject.ClassName
     {nMethods: Int32}
-    Methods: array [0..511] of PtrInt;
+    Methods: array [0..VMT_SLOTS-1] of PtrInt;
     ManagedFields: TManagedFields; // its own fields, then the parts of array items
     ManagedCount: Int32;           // how many are its own
     DeclType: TObject; // the XType_Class
     Cycles: TObject;   // the program's TCycleHeap if objects can form cycles, else nil
+    ObjectSize: SizeInt;           // of an object, with its header
+    Interfaces: TIntArray;    // those it implements, their parents included (class numbers)
+    IntfMethods: TIntfMethods;
+    GUID: string;      // of an interface
     FreeAddr: PtrInt;  // the class's Free: its data location until emitted, then its code; -1 none
 
     constructor Create(ASelfID, AParentID: Int32);
@@ -310,6 +334,9 @@ var
 
 function Xprcase(const s: string): string;
 function SameXprName(const a, b: string): Boolean;
+// {$I file}: what stands in an included file belongs to the unit that includes it
+procedure NoteIncludes(const UnitFile: string; const Files: TStringArray);
+function SameUnitFile(const a, b: string): Boolean;
 function BaseTypeToStr(typ: EExpressBaseType): string; {$ifdef xinline}inline;{$endif}
 function BT2S(typ: EExpressBaseType): string; {$ifdef xinline}inline;{$endif}
 function BT2SM(typ: EExpressBaseType): string; {$ifdef xinline}inline;{$endif}
@@ -407,16 +434,58 @@ begin
 end;
 
 function Xprcase(const s: string): string;
-var i: SizeInt;
+var i, First: SizeInt;
 begin
   Result := s;
   // most names are lowercase already: no new string for them
-  for i := 1 to Length(s) do
+  First := 1;
+  while (First <= Length(s)) and not ((s[First] >= 'A') and (s[First] <= 'Z')) do
+    Inc(First);
+  if First > Length(s) then Exit;
+
+  UniqueString(Result); // (compiled by Express, a write is seen in s as well)
+  for i := First to Length(s) do
     if (s[i] >= 'A') and (s[i] <= 'Z') then
       Result[i] := Chr(Ord(s[i]) + 32);
 end;
 
 // Xprcase(a) = Xprcase(b), without making either string
+var
+  IncludeUnits, IncludeFiles: TStringArray; // parallel: a file, and a unit that includes it
+
+procedure NoteIncludes(const UnitFile: string; const Files: TStringArray);
+var
+  i, k: Int32;
+  Known: Boolean;
+begin
+  for i := 0 to High(Files) do
+  begin
+    Known := False;
+    for k := 0 to High(IncludeFiles) do
+      if (IncludeFiles[k] = Files[i]) and (IncludeUnits[k] = UnitFile) then Known := True;
+    if Known then Continue;
+    SetLength(IncludeFiles, Length(IncludeFiles) + 1);
+    SetLength(IncludeUnits, Length(IncludeUnits) + 1);
+    IncludeFiles[High(IncludeFiles)] := Files[i];
+    IncludeUnits[High(IncludeUnits)] := UnitFile;
+  end;
+end;
+
+function SameUnitFile(const a, b: string): Boolean;
+var i, k: Int32;
+begin
+  if a = b then Exit(True);
+  for i := 0 to High(IncludeFiles) do
+  begin
+    if (IncludeFiles[i] = b) and (IncludeUnits[i] = a) then Exit(True);
+    if IncludeFiles[i] <> a then Continue;
+    if IncludeUnits[i] = b then Exit(True);
+    for k := 0 to High(IncludeFiles) do
+      if (IncludeFiles[k] = b) and (IncludeUnits[k] = IncludeUnits[i]) then Exit(True);
+  end;
+  Result := False;
+end;
+
 function SameXprName(const a, b: string): Boolean;
 var
   i: SizeInt;

@@ -1,0 +1,7 @@
+True TE fBfC
+1-120
+[fA,fC]fB5
+TrueTrueTrueTObjectTrueTrue
+255 -32768 True3
+EPropertyError Unknown enumeration value: "oops"
+fA fB fC 

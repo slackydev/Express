@@ -1,0 +1,86 @@
+(*
+  FPC's Unix, in Express: what BaseUnix leaves out.
+*)
+unit Unix
+
+interface
+{$scopedenums off}
+{$hints off}
+uses BaseUnix, SysUtils
+
+type TStatFS = record
+  fstype: Int
+  bsize: Int
+  blocks: Int
+  bfree: Int
+  bavail: Int
+  files: Int
+  ffree: Int
+  fsid: array[0..1] of Int32
+  namelen: Int
+  frsize: Int
+  flags: Int
+  spare: array[0..3] of Int
+type PStatFS = ^TStatFS
+const LOCK_SH: Int32 := 1
+const LOCK_EX: Int32 := 2
+const LOCK_NB: Int32 := 4
+const LOCK_UN: Int32 := 8
+
+@native('libc.so.6::system')
+func _c_system(cmd: PChar): Int32; cdecl
+@native('libc.so.6::fsync')
+func _c_fsync(fd: Int32): Int32; cdecl
+@native('libc.so.6::flock')
+func _c_flock(fd, mode: Int32): Int32; cdecl
+@native('libc.so.6::statfs')
+func _c_statfs(path: PChar; info: Pointer): Int32; cdecl
+@native('libc.so.6::popen')
+func _c_popen(cmd, mode: PChar): Pointer; cdecl
+@native('libc.so.6::pclose')
+func _c_pclose(f: Pointer): Int32; cdecl
+@native('libc.so.6::fread')
+func _c_fread(buf: Pointer; size, n: UInt; f: Pointer): UInt; cdecl
+
+func fpSystem(command: String): Int32
+func Shell(command: String): Int32
+func ShellOutput(command: String; ref output: String): Int32
+func fsync(fd: Int32): Int32
+func fpFlock(fd, mode: Int32): Int32
+func fpStatFS(path: String; info: PStatFS): Int32
+func TZSeconds(): Int32
+
+implementation
+
+// the wait status, for WEXITSTATUS
+func fpSystem(command: String): Int32
+  Result := _c_system(PChar(command))
+
+func Shell(command: String): Int32
+  Result := fpSystem(command)
+
+// what the command writes, and its wait status
+func ShellOutput(command: String; ref output: String): Int32
+  output := ''
+  var f := _c_popen(PChar(command), PChar('r'))
+  if f = nil then return -1
+  var buf: String
+  buf.SetLen(4096)
+  while True do
+    var n := Int(_c_fread(Addr(buf[0]), 1, 4096, f))
+    if n <= 0 then break
+    output += buf.Slice(0, n)
+  Result := _c_pclose(f)
+
+func fsync(fd: Int32): Int32
+  Result := _c_fsync(fd)
+
+func fpFlock(fd, mode: Int32): Int32
+  Result := _c_flock(fd, mode)
+
+func fpStatFS(path: String; info: PStatFS): Int32
+  Result := _c_statfs(PChar(path), info)
+
+// seconds east of UTC, now
+func TZSeconds(): Int32
+  Result := Int32(-GetLocalTimeOffset() * 60)
