@@ -543,6 +543,7 @@ type
     function DeclaringUnit(): Int32;
     procedure NoteSystemVar(Index: Int32);
     function IsSystemVar(Index: Int32): Boolean;
+    function IsSystemGlobal(const Name: string): Boolean;
     function SystemGeneric(const Name: string): XTree_Node;
     function HasSystemName(const Name: string): Boolean;
     function UnseenNote(const Name: string): string;
@@ -2520,6 +2521,20 @@ begin
   Result := (Index <= High(SystemVars)) and SystemVars[Index];
 end;
 
+// The global variable of that plain name that is in sight is Express's own
+function TCompilerContext.IsSystemGlobal(const Name: string): Boolean;
+var
+  k: Int32;
+  List: ^XIntList;
+begin
+  Result := False;
+  List := Self.VarDecl[GLOBAL_SCOPE].GetRef(XprCase(Name));
+  if List = nil then Exit;
+  for k := 0 to List^.High do
+    if VarInSight(DecodeVarIndex(List^.Data[k]).Index) then
+      Exit(IsSystemVar(DecodeVarIndex(List^.Data[k]).Index));
+end;
+
 // Express's newest generic of that plain name, or nil
 function TCompilerContext.SystemGeneric(const Name: string): XTree_Node;
 begin
@@ -2707,8 +2722,8 @@ var
   i: Int32;
   LocalType: Boolean;
   Where: SizeInt;
-  LName, LPrefixed, LPrivate, NS, Bare: string;
-  PList: ^XIntList;
+  LName, LPrefixed, LPrivate, Bare: string;
+  Used: TXprVar;
 
   // the first variable of the key in scope i that is in sight
   function Find(const Key: string; var V: TXprVar): Boolean;
@@ -2729,6 +2744,26 @@ var
         V.NestingLevel := Self.Scope - i;
         if (not IsInsideFunction(i)) then
           V.IsGlobal := True;
+        Exit(True);
+      end;
+    end;
+  end;
+
+  // Name of a used unit, the last used first
+  function FindUsed(var V: TXprVar): Boolean;
+  var
+    NS: string;
+    List: ^XIntList;
+  begin
+    Result := False;
+    for NS in UsedNamespacesLower() do
+    begin
+      List := Self.VarDecl[GLOBAL_SCOPE].GetRef(NS + LName);
+      if (List <> nil) and (List^.Data <> nil) and VarInSight(DecodeVarIndex(List^.Data[0]).Index) then
+      begin
+        V := Self.Variables.Data[DecodeVarIndex(List^.Data[0]).Index];
+        V.NestingLevel := Self.Scope - GLOBAL_SCOPE;
+        V.IsGlobal := True;
         Exit(True);
       end;
     end;
@@ -2776,7 +2811,12 @@ begin
       // the unit's private names first, then local w/ namespace
       if (LPrivate <> '') and Find(LPrivate, Result) then Exit;
       if (LPrefixed <> '') and Find(LPrefixed, Result) then Exit;
-      if Find(LName, Result) then Exit;
+      if Find(LName, Result) then
+      begin
+        // Express's own gives way to the same name of a used unit
+        if (i > GLOBAL_SCOPE) or not IsSystemGlobal(LName) or not FindUsed(Used) then Exit;
+        Exit(Used);
+      end;
 
       // a routine's own type, such as T of a generic, hides the variables of
       // that name further out: SizeOf(T) is not that of a global t
@@ -2791,19 +2831,7 @@ begin
     end;
 
     // then the used units, the last used first
-    if Where and 1 <> 0 then
-      for NS in UsedNamespacesLower() do
-      begin
-        PList := Self.VarDecl[GLOBAL_SCOPE].GetRef(NS + LName);
-        if (PList <> nil) and (PList^.Data <> nil) and
-           VarInSight(DecodeVarIndex(PList^.Data[0]).Index) then
-        begin
-          Result := Self.Variables.Data[DecodeVarIndex(PList^.Data[0]).Index];
-          Result.NestingLevel := Self.Scope - GLOBAL_SCOPE;
-          Result.IsGlobal := True;
-          Exit;
-        end;
-      end;
+    if (Where and 1 <> 0) and FindUsed(Result) then Exit;
   end;
 
   // NoDocPos = No raise, we have no where to raise this..

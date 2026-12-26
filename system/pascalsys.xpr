@@ -150,6 +150,9 @@ type PFile = ^__File
 var Input:  Text
 var Output: Text
 var StdErr: Text
+var StdInputHandle:  Int := system::__StdHandle(0)
+var StdOutputHandle: Int := system::__StdHandle(1)
+var StdErrorHandle:  Int := system::__StdHandle(2)
 Input.Handle  := system::__StdHandle(0)
 Input.Mode    := fmInput
 Output.Handle := system::__StdHandle(1)
@@ -723,7 +726,8 @@ func Concat(a, b: String; c: String = ''; d: String = ''; e: String = ''): Strin
 
 // a string that others hold as well becomes one of its own
 func UniqueString(ref s: String)
-  if system::__astring_refcount(s) > 1 then s := s.Copy()
+  // (a literal counts below zero, and is shared too)
+  if system::__astring_refcount(s) != 1 then s := s.Copy()
 
 func UniqueString(ref s: UnicodeString)
   s := s.Copy()
@@ -1005,4 +1009,12 @@ func get_caller_addr(frame: Pointer; addr: Pointer = nil): Pointer
 func get_caller_frame(frame: Pointer; addr: Pointer = nil): Pointer
   Result := nil
 func Dump_Stack(ref f: Text; frame: Pointer; addr: Pointer = nil)
+  pass
+
+// A String is its bytes here, and those are UTF-8: there is no other code page
+// to mark it with, and nothing to convert
+func StringCodePage(s: String): TSystemCodePage
+  return CP_UTF8
+
+func SetCodePage(ref s: String; codePage: TSystemCodePage; convert: Bool = True)
   pass

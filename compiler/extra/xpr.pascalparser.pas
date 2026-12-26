@@ -152,6 +152,8 @@ type
     function IsNoArgFunc(const LowerName: string): Boolean;
     function ParseStaticArray(): XType;
     procedure AddIntConst(const Name: string; V: Int64);
+    function MayBeUnits(const Name: string): Boolean;
+    function MemberType(const Name: string): XType;
     function TryConstInt(N: XTree_Node; out V: Int64): Boolean;
     function StaticLen(const D: TStaticDim; Doc: TDocPos): XTree_Node;
     function StaticInit(Target: XTree_Node; T: XType; Doc: TDocPos): XNodeArray;
@@ -2240,8 +2242,8 @@ begin
     for i := High(FEnumMemberNames) downto 0 do
       if (Result = nil) and (FEnumMemberNames[i] = XprCase(XTree_Identifier(LoNode).Name)) then
         Result := FEnumMemberTypes[i];
-    if (Result = nil) and (FContext.TryGetVar(XTree_Identifier(LoNode).Name).VarType is XType_Enum) then
-      Result := FContext.TryGetVar(XTree_Identifier(LoNode).Name).VarType;
+    if Result = nil then
+      Result := MemberType(XTree_Identifier(LoNode).Name);
   end;
   if Result = nil then
     if (Hi > High(Int32)) or (Lo < Low(Int32)) then
@@ -5319,7 +5321,7 @@ end;
 
 function TPascalParser.SetConstType(Expr: XTree_Node): XType;
 var
-  V: TXprVar;
+  T: XType;
   First: XTree_Node;
   i: Int32;
   N: string;
@@ -5336,9 +5338,9 @@ begin
     if FEnumMemberNames[i] = N then
       Exit(FContext.NewSetType(FEnumMemberTypes[i], 0, 0, DocPos));
   // a member of an enum from a used unit
-  V := FContext.TryGetVar(XTree_Identifier(First).Name);
-  if V.VarType is XType_Enum then
-    Exit(FContext.NewSetType(V.VarType, 0, 0, DocPos));
+  T := MemberType(XTree_Identifier(First).Name);
+  if T <> nil then
+    Exit(FContext.NewSetType(T, 0, 0, DocPos));
 end;
 
 procedure TPascalParser.AddIntConst(const Name: string; V: Int64);
@@ -5350,6 +5352,20 @@ begin
 end;
 
 // The value of a constant integer expression known at parse time
+{ Express's own Name, where a used unit may have one that hides it: units are
+  imported when this compiles, so what it is is not known yet }
+function TPascalParser.MayBeUnits(const Name: string): Boolean;
+begin
+  Result := (Length(FUsedUnits) > 0) and FContext.IsSystemGlobal(Name);
+end;
+
+{ The enum Name is a member of, as far as known by now, or nil }
+function TPascalParser.MemberType(const Name: string): XType;
+begin
+  Result := FContext.TryGetVar(Name).VarType;
+  if not (Result is XType_Enum) or MayBeUnits(Name) then Result := nil;
+end;
+
 function TPascalParser.TryConstInt(N: XTree_Node; out V: Int64): Boolean;
 var
   A, B: Int64;
@@ -5385,8 +5401,9 @@ begin
         Exit(True);
       end;
     // a member of another unit's enum
-    T := FContext.TryGetVar(Name).VarType;
-    if T is XType_Enum then
+    if MayBeUnits(Name) then Exit;
+    T := MemberType(Name);
+    if T <> nil then
       Result := XType_Enum(T).MemberValue(Name, V)
     else // a constant of another unit, or of System (MaxInt)
       Result := FContext.TryGetConstOrdinal(Name, V);

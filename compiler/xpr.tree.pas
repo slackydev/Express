@@ -657,6 +657,7 @@ type
     function DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
 
     // type casts need this
+    function CastType(): XType;
     function CompileLValue(Dest: TXprVar): TXprVar; override;
     function Copy(): XTree_Node; override;
   end;
@@ -3230,7 +3231,12 @@ function XTree_VarDecl.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
   function FirstItemType(): XType;
   begin
     try
-      Result := XTree_InitializerList(Self.Expr).Items[0].ResType();
+      if (Self.Expr is XTree_InitializerList) and (Length(XTree_InitializerList(Self.Expr).Items) > 0) then
+        Result := XTree_InitializerList(Self.Expr).Items[0].ResType()
+      else if (Self.Expr is XTree_RangeList) and (Length(XTree_RangeList(Self.Expr).Lo) > 0) then
+        Result := XTree_RangeList(Self.Expr).Lo[0].ResType()
+      else
+        Result := nil;
     except
       Result := nil;
     end;
@@ -3257,7 +3263,6 @@ begin
 
   // Pascal const S = [a, b] of members of another unit's enum: a set of it
   if (Self.VarType = nil) and Self.IsConst and FSettings.PascalInts and
-     (Self.Expr is XTree_InitializerList) and (Length(XTree_InitializerList(Self.Expr).Items) > 0) and
      (FirstItemType() is XType_Enum) then
     Self.VarType := ctx.NewSetType(FirstItemType(), 0, 0, FDocPos);
 
@@ -9274,9 +9279,9 @@ begin
       Exit(FResType);
     end;
 
-    if(Method is XTree_Identifier) and (Length(Args) = 1) and (ctx.GetType(XTree_Identifier(Method).Name) <> nil) then
+    if(Method is XTree_Identifier) and (Length(Args) = 1) and (CastType() <> nil) then
     begin
-      FResType := ctx.GetType(XTree_Identifier(Method).Name);
+      FResType := CastType();
       Exit(FResType);
     end;
 
@@ -9585,7 +9590,7 @@ var
   var vType: XType;
   begin
     Result := NullResVar;
-    vType := ctx.GetType(IntrinsicName);
+    vType := CastType();
     if vType <> nil then
     begin
       if Length(Args) <> 1 then
@@ -9992,6 +9997,20 @@ begin
 end;
 
 
+// The type a call by the name of a type casts to, or nil. In Pascal the
+// program's own routine of that name hides the type: Word(s), Text(n)
+function XTree_Invoke.CastType(): XType;
+var V: TXprVar;
+begin
+  Result := ctx.GetType(XTree_Identifier(Method).Name);
+  if (Result = nil) or not Self.FSettings.PascalInts then Exit;
+  V := ctx.TryGetVar(XTree_Identifier(Method).Name);
+  if (V.VarType is XType_Method) and not XType_Method(V.VarType).TypeMethod and
+     SameXprName(PlainName(XType_Method(V.VarType).Name), PlainName(XTree_Identifier(Method).Name)) and
+     not ctx.IsSystemGlobal(XTree_Identifier(Method).Name) then
+    Result := nil;
+end;
+
 function XTree_Invoke.CompileLValue(Dest: TXprVar): TXprVar;
 var vType: XType;
 begin
@@ -10001,7 +10020,7 @@ begin
   // Type cast path
   if (Length(Args) = 1) and (SelfExpr = nil) and (Method is XTree_Identifier) then
   begin
-    vType := ctx.GetType(XTree_Identifier(Self.Method).Name);
+    vType := CastType();
     if vType <> nil then
     begin
       with XTree_TypeCast.Create(vType, Self.Args[0], FContext, FDocPos) do
