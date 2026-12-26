@@ -106,3 +106,20 @@ jobs:
         with:
           name: mac-window
           path: /tmp/window.png
+
+  # FPC has no 64-to-32-bit setup for Linux in the action above, Debian has all of it
+  linux32:
+    name: Linux32
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6.0.1
+
+      - name: Build and test
+        run: |
+          docker run --rm --platform linux/386 -v "$PWD:/src" -w /src/tests/runtests i386/debian:12 bash -ec '
+            apt-get update -q
+            apt-get install -qy --no-install-recommends fpc lcl-utils lcl-units libffi8 gcc libc6-dev
+            lazbuild runtests.lpi
+            lazbuild plugin/testplugin.lpi
+            ./runtests
+          '
