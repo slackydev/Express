@@ -972,7 +972,6 @@ func RTLEventWaitFor(e: PRTLEvent; timeout: Int64 = -1)
     if (timeout >= 0) and (system::GetTickCount() - start >= timeout) then return
     system::Sleep(1)
 
-// ===| the stack: Express keeps its frames to itself |=========================================
 // the next multiple of `alignment`, or the value itself
 func Align(addr: PtrUInt; alignment: PtrUInt): PtrUInt
   var over := addr % alignment
@@ -982,6 +981,23 @@ func Align(addr: PtrUInt; alignment: PtrUInt): PtrUInt
 func Align(addr: Pointer; alignment: PtrUInt): Pointer
   return Pointer(Align(PtrUInt(addr), alignment))
 
+// ===| the exception that is being handled |===================================================
+// In an except block: the object that was raised. nil outside of one, and
+// after a handler inside the block has ended.
+func ExceptObject(): TObject
+  return TObject(system::__HandledException())
+
+// The same: it is counted, so there is nothing to take over or to give back.
+func AcquireExceptionObject(): Pointer
+  return system::__HandledException()
+
+func ReleaseExceptionObject()
+  pass
+
+func ExceptAddr(): CodePointer
+  return nil
+
+// ===| the stack: Express keeps its frames to itself |=========================================
 func get_frame(): Pointer
   Result := nil
 func get_caller_addr(frame: Pointer; addr: Pointer = nil): Pointer

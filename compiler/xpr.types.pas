@@ -334,6 +334,9 @@ var
 
 function Xprcase(const s: string): string;
 function SameXprName(const a, b: string): Boolean;
+// {$I file}: what stands in an included file belongs to the unit that includes it
+procedure NoteIncludes(const UnitFile: string; const Files: TStringArray);
+function SameUnitFile(const a, b: string): Boolean;
 function BaseTypeToStr(typ: EExpressBaseType): string; {$ifdef xinline}inline;{$endif}
 function BT2S(typ: EExpressBaseType): string; {$ifdef xinline}inline;{$endif}
 function BT2SM(typ: EExpressBaseType): string; {$ifdef xinline}inline;{$endif}
@@ -441,6 +444,42 @@ begin
 end;
 
 // Xprcase(a) = Xprcase(b), without making either string
+var
+  IncludeUnits, IncludeFiles: TStringArray; // parallel: a file, and a unit that includes it
+
+procedure NoteIncludes(const UnitFile: string; const Files: TStringArray);
+var
+  i, k: Int32;
+  Known: Boolean;
+begin
+  for i := 0 to High(Files) do
+  begin
+    Known := False;
+    for k := 0 to High(IncludeFiles) do
+      if (IncludeFiles[k] = Files[i]) and (IncludeUnits[k] = UnitFile) then Known := True;
+    if Known then Continue;
+    SetLength(IncludeFiles, Length(IncludeFiles) + 1);
+    SetLength(IncludeUnits, Length(IncludeUnits) + 1);
+    IncludeFiles[High(IncludeFiles)] := Files[i];
+    IncludeUnits[High(IncludeUnits)] := UnitFile;
+  end;
+end;
+
+function SameUnitFile(const a, b: string): Boolean;
+var i, k: Int32;
+begin
+  if a = b then Exit(True);
+  for i := 0 to High(IncludeFiles) do
+  begin
+    if (IncludeFiles[i] = b) and (IncludeUnits[i] = a) then Exit(True);
+    if IncludeFiles[i] <> a then Continue;
+    if IncludeUnits[i] = b then Exit(True);
+    for k := 0 to High(IncludeFiles) do
+      if (IncludeFiles[k] = b) and (IncludeUnits[k] = IncludeUnits[i]) then Exit(True);
+  end;
+  Result := False;
+end;
+
 function SameXprName(const a, b: string): Boolean;
 var
   i: SizeInt;

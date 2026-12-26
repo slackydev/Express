@@ -298,6 +298,7 @@ begin
   InitSource(Source, SearchPaths, nil);
   Result := TokenizePascalWith(filename, script, Source, 0);
   if IncludedFiles <> nil then IncludedFiles^ := Source.Included;
+  NoteIncludes(filename, Source.Included);
 end;
 
 { Evaluates a {$IF} made of defined(X), not, and, or, parentheses, true and

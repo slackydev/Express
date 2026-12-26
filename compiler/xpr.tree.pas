@@ -648,6 +648,7 @@ type
     function StaticRewrite(): Boolean;
     function ResolveWithPChars(out Func: TXprVar; out FuncType: XType): Boolean;
     function ResolveMethodInner(out Func: TXprVar; out FuncType: XType): Boolean;
+    procedure FitArgs(Callee: XType; Offset: Int32);
     function ResolveMethod(out Func: TXprVar; out FuncType: XType): Boolean;
     function RetypeListArgs(var Arguments: XTypeArray; RetType: XType; const ArgNames: TStringArray): TXprVar;
     function PickRoutineArgs(Arguments: XTypeArray; RetType: XType; const ArgNames: TStringArray): TXprVar;
@@ -2154,6 +2155,7 @@ begin
   for j := i + 1 to High(Self.List) do
   begin
     Next := Self.List[j];
+    if Next is XTree_Label then Exit; // a goto leads there
     if (Next = nil) or (Next is XTree_Function) or (Next is XTree_Pass) or (Next is XTree_TypeDecl) or
        (Next is XTree_ExprList) and (Length(XTree_ExprList(Next).List) = 0) then Continue;
     // code a frontend made from the statement itself sits at its position
@@ -2167,8 +2169,28 @@ begin
 end;
 
 function XTree_ExprList.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+
+  // The labels of this list, for the gotos in it and in the statements it holds
+  procedure AddLabels();
+  var
+    Node: XTree_Node;
+    n: Int32;
+  begin
+    for Node in Self.List do
+      if Node is XTree_Label then
+      begin
+        n := Length(ctx.Labels);
+        SetLength(ctx.Labels, n + 1);
+        ctx.Labels[n].Name       := XprCase(XTree_Label(Node).LabelName);
+        ctx.Labels[n].UnwindSize := ctx.UnwindStack.Size;
+        ctx.Labels[n].FirstVar   := ctx.TempHighWater();
+        ctx.Labels[n].Address    := -1;
+        ctx.Labels[n].Jumps      := nil;
+      end;
+  end;
+
 var
-  i, hwm,localVarWatermark: Int32;
+  i, k, hwm, localVarWatermark, firstLabel: Int32;
   needsBlockScope, isFunctionBody: Boolean;
   V: TXprVar;
 begin
@@ -2182,6 +2204,8 @@ begin
   try
     i := 0;
     localVarWatermark := ctx.TempHighWater();
+    firstLabel := Length(ctx.Labels);
+    AddLabels();
     while i <= High(Self.List) do
     begin
       if Self.List[i] <> nil then
@@ -2189,6 +2213,7 @@ begin
         { Snapshot the variable pool size before each statement.
           Any TXprVar allocated after this point belongs to this statement. }
         hwm := ctx.TempHighWater();
+        for k := firstLabel to High(ctx.Labels) do ctx.Labels[k].FirstVar := hwm;
 
         Self.List[i].Compile(NullResVar, Flags);
         HintUnreachable(i);
@@ -2229,6 +2254,7 @@ begin
       end;
     end;
   finally
+    SetLength(ctx.Labels, firstLabel);
     if needsBlockScope then
       ctx.PopNameScope();
   end;
@@ -7443,7 +7469,7 @@ begin
   if Vis = fvPublic then Exit;
   // code the compiler made itself is not user code
   if (DocPos.Document = '') or (GInternalFieldAccess > 0) then Exit;
-  if (UnitDoc <> '') and (DocPos.Document = UnitDoc) then Exit;
+  if (UnitDoc <> '') and SameUnitFile(UnitDoc, DocPos.Document) then Exit;
   if (Vis = fvProtected) and (Owner is XType_Class) and
      ctx.HasOwnDescendant(Left.ResType(), XType_Class(Owner), DocPos.Document) then Exit;
   if ctx.InMethodOf(Owner, Vis = fvProtected) then Exit;
@@ -8450,12 +8476,44 @@ begin
   Result := TryAll(False) or (HasArray and TryAll(True));
 end;
 
+// The arguments of a call through a value, where there is no overload to look
+// for: a list is what the parameter is, and so is Pascal's @x and 'text' where
+// a pointer is taken.
+procedure XTree_Invoke.FitArgs(Callee: XType; Offset: Int32);
+var
+  FuncType: XType_Method;
+  i: Int32;
+  P: XType;
+  IsPtr: Boolean;
+begin
+  FuncType := Callee as XType_Method;
+  for i := 0 to Min(High(Args), High(FuncType.Params) - Offset) do
+  begin
+    P := FuncType.Params[i + Offset];
+    if (Args[i] is XTree_InitializerList) and (P is XType_Array) and (XTree_InitializerList(Args[i]).TypedAs = nil) then
+      XTree_InitializerList(Args[i]).TypedAs := P;
+
+    if not Self.FSettings.PascalInts then Continue;
+    IsPtr := (P is XType_Pointer) and (P.BaseType = xtPointer);
+    if IsPtr and IsPlainAddress(Args[i]) and not P.Equals(Args[i].ResType()) then
+      Args[i] := XTree_TypeCast.Create(P, Args[i], ctx, Args[i].FDocPos)
+    else if IsPtr and ((Args[i] is XTree_String) or (Args[i] is XTree_Char)) then
+      Args[i] := XTree_Invoke.Create(XTree_Identifier.Create('PChar', ctx, FDocPos),
+        [XTree_String.Create(XTree_Const(Args[i]).StrValue, ctx, FDocPos)], ctx, Args[i].FDocPos)
+    else
+      Continue;
+    Args[i].FSettings := Self.FSettings;
+  end;
+end;
+
 (*
   A static array passed where no overload takes it is passed as `array of T`
   (an open array, as FPC does), if that then resolves.
 *)
 function XTree_Invoke.ResolveMethod(out Func: TXprVar; out FuncType: XType): Boolean;
 var
+  Plain: string;
+  ArgTypes: XTypeArray;
   StaticName: string;
   SavedSelf, SavedMethod: XTree_Node;
   Saved: XNodeArray;
@@ -8463,6 +8521,25 @@ var
   i: Int32;
   Changed: Boolean;
 begin
+  // {$zerobasedstrings off}: the parser took a bare Insert(a, b, c) for the
+  // string routine, but the object has a method of that name
+  if (SelfExpr = nil) and (Method is XTree_Identifier) and Self.FSettings.OneBasedStrings and (ctx.WithStack.High >= 0) then
+  begin
+    Plain := XprCase(XTree_Identifier(Method).Name);
+    if (Plain = 'insert1') or (Plain = 'delete1') or (Plain = 'copy1') then
+    begin
+      SetLength(Plain, Length(Plain) - 1);
+      ArgTypes := nil;
+      for i := 0 to High(Args) do ArgTypes += SafeResType(Args[i]);
+      for i := ctx.WithStack.High downto 0 do
+        if ctx.ResolveMethod(Plain, ArgTypes, ctx.WithStack.Data[i].ObjVar.VarType, nil, [], FDocPos, nil, False, True) <> NullVar then
+        begin
+          Method := XTree_Identifier.Create(Plain, ctx, Method.FDocPos);
+          Break;
+        end;
+    end;
+  end;
+
   // in Pascal a class function of Self's class hides a routine of the name
   if (SelfExpr = nil) and (Method is XTree_Identifier) and Self.FSettings.PascalInts and
      (ctx.TryGetVar('self').VarType is XType_Class) then
@@ -8475,10 +8552,7 @@ begin
   Result := ResolveMethodInner(Func, FuncType);
   // a call through a field: its lists are what the parameters are
   if Result and (Func = NullResVar) and (FuncType is XType_Method) then
-    for i := 0 to Min(High(Args), High(XType_Method(FuncType).Params)) do
-      if (Args[i] is XTree_InitializerList) and (XType_Method(FuncType).Params[i] is XType_Array) and
-         (XTree_InitializerList(Args[i]).TypedAs = nil) then
-        XTree_InitializerList(Args[i]).TypedAs := XType_Method(FuncType).Params[i];
+    FitArgs(FuncType, 0);
   if Result then Exit;
 
   // TRec.Make(...), of the type or on a value of it: a static method (and a
@@ -8503,7 +8577,7 @@ begin
       SavedMethod := Method;
       Method := XTree_Identifier.Create(StaticName, ctx, Method.FDocPos);
       SelfExpr := nil;
-      Result := ResolveMethodInner(Func, FuncType);
+      Result := ResolveMethod(Func, FuncType);
       if Result then Exit;
       Method.Free;
       Method := SavedMethod;
@@ -8588,6 +8662,11 @@ function XTree_Invoke.ResolveMethodInner(out Func: TXprVar; out FuncType: XType)
               ((XType_Method(PM.VarType).AccessStyle = mtRead) or
                // a second try: a function without arguments is called (Pascal)
                (GArgsCallNoArgFuncs and (XType_Method(PM.VarType).ReturnType <> nil)));
+  end;
+
+  function HidesFields(const V: TXprVar): Boolean;
+  begin
+    Result := (V.VarType <> nil) and not ((V.VarType is XType_Method) and XType_Method(V.VarType).TypeMethod);
   end;
 
   // Method is a property of the type whose value is a routine: that is called
@@ -8890,11 +8969,12 @@ begin
   // a field of a with subject (Self in a Pascal method) that holds a
   // routine, called bare: HashFunc(key)
   if (Func = NullResVar) and (SelfExpr = nil) and (Method is XTree_Identifier) and not IsSys and
-     ((ctx.TryGetVar(XTree_Identifier(Method).Name).VarType = nil) or
-      ((ctx.TryGetVar(XTree_Identifier(Method).Name).VarType is XType_Method) and
-       XType_Method(ctx.TryGetVar(XTree_Identifier(Method).Name).VarType).TypeMethod)) then
+     (Self.FSettings.PascalInts or not HidesFields(ctx.TryGetVar(XTree_Identifier(Method).Name))) then
     for i := ctx.WithStack.High downto 0 do
     begin
+      // what a routine declares itself hides the fields of its Self
+      if ctx.WithStack.Data[i].Implicit and HidesFields(ctx.TryGetVar(XTree_Identifier(Method).Name)) and
+         not ctx.TryGetVar(XTree_Identifier(Method).Name).IsGlobal then Continue;
       selfResType := ctx.WithStack.Data[i].ObjVar.VarType;
       fieldType := nil;
       if selfResType is XType_Record then
@@ -9521,6 +9601,7 @@ begin
         ctx.RaiseExceptionFmt('Expected %d argument(s), got %d',
           [expectedArgs, Length(Args)], FDocPos);
 
+      FitArgs(FuncType, paramOffset);
       for i := 0 to High(Args) do
         if (Args[i] <> nil) and
            not FuncType.Params[i + paramOffset].CanAssign(Args[i].ResType()) and
@@ -12492,9 +12573,7 @@ end;
 // Records the current code offset in the compiler context's label table so
 // that XTree_Goto nodes can be back- or forward-patched.
 //
-// NOTE: TCompilerContext currently has no label table. Compile emits a PASS
-// so the label has a stable code address.
-// Todo: ctx.RegisterLabel / ctx.ResolveLabels for full goto support.
+// The list of statements that a label is in puts it in ctx.Labels.
 //
 constructor XTree_Label.Create(AName: string; ACTX: TCompilerContext; DocPos: TDocPos);
 begin
@@ -12508,9 +12587,18 @@ begin
 end;
 
 function XTree_Label.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+var i, k: Int32;
 begin
-  // TODO: ctx.RegisterLabel(LabelName, ctx.CodeSize());
-  // Emit PASS so the label has a concrete address for future patching.
+  k := High(ctx.Labels);
+  while (k >= 0) and ((ctx.Labels[k].Name <> XprCase(LabelName)) or (ctx.Labels[k].Address >= 0)) do Dec(k);
+  if k < 0 then
+    ctx.RaiseExceptionFmt('Label `%s` cannot stand here, or it is defined twice', [LabelName], FDocPos);
+
+  ctx.Labels[k].Address := ctx.CodeSize();
+  Inc(ctx.BasicBlockID);
+  for i := 0 to High(ctx.Labels[k].Jumps) do
+    ctx.PatchJump(ctx.Labels[k].Jumps[i], ctx.Labels[k].Address);
+  // so that the jump has a statement to lead to, at the end of a routine too
   Self.Emit(GetInstr(icPASS), FDocPos);
   Result := NullResVar;
 end;
@@ -12528,11 +12616,10 @@ end;
 // GOTO <unconditional jump to a label>
 //   goto label_name
 //
-// Emits an icRELJMP placeholder to be patched once the target label's offset
-// is known. Labels may appear *after* the goto in source (forward goto), so
-// resolution is deferred to the end of the function body compile pass.
-//
-// TODO: need a label table in TCompilerContext I suppose, undecided.
+// The label is in the same list of statements or in one around it, of the same
+// routine, so the way there only leaves statements: their handlers, finally
+// blocks and temporaries are dealt with as for a break. A jump to a label that
+// comes later is patched there.
 constructor XTree_Goto.Create(AName: string; ACTX: TCompilerContext; DocPos: TDocPos);
 begin
   inherited Create(ACTX, DocPos);
@@ -12545,10 +12632,52 @@ begin
 end;
 
 function XTree_Goto.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+var
+  i, k: Int32;
+  Jump: PtrInt;
+  Left: array of TUnwindInfo;
+  Item: TUnwindInfo;
 begin
-  // TODO:
-  ctx.RaiseException('goto is not implemented', FDocPos);
   Result := NullResVar;
+  k := High(ctx.Labels);
+  while (k >= 0) and (ctx.Labels[k].Name <> XprCase(LabelName)) do Dec(k);
+  if k >= 0 then
+    for i := ctx.Labels[k].UnwindSize to ctx.UnwindStack.High do
+      if ctx.UnwindStack.Data[i].Kind = ukFunction then begin k := -1; Break; end;
+  if k < 0 then
+    ctx.RaiseExceptionFmt('No label `%s` in this block of statements or in one around it', [LabelName], FDocPos);
+
+  Left := nil;
+  while ctx.UnwindStack.Size > ctx.Labels[k].UnwindSize do
+  begin
+    Item := ctx.UnwindStack.Pop();
+    SetLength(Left, Length(Left) + 1);
+    Left[High(Left)] := Item;
+    case Item.Kind of
+      ukExcept:
+        Self.Emit(GetInstr(icDecTry), FDocPos);
+      ukFinally:
+        begin
+          Self.Emit(GetInstr(icDecTry), FDocPos);
+          ctx.CompileFinally(Item, Flags);
+        end;
+      ukHandler:
+        if not (cfNoCollect in Flags) then ctx.EmitHandlerDone(Item.ExceptionVar);
+    end;
+  end;
+  for i := High(Left) downto 0 do
+    ctx.UnwindStack.Add(Left[i]);
+
+  if not (cfNoCollect in Flags) then ctx.EmitTempCleanup(ctx.Labels[k].FirstVar);
+
+  if ctx.Labels[k].Address >= 0 then
+    Self.Emit(GetInstr(icRELJMP, [ctx.RelAddr(ctx.Labels[k].Address)]), FDocPos)
+  else
+  begin
+    Jump := Self.Emit(GetInstr(icRELJMP, [NullVar]), FDocPos);
+    SetLength(ctx.Labels[k].Jumps, Length(ctx.Labels[k].Jumps) + 1);
+    ctx.Labels[k].Jumps[High(ctx.Labels[k].Jumps)] := Jump;
+  end;
 end;
 
 function XTree_Goto.Copy(): XTree_Node;
@@ -16865,6 +16994,29 @@ function ScanFunctionCaptures(Func: XTree_Function; ctx: TCompilerContext): TStr
 var
   Declared: TCaptureNameSet;
   Captured: TCaptureNameSet;
+  OwnName: string;
+
+  // The hidden parameters of the nested routines of a name: which overload a
+  // call takes is not known here. (Nested routines are registered globally, so
+  // one of another routine can be among them: not all it takes is in sight.)
+  procedure IncludeOverloads(const Name: string);
+  var
+    List: TXprVarList;
+    M: XType_Method;
+    k, j: Int32;
+  begin
+    List := ctx.GetVarList(Name);
+    for k := 0 to List.High do
+    begin
+      if not (List.Data[k].VarType is XType_Method) then Continue;
+      M := XType_Method(List.Data[k].VarType);
+      if not M.IsNested then Continue;
+      for j := M.RealParamcount to High(M.Params) do
+        if not Declared.Contains(XprCase(M.ParamNames[j])) and
+           (ctx.TryGetVar(XprCase(M.ParamNames[j])) <> NullResVar) then
+          Captured.Include(XprCase(M.ParamNames[j]));
+    end;
+  end;
 
   procedure Scan(Node: XTree_Node);
   var
@@ -16880,6 +17032,7 @@ var
     if Node is XTree_Identifier then
     begin
       cased := XprCase(XTree_Identifier(Node).Name);
+      if cased = OwnName then IncludeOverloads(cased);
 
       if not Declared.Contains(cased) then
       begin
@@ -16901,6 +17054,7 @@ var
               for j := TM.RealParamcount to High(TM.Params) do
                 if not Declared.Contains(XprCase(TM.ParamNames[j])) then
                   Captured.Include(XprCase(TM.ParamNames[j]));
+            IncludeOverloads(cased);
             if (not found.IsGlobal) and
                (not (found.MemPos in [mpUnknown, mpHeap, mpConst, mpGlobal])) then
               Captured.Include(cased);
@@ -17284,8 +17438,8 @@ begin
   // Params are declared within the function - never captures
   for i := 0 to High(Func.ArgNames) do
     Declared.Include(XprCase(Func.ArgNames[i]));
-  // a recursive call is to itself: it needs no captures of another routine
-  // of the same name (nested routines are registered globally)
+  // a recursive call is to itself, or to an overload that comes before it
+  OwnName := XprCase(Func.Name);
   if Func.Name <> '' then
     Declared.Include(XprCase(Func.Name));
 

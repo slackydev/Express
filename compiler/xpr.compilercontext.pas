@@ -271,6 +271,15 @@ type
   end;
   TUnwindList = specialize TArrayList<TUnwindInfo>;
 
+  // A label that a goto can reach: one of a list of statements being compiled
+  TLabelInfo = record
+    Name: string;
+    UnwindSize: Int32;       // of UnwindStack, where the label is
+    FirstVar: Int32;         // variables of the list's current statement start here
+    Address: PtrInt;         // -1 until the label is compiled
+    Jumps: array of PtrInt;  // to patch when it is
+  end;
+
   // with Foo,Bar do, leave as record in case expension is needed
   TWithRecord = record
     ObjVar: TXprVar;
@@ -399,6 +408,7 @@ type
 
     // unwind and withstack
     UnwindStack: TUnwindList;
+    Labels: array of TLabelInfo;
 
     // The caught exception of each except handler being compiled, innermost
     // last: what a bare `raise` re-raises.
@@ -603,6 +613,7 @@ type
     procedure EmitAbandonedTempCleanup(HighWater: Int32);
     procedure EmitRaisedTempCleanup(HighWater: Int32);
     procedure EmitLeaveCleanup(Kind: EUnwindKind);
+    procedure EmitTempCleanup(FirstVar: Int32);
     procedure CompileFinally(const Item: TUnwindInfo; Flags: TCompilerFlags);
     procedure EmitHandlerDone(const ExceptionVar: TXprVar);
 
@@ -2973,7 +2984,7 @@ begin
   Result := nil;
   Dot := Length(LName);
   while (Dot > 0) and (LName[Dot] <> '.') do Dec(Dot);
-  if (Dot <= 1) or (LName[1] = '!') then Exit;
+  if (Dot <= 1) or ((LName[1] = '!') and (Copy(LName, 1, 6) <> '!spec.')) then Exit;
   Inner := Copy(LName, Dot + 1, Length(LName));
   C := GetType(Copy(LName, 1, Dot - 1));
   if not (C is XType_Class) then Exit(GetType(Inner));
@@ -4198,13 +4209,19 @@ end;
 // that releases them at the end of the statement may still run, for a break.
 procedure TCompilerContext.EmitLeaveCleanup(Kind: EUnwindKind);
 var
-  i, k: Int32;
-  V: TXprVar;
+  k: Int32;
 begin
   k := UnwindStack.High;
   while (k >= 0) and (UnwindStack.Data[k].Kind <> Kind) do Dec(k);
-  if k < 0 then Exit;
-  for i := UnwindStack.Data[k].FirstVar to Self.Variables.High do
+  if k >= 0 then EmitTempCleanup(UnwindStack.Data[k].FirstVar);
+end;
+
+procedure TCompilerContext.EmitTempCleanup(FirstVar: Int32);
+var
+  i: Int32;
+  V: TXprVar;
+begin
+  for i := FirstVar to Self.Variables.High do
   begin
     V := Self.Variables.Data[i];
     if (not V.IsTemporary) or V.Reference or V.IsBorrowedRef or (V.VarType = nil) then Continue;
@@ -6381,7 +6398,7 @@ begin
   if not FSettings.PascalInts then Exit;
   while (T is XType_Class) and (T <> Owner) do
   begin
-    if XType_Class(T).DeclaredIn = Document then Exit(True);
+    if SameUnitFile(XType_Class(T).DeclaredIn, Document) then Exit(True);
     T := XType_Class(T).Parent;
   end;
 end;
@@ -6418,7 +6435,7 @@ begin
       // a field of the subject that this code may not use hides nothing
       if FSettings.PascalInts and (not WithStack.Data[i].Implicit) and
          XType_Class(typ).FieldInfoOf(Name, Info, DeclClass) and (Info.Visibility <> fvPublic) and
-         ((Info.UnitDoc = '') or (Info.UnitDoc <> DocPos.Document)) and
+         ((Info.UnitDoc = '') or not SameUnitFile(Info.UnitDoc, DocPos.Document)) and
          not InMethodOf(DeclClass, Info.Visibility = fvProtected) and
          not ((Info.Visibility = fvProtected) and HasOwnDescendant(typ, DeclClass, DocPos.Document)) then Continue;
       if XType_Class(typ).FieldOffset(Name) <> -1 then found := True

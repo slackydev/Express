@@ -821,6 +821,12 @@ begin
   UInt64(Result^) := UInt64(PtrUInt(GetThreadID)); // pthread_t is 64-bit on Unix
 end;
 
+// the exception that is being handled, without a reference of its own
+procedure _HandledException(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  PPointer(Result)^ := GHandledException;
+end;
+
 procedure _CSInit(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
   Pointer(Result^) := GetMem(SizeOf(TRTLCriticalSection));

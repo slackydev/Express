@@ -449,6 +449,8 @@ begin
   ctx.AddExternalFunc(@_ThreadClose,   'ThreadClose',   [tInt], [pbCopy], tUInt32);
   ctx.AddExternalFunc(@_ThreadID,      'GetThreadID',   [], [], tUInt64);
 
+  ctx.AddExternalFunc(@_HandledException, '__HandledException', [], [], ctx.GetType(xtPointer));
+
   TCS := XType_Pointer.Create(nil);  // opaque pointer
   TCS.Name := 'TCriticalSection';
   ctx.AddType('TCriticalSection', TCS, True);

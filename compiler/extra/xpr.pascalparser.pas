@@ -1688,7 +1688,7 @@ begin
     if (Current.Token = tkIDENT) and (XprCase(Current.Value) = 'label') then
     begin
       Next();
-      while Current.Token = tkIDENT do
+      while Current.Token in [tkIDENT, tkINTEGER] do
       begin
         Next();
         if not NextIf(tkCOMMA) then Break;
@@ -1887,7 +1887,7 @@ begin
     begin
       Next(); // consume '<'
       IsGeneric := True;
-      while Current.Token = tkIDENT do
+      while Current.Token in [tkIDENT, tkINTEGER] do
       begin
         if GenericParams <> '' then GenericParams += ',';
         GenericParams += Current.Value;
@@ -2284,6 +2284,7 @@ function TPascalParser.ParseTypeDefinition(): XType;
 var
   ArgDefaults: array of TXprVar;
   DefaultVar: TXprVar;
+  Inner: XType;
   MayUntype: Boolean;
 
   // The default of a procedure type's parameter: a constant, as there is no
@@ -2451,7 +2452,19 @@ begin
     FContext.AddManagedType(Result);
   end
   else if Current.Token = tkKW_SPECIALIZE then
-    Result := InlineSpecialize()
+  begin
+    Result := InlineSpecialize();
+    // a type that the generic declares
+    while (Current.Token = tkDOT) and (Peek(1).Token = tkIDENT) do
+    begin
+      Next();
+      Inner := XType.Create(xtUnknown);
+      Inner.Name := Result.Name + '.' + Current.Value;
+      FContext.AddManagedType(Inner);
+      Result := Inner;
+      Next();
+    end;
+  end
   else if (Current.Token = tkKW_FUNC) or
           ((Current.Token = tkIDENT) and
            ((XprCase(Current.Value) = 'function') or (XprCase(Current.Value) = 'procedure'))) then
@@ -3425,7 +3438,7 @@ begin
   Next(); // consume 'var' / 'const'
 
   while (Current.Token = tkIDENT) and not IsSectionWord() and not AtAssembler() and
-        not ((XprCase(Current.Value) = 'label') and (Peek(1).Token = tkIDENT)) do
+        not ((XprCase(Current.Value) = 'label') and (Peek(1).Token in [tkIDENT, tkINTEGER])) do
   begin
     Idents.Init([]);
     repeat
@@ -3681,7 +3694,7 @@ begin
   begin
     i := FPos;
     Next();
-    while Current.Token = tkIDENT do
+    while Current.Token in [tkIDENT, tkINTEGER] do
     begin
       TypeParams += Current.Value;
       Next();
@@ -3720,7 +3733,7 @@ begin
   if (Length(TypeParams) = 0) and (Current.Token = tkLT) then
   begin
     Next(); // '<'
-    while Current.Token = tkIDENT do
+    while Current.Token in [tkIDENT, tkINTEGER] do
     begin
       TypeParams += Current.Value;
       Next();
@@ -4100,7 +4113,7 @@ begin
       else if S = 'label' then
       begin
         Next();
-        while Current.Token = tkIDENT do
+        while Current.Token in [tkIDENT, tkINTEGER] do
         begin
           Next();
           if not NextIf(tkCOMMA) then Break;
@@ -4574,7 +4587,7 @@ begin
     begin
       Next(); // consume 'goto'
       LabelName := Current.Value;
-      Consume(tkIDENT);
+      if not NextIf(tkINTEGER) then Consume(tkIDENT);
       Exit(XTree_Goto.Create(LabelName, FContext, Doc));
     end;
 
@@ -4586,6 +4599,14 @@ begin
       Next(); // consume ':'
       Exit(XTree_Label.Create(LabelName, FContext, Doc));
     end;
+  end;
+
+  // `label 10;` has numbers for names too
+  if (Current.Token = tkINTEGER) and (Peek(1).Token = tkCOLON) then
+  begin
+    LabelName := Current.Value;
+    Next(); Next();
+    Exit(XTree_Label.Create(LabelName, FContext, Doc));
   end;
 
   case Current.Token of
@@ -6062,7 +6083,7 @@ begin
         begin
           Args := nil;
           Names := nil;
-          while Current.Token = tkIDENT do
+          while Current.Token in [tkIDENT, tkINTEGER] do
           begin
             Names += Current.Value;
             Next(); Consume(tkCOLON);
