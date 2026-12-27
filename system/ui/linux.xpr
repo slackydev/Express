@@ -948,7 +948,10 @@ type TXWindow = class(TNativeWindow)
     ref _display
     var press := p^.kind = KeyPress
     var e := InputEvent(if(press) EEvent.KeyDown else EEvent.KeyUp, p)
-    e.Key := KeyName(XkbKeycodeToKeysym(_display, UInt8(p^.code), 0, 0))
+    var plain := XkbKeycodeToKeysym(_display, UInt8(p^.code), 0, 0)
+    if (plain >= $FF95) and (plain <= $FF9F) and ((p^.state and 16) != 0) then // Num Lock
+      plain := XkbKeycodeToKeysym(_display, UInt8(p^.code), 0, 1)
+    e.Key := KeyName(plain)
     e.Repeated := press and (self.down = Int(p^.code))
     self.down := if(press) Int(p^.code) else 0
     if p^.code != 0 then self.owner.NativeInput(e) // (0: only text, from an input method)
@@ -1074,13 +1077,21 @@ func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double; style: TW
 
 // -- input --------------------------------------------------------------------
 
+const KEYPAD: array of String = ['Home', 'Left', 'Up', 'Right', 'Down', 'PageUp', 'PageDown', 'End', 'Clear', 'Insert', 'Delete']
+
 func KeyName(sym: Int): String
   if (sym > 32) and (sym < 127) then return Lowercase('' + Chr(sym))
+  if (sym >= $FF95) and (sym <= $FF9F) then return KEYPAD[sym - $FF95]
+  if (sym >= $FFB0) and (sym <= $FFB9) then return '' + Chr(48 + sym - $FFB0) // the digits at the right
   var name := CString(XKeysymToString(sym))
   switch name of
     case 'space':            return 'Space'
     case 'Return':           return 'Enter'
     case 'KP_Enter':         return 'Enter'
+    case 'KP_Add':           return '+'
+    case 'KP_Subtract':      return '-'
+    case 'KP_Multiply':      return '*'
+    case 'KP_Divide':        return '/'
     case 'BackSpace':        return 'Backspace'
     case 'Prior':            return 'PageUp'
     case 'Next':             return 'PageDown'

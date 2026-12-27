@@ -749,7 +749,8 @@ func LoopUntil(done: TBoolFunc)
   ref _looping
   while Looping() and not done() do
     if _looping then
-      LoopOnce()
+      var ms := LoopWork()
+      if (ms != 0) and not done() then NativeWait(ms) // what came can be what it waits for
     else // no window is open: only the calls of jobs come in
       Work()
       Sleep(1)
@@ -945,17 +946,20 @@ func UIRounds(): Int
   ref _rounds
   return _rounds
 
-func LoopOnce()
+// Does what there is to do. Returns how long nothing else will come, -1 is until something happens
+func LoopWork(): Int
   ref _rounds, _depth, _shut
   _rounds += 1
   if _depth = 0 then _shut.SetLen(0)
   _depth += 1
-  var ms: Int
   try
     NativeEvents()
-    ms := Work()
+    Result := Work()
   finally
     _depth -= 1
+
+func LoopOnce()
+  var ms := LoopWork()
   if ms != 0 then NativeWait(ms)
 
 // The host's Stop does not reach into NativeWait: this thread notices it, and

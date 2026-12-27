@@ -224,6 +224,7 @@ type
     var FNameIds: array of Int
     var FStates: Int
     var FOwn: array of TStyleValue // from Css
+    var FLarger: Double            // than the font of its style, in units
     var FUp: Pointer               // the TStyled around it, not counted
 
   TSelector = class
@@ -268,10 +269,12 @@ type
     var Vars: TTextTable
     var VarSources: TTextTable
     var Arounds: array of TSelector // the outer ones of selectors like `.row:hover button`
+    var TextScale: Double          // for all sizes of text that the rules give
     private var FLooks: TLookTable
     private var FRoot: TLook
 
     constructor Create(sources: array of TStyleSource)
+      self.TextScale  := 1
       self.Vars       := new TTextTable()
       self.VarSources := new TTextTable()
       self.FLooks     := new TLookTable()
@@ -296,6 +299,11 @@ type
         if ((a.States and states) != 0) and ((a.Kind = 0) or (a.Kind = s.FKindId)) then return True
       return False
 
+    func Apply(look: TLook; v: TStyleValue)
+      look.Apply(v)
+      if (self.TextScale != 1) and (v.Prop = EProp.Font) and (v.Nums[0] > 0) then
+        look.Size := Round(v.Nums[0] * self.TextScale * 4) * 0.25
+
     // around is the look of what it is in, or nil
     func Look(s: TStyled; around: TLook; holding: array of Bool): TLook
       if around = nil then around := self.FRoot
@@ -307,6 +315,7 @@ type
         if r.Selector.Matches(s) then
           found.Append(i)
           key += ' ' + i.ToStr()
+      if s.FLarger != 0 then key += ' +' + s.FLarger.ToStr()
       if s.FOwn.Len() = 0 then
         var known: TLook
         if self.FLooks.TryGetValue(key, known) then return known
@@ -314,8 +323,9 @@ type
       Result := new TLook()
       Result.Inherit(around)
       for var i in found do
-        for var v in self.Rules[i].Values do Result.Apply(v)
-      for var v in s.FOwn do Result.Apply(v)
+        for var v in self.Rules[i].Values do self.Apply(Result, v)
+      for var v in s.FOwn do self.Apply(Result, v)
+      if s.FLarger != 0 then Result.Size := Max(4.0, Result.Size + s.FLarger)
       Result.Font      := new TFont(Result.Family, Result.Size, Result.Weight, Result.Italic)
       Result.Id        := NextLookId()
       Result.InheritId := around.InheritId

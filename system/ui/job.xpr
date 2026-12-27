@@ -8,7 +8,7 @@
       func Execute()               // in the other thread
         for(var i := 0; (i < self.upTo) and not self.Cancelled; i += 1) do
           self.sum += i
-          if i % 1000 = 0 then self.Progress(i / self.upTo)
+          if i % 1000 = 0 then self.Progress(Double(i) / self.upTo)
 
     job := new TCount()
     job.OnDone(addr(self.Finished)).OnError(addr(self.Failed)).Start()

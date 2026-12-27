@@ -131,6 +131,8 @@ type
     private var FFirstY: Double
     private var FLastY, FLastW: Double
     private var FEven: Bool       // all have the same height
+    private var FHeight: Double   // of each, before TextScale
+    private var FScaled: Double
     private var FStick: Bool
     private var FFrom: Int        // where a selection with Shift started
     private var FPick, FOpen: TIndexProc
@@ -169,8 +171,10 @@ type
 
     // So high is every row, or with guess a row that was not seen yet
     func SetRowHeight(h: Double; guess: Bool)
-      self.FEven := not guess
-      self.Heights.Reset(self.Count, h)
+      self.FEven   := not guess
+      self.FHeight := h
+      self.FScaled := TextScale()
+      self.Heights.Reset(self.Count, h * self.FScaled)
       self.Rebuild()
 
     func SetPick(f: TIndexProc)
@@ -347,6 +351,10 @@ type
         self.PlaceBars()
         return
       if (w != self.FLastW) and not self.FEven then self.FLastW := w
+      if self.FEven and (self.FScaled != TextScale()) then // all text is larger now, so the rows are higher
+        self.FScaled := TextScale()
+        self.Heights.Reset(n, self.FHeight * self.FScaled)
+        self.FFirstY := 0
       var i := Max(0, Min(n - 1, self.FFirst))
       var y := self.FFirstY
       if self.AtEnd then

@@ -160,8 +160,9 @@ type
 
     constructor Create(text: String; kind: String = 'editor')
       inherited(kind)
-      self.BarX := True
-      self.Role := 'editor'
+      self.BarX  := True
+      self.Zooms := True
+      self.Role  := 'editor'
       self.Text := text
       self.SetMove(addr(self.AfterMove))
 
@@ -210,6 +211,11 @@ type
 
     func OnMove(f: TUIJob): TEditor
       self.FAfterMove := f
+      return self
+
+    // The user made the text larger or smaller. Zoom says by how much
+    func OnZoom(f: TUIJob): TEditor
+      self.SetZoomed(f)
       return self
 
     // Offers what f returns while the user types a word, after a dot, and with Ctrl+Space

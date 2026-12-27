@@ -231,7 +231,7 @@ type
         r.w -= 20
         var x := r.x + r.w + 7
         var y := r.y + r.h / 2
-        if self.FOver and self.FClosable then c.RoundRect(x - 1, y - 8, 16, 16, 4, self.Color('fade-text'))
+        if self.FOver and self.FClosable then c.RoundRect(x - 1, y - 8, 16, 16, 4, self.Color('fade(text, 14%)'))
         if self.FDot and not self.FOver then c.Circle(x + 7, y, 4, color)
         elif self.FClosable and (self.Has(EState.Hover) or self.Has(EState.Selected)) then DrawIcon(c, 'close', x + 1, y - 6, 12, color)
       self.PaintLine(c, self.FTitle, r.x, r.y + Floor((r.h - self.LineHeight) / 2), r.w)
