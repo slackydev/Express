@@ -339,6 +339,7 @@ type
     function Copy(): XTree_Node; override;
     procedure RetypeUntypedDeref();
     function OfUntyped(): XTree_Node;
+    procedure WarnConstantObject();
   end;
 
   (*
@@ -1177,6 +1178,7 @@ var
   GInternalFieldAccess: Int32 = 0;
 
 function TryConstOrdinal(ctx: TCompilerContext; N: XTree_Node; out V: Int64): Boolean;
+function TryConstPointer(ctx: TCompilerContext; N: XTree_Node; out V: Int64): Boolean;
 
 implementation
 
@@ -3504,6 +3506,9 @@ begin
   Known := Self.IsConst and (Self.VarType.BaseType in XprOrdinalTypes) and TryConstOrdinal(ctx, Self.Expr, Value);
   if Known then
     Value := WrapToType(Value, Self.VarType.BaseType);
+  // and the address in a pointer, see WarnConstantObject
+  if Self.IsConst and (Self.VarType.BaseType = xtPointer) and not (Self.VarType is XType_ClassRef) then
+    Known := TryConstPointer(ctx, Self.Expr, Value);
 
   for i:=0 to Self.Variables.High do
   begin
@@ -4382,6 +4387,63 @@ begin
   end;
 end;
 
+// The address that a constant pointer holds, Pointer(-1) or the name of one
+function TryConstPointer(ctx: TCompilerContext; N: XTree_Node; out V: Int64): Boolean;
+var
+  X: TXprVar;
+  T: XType;
+  Arg: XTree_Node;
+begin
+  Result := False;
+  V := 0;
+  if N is XTree_Pointer then
+  begin
+    V := XTree_Pointer(N).Value;
+    Exit(True);
+  end;
+
+  if (N is XTree_Identifier) or
+     // Unit.Const
+     ((N is XTree_Field) and (XTree_Field(N).Left is XTree_Identifier) and (XTree_Field(N).Right is XTree_Identifier)) then
+  begin
+    if N is XTree_Identifier then
+      X := ctx.TryGetVar(XTree_Identifier(N).Name)
+    else
+      X := ctx.TryGetVar(XTree_Identifier(XTree_Field(N).Left).Name + '::' + XTree_Identifier(XTree_Field(N).Right).Name);
+    V := X.ConstValue;
+    Exit(X.KnownValue and (X.VarType <> nil) and (X.VarType.BaseType = xtPointer));
+  end;
+
+  T   := nil;
+  Arg := nil;
+  if N is XTree_TypeCast then
+  begin
+    T   := N.ResType();
+    Arg := XTree_TypeCast(N).Expression;
+  end
+  else if (N is XTree_Invoke) and (XTree_Invoke(N).SelfExpr = nil) and (Length(XTree_Invoke(N).Args) = 1) and
+          (XTree_Invoke(N).Method is XTree_Identifier) then
+  begin
+    T   := XTree_Invoke(N).CastType();
+    Arg := XTree_Invoke(N).Args[0];
+  end;
+  if (T = nil) or (Arg = nil) then Exit;
+  ctx.ResolveToFinalType(T);
+  if not (T is XType_Pointer) or (T.BaseType <> xtPointer) or (T is XType_ClassRef) then Exit;
+  Result := TryConstPointer(ctx, Arg, V) or TryConstOrdinal(ctx, Arg, V);
+end;
+
+// TFoo(Pointer(-1)): references to an object are counted in front of it, where
+// a made-up address has nothing
+procedure XTree_TypeCast.WarnConstantObject();
+var V: Int64;
+begin
+  if (Self.ResType() is XType_Class) and
+     (TryConstPointer(ctx, Expression, V) or TryConstOrdinal(ctx, Expression, V)) and (V <> 0) then
+    Self.Warning(Format('The constant address %d is not an object: `%s` counts references, so storing or passing this crashes',
+      [V, Self.ResType().ToString()]), FDocPos);
+end;
+
 // T(X) of an untyped parameter X: its memory as a T, (^T(@X))^
 function XTree_TypeCast.OfUntyped(): XTree_Node;
 var PT: XType;
@@ -4453,6 +4515,8 @@ var
 begin
   if OfUntyped() <> nil then
     Exit(OfUntyped().Compile(Dest, Flags));
+
+  WarnConstantObject();
 
   // PChar('l') in Pascal: a text of one character
   if (Expression is XTree_Char) and (Self.ResType() is XType_Pointer) then
@@ -4683,6 +4747,8 @@ var
 begin
   if OfUntyped() <> nil then
     Exit(OfUntyped().CompileLValue(Dest));
+
+  WarnConstantObject();
 
   // TPointArray([]) has no place, its value is what is used
   if (Expression is XTree_InitializerList) and (Length(XTree_InitializerList(Expression).Items) = 0) then

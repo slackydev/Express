@@ -1,0 +1,9 @@
+False False
+True True True
+--- stderr
+tests/diagnostics/cast_constant_address.xpr:8:11: warning: The constant address -1 is not an object: `TNode` counts references, so storing or passing this crashes
+  8 | print a = TNode(MARK), a = TNode(Pointer(8))
+    |           ^~~~~
+tests/diagnostics/cast_constant_address.xpr:8:28: warning: The constant address 8 is not an object: `TNode` counts references, so storing or passing this crashes
+  8 | print a = TNode(MARK), a = TNode(Pointer(8))
+    |                            ^~~~~
