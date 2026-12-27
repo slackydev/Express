@@ -1,0 +1,58 @@
+// The bare name of a method, as a value, is a routine of that name first: in
+// whatever order they are declared, and also where a unit has the class
+// (test_signal.xpr imports it as well, and both have to find its generic TAtomic)
+import 'system/threading.xpr' as *
+
+type TWorker = class
+  var n: Int
+  func Go()
+    self.n += 100
+
+var went := 0
+
+func Go()
+  ref went
+  went += 1
+
+// TThread has a Start as well
+func Start()
+  ref went
+  went += 10
+
+type TProc = func()
+
+func CallIt(p: TProc)
+  p()
+
+var f := Go
+f()
+Assert(went = 1, 'var')
+var p: TProc := Go
+p()
+Assert(went = 2, 'typed var')
+CallIt(Go)
+Assert(went = 3, 'argument')
+var l := lambda()
+  Go()
+l()
+Assert(went = 4, 'in a lambda')
+ThreadJoin(ThreadSpawn(Start))
+Assert(went = 14, 'ThreadSpawn')
+
+func Inside()
+  ref went
+  var g := Start
+  g()
+Inside()
+Assert(went = 24, 'in a function')
+
+var w := new TWorker()
+w.Go()
+var m := addr(w.Go)
+m()
+Assert((w.n = 200) and (went = 24), 'the method')
+func Count(): Int
+  var hits := new TAtomic<Int32>(1)
+  Result := hits.Add(2)
+Assert(Count() = 3, 'a generic class of a unit that another file imports')
+print 'method names:', went, w.n

@@ -614,6 +614,10 @@ constructor TInterpreter.New(Emitter: TBytecodeEmitter; StartPos: PtrUInt; Opt:E
 var
   i,j: Int32;
 begin
+  // The rest is as it is before a run. ReleaseRunState and Free look at it, and
+  // CallFunction uses it, also when there was none (SetupVM).
+  Self := Default(TInterpreter);
+
   //stackptr = after global allocations
   //baseptr  = Data[0]
   StackInit(Emitter.Stack, Emitter.UsedStackSize);

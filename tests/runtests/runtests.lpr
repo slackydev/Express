@@ -14,6 +14,7 @@ uses
   xpr.Express,
   testunitcache,
   testffi,
+  testhost,
   testwaits,
   testui,
   testselfhost,
@@ -98,6 +99,10 @@ begin
 
   WriteLn('---- Native functions and callbacks ----------------------------');
   if RunFFITests() > 0 then
+    ExitCode := 1;
+
+  WriteLn('---- The VM without a run --------------------------------------');
+  if RunHostTests() > 0 then
     ExitCode := 1;
 
   WriteLn('---- Executables ----------------------------------------------');

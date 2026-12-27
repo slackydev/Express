@@ -144,6 +144,7 @@ type
     UsesUnit: Boolean;
     UnitKey: string; // once compiled: see TCompilerContext.ImportUnit
     IsSystem: Boolean; // see TUnitImport
+    ResolvedPath: string; // where it is known already which file it is
     constructor Create(APath, AAlias: string; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
     function ToString(offset: string = ''): string; override;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
@@ -2776,7 +2777,7 @@ begin
   SavedDecl := ctx.SystemDecl;
   if Self.IsSystem then ctx.SystemDecl := True;
   try
-    Self.UnitKey := ctx.ImportUnit(Self.UnitPath, Self.UnitAlias, FDocPos, Self.UsesUnit);
+    Self.UnitKey := ctx.ImportUnit(Self.UnitPath, Self.UnitAlias, FDocPos, Self.UsesUnit, Self.ResolvedPath);
   finally
     ctx.SystemDecl := SavedDecl;
   end;
@@ -3062,8 +3063,7 @@ begin
   // Generic type declaration - store as template, don't compile yet
   if Length(TypeParams) > 0 then
   begin
-    ctx.GenericTypeMap[XprCase(Self.Name)] := Self;
-    ctx.GenericTypeUnits[XprCase(Self.Name)] := ctx.DeclaringUnit();
+    ctx.SetGenericType(Self.Name, Self);
     ctx.NoteTemplate(Self);
     Self.GenericNS := ctx.CurrentNamespace;
     Exit(NullResVar);
@@ -5115,8 +5115,7 @@ begin
   // Generic class template - store for later specialization, don't compile yet
   if Length(TypeParams) > 0 then
   begin
-    ctx.GenericTypeMap[XprCase(Self.ClassDeclName)] := Self;
-    ctx.GenericTypeUnits[XprCase(Self.ClassDeclName)] := ctx.DeclaringUnit();
+    ctx.SetGenericType(Self.ClassDeclName, Self);
     ctx.NoteTemplate(Self);
     Self.GenericNS := ctx.CurrentNamespace;
     Exit(NullResVar);
@@ -7834,8 +7833,7 @@ begin
   // Not a generic function - try as a generic TYPE (standalone pre-instantiation).
   // e.g. `specialize TBox<Bool>` in statement position to ensure the type exists.
   // Build a mangled name: TBox_Bool, TMap_Int_String, etc.
-  if ctx.GenericTypeMap.Contains(XprCase(FuncName)) and
-     ctx.UnitInSight(ctx.GenericTypeUnits.GetDef(XprCase(FuncName), 0)) then
+  if ctx.GetGenericType(FuncName) <> nil then
   begin
     mangledName := FuncName;
     for i := 0 to High(ExplicitTypes) do
@@ -17116,6 +17114,7 @@ function XTree_ImportUnit.Copy(): XTree_Node;
 begin
   Result := XTree_ImportUnit.Create(Self.UnitPath, Self.UnitAlias, FContext, FDocPos);
   XTree_ImportUnit(Result).UsesUnit := Self.UsesUnit;
+  XTree_ImportUnit(Result).ResolvedPath := Self.ResolvedPath;
   Result.FSettings   := Self.FSettings;
 end;
 
