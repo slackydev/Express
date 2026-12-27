@@ -37,7 +37,7 @@ begin
     Script.Context.LibrarySearchPaths.Add('../../');
     Script.CompileFileToIR(FileName);
     IR := Script.IR;
-    BuildExecutable(IR, STUB_DIR + STUB_NAME, EXE_FILE);
+    BuildExecutable(IR, STUB_DIR + STUB_NAME, EXE_FILE, Script.Context.AppType);
   finally
     Script.Free();
   end;
@@ -112,6 +112,43 @@ begin
   end;
 end;
 
+{$IFDEF WINDOWS}
+// Is a console opened for a program that starts with these lines?
+function HasConsole(const Source: string): Boolean;
+var
+  Code: TStringList;
+  Exe: TMemoryStream;
+begin
+  Code := TStringList.Create();
+  Exe  := TMemoryStream.Create();
+  try
+    Code.Text := Source;
+    Code.SaveToFile(SCRIPT_FILE);
+    Build(SCRIPT_FILE);
+    Exe.LoadFromFile(EXE_FILE);
+    // the subsystem in the PE header: 3 is a console program, 2 is not
+    Result := PWord(Exe.Memory + PInt32(Exe.Memory + $3C)^ + 92)^ = 3;
+  finally
+    Exe.Free();
+    Code.Free();
+    DeleteFile(SCRIPT_FILE);
+  end;
+end;
+
+function RightConsole(): Boolean;
+const UI = 'import "system/ui.xpr" as *' + LineEnding + 'Window("", 9, 9)';
+begin
+  Result := False;
+  try
+    Result := HasConsole('print 1') and not HasConsole(UI) and
+              HasConsole('{$apptype console}' + LineEnding + UI) and
+              not HasConsole('{$apptype gui}' + LineEnding + 'print 1');
+  except
+    on E: Exception do WriteLn(E.Message);
+  end;
+end;
+{$ENDIF}
+
 function IsIn(const Name: string; const List: array of string): Boolean;
 var i: Int32;
 begin
@@ -160,6 +197,9 @@ begin
     for i := 0 to Files.Count - 1 do
       Check(SameAsVM('../' + Files[i] + '.xpr', not IsIn(Files[i], VARYING)), Files[i]);
     Check(UnhandledError(), 'an error nobody handles');
+    {$IFDEF WINDOWS}
+    Check(RightConsole(), 'a console only for those that want one');
+    {$ENDIF}
   finally
     Files.Free();
     DeleteFile(EXE_FILE);

@@ -981,7 +981,7 @@ begin
     'loose', 'loosesemicolon', 'loosesyntax', 'x', 'extendedsyntax',
     // FPC / Delphi switches with no meaning here
     'modeswitch', 'h', 'longstrings', 'notes', 'warnings',
-    'warn', 'apptype', 'codepage', 'smartlink', 'optimization', 'packrecords',
+    'warn', 'codepage', 'smartlink', 'optimization', 'packrecords',
     'align', 'calling', 'typedaddress', 't', 'q', 'overflowchecks',
     'packenum', 'minenumsize', 'z1', 'z2', 'z4', 'codealign', 'macro',
     'goto', 'asmmode', 'implicitexceptions', 'pointermath', 'packset',

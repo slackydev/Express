@@ -53,6 +53,8 @@ type
 
   // the rest of a unit after its interface (XTree_Unit.CompileRest)
   TUnitRestProc = procedure(Flags: TCompilerFlags; const Names: XStringList) of object;
+  EAppType = (atAuto, atConsole, atGUI);
+
   TDeferredUnits = array of record
     Rest: TUnitRestProc;
     Flags: TCompilerFlags;
@@ -324,6 +326,7 @@ type
     UnitIDs: TStringToIntDict;
     FSettingOverride: specialize TArrayList<TCompilerSettings>;
     FReturnPatchList: array of PtrInt;
+    AppType: EAppType;           // what the program says that it is
 
     LibrarySearchPaths: XStringList;
 
@@ -6550,6 +6553,15 @@ begin
         'off','false': FSettings.NoCallbacks := True;
       else
         RaiseException('Unknown callbacks setting', DocPos);
+      end;
+    // For an executable on Windows: has it a console? As in FPC a unit has no
+    // say in it
+    'apptype':
+      case DirectiveValue of
+        'console': if CurrentUnit <= 1 then AppType := atConsole;
+        'gui':     if CurrentUnit <= 1 then AppType := atGUI;
+      else
+        RaiseException('Unknown apptype: it is console or gui', DocPos);
       end;
     'assertions', 'c':
       case DirectiveValue of
