@@ -76,7 +76,7 @@ uses
 
 const
   // Raise this when the format, or what the compiler puts in it, changes
-  UNIT_FILE_VERSION = 21;
+  UNIT_FILE_VERSION = 22;
   UNIT_FILE_MAGIC   = 'XPRUNIT';
   EXPORT_FILE_MAGIC = 'XPREXPORT';
   UNIT_FILE_EXT     = '.xpu';
@@ -1533,6 +1533,7 @@ begin
   PutSettings(W, Import.Settings);
   W.PutStr(Import.Key);
   W.PutStr(Import.ResolvedPath);
+  W.PutStr(Import.Implicit);
 end;
 
 function GetImport(var R: TByteReader): TUnitImport;
@@ -1546,6 +1547,7 @@ begin
   Result.Settings     := GetSettings(R);
   Result.Key          := R.GetStr();
   Result.ResolvedPath := R.GetStr();
+  Result.Implicit     := R.GetStr();
   Result.InitSection  := -1;
 end;
 
@@ -2751,6 +2753,7 @@ var
   i, m: Int32;
   Import: TUnitImport;
   SavedDecl: Boolean;
+  SavedImplicit: string;
 begin
   for i := First to Last do
   begin
@@ -2763,12 +2766,15 @@ begin
       // (as in ImportPascalCompatModules, which such an import is from)
       SavedDecl := ctx.SystemDecl;
       ctx.SystemDecl := Import.IsSystem;
+      SavedImplicit    := ctx.ImplicitUnit;
+      ctx.ImplicitUnit := Import.Implicit;
       if Import.IsSystem then ctx.FNamespaceStack.Add(Import.NS);
       try
         ctx.ImportUnit(Import.Path, Import.Alias, NoDocPos, Import.UsesUnit, Import.ResolvedPath);
       finally
         if Import.IsSystem then ctx.FNamespaceStack.Pop();
         ctx.SystemDecl := SavedDecl;
+        ctx.ImplicitUnit := SavedImplicit;
       end;
       Units[k].Inits[i] := ctx.ImportedInit;
       Continue;
@@ -3101,6 +3107,7 @@ begin
   W.PutStr(Import.ResolvedPath);
   W.PutStr(KeyWithoutPath(Import.Key));
   W.PutBool(Import.IsSystem);
+  W.PutStr(Import.Implicit);
   // (a used unit is the same for all who use it)
   if not Import.UsesUnit then W.PutStr(Import.NS);
   PutSettings(W, Import.Settings);
@@ -3392,6 +3399,7 @@ begin
     if Back[i] then
     begin
       Seen[i].Settings := Import.Settings;
+      Seen[i].Implicit := Import.Implicit;
       Insert(Seen[i], Result, Length(Result));
     end;
   for i := 1 to High(Result) do
@@ -3556,6 +3564,7 @@ begin
     Import2 := Result.Group[i];
     Import2.Alias    := AliasOf(Import2.Key);
     Import2.Settings := Import.Settings;
+    Import2.Implicit := Import.Implicit;
     Imports[i]  := Import2;
     Requests[i] := RequestKey(ctx, Import2);
     if Import2.Key = Import.Key then
@@ -3786,6 +3795,7 @@ begin
   Import.UsesUnit     := UsesUnit;
   Import.Settings     := ctx.FSettings;
   Import.ResolvedPath := Path;
+  Import.Implicit     := ctx.ImplicitFor(Path);
   Import.InitSection  := -1;
   if UsesUnit then
   begin

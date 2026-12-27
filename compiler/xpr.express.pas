@@ -510,6 +510,7 @@ begin
   for i := 0 to Paths.High do
     if Paths.Data[i] <> 'system' then
       FContext.LibrarySearchPaths.Add(Paths.Data[i]);
+  FContext.ImplicitUnit := Old.ImplicitUnit;
   FContext.OnDiagnostic := Old.OnDiagnostic;
   FSystemImported := False;
   FTree := nil;
@@ -602,6 +603,7 @@ begin
     if FLanguage = xlPascal then
       ParsePascal(TokenizePascal(ctx.MainFileName, '', nil), Builder.FContext);
 
+    Builder.FContext.ImplicitUnit := Import.Implicit;
     Builder.FContext.RecordUnits  := True;
     Builder.FContext.KeepUnits    := True;
     Builder.FContext.ExportsUnit  := FUnitCache.IsExporting();

@@ -183,6 +183,7 @@ type
     Settings: TCompilerSettings; // in force there: the unit starts with them
     Key: string;                // see TCodeUnit.Key
     ResolvedPath: string;
+    Implicit: string;           // the unit that the file uses without asking (TCompilerContext.ImplicitUnit)
     InitSection: Int32;         // from a file: what this import runs, or -1
   end;
   TUnitImportArray = array of TUnitImport;

@@ -331,6 +331,12 @@ type
 
     LibrarySearchPaths: XStringList;
 
+    // A unit of the host's that every source file the program imports has as if
+    // its first line was `uses ImplicitUnit`, in either language. The program
+    // does not get it, nor do the unit itself, all that it imports, and Express's
+    // own units. '': none. It is changed while units are compiled.
+    ImplicitUnit: string;
+
     // The section being compiled, with the tables of its unit; the whole
     // program's code once it is linked. The others wait in Sections and Units.
     Intermediate: TIntermediateCode;
@@ -570,6 +576,8 @@ type
     procedure NoteNativeImport(Import: Pointer; const Lib, Sym: string; Typ: XType);
     function MakeClassUID(const Name: string): string;
     procedure AddClassTable(Typ: XType; const Name: string);
+    function ImplicitFor(const Path: string): string;
+    function ImplicitName(): string;
     procedure DelayedImportUnit(const Key, UnitAlias: string; DocPos: TDocPos);
     function UsedNamespaces(): TStringArray;
     function UsedNamespacesLower(): TStringArray;
@@ -2129,12 +2137,55 @@ begin
             Path.EndsWith('format.xpr', True) and (ExtractFileName(ExtractFileDir(Path)) = 'system');
 end;
 
+// `uses Name` in front of all that a source file has
+procedure UseFirst(Root: XTree_Node; const Name, Alias: string; ctx: TCompilerContext);
+var
+  Import: XTree_ImportUnit;
+  Body: XTree_ExprList;
+  Unit_: XTree_Unit;
+  Pos: TDocPos;
+begin
+  Body := XTree_ExprList(Root);
+  Pos  := Body.FDocPos;
+  Pos.Document := ctx.FCompilingStack.Data[ctx.FCompilingStack.High];
+  Pos.Line     := 1;
+  Pos.Column   := 0;
+  Import := XTree_ImportUnit.Create(Name, Alias, ctx, Pos);
+  Import.UsesUnit := True;
+  if (Length(Body.List) = 1) and (Body.List[0] is XTree_Unit) then
+  begin
+    Unit_ := XTree_Unit(Body.List[0]);
+    if Unit_.InterfaceBody = nil then
+      Unit_.InterfaceBody := XTree_ExprList.Create(XNodeArray(nil), ctx, Pos);
+    Body := Unit_.InterfaceBody;
+  end;
+  Insert(XTree_Node(Import), Body.List, 0);
+end;
+
+// What the file Path, that is imported here, uses without asking: '' or ImplicitUnit
+function TCompilerContext.ImplicitFor(const Path: string): string;
+begin
+  Result := '';
+  if (ImplicitUnit = '') or SystemDecl or (PreludeUnits < 2) or
+     Path.StartsWith(ExtractFilePath(Units[2].Name)) or (ExportedFile(Path) <> '') or
+     (Path = FindUnitFile(ImplicitUnit, ExtractFileDir(Path), True)) then Exit;
+  Result := ImplicitUnit;
+end;
+
+// The name that the file which is compiled now has that unit by, '' if it has not
+function TCompilerContext.ImplicitName(): string;
+begin
+  Result := '';
+  if FCompilingStack.High >= 0 then
+    Result := XprCase(ChangeFileExt(ExtractFileName(ImplicitUnit), ''));
+end;
+
 // ResolvedPath: when it is known (what a unit from a file imports)
 // Returns the unit's key, which DelayedImportUnit takes
 function TCompilerContext.ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean; ResolvedPath: string): string;
 var
   UnitAST: XTree_Node;
-  LangExt, UnitCode, ImportingFileDir, SavedPrivate, CacheKey: string;
+  LangExt, UnitCode, ImportingFileDir, SavedPrivate, SavedImplicit, CacheKey: string;
   Import: TUnitImport;
   UnitTokenizer: TTokenizer;
   i, UnitID: Int32;
@@ -2180,6 +2231,7 @@ begin
   Import.Settings     := FSettings;
   Import.Key          := CacheKey;
   Import.ResolvedPath := ResolvedPath;
+  Import.Implicit     := ImplicitFor(ResolvedPath);
   Import.InitSection  := -1;
   if RecordUnits then
     Insert(Import, Units[CurrentUnit].Imports, Length(Units[CurrentUnit].Imports));
@@ -2223,6 +2275,8 @@ begin
   SavedPrivate := Self.PrivateNamespace;
   SavedRecord  := Self.RecordInterface;
   SavedDeclare := Self.DeclarePrivate;
+  SavedImplicit := Self.ImplicitUnit;
+  Self.ImplicitUnit     := Import.Implicit;
   Self.PrivateNamespace := '';
   Self.RecordInterface  := False;
   Self.DeclarePrivate   := False;
@@ -2266,6 +2320,8 @@ begin
         UnitTokenizer := Default(TTokenizer);  // force finalize strings/arrays now
       end;
     end;
+    if Import.Implicit <> '' then
+      UseFirst(UnitAST, Import.Implicit, ImplicitName(), Self);
     FUnitASTCache.Add(CacheKey, UnitAST);
 
     // 2. The AST's compile methods will now automatically use the new prefix.
@@ -2277,6 +2333,7 @@ begin
     Self.PrivateNamespace := SavedPrivate;
     Self.RecordInterface  := SavedRecord;
     Self.DeclarePrivate   := SavedDeclare;
+    Self.ImplicitUnit     := SavedImplicit;
   end;
   FCompilingStack.Pop();
   Units[UnitID].EndSettings := FSettings;
