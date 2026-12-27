@@ -339,7 +339,7 @@ type
     function Copy(): XTree_Node; override;
     procedure RetypeUntypedDeref();
     function OfUntyped(): XTree_Node;
-    procedure WarnConstantObject();
+    function ConstantObject(): Pointer;
   end;
 
   (*
@@ -513,6 +513,7 @@ type
 
     // parallel to ArgNames, may be shorter: the captured variable is boxed
     ArgBoxed: TBoolArray;
+    ArgKnown: array of Int64; // of a constant pointer that it captures: the address, else 0
 
     // Currently only used for VMT info
     Extra: SizeInt;
@@ -1188,6 +1189,7 @@ uses
   xpr.Errors,
   xpr.Langdef,
   xpr.MagicIntrinsics,
+  xpr.ConstObject,
   xpr.Dictionary,
   xpr.ffi,
   xpr.libffi,
@@ -3504,11 +3506,11 @@ begin
 
   // the value of an ordinal constant, for array bounds and the like
   Known := Self.IsConst and (Self.VarType.BaseType in XprOrdinalTypes) and TryConstOrdinal(ctx, Self.Expr, Value);
-  if Known then
-    Value := WrapToType(Value, Self.VarType.BaseType);
-  // and the address in a pointer, see WarnConstantObject
+  // and the address in a pointer, for a cast of it to a class
   if Self.IsConst and (Self.VarType.BaseType = xtPointer) and not (Self.VarType is XType_ClassRef) then
     Known := TryConstPointer(ctx, Self.Expr, Value);
+  if Known and (Self.VarType.BaseType <> xtPointer) then
+    Value := WrapToType(Value, Self.VarType.BaseType);
 
   for i:=0 to Self.Variables.High do
   begin
@@ -4431,17 +4433,30 @@ begin
   ctx.ResolveToFinalType(T);
   if not (T is XType_Pointer) or (T.BaseType <> xtPointer) or (T is XType_ClassRef) then Exit;
   Result := TryConstPointer(ctx, Arg, V) or TryConstOrdinal(ctx, Arg, V);
+  V := PtrInt(V);
 end;
 
-// TFoo(Pointer(-1)): references to an object are counted in front of it, where
-// a made-up address has nothing
-procedure XTree_TypeCast.WarnConstantObject();
+// Where an object is expected and Node is a constant address, not nil: Node cast
+// to its class, which is a constant object (see XTree_TypeCast.ConstantObject)
+procedure FitConstObject(ctx: TCompilerContext; var Node: XTree_Node; Expected: XType);
+var
+  V: Int64;
+  Settings: TCompilerSettings;
+begin
+  if not (Expected is XType_Class) or not TryConstPointer(ctx, Node, V) or (V = 0) then Exit;
+  Settings := Node.FSettings;
+  Node := XTree_TypeCast.Create(Expected, Node, ctx, Node.FDocPos);
+  Node.FSettings := Settings;
+end;
+
+// TFoo(Pointer(-1)), TFoo(-1): the object that stands for that address, or nil
+function XTree_TypeCast.ConstantObject(): Pointer;
 var V: Int64;
 begin
+  Result := nil;
   if (Self.ResType() is XType_Class) and
      (TryConstPointer(ctx, Expression, V) or TryConstOrdinal(ctx, Expression, V)) and (V <> 0) then
-    Self.Warning(Format('The constant address %d is not an object: `%s` counts references, so storing or passing this crashes',
-      [V, Self.ResType().ToString()]), FDocPos);
+    Result := ConstObject(PtrInt(V));
 end;
 
 // T(X) of an untyped parameter X: its memory as a T, (^T(@X))^
@@ -4516,7 +4531,12 @@ begin
   if OfUntyped() <> nil then
     Exit(OfUntyped().Compile(Dest, Flags));
 
-  WarnConstantObject();
+  if ConstantObject() <> nil then
+  begin
+    Result := ctx.RegConst(ConstantObject());
+    Result.VarType := Self.ResType();
+    Exit;
+  end;
 
   // PChar('l') in Pascal: a text of one character
   if (Expression is XTree_Char) and (Self.ResType() is XType_Pointer) then
@@ -4748,7 +4768,8 @@ begin
   if OfUntyped() <> nil then
     Exit(OfUntyped().CompileLValue(Dest));
 
-  WarnConstantObject();
+  if ConstantObject() <> nil then
+    Exit(Self.Compile(NullResVar, []));
 
   // TPointArray([]) has no place, its value is what is used
   if (Expression is XTree_InitializerList) and (Length(XTree_InitializerList(Expression).Items) = 0) then
@@ -6325,6 +6346,7 @@ var
     SetLength(ArgNames, oldLen + Length(capturedNames));
     SetLength(ArgPass,  oldLen + Length(capturedNames));
     SetLength(ArgBoxed, oldLen + Length(capturedNames));
+    SetLength(ArgKnown, oldLen + Length(capturedNames));
 
     for i := 0 to High(capturedNames) do
     begin
@@ -6332,6 +6354,8 @@ var
       ArgTypes[oldLen + i] := capturedVar.VarType;
       ArgNames[oldLen + i] := capturedNames[i];
       ArgBoxed[oldLen + i] := capturedVar.Boxed;
+      if capturedVar.KnownValue and (capturedVar.VarType.BaseType = xtPointer) then
+        ArgKnown[oldLen + i] := capturedVar.ConstValue;
 
       // Methods passed by copy (they're code pointers); everything else by ref
       if capturedVar.VarType is XType_Method then
@@ -6718,6 +6742,11 @@ begin
         ctx.Variables.Data[ptrIdx].Reference := True;
         ctx.Variables.Data[ptrIdx].VarType   := ArgTypes[i];
         ctx.Variables.Data[ptrIdx].Boxed     := (i <= High(ArgBoxed)) and ArgBoxed[i];
+        if (i <= High(ArgKnown)) and (ArgKnown[i] <> 0) then
+        begin
+          ctx.Variables.Data[ptrIdx].KnownValue := True;
+          ctx.Variables.Data[ptrIdx].ConstValue := ArgKnown[i];
+        end;
         ptrVar := ctx.Variables.Data[ptrIdx];
         Self.Emit(GetInstr(icPOPH, [ptrVar, Immediate(ptrVar.VarType.Size)]), Self.FDocPos); // the size: for the JIT
       end else
@@ -9909,6 +9938,7 @@ var
         resolvedArgs[i] := XTree_StaticView.Create(resolvedArgs[i], ctx, resolvedArgs[i].FDocPos);
 
       FitVariantLiteral(resolvedArgs[i], FuncType.Params[paramIndex]);
+      FitConstObject(ctx, resolvedArgs[i], FuncType.Params[paramIndex]);
 
       // we might need it as l-value (index for example)
       if (FuncType.Passing[paramIndex] = pbRef){ and (resolvedArgs[i] is XTree_Index)} then
@@ -13974,6 +14004,8 @@ begin
       TypeEmptyList(Right, Left);
       Left  := AsNativePointer(Left, Right);
       Right := AsNativePointer(Right, Left);
+      FitConstObject(ctx, Left, Right.ResType());
+      FitConstObject(ctx, Right, Left.ResType());
     end;
     if OP = op_ADD then TypeAddedList();
     if RealDiv then WidenRealDiv();
@@ -15371,7 +15403,10 @@ begin
 
   // hint at whatever to let it know we have a type for resolution
   if not(Left is XTree_Destructure) then
+  begin
     Right.SetResTypeHint(Left.ResType());
+    FitConstObject(ctx, Right, Left.ResType());
+  end;
 
   // try to make the constant the same type as the value we are assigning to.
   if (Right is XTree_Const) and (Left.ResType() <> nil) and (Right.ResType() <> nil) and (Left.ResType() <> Right.ResType()) then

@@ -36,6 +36,7 @@ unit xpr.UnitFile;
     - a class ID: the type of the class
     - a native routine or variable of the host: its name
     - the header of a static array (StaticRangeHeader): its count
+    - an object that stands for an address (ConstObject): the address
     - a C function: its library and name
   The system library and the host's names have fixed numbers, as they are the
   same in every compile by the same host (TUnitCache.PreludeHash).
@@ -75,7 +76,7 @@ uses
 
 const
   // Raise this when the format, or what the compiler puts in it, changes
-  UNIT_FILE_VERSION = 16;
+  UNIT_FILE_VERSION = 17;
   UNIT_FILE_MAGIC   = 'XPRUNIT';
   EXPORT_FILE_MAGIC = 'XPREXPORT';
   UNIT_FILE_EXT     = '.xpu';
@@ -191,7 +192,7 @@ function WriteUnits(ctx: TCompilerContext; const Group: TUnitImportArray; const 
 implementation
 
 uses
-  Classes, Math, xpr.Utils, xpr.Errors, xpr.Vartypes, xpr.Tree, xpr.Parser, xpr.PascalParser, xpr.PascalTokenizer, xpr.libffi, xpr.ffi;
+  Classes, Math, xpr.Utils, xpr.Errors, xpr.Vartypes, xpr.Tree, xpr.ConstObject, xpr.Parser, xpr.PascalParser, xpr.PascalTokenizer, xpr.libffi, xpr.ffi;
 
 type
   TPointerToInt = specialize TDictionary<PtrUInt, Int64>;
@@ -934,7 +935,7 @@ begin
 end;
 
 procedure TUnitWriter.PutConstant(var W: TByteWriter; const C: TConstant);
-var n: Int64;
+var n, Value: Int64;
 begin
   W.PutByte(Ord(C.Typ));
   if C.Typ in XprPointerTypes then
@@ -943,6 +944,12 @@ begin
     if C.val_p <> nil then
     begin
       n := StaticRangeCount(C.val_p);
+      if (n < 0) and ConstObjectAddress(C.val_p, Value) then
+      begin
+        W.Put(-2);
+        W.Put(Value);
+        Exit;
+      end;
       if n < 0 then Refuse('a constant is an address');
     end;
     W.Put(n);
@@ -2033,7 +2040,8 @@ begin
   n := R.Get();
   if Result.Typ in XprPointerTypes then
   begin
-    if n >= 0 then Result.val_p := StaticRangeHeader(n);
+    if n >= 0 then Result.val_p := StaticRangeHeader(n)
+    else if n = -2 then Result.val_p := ConstObject(R.Get());
   end else
     Result.val_i64 := n;
 end;

@@ -365,6 +365,7 @@ type
     function EnterCall(pc: PBytecodeInstruction; var BC: TBytecode): PBytecodeInstruction;
     procedure RaiseNotImplemented(pc: PBytecodeInstruction);
     function IsA(const ClassVMTs: TVMTList; CurrentID, TargetID: Int32): Boolean; inline;
+    function ClassIDOf(const ClassVMTs: TVMTList; Obj: Pointer): Int32;
     procedure DynCastOpcode(const ClassVMTs: TVMTList; const pc: PBytecodeInstruction);
     function GetVirtualMethod(const ClassVMTs: TVMTList; SelfPtr: Pointer; MethodIndex: Int32): PtrInt;
 
@@ -1134,11 +1135,22 @@ begin
   Result := False;
 end;
 
+// The class of an object that is not nil. A constant object (xpr.ConstObject)
+// has none, and asking for it is a mistake.
+function TInterpreter.ClassIDOf(const ClassVMTs: TVMTList; Obj: Pointer): Int32;
+var VMTIndex: SizeInt;
+begin
+  VMTIndex := PSizeInt(Obj - 3*SizeOf(SizeInt))^;
+  if VMTIndex < 0 then
+    raise EXprInvalidCast.Create('Invalid class cast: a constant address is an object of no class');
+  Result := ClassVMTs.Data[VMTIndex].SelfID;
+end;
+
 procedure TInterpreter.DynCastOpcode(const ClassVMTs: TVMTList; const pc: PBytecodeInstruction);
 var
   DestAddr: PtrInt;
   SourcePtr: Pointer;
-  ActualClassID, TargetClassID, VMTIndex: Integer;
+  ActualClassID, TargetClassID: Integer;
 begin
   // Args from Instruction^: [DestVar], [SourceVar], [TargetClassID]
   DestAddr      := PtrInt(MEMBASE_0);
@@ -1151,8 +1163,7 @@ begin
     Exit;
   end;
 
-  VMTIndex      := PPtrInt(Pointer(SourcePtr) - SizeOf(Pointer) * 3)^;
-  ActualClassID := ClassVMTs.Data[VMTIndex].SelfID;
+  ActualClassID := ClassIDOf(ClassVMTs, SourcePtr);
 
   if IsA(ClassVMTs, ActualClassID, TargetClassID) then
   begin
@@ -2518,7 +2529,7 @@ begin
       begin
         Obj := PPointer(MEMBASE_1)^;
         PBoolean(MEMBASE_0)^ := (Obj <> nil) and
-          Self.IsA(BC.ClassVMTs, BC.ClassVMTs.Data[PPtrInt(Obj - SizeOf(Pointer) * 3)^].SelfID, pc^.Args[2].Data.i32);
+          Self.IsA(BC.ClassVMTs, Self.ClassIDOf(BC.ClassVMTs, Obj), pc^.Args[2].Data.i32);
       end;
 
     bcINCLOCK: Self.IncRef(PPointer(MEMBASE_0)^, pc^.Args[0].BaseType);
@@ -3473,7 +3484,7 @@ begin
           else
             PBoolean(MEMBASE_0)^ := Self.IsA(
               BC.ClassVMTs,
-              BC.ClassVMTs.Data[PPtrInt(Pointer(left) - SizeOf(Pointer) * 3)^].SelfID,
+              Self.ClassIDOf(BC.ClassVMTs, left),
               pc^.Args[2].Data.i32
             );
         end;

@@ -794,12 +794,12 @@ begin
     bcPUSH_FP, bcPUSH_CLOSURE,
     bcLOAD_GLOBAL, bcCOPY_GLOBAL, bcFILL, bcSET_ERRHANDLER,
     bcGET_EXCEPTION, bcUNSET_EXCEPTION, bcRAISE,
-    bcNEW, bcRELEASE, bcIS, bcCLASSREF,
+    bcNEW, bcRELEASE, bcCLASSREF,
     bcINCLOCK, bcDECLOCK, bcREFCNT, bcUNIQUE_LIT, bcBCHK,
     bcLOAD_STR, bcLOAD_USTR, bcADD_STR, bcADD_USTR, bcCh2Str, bcCh2UStr,
     bcPOW_f32, bcPOW_f64, bcMOD_f32, bcMOD_f64, bcNOOP:
       Result := hoQuiet;
-    bcDYNCAST, bcINVOKEX, bcFFICALL, bcFFICALL_DYN, bcCREATE_CALLBACK, bcSPAWN, bcPRINT,
+    bcIS, bcDYNCAST, bcINVOKEX, bcFFICALL, bcFFICALL_DYN, bcCREATE_CALLBACK, bcSPAWN, bcPRINT,
     bcRPOP, bcDREF, bcMOV, bcSTORE, bcADD..bcSAR,
     bcDIV_i32..bcDIV_u64, bcMOD_i32..bcMOD_u64, bcPOW_i32..bcPOW_u64:
       Result := hoRaise;

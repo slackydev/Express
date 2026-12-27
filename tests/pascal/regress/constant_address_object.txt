@@ -1,0 +1,13 @@
+paren
+op 3
+paren
+op 2
+paren
+op 1
+two paren object nil paren nil
+111
+1 0 1
+40000 5
+111
+000
+done
