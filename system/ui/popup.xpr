@@ -507,7 +507,7 @@ func PopupMenu(w: TWidget; items: array of TCommand; x, y: Double): TMenuView
   Result := new TMenuView(items)
   Result.Side   := ESide.Point
   Result.Anchor := [x, y, 0.0, 0.0]
-  w.Stage.Main().Open(Result)
+  w.Stage.Open(Result)
 
 initialization
   OpenMenuAt := lambda(w: TWidget; items: array of TCommand; x, y: Double)

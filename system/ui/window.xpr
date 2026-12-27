@@ -609,6 +609,8 @@ var _ending: Bool           // the loop ended, and is closing the display
 
 var _looping: Bool          // these are the UI thread's
 var _windows: array of TWindow
+var _shut: array of TWindow // closed in this round. They stay until it is over: one may be in a handler of its own
+var _depth: Int             // a handler can have the loop go on, for a dialog
 var _frame: Double          // when the last frame was due
 var _quit: Bool
 
@@ -726,7 +728,8 @@ func AddWindow(w: TWindow)
   _windows.Append(w)
 
 func RemoveWindow(w: TWindow)
-  ref _windows
+  ref _windows, _shut
+  _shut.Append(w)
   for(var i := _windows.High(); i >= 0; i -= 1) do
     if Pointer(_windows[i]) = Pointer(w) then _windows.Delete(i)
 
@@ -879,10 +882,16 @@ func UIRounds(): Int
   return _rounds
 
 func LoopOnce()
-  ref _rounds
+  ref _rounds, _depth, _shut
   _rounds += 1
-  NativeEvents()
-  var ms := Work()
+  if _depth = 0 then _shut.SetLen(0)
+  _depth += 1
+  var ms: Int
+  try
+    NativeEvents()
+    ms := Work()
+  finally
+    _depth -= 1
   if ms != 0 then NativeWait(ms)
 
 // The host's Stop does not reach into NativeWait: this thread notices it, and
@@ -938,11 +947,12 @@ func RunLoop(first: TWindow; started: TCall)
 
   // Not in a finally: the host's Stop leaves those out
   RunOnMainThread(lambda()
-    ref _windows, _looping
+    ref _windows, _looping, _shut
     while True do
       while _windows.Len() > 0 do _windows[0].Shut()
       if MayEnd() then break
       RunCalls()
+    _shut.SetLen(0)
     _looping   := False
     NativeStep := nil
     NativeClose()

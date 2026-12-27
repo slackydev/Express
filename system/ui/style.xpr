@@ -884,6 +884,7 @@ $$code-type: #0B7285;  $$code-function: #1D5FD0;  $$code-directive: #8A6100;  $$
 func BaseTheme(): TStyleSource
   return new TStyleSource('base', '
 window   { back: bg; color: text; font: system 13; pad: 20; gap: 14; }
+outside  { back: transparent; }
 
 row      { gap: 8; align: center; }
 column   { gap: 12; align: stretch; }

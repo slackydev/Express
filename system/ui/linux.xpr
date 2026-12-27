@@ -758,13 +758,13 @@ type TXWindow = class(TNativeWindow)
     p^.format  := 32
     var data: ^Int := Pointer(addr(p^.first))
     data^ := a
-    data := data + 1
+    data := data + SizeOf(Int)
     data^ := b
-    data := data + 1
+    data := data + SizeOf(Int)
     data^ := c
-    data := data + 1
+    data := data + SizeOf(Int)
     data^ := d
-    data := data + 1
+    data := data + SizeOf(Int)
     data^ := 1
     XSendEvent(_display, XDefaultRootWindow(_display), 0, 1572864, addr(m[0]))
     XFlush(_display)
@@ -948,7 +948,7 @@ func ReadNumbers(w: Int; name: String): array of Int
     var p: ^Int := data
     for(var i := 0; i < items; i += 1) do
       Result.Append(p^)
-      p := p + 1
+      p := p + SizeOf(Int)
   if data != nil then XFree(data)
 
 type
@@ -971,7 +971,7 @@ func MonitorAt(x, y: Double): TRect
   for(var i := 0; i < count; i += 1) do
     if (x >= p^.x) and (y >= p^.y) and (x < p^.x + p^.w) and (y < p^.y + p^.h) then
       Result := [Double(p^.x), Double(p^.y), Double(p^.w), Double(p^.h)]
-    p := p + 1
+    p := p + SizeOf(TXineramaScreen)
   XFree(list)
 
 func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double; style: TWindowStyle): TNativeWindow
@@ -1193,9 +1193,9 @@ func AnswerDrag(x: TXWindow; name: String; yes: Bool)
   p^.format  := 32
   var data: ^Int := Pointer(addr(p^.first))
   data^ := x.id
-  data := data + 1
+  data := data + SizeOf(Int)
   data^ := if(yes) 1 else 0
-  data := data + (if(name = 'XdndStatus') 3 else 1)
+  data := data + (if(name = 'XdndStatus') 3 else 1) * SizeOf(Int)
   if yes then data^ := Atom('XdndActionCopy')
   XSendEvent(_display, _dragFrom, 0, 0, addr(m[0]))
   XFlush(_display)
@@ -1205,7 +1205,7 @@ func DragMessage(x: TXWindow; m: PXMessage)
   var data: ^Int := Pointer(addr(m^.first))
   if m^.name = Atom('XdndPosition') then
     _dragFrom := data^
-    var at_ := (data + 2)^
+    var at_ := (data + 2 * SizeOf(Int))^
     var w := x.Spot()
     _dragAt := [((at_ shr 16) and $FFFF) - w.x, (at_ and $FFFF) - w.y]
     AnswerDrag(x, 'XdndStatus', True)
@@ -1214,7 +1214,7 @@ func DragMessage(x: TXWindow; m: PXMessage)
     var event: array of Int
     event.SetLen(32)
     var prop := Atom('EXPRESS_PASTE')
-    XConvertSelection(_display, Atom('XdndSelection'), Atom('text/uri-list'), prop, CopyWindow(), (data + 2)^)
+    XConvertSelection(_display, Atom('XdndSelection'), Atom('text/uri-list'), prop, CopyWindow(), (data + 2 * SizeOf(Int))^)
     XFlush(_display)
     var text: String
     var kind: Int

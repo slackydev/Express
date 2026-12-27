@@ -32,6 +32,8 @@ import 'system/ui/style.xpr' as *
 import 'system/ui/command.xpr' as *
 {$jit max}
 
+const OUT_MARGIN: Double := 18 // around a popup in a window of its own
+
 type
   TMotionProc = lambda(Double)
   TBoolProc   = lambda(Bool)
@@ -791,6 +793,12 @@ type
       y := Round(Max(0.0, Min(y, h - size.y)))
       self.Place(x, y, size.x, size.y)
 
+    // In a window of its own, with room for its shadow around it
+    func PutOut(w, h: Double)
+      self.Stage.Main().PlaceOut(self)
+      var m := OUT_MARGIN
+      self.Place(m, m, Max(1.0, w - 2 * m), Max(1.0, h - 2 * m))
+
     // Does it find room in there?
     @virtual
     func Fits(w, h: Double): Bool
@@ -848,10 +856,12 @@ type
         top := self.Bar.Wants(self.Box.w).y
         self.Bar.Place(0, 0, self.Box.w, top)
       for var k in self.Kids do
-        if k is TPopup then TPopup(k).PutIn(self.Box.w, self.Box.h)
+        if k is TPopup then
+          if TPopup(k).Out = nil then TPopup(k).PutIn(self.Box.w, self.Box.h)
+          else TPopup(k).PutOut(self.Box.w, self.Box.h)
         elif Pointer(k) != Pointer(self.Bar) then
           // .Style('full') goes up to the edges of the window
-          var r := if(k.HasStyle('full')) TRect([0.0, 0.0, self.Box.w, self.Box.h]) else self.Inner
+          var r := if(k.HasStyle('full') or (self.Window.Style.Kind >= EWindowKind.Popup)) TRect([0.0, 0.0, self.Box.w, self.Box.h]) else self.Inner
           k.Place(r.x, r.y + top, r.w, Max(0.0, r.h - top))
 
   TMotion = class
@@ -884,6 +894,7 @@ type
     var Popups: array of TPopup          // that are open, the last one is on top
     var Commands: array of TCommand      // of the menus of the window, for their keys
     var Owner: Pointer                   // the TStage whose popup this window is, not counted
+    private var FOuts: array of TWindow  // the popups that are windows of their own
     private var FCommandNumber: Int
     private var FTipText: String
     private var FTipDue, FTipGone: Double
@@ -1024,8 +1035,10 @@ type
       var popups := self.Popups
       self.Popups := []
       for var p in popups do
-        if p.Out != nil then p.Out.Close()
         if p.OnShut != nil then GuardUI(p.OnShut)
+      var outs := self.FOuts
+      self.FOuts := []
+      for var w in outs do w.Close()
       root.Detach()
       root.Dismantle()
 
@@ -1064,6 +1077,11 @@ type
 
     func Open(p: TPopup)
       if Pointer(self.Main()) != Pointer(self) then
+        // the anchor is a place in this window, and has to be one of that one
+        var from := self.Window.Place
+        var to_  := self.Main().Window.Place
+        p.Anchor.x += from.x - to_.x
+        p.Anchor.y += from.y - to_.y
         self.Main().Open(p)
         return
       if p.IsOpen or (self.Root = nil) then return
@@ -1071,9 +1089,8 @@ type
       if p.Modal then self.ShutLight(nil)
       p.Before := self.FFocus
       if not p.Passive then self.Popups.Append(p)
-      if not p.Fits(self.Window.Width, self.Window.Height) then
-        var outside := OpenOutside
-        if (outside != nil) and outside(self, p) then return
+      if (self.FOuts.Len() > 0) or not p.Fits(self.Window.Width, self.Window.Height) then
+        if self.OpenOut(p) then return
       self.Root.Add(p)
       if p.Modal then
         self.Release()
@@ -1083,12 +1100,57 @@ type
         self.Focusables(p, list)
         if list.Len() > 0 then self.Focus(list[0], True)
 
+    // As a window of its own, which can be larger than this one, and beside it
+    func OpenOut(p: TPopup): Bool
+      var main := self.Window
+      if p.Modal or not main.IsOpen then return False
+      var desk := main.Desk
+      if (desk.w <= 0) or (desk.w >= 1e6) then return False
+      var win := Window('', 10, 10).Kind(EWindowKind.Popup, main).SeeThrough()
+      var stage := new TStage(win, p)
+      stage.Owner := Pointer(self)
+      stage.Root.SetKind('outside')
+      p.Out := win
+      self.PlaceOut(p)
+      win.Inside := stage
+      self.FOuts.Append(win)
+      win.Start()
+      return True
+
+    func PlaceOut(p: TPopup)
+      var main := self.Window
+      var desk := main.Desk
+      var at_  := main.Place
+      var a    := p.Anchor
+      p.Anchor := [a.x + at_.x - desk.x, a.y + at_.y - desk.y, a.w, a.h]
+      p.PutIn(desk.w, desk.h)
+      p.Anchor := a
+      var m := OUT_MARGIN
+      var x := desk.x + p.Box.x - m
+      var y := desk.y + p.Box.y - m
+      var w := p.Box.w + 2 * m
+      var h := p.Box.h + 2 * m
+      var now := p.Out.Place
+      if (Abs(now.x - x) > 0.6) or (Abs(now.y - y) > 0.6) then p.Out.MoveTo(x, y)
+      if (Abs(p.Out.Width - w) > 0.6) or (Abs(p.Out.Height - h) > 0.6) then p.Out.Resize(w, h)
+
+    func ShutOut(p: TPopup)
+      if p.Out = nil then return
+      var win := p.Out
+      p.Out := nil
+      var left: array of TWindow
+      for var o in self.FOuts do
+        if Pointer(o) != Pointer(win) then left.Append(o)
+      self.FOuts := left
+      win.Close()
+
     // Closes it, and those that were opened after it
     func Shut(p: TPopup)
       var i := self.Popups.High()
       while (i >= 0) and (Pointer(self.Popups[i]) != Pointer(p)) do i -= 1
       if i < 0 then
         if p.Parent != nil then p.Parent.Remove(p)
+        self.ShutOut(p)
         return
       var gone := self.Popups[i..self.Popups.Len()]
       self.Popups := self.Popups[0..i]
@@ -1098,9 +1160,7 @@ type
         var before := g.Before
         var tell := g.OnShut
         if g.Parent != nil then g.Parent.Remove(g)
-        if g.Out != nil then
-          g.Out.Close()
-          g.Out := nil
+        self.ShutOut(g)
         if back and (before != nil) then
           if self.Usable(before) then self.Focus(before, False)
         if tell != nil then GuardUI(tell)
@@ -1252,7 +1312,7 @@ type
 
     // Who is under the mouse now?
     func Rehover()
-      if self.FHeld != nil then return
+      if (self.FHeld != nil) or (self.Root = nil) then return
       self.SetHover(if(self.FInside) self.Root.Under(self.FAt.x, self.FAt.y) else nil)
       if self.Inspecting then self.Window.Repaint()
 
@@ -1422,8 +1482,10 @@ type
         var p := self.Popups[i]
         if p.Modal then break
         if (self.FFocus != nil) and p.Holds(self.FFocus) then break
+        var there := (p.Out != nil) and (p.Stage.Focused != nil)
         GuardUI(lambda()
-          p.Input(e))
+          if there then p.Stage.Input(e)
+          else p.Input(e))
         if self.Root = nil then return
         if (not e.Handled) and (e.Kind = EEvent.KeyDown) and (e.Key = 'Escape') and not p.Stays then
           e.Handled := True
@@ -1544,7 +1606,6 @@ type
         self.PaintLine(c, self.FLines[i], r.x, r.y + i * self.LineHeight, r.w + 2)
 
   TMenuOpener = lambda(TWidget, array of TCommand, Double, Double)
-  TOutsider   = lambda(TStage, TPopup): Bool
 
 // Paints the art of a background. (Images are the business of image.xpr)
 func PaintArt(w: TWidget; c: TCanvas; art: TBackArt; width, height, radius: Double)
@@ -1553,7 +1614,6 @@ var PaintArtImage: TArtPainter
 
 // (inside) popup.xpr has these
 var OpenMenuAt: TMenuOpener
-var OpenOutside: TOutsider
 
 // -- windows --------------------------------------------------------------------
 
