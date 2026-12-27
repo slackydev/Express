@@ -150,7 +150,7 @@ and the look from before stays. A theme of a few lines that set `$bg`, `$text` a
 | `Memo(text)` | more lines |
 | `Progress(part)` | `.Value := 0.4` |
 | `ColorField(color)` | a colour, and a way to choose another one |
-| `Icon(name)` | `IconNames()` has them all. `AddIcon(name, path)` takes the path of an SVG icon |
+| `Icon(name)` | `IconNames()` has them all. `AddIcon(name, path)` takes the path of an SVG icon. `ColorIcon(name, color)` gives one a colour of its own |
 | `Divider()` | a line |
 
 All of them have `.Style`, `.Css`, `.Grow`, `.Named(id)` for `win.Find(id)`, `.Tip(text)`, `.OnClick`,
@@ -279,7 +279,10 @@ output.Post('Ready', 'comment')          // from any thread
 ```
 
 The user drags a panel by its tab to another side, onto other tabs, or out of the window, where it becomes a window of
-its own. `Remember` keeps it in a file for the next start. `dock.IsShown('Output') := False` hides a panel.
+its own. The button at the end of the tabs does that too, or `dock.PopOut('Output')`, and in that window it brings the panel
+back to where it was, as closing the window does. `Remember` keeps it all in a file for the next start.
+`dock.IsShown['Output'] := False` hides a panel.
+`Tabs().Detachable()` has the same button for pages: the tab stays, and the page comes back when its window is closed.
 `Split([a, b])` is only the bar between two controls.
 
 ## Files

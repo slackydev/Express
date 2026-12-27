@@ -613,6 +613,15 @@ func pt_tabs()
   dock.Layout := layout
   win.Render(1)
   pt_check(dock.Layout = layout, 'the layout is kept and put back')
+  dock.IsShown['Output'] := False
+  dock.IsShown['Problems'] := False
+  win.Render(1)
+  pt_check(not (dock.IsShown['Output'] or dock.IsShown['Problems']), 'panels are hidden')
+  dock.IsShown['Output'] := True
+  dock.IsShown['Problems'] := True
+  dock.Show('Output')
+  win.Render(1)
+  pt_check(dock.Layout = layout, 'and shown where they were')
 
 func pt_fields()
   var win := Window('Fields', 400, 400)

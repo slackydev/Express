@@ -191,6 +191,20 @@ func uc_text()
   img.Canvas.Text(20, 20, "äöü €", $FF0000)
   uc_check(uc_ink(img, 0, 0, 200, 80) > 60, 'letters beyond ASCII')
 
+func uc_icons()
+  AddIcon('uc-box', 'M4 4 H20 V20 H4 Z', True)
+  var img := new TImage(24, 24)
+  DrawIcon(img.Canvas, 'uc-box', 0, 0, 24, $00FF00)
+  uc_check(uc_near(img.Pixels[12, 12], $00FF00), 'an icon has the colour it is drawn with')
+  ColorIcon('uc-box', $FF0000)
+  DrawIcon(img.Canvas, 'uc-box', 0, 0, 24, $00FF00)
+  uc_check(uc_near(img.Pixels[12, 12], $FF0000), 'or one of its own')
+  AddIcon('uc-box', 'M4 4 H20 V20 H4 Z')
+  ColorIcon('uc-box', $FF0000, $0000FF)
+  DrawIcon(img.Canvas, 'uc-box', 0, 0, 24, $00FF00)
+  uc_check(uc_near(img.Pixels[12, 12], $0000FF), 'and another one inside')
+  ColorIcon('uc-none', $FF0000) // there is none, and nothing happens
+
 // A window that was never on a screen
 func uc_window()
   var win := Window('Never shown', 100, 80)
@@ -215,6 +229,7 @@ uc_shapes()
 uc_state()
 uc_layers()
 uc_text()
+uc_icons()
 uc_window()
 if uc_failed > 0 then raise new Exception('test_ui_canvas: ' + uc_failed.ToStr() + ' checks failed')
 print 'test_ui_canvas done'
