@@ -248,6 +248,10 @@ type
       self.FCursor := name
       if self.FNative != nil then self.FNative.SetCursor(name)
 
+    // Where the user types, for the window of an input method
+    func TextAt(x, y, h: Double)
+      if self.FNative != nil then self.FNative.TextAt(x * self.FScale, y * self.FScale, h * self.FScale)
+
     // (for widget.xpr) what is in the window
     property Inside(): TContent
       return self.FContent
@@ -432,6 +436,10 @@ func MayTouchUI(): Bool
 // Tells all windows that the theme is another one
 func ThemeChanged()
 
+// The text in the clipboard. Without a window on the screen it is one of our own
+func Clipboard(): String
+func Clipboard(s: String)
+
 // Gets the exceptions that handlers, timers and posted jobs raise. Without it
 // they are written to the output. The program goes on
 func OnUnhandled(f: TErrorProc)
@@ -493,6 +501,21 @@ func UITime(): Double
 func MoveUITime(ms: Double)
   ref _clock
   _clock := UITime() + ms
+
+var _clipboard: String
+
+func Clipboard(): String
+  var s: String
+  SyncUI(lambda()
+    ref _looping, _clipboard
+    s := if(_looping) NativeClipboard() else _clipboard)
+  return s
+
+func Clipboard(s: String)
+  SyncUI(lambda()
+    ref _looping, _clipboard
+    _clipboard := s
+    if _looping then NativeClipboard(s))
 
 func ThemeChanged()
   ref _windows

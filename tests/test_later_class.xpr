@@ -56,3 +56,24 @@ func TwoLambdas(): Int
     Result += 1).job()
 
 if TwoLambdas() != 6 then raise new Exception('two lambdas')
+
+// A field with the name of a private one of the parent: each has its own place
+type
+  TBase = class
+    private var item: String
+    constructor Create()
+      self.item := 'base' + 1.ToStr()
+    func Get(): String
+      return self.item
+  TOver = class(TBase)
+    var item: Int
+    var other: String
+
+func SameName(): String
+  for(var i := 0; i < 3; i += 1) do
+    var o := new TOver()
+    o.item  := 1
+    o.other := 'x' + i.ToStr()
+    Result += o.Get() + o.other
+
+if SameName() != 'base1x0base1x1base1x2' then raise new Exception('fields with one name')

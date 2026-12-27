@@ -48,6 +48,20 @@ type
       if self.Key.Len() = 1 then Result += Uppercase(self.Key)
       else                       Result += self.Key
 
+    // The same on all systems: Cmd on a Mac is Ctrl here, and Alt with an arrow,
+    // which goes by words there, is Ctrl with it
+    property Shortcut(): String
+      Result := self.Keys
+      {$ifdef DARWIN}
+      if self.Meta or (self.Alt and ((self.Key = 'Left') or (self.Key = 'Right') or (self.Key = 'Backspace') or (self.Key = 'Delete'))) then
+        Result := if(self.Shift) 'Ctrl+Shift+' else 'Ctrl+'
+        Result += if(self.Key.Len() = 1) Uppercase(self.Key) else self.Key
+        if self.Meta and (self.Key = 'Left') then Result := if(self.Shift) 'Shift+Home' else 'Home'
+        if self.Meta and (self.Key = 'Right') then Result := if(self.Shift) 'Shift+End' else 'End'
+        if self.Meta and (self.Key = 'Up') then Result := if(self.Shift) 'Ctrl+Shift+Home' else 'Ctrl+Home'
+        if self.Meta and (self.Key = 'Down') then Result := if(self.Shift) 'Ctrl+Shift+End' else 'Ctrl+End'
+      {$endif}
+
   // The font of a text. The size is in logical units
   TFont = class
     var Family: String    // '' is the font of the system
@@ -153,6 +167,10 @@ type
     // arrow, pointer, text, cross, move, wait, resize-x, resize-y
     @virtual
     func SetCursor(name: String)
+      pass
+    // where the user types, in pixels: the window of an input method goes there
+    @virtual
+    func TextAt(x, y, h: Double)
       pass
     // has the owner paint this area, in pixels, before it returns
     @virtual

@@ -16,6 +16,9 @@ func NativeClose()
 func NativeEvents()
 func NativeWait(milliseconds: Int)
 func NativeWake()
+// the text in the clipboard
+func NativeClipboard(): String
+func NativeClipboard(s: String)
 var NativeStep: lambda()
 
 implementation
@@ -565,6 +568,30 @@ func GetDoubleClickTime(): UInt32; stdcall
 func MapVirtualKeyW(code, how: UInt32): UInt32; stdcall
 @native('user32.dll::LoadCursorW')
 func LoadCursorW(instance, name: Pointer): Pointer; stdcall
+@native('user32.dll::OpenClipboard')
+func OpenClipboard(hwnd: Pointer): Int32; stdcall
+@native('user32.dll::CloseClipboard')
+func CloseClipboard(): Int32; stdcall
+@native('user32.dll::EmptyClipboard')
+func EmptyClipboard(): Int32; stdcall
+@native('user32.dll::GetClipboardData')
+func GetClipboardData(format: UInt32): Pointer; stdcall
+@native('user32.dll::SetClipboardData')
+func SetClipboardData(format: UInt32; data: Pointer): Pointer; stdcall
+@native('kernel32.dll::GlobalAlloc')
+func GlobalAlloc(flags: UInt32; size: PtrUInt): Pointer; stdcall
+@native('kernel32.dll::GlobalLock')
+func GlobalLock(p: Pointer): Pointer; stdcall
+@native('kernel32.dll::GlobalUnlock')
+func GlobalUnlock(p: Pointer): Int32; stdcall
+@native('kernel32.dll::GlobalSize')
+func GlobalSize(p: Pointer): PtrUInt; stdcall
+@native('imm32.dll::ImmGetContext')
+func ImmGetContext(hwnd: Pointer): Pointer; stdcall
+@native('imm32.dll::ImmReleaseContext')
+func ImmReleaseContext(hwnd, context: Pointer): Int32; stdcall
+@native('imm32.dll::ImmSetCompositionWindow')
+func ImmSetCompositionWindow(context, form: Pointer): Int32; stdcall
 @native('user32.dll::SetCursor')
 func WinSetCursor(cursor: Pointer): Pointer; stdcall
 @native('user32.dll::GetDC')
@@ -766,6 +793,18 @@ type TWin32Window = class(TNativeWindow)
     SetWindowTextW(self.hwnd, Pointer(u))
 
   @override
+  func TextAt(x, y, h: Double)
+    var context := ImmGetContext(self.hwnd)
+    if context = nil then return
+    // COMPOSITIONFORM: a style, a point and a rectangle
+    var form: array[0..6] of Int32
+    form[0] := 2 // CFS_POINT
+    form[1] := Int32(Trunc(x))
+    form[2] := Int32(Trunc(y))
+    ImmSetCompositionWindow(context, addr(form))
+    ImmReleaseContext(self.hwnd, context)
+
+  @override
   func SetCursor(name: String)
     ref CURSORS, CURSOR_IDS
     for(var i := 0; i < 8; i += 1) do
@@ -953,6 +992,43 @@ func WindowProc(hwnd: Pointer; msg: UInt32; wp: PtrUInt; lp: PtrInt): PtrInt
     if w.Handle(msg, wp, lp) then
       return if(msg = WM_ERASEBKGND) 1 else 0
   return DefWindowProcW(hwnd, msg, wp, lp)
+
+// -- clipboard ------------------------------------------------------------------
+
+// Another program can have it open for a moment
+func OpenClip(): Bool
+  for(var i := 0; i < 20; i += 1) do
+    if OpenClipboard(nil) != 0 then return True
+    Sleep(5)
+  return False
+
+func NativeClipboard(s: String)
+  var u: UnicodeString := s + Chr(0)
+  if not OpenClip() then return
+  EmptyClipboard()
+  var data := GlobalAlloc(2, u.Len() * 2)
+  Memmove(Pointer(u), GlobalLock(data), u.Len() * 2)
+  GlobalUnlock(data)
+  SetClipboardData(13, data)
+  CloseClipboard()
+
+func NativeClipboard(): String
+  if not OpenClip() then return ''
+  var data := GetClipboardData(13)
+  if data != nil then
+    var u: UnicodeString
+    var p: ^UInt16 := GlobalLock(data)
+    var n := 0
+    var most := Int(GlobalSize(data)) div 2
+    var q := p
+    while (n < most) and (q^ != 0) do
+      n += 1
+      q := q + 1
+    u.SetLen(n)
+    if n > 0 then Memmove(p, Pointer(u), n * 2)
+    GlobalUnlock(data)
+    Result := u
+  CloseClipboard()
 
 func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double): TNativeWindow
   ref _instance, _className, _windows, _adjust

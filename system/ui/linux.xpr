@@ -23,6 +23,9 @@ func NativeWait(milliseconds: Int)
 func NativeWake()
 // what the layer calls when the system runs a loop of its own (Windows does
 // while a window is dragged), so that the rest goes on
+// the text in the clipboard
+func NativeClipboard(): String
+func NativeClipboard(s: String)
 var NativeStep: lambda()
 
 implementation
@@ -71,6 +74,21 @@ func XPending(d: Pointer): Int32; cdecl
 func XNextEvent(d, event: Pointer): Int32; cdecl
 @native('libX11.so.6::XFilterEvent')
 func XFilterEvent(event: Pointer; w: Int): Int32; cdecl
+@native('libX11.so.6::XSetSelectionOwner')
+func XSetSelectionOwner(d: Pointer; selection, w, time: PtrUInt): Int32; cdecl
+@native('libX11.so.6::XGetSelectionOwner')
+func XGetSelectionOwner(d: Pointer; selection: PtrUInt): PtrUInt; cdecl
+@native('libX11.so.6::XConvertSelection')
+func XConvertSelection(d: Pointer; selection, target, prop, w, time: PtrUInt): Int32; cdecl
+@native('libX11.so.6::XCheckTypedWindowEvent')
+func XCheckTypedWindowEvent(d: Pointer; w: PtrUInt; kind: Int32; event: Pointer): Int32; cdecl
+@native('libX11.so.6::XGetWindowProperty')
+func XGetWindowProperty(d: Pointer; w, prop: PtrUInt; start, count: Int; delete: Int32; wanted: PtrUInt;
+                        kind, format, items, after, data: Pointer): Int32; cdecl
+@native('libX11.so.6::XSendEvent')
+func XSendEvent(d: Pointer; w: PtrUInt; propagate: Int32; mask: Int; event: Pointer): Int32; cdecl
+@native('libX11.so.6::XFree')
+func XFree(p: Pointer): Int32; cdecl
 @native('libX11.so.6::XCreateFontCursor')
 func XCreateFontCursor(d: Pointer; shape: UInt32): PtrUInt; cdecl
 @native('libX11.so.6::XDefineCursor')
@@ -158,6 +176,22 @@ type
   PXExpose    = ^TXExpose
   PXConfigure = ^TXConfigure
   PXMessage   = ^TXMessage
+
+  // somebody wants what was copied here
+  TXSelRequest = record
+    kind: Int32
+    serial: Int
+    sent: Int32
+    display: Pointer
+    owner, requestor, selection, target, prop, time: Int
+  PXSelRequest = ^TXSelRequest
+  // the answer to such a request
+  TXSelection = record
+    kind: Int32
+    serial: Int
+    sent: Int32
+    display: Pointer
+    requestor, selection, target, prop, time: Int
 
 const KeyPress := 2
 const KeyRelease := 3
@@ -656,8 +690,102 @@ func InputEvent(kind: EEvent; p: PXInput): TInputEvent
   Result.Alt   := (p^.state and 8)  != 0
   Result.Meta  := (p^.state and 64) != 0
 
+// -- clipboard ----------------------------------------------------------------
+// X has none: the program that copied something is asked for it by the one that
+// pastes. It is asked through a window that is never shown
+
+var _copied: String
+var _copyWindow: PtrUInt
+
+func CopyWindow(): PtrUInt
+  ref _display, _copyWindow
+  if _copyWindow = 0 then
+    _copyWindow := XCreateSimpleWindow(_display, XDefaultRootWindow(_display), 0, 0, 1, 1, 0, 0, 0)
+    XSelectInput(_display, _copyWindow, 4194304) // PropertyChange
+  return _copyWindow
+
+func NativeClipboard(s: String)
+  ref _display, _copied
+  _copied := s
+  XSetSelectionOwner(_display, Atom('CLIPBOARD'), CopyWindow(), 0)
+  XFlush(_display)
+
+func GiveCopied(r: PXSelRequest)
+  ref _display, _copied, _utf8
+  var a: TXSelection
+  a.kind      := 31
+  a.display   := _display
+  a.requestor := r^.requestor
+  a.selection := r^.selection
+  a.target    := r^.target
+  a.time      := r^.time
+  if r^.prop = 0 then r^.prop := r^.target // an old program
+  if r^.target = Atom('TARGETS') then
+    var list := [Atom('TARGETS'), _utf8, Atom('STRING'), Atom('text/plain;charset=utf-8')]
+    XChangeProperty(_display, r^.requestor, r^.prop, 4, 32, 0, addr(list[0]), 4)
+    a.prop := r^.prop
+  elif (r^.target = _utf8) or (r^.target = Atom('STRING')) or (r^.target = Atom('text/plain;charset=utf-8')) then
+    XChangeProperty(_display, r^.requestor, r^.prop, r^.target, 8, 0, Pointer(_copied), Int32(_copied.Len()))
+    a.prop := r^.prop
+  XSendEvent(_display, r^.requestor, 0, 0, addr(a))
+  XFlush(_display)
+
+// What a program put on our window. Taking it away asks for more, if there is more
+func TakeProperty(prop: PtrUInt; ref s: String; ref kind: Int): Bool
+  ref _display
+  var format: Int32
+  var items, after: Int
+  var data: Pointer
+  if XGetWindowProperty(_display, CopyWindow(), prop, 0, $1FFFFFFF, 1, 0, addr(kind), addr(format), addr(items), addr(after), addr(data)) != 0 then
+    return False
+  s := ''
+  if (data != nil) and (format = 8) and (items > 0) then
+    s.SetLen(items)
+    Memmove(data, Pointer(s), items)
+  if data != nil then XFree(data)
+  XFlush(_display)
+  return True
+
+// Waits for an event of our window, but not for long: that program may hang
+func WaitForCopy(kind: Int; event: Pointer): Bool
+  ref _display
+  var limit := MarkTime() + 1000
+  while MarkTime() < limit do
+    if XCheckTypedWindowEvent(_display, CopyWindow(), Int32(kind), event) != 0 then return True
+    Sleep(1)
+  return False
+
+func NativeClipboard(): String
+  ref _display, _copied, _utf8
+  var owner := XGetSelectionOwner(_display, Atom('CLIPBOARD'))
+  if owner = 0 then return ''
+  if owner = CopyWindow() then return _copied
+  var event: array of Int
+  event.SetLen(32)
+  var prop := Atom('EXPRESS_PASTE')
+  XConvertSelection(_display, Atom('CLIPBOARD'), _utf8, prop, CopyWindow(), 0)
+  XFlush(_display)
+  if not WaitForCopy(31, addr(event[0])) then return ''
+  var answer: ^TXSelection := Pointer(addr(event[0]))
+  if answer^.prop = 0 then return ''
+  while XCheckTypedWindowEvent(_display, CopyWindow(), 28, addr(event[0])) != 0 do pass
+  var kind: Int
+  if not TakeProperty(prop, Result, kind) then return ''
+  if kind != Atom('INCR') then return
+  Result := '' // it is long, and comes in parts. An empty one is the last
+  while True do
+    if not WaitForCopy(28, addr(event[0])) then return
+    var part := ''
+    var state: ^Int32 := Pointer(PtrInt(addr(event[0])) + SizeOf(Int) * 7)
+    if state^ != 0 then continue // it was deleted: by us
+    if (not TakeProperty(prop, part, kind)) or (part = '') then return
+    Result += part
+
 func Handle(event: Pointer)
   ref _windows, _deleteWindow
+  if PXEvent(event)^.kind = 30 then
+    GiveCopied(PXSelRequest(event))
+    return
   var x: TXWindow
   var p := PXEvent(event)
   for var w in _windows do
@@ -710,9 +838,10 @@ func NativeOpen()
     _im := XOpenIM(_display, nil, nil, nil)
 
 func NativeClose()
-  ref _display, _im, _windows
+  ref _display, _im, _windows, _copyWindow
   if _display = nil then return
   while _windows.Len() > 0 do _windows[0].Close()
+  _copyWindow := 0
   if _im != nil then XCloseIM(_im)
   _im := nil
   XCloseDisplay(_display)

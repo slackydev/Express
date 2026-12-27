@@ -267,6 +267,7 @@ type
     var ExtentX, ExtentY: Double     // the size of what is in it
     var ScrollX, ScrollY: Double     // how far it is scrolled. Set it with ScrollTo
     var BarX: Bool                   // it can go sideways
+    var Margin: Double               // left of what scrolls: line numbers
 
     @override
     constructor Create(kind: String)
@@ -283,7 +284,9 @@ type
 
     // The part that is seen: without the scrollbar
     property View(): TRect
-      return self.Inner
+      Result := self.Inner
+      Result.x += self.Margin
+      Result.w := Max(0.0, Result.w - self.Margin)
 
     // It was scrolled
     @virtual

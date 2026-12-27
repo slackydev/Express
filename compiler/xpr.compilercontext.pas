@@ -3376,7 +3376,8 @@ begin
     while Cur <> nil do
     begin
       for k := 0 to Cur.FieldTypes.High do
-        AddManaged(Cur.FieldTypes.Data[k], C.FieldOffset(Cur.FieldNames.Data[k]));
+        // from Cur: a subclass can have a field of the same name as a private one here
+        AddManaged(Cur.FieldTypes.Data[k], Cur.FieldOffset(Cur.FieldNames.Data[k]));
       Cur := Cur.Parent;
     end;
     Table.ManagedCount := Length(Types);

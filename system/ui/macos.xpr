@@ -20,6 +20,9 @@ func NativeClose()
 func NativeEvents()
 func NativeWait(milliseconds: Int)
 func NativeWake()
+// the text in the clipboard
+func NativeClipboard(): String
+func NativeClipboard(s: String)
 var NativeStep: lambda()
 
 implementation
@@ -789,6 +792,21 @@ func MakeClass()
   AddMethod('xprTick:', addr(OnTick), 'v@:@')
   AddMethod('xprWake:', addr(OnWake), 'v@:@')
   objc_registerClassPair(_viewClass)
+
+// -- clipboard ------------------------------------------------------------------
+
+func NativeClipboard(s: String)
+  var pool  := PoolPush()
+  var board := Msg(ClassOf('NSPasteboard'), Sel('generalPasteboard'))
+  Msg(board, Sel('clearContents'))
+  MsgPP(board, Sel('setString:forType:'), NSText(s), NSText('public.utf8-plain-text'))
+  PoolPop(pool)
+
+func NativeClipboard(): String
+  var pool  := PoolPush()
+  var board := Msg(ClassOf('NSPasteboard'), Sel('generalPasteboard'))
+  Result := FromNS(MsgP(board, Sel('stringForType:'), NSText('public.utf8-plain-text')))
+  PoolPop(pool)
 
 func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double): TNativeWindow
   ref _viewClass, _windows

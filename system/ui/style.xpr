@@ -824,6 +824,9 @@ func DarkTheme(): TStyleSource
 $$bg: #1E1F22;  $$panel: #2B2D31;  $$text: #E3E5E8;  $$muted: #9BA1A9;
 $$control: #3A3D44;  $$line: #3F4249;  $$field: #1A1B1E;
 $$accent: #4C8DFF;  $$danger: #FF6B66;  $$shade: #00000060;
+$$selection: #2F4F86;  $$caret: #E3E5E8;  $$code: #1E1F22;  $$code-line: #FFFFFF08;
+$$code-keyword: #CF8EF4;  $$code-string: #98C379;  $$code-number: #E5A56B;  $$code-comment: #747B85;
+$$code-type: #56C8D8;  $$code-function: #6FB1FF;  $$code-directive: #D7BA7D;  $$hit: #7A5C1E;
 ')
 
 func LightTheme(): TStyleSource
@@ -831,6 +834,9 @@ func LightTheme(): TStyleSource
 $$bg: #F3F4F6;  $$panel: #FFFFFF;  $$text: #1F2328;  $$muted: #646C76;
 $$control: #FFFFFF;  $$line: #D3D7DD;  $$field: #FFFFFF;
 $$accent: #2F6FEB;  $$danger: #D1242F;  $$shade: #1F232818;
+$$selection: #B9D3FF;  $$caret: #1F2328;  $$code: #FFFFFF;  $$code-line: #1F23280A;
+$$code-keyword: #8431C5;  $$code-string: #1A7F37;  $$code-number: #B35900;  $$code-comment: #7A828C;
+$$code-type: #0B7285;  $$code-function: #1D5FD0;  $$code-directive: #8A6100;  $$hit: #FFE08A;
 ')
 
 // What all themes have in common. The colours are variables, so a theme can be
@@ -882,11 +888,31 @@ slider-thumb      { width: 16; height: 16; radius: 8; back: white; border: 1 fad
 slider:hover slider-thumb  { shadow: 0 5 fade(accent, 70%); }
 slider:active slider-thumb { shadow: 0 7 accent; }
 
+input, memo       { back: field; border: 1 mix(line, text, 14%); radius: 6; pad: 6 10; min-height: 30; cursor: text;
+                    transition: border 100ms; }
+memo              { pad: 8 10; }
+input:hover, memo:hover { border: 1 mix(line, text, 30%); }
+input:focus, memo:focus { border: 1 accent; outline: 1 fade(accent, 50%); }
+editor            { back: code; font: monospace 13 400; line-height: 1.45; cursor: text; }
+
+.keyword   { color: code-keyword; }
+.string    { color: code-string; }
+.number    { color: code-number; }
+.comment   { color: code-comment; italic: true; }
+.type      { color: code-type; }
+.function  { color: code-function; }
+.directive { color: code-directive; }
+.error-mark   { color: danger; underline: true; }
+.warning-mark { color: #D9A13B; underline: true; }
+.hit       { back: hit; radius: 2; }
+.bracket   { back: fade(accent, 30%); radius: 2; }
+.running   { back: fade(#E5C04B, 22%); }
+
 scrollbar-thumb        { width: 6; radius: 3; back: fade(text, 25%); }
 scrollbar-thumb:hover  { back: fade(text, 40%); }
 scrollbar-thumb:active { back: fade(text, 55%); }
 
-button:disabled, check:disabled, slider:disabled, text:disabled { opacity: 0.45; }
+button:disabled, check:disabled, slider:disabled, text:disabled, input:disabled, memo:disabled { opacity: 0.45; }
 ')
 
 initialization

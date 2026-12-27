@@ -1,0 +1,556 @@
+(*
+  A text in lines, with undo, and with marks that move along when the text
+  before them changes. It knows nothing of windows: text.xpr shows it, and more
+  than one view can show the same document.
+
+  A place in it is a line and a column, both from 0. Columns are bytes, as the
+  index of a string is. NextChar and PrevChar step over what a reader sees as one
+  character.
+*)
+unit UIDocument
+
+interface
+import 'system/ui/style.xpr' as *
+{$jit max}
+
+type
+  TPos = record
+    line, col: Int
+
+  TCaret = record
+    pos, anchor: TPos   // the selection is what is between them
+    want: Double        // where it tries to stay when it goes up and down
+
+  // A part of the text with a name of the theme: an error, a search hit, a breakpoint
+  TMark = class
+    var Start, Stop: TPos
+    var Name: Int       // NameId
+    var Tip: String
+    var Group: String   // SetMarks replaces the marks of one group
+    var Whole: Bool     // the whole line, and not only the letters
+
+  // Who shows a document
+  TDocumentView = class
+    // what was from a to b now ends at stop
+    @virtual
+    func Edited(a, b, stop: TPos)
+      pass
+    @virtual
+    func MarksChanged()
+      pass
+
+  TEdit = class
+    var Start: TPos
+    var Old, New_: String
+
+  TUndoGroup = class
+    var Edits: array of TEdit
+    var Before, After: array of TCaret
+    var Kind: Int
+    var Time: Double
+
+  TDocument = class
+    private var FLines: array of String
+    private var FUndo, FRedo: array of TUndoGroup
+    private var FOpen: TUndoGroup
+    private var FDepth: Int
+    private var FUndoing: Bool
+    private var FSaved: Int               // how many groups there were when it was saved
+    var Marks: array of TMark             // to be read. SetMarks changes it
+    var Views: array of TDocumentView
+    var Version: Int                      // another one after each change
+    var LineEnd: String                   // what the text came with, for writing it back
+
+    constructor Create(text: String = '')
+      self.FLines  := ['']
+      self.LineEnd := Chr(10)
+      self.Load(text)
+
+    property Count(): Int
+      return self.FLines.Len()
+
+    property Lines(i: Int): String
+      return self.FLines[i]
+
+    property Last(): TPos
+      return [self.FLines.High(), self.FLines[self.FLines.High()].Len()]
+
+    // All of it, with Chr(10) between the lines
+    property Text(): String
+      return JoinLines(self.FLines, Chr(10))
+
+    // As one change that can be undone. Load is for another file
+    property Text(s: String)
+      self.BeginEdit([])
+      self.Replace([0, 0], self.Last, s)
+      self.EndEdit([])
+
+    func Load(s: String)
+      for(var i := 0; i < s.Len(); i += 1) do
+        if Ord(s[i]) = 10 then
+          self.LineEnd := if((i > 0) and (Ord(s[i - 1]) = 13)) Chr(13) + Chr(10) else Chr(10) + ''
+          break
+      var last := self.Last
+      self.FLines := SplitLines(s)
+      self.FUndo.SetLen(0)
+      self.FRedo.SetLen(0)
+      self.FSaved := 0
+      self.Marks.SetLen(0)
+      self.Tell([0, 0], last, self.Last)
+
+    // The text as it goes into a file
+    func ForFile(): String
+      return JoinLines(self.FLines, self.LineEnd)
+
+    // Was it changed since Saved was called, or since Load?
+    property Modified(): Bool
+      return self.FSaved != self.FUndo.Len()
+
+    func Saved()
+      self.FSaved := self.FUndo.Len()
+      self.Seal()
+
+    func Tell(a, b, stop: TPos)
+      self.Version += 1
+      for var v in self.Views do v.Edited(a, b, stop)
+
+    // The nearest place that there is
+    func Fit(p: TPos): TPos
+      Result.line := Max(0, Min(self.FLines.High(), p.line))
+      Result.col  := Max(0, Min(self.FLines[Result.line].Len(), p.col))
+      if p.line < 0 then Result.col := 0
+      if p.line > self.FLines.High() then Result.col := self.FLines[Result.line].Len()
+
+    func Slice(a, b: TPos): String
+      if a.line = b.line then return self.FLines[a.line][a.col..b.col]
+      var parts := self.FLines[a.line..b.line + 1]
+      parts[0] := parts[0][a.col..parts[0].Len()]
+      parts[parts.High()] := parts[parts.High()][0..b.col]
+      return JoinLines(parts, Chr(10))
+
+    // Puts s where a to b was, and returns where it ends. Any change is one of these
+    func Replace(a, b: TPos; s: String): TPos
+      a := self.Fit(a)
+      b := self.Fit(b)
+      if Before(b, a) then return self.Replace(b, a, s)
+      if (s = '') and Same(a, b) then return a
+      if not self.FUndoing then
+        var e := new TEdit()
+        e.Start := a
+        e.Old   := self.Slice(a, b)
+        e.New_  := s
+        if self.FOpen != nil then
+          self.FOpen.Edits.Append(e)
+        else
+          var g := new TUndoGroup()
+          g.Edits.Append(e)
+          self.Push(g)
+
+      var head := self.FLines[a.line][0..a.col]
+      var tail := self.FLines[b.line][b.col..self.FLines[b.line].Len()]
+      var parts := SplitLines(s)
+      Result := [a.line + parts.High(), parts[parts.High()].Len()]
+      if parts.Len() = 1 then Result.col += a.col
+      parts[0] := head + parts[0]
+      parts[parts.High()] += tail
+      SpliceStrings(self.FLines, a.line, b.line - a.line + 1, parts)
+
+      for(var i := self.Marks.High(); i >= 0; i -= 1) do
+        var m := self.Marks[i]
+        var empty := Same(m.Start, m.Stop)
+        // what is typed at an edge of it does not belong to it
+        m.Start := Moved(m.Start, a, b, Result, True)
+        m.Stop  := Moved(m.Stop, a, b, Result, False)
+        if Before(m.Stop, m.Start) then m.Stop := m.Start
+        if Same(m.Start, m.Stop) and (not empty) and not m.Whole then self.Marks.Delete(i)
+      self.Tell(a, b, Result)
+
+    // -- undo -----------------------------------------------------------------
+
+    func Push(g: TUndoGroup)
+      if self.FSaved > self.FUndo.Len() then self.FSaved := -1 // that state is gone
+      self.FUndo.Append(g)
+      self.FRedo.SetLen(0)
+
+    // What is changed until EndEdit is undone as one. With the same kind, not 0,
+    // soon after the last one it goes on with that: typing a word is one step
+    func BeginEdit(carets: array of TCaret; kind: Int = 0; time: Double = 0)
+      self.FDepth += 1
+      if self.FDepth > 1 then return
+      if (kind != 0) and (self.FUndo.Len() > 0) and (self.FSaved != self.FUndo.Len()) then
+        var g := self.FUndo[self.FUndo.High()]
+        if (g.Kind = kind) and (time - g.Time < 2000) and SameCarets(g.After, carets) then
+          self.FOpen := g
+          g.Time := time
+          return
+      self.FOpen := new TUndoGroup()
+      self.FOpen.Before := carets[0..carets.Len()]
+      self.FOpen.Kind   := kind
+      self.FOpen.Time   := time
+
+    func EndEdit(carets: array of TCaret)
+      self.FDepth -= 1
+      if self.FDepth > 0 then return
+      var g := self.FOpen
+      self.FOpen := nil
+      g.After := carets[0..carets.Len()]
+      if g.Edits.Len() = 0 then return
+      if (self.FUndo.Len() = 0) or (Pointer(self.FUndo[self.FUndo.High()]) != Pointer(g)) then self.Push(g)
+
+    // The next change is a step of its own
+    func Seal()
+      if self.FUndo.Len() > 0 then self.FUndo[self.FUndo.High()].Kind := 0
+
+    property CanUndo(): Bool
+      return self.FUndo.Len() > 0
+
+    property CanRedo(): Bool
+      return self.FRedo.Len() > 0
+
+    // Returns the carets from before, or none if there was nothing to undo
+    func Undo(): array of TCaret
+      if self.FUndo.Len() = 0 then return
+      var g := self.FUndo.Pop()
+      self.FUndoing := True
+      for(var i := g.Edits.High(); i >= 0; i -= 1) do
+        var e := g.Edits[i]
+        self.Replace(e.Start, EndOf(e.Start, e.New_), e.Old)
+      self.FUndoing := False
+      g.Kind := 0
+      self.FRedo.Append(g)
+      return g.Before
+
+    func Redo(): array of TCaret
+      if self.FRedo.Len() = 0 then return
+      var g := self.FRedo.Pop()
+      self.FUndoing := True
+      for var e in g.Edits do self.Replace(e.Start, EndOf(e.Start, e.Old), e.New_)
+      self.FUndoing := False
+      self.FUndo.Append(g)
+      return g.After
+
+    // -- marks ----------------------------------------------------------------
+
+    // Replaces all marks of this group. They must not be used by another document
+    func SetMarks(group: String; marks: array of TMark)
+      var all: array of TMark
+      for var m in self.Marks do
+        if m.Group != group then all.Append(m)
+      for var m in marks do
+        m.Group := group
+        all.Append(m)
+      self.Marks := all
+      for var v in self.Views do v.MarksChanged()
+
+    // -- finding ----------------------------------------------------------------
+
+    // The first place at or after p where s is. False if there is none
+    func Find(s: String; p: TPos; exact: Bool; ref found: TPos): Bool
+      if s = '' then return False
+      if not exact then s := Lowercase(s)
+      for(var i := p.line; i < self.FLines.Len(); i += 1) do
+        var line := if(exact) self.FLines[i] else Lowercase(self.FLines[i])
+        var at_ := FindIn(line, s, if(i = p.line) p.col else 0)
+        if at_ >= 0 then
+          found := [i, at_]
+          return True
+      return False
+
+  // The heights of many rows, for places in a long list. As long as all have the
+  // same it is only a number
+  THeights = class
+    private var FCount: Int
+    private var FEach: Double
+    private var FMany: array of Double     // empty while all are the same
+    private var FSums: array of Double     // of 256 rows each
+    private var FValid: Int                // so many of the sums are right
+
+    constructor Create(count: Int; each: Double)
+      self.Reset(count, each)
+
+    func Reset(count: Int; each: Double)
+      self.FCount := count
+      self.FEach  := each
+      self.FMany.SetLen(0)
+      self.FValid := 0
+
+    property Count(): Int
+      return self.FCount
+
+    property Heights(i: Int): Double
+      return if(self.FMany.Len() = 0) self.FEach else self.FMany[i]
+
+    property Heights(i: Int; h: Double)
+      if self.Heights[i] = h then return
+      if self.FMany.Len() = 0 then
+        self.FMany.SetLen(self.FCount)
+        for(var k := 0; k < self.FCount; k += 1) do self.FMany[k] := self.FEach
+        self.FValid := 0
+      if (i div 256) < self.FValid then self.FSums[i div 256] += h - self.FMany[i]
+      self.FMany[i] := h
+
+    // So many rows at i became so many others, with the usual height
+    func Splice(i, old, new_: Int)
+      if self.FMany.Len() > 0 then
+        var tail := self.FCount - i - old
+        if new_ > old then self.FMany.SetLen(self.FCount + new_ - old)
+        if tail > 0 then Memmove(addr(self.FMany[i + old]), addr(self.FMany[i + new_]), tail * 8)
+        if new_ < old then self.FMany.SetLen(self.FCount + new_ - old)
+        for(var k := i; k < i + new_; k += 1) do self.FMany[k] := self.FEach
+        self.FValid := Min(self.FValid, i div 256)
+      self.FCount += new_ - old
+
+    func Sum()
+      var blocks := (self.FCount + 255) div 256
+      if self.FSums.Len() < blocks then self.FSums.SetLen(blocks)
+      while self.FValid < blocks do
+        var sum := 0.0
+        var stop := Min(self.FCount, self.FValid * 256 + 256)
+        for(var i := self.FValid * 256; i < stop; i += 1) do sum += self.FMany[i]
+        self.FSums[self.FValid] := sum
+        self.FValid += 1
+
+    // Where row i starts
+    func Top(i: Int): Double
+      if self.FMany.Len() = 0 then return i * self.FEach
+      self.Sum()
+      for(var b := 0; b < i div 256; b += 1) do Result += self.FSums[b]
+      for(var k := (i div 256) * 256; k < i; k += 1) do Result += self.FMany[k]
+
+    property Total(): Double
+      return self.Top(self.FCount)
+
+    // The row at this place, the first or the last if it is outside
+    func Row(y: Double): Int
+      if self.FCount = 0 then return 0
+      if self.FMany.Len() = 0 then
+        if self.FEach <= 0 then return 0
+        return Max(0, Min(self.FCount - 1, Trunc(y / self.FEach)))
+      self.Sum()
+      var blocks := (self.FCount + 255) div 256
+      var b := 0
+      while (b < blocks - 1) and (y >= self.FSums[b]) do
+        y -= self.FSums[b]
+        b += 1
+      var i := b * 256
+      while (i < self.FCount - 1) and (y >= self.FMany[i]) do
+        y -= self.FMany[i]
+        i += 1
+      return i
+
+func PosAt(line, col: Int): TPos
+func Before(a, b: TPos): Bool
+func Same(a, b: TPos): Bool
+func SameCarets(a, b: array of TCaret): Bool
+// Where p is after what was from a to b ends at stop. With after a place at a itself
+// goes behind what was put there
+func Moved(p, a, b, stop: TPos; after: Bool): TPos
+// Where s ends if it starts at a
+func EndOf(a: TPos; s: String): TPos
+// At Chr(10), Chr(13) or both
+func SplitLines(s: String): array of String
+func JoinLines(lines: array of String; between: String): String
+// Puts parts in place of so many items at i
+func SpliceStrings(ref list: array of String; i, count: Int; parts: array of String)
+func SpliceInts(ref list: array of Int; i, count, new_: Int)
+func FindIn(s, what: String; start: Int): Int
+
+// The end of the character that starts at i, and the start of the one before i.
+// Accents, and emoji made of several parts, are one with what they belong to
+func NextChar(s: String; i: Int): Int
+func PrevChar(s: String; i: Int): Int
+// The code of the character at i
+func CodeAt(s: String; i: Int): Int
+func IsWordPart(s: String; i: Int): Bool
+// The start and end of words, for Ctrl+Left and Ctrl+Right
+func NextWord(s: String; i: Int): Int
+func PrevWord(s: String; i: Int): Int
+
+implementation
+{$jit max}
+
+func PosAt(line, col: Int): TPos
+  return [line, col]
+
+func Before(a, b: TPos): Bool
+  return (a.line < b.line) or ((a.line = b.line) and (a.col < b.col))
+
+func Same(a, b: TPos): Bool
+  return (a.line = b.line) and (a.col = b.col)
+
+func SameCarets(a, b: array of TCaret): Bool
+  if a.Len() != b.Len() then return False
+  for(var i := 0; i < a.Len(); i += 1) do
+    if not (Same(a[i].pos, b[i].pos) and Same(a[i].anchor, b[i].anchor)) then return False
+  return True
+
+func Moved(p, a, b, stop: TPos; after: Bool): TPos
+  if Before(p, a) or (Same(p, a) and not after) then return p
+  if Before(p, b) then return stop
+  if p.line = b.line then return [stop.line, stop.col + p.col - b.col]
+  return [p.line + stop.line - b.line, p.col]
+
+func EndOf(a: TPos; s: String): TPos
+  Result := a
+  var last := -1
+  for(var i := 0; i < s.Len(); i += 1) do
+    if Ord(s[i]) = 10 then
+      Result.line += 1
+      last := i
+  Result.col := if(last < 0) a.col + s.Len() else s.Len() - last - 1
+
+func SplitLines(s: String): array of String
+  var n := 1
+  var start := 0
+  for(var i := 0; i < s.Len(); i += 1) do
+    var c := Ord(s[i])
+    if (c = 10) or ((c = 13) and ((i + 1 = s.Len()) or (Ord(s[i + 1]) != 10))) then n += 1
+  Result.SetLen(n)
+  n := 0
+  for(var i := 0; i < s.Len(); i += 1) do
+    var c := Ord(s[i])
+    if (c = 10) or (c = 13) then
+      Result[n] := s[start..i]
+      n += 1
+      if (c = 13) and (i + 1 < s.Len()) and (Ord(s[i + 1]) = 10) then i += 1
+      start := i + 1
+  Result[n] := if(start = 0) s else s[start..s.Len()]
+
+func JoinLines(lines: array of String; between: String): String
+  if lines.Len() = 1 then return lines[0]
+  var size := between.Len() * lines.High()
+  for var line in lines do size += line.Len()
+  Result.SetLen(size)
+  if size = 0 then return
+  var to_ := PtrInt(Pointer(Result))
+  for(var i := 0; i < lines.Len(); i += 1) do
+    var n := lines[i].Len()
+    if n > 0 then Memmove(Pointer(lines[i]), Pointer(to_), n)
+    to_ += n
+    if i < lines.High() then
+      Memmove(Pointer(between), Pointer(to_), between.Len())
+      to_ += between.Len()
+
+func SpliceStrings(ref list: array of String; i, count: Int; parts: array of String)
+  var n    := parts.Len()
+  var tail := list.Len() - i - count
+  var size := SizeOf(Pointer)
+  for(var k := 0; k < count; k += 1) do list[i + k] := ''
+  if n > count then list.SetLen(list.Len() + n - count)
+  if (n != count) and (tail > 0) then
+    // the strings are moved as the pointers they are. The items they leave are
+    // made empty without counting, and those they land on are empty already
+    Memmove(addr(list[i + count]), addr(list[i + n]), tail * size)
+    var from := if(n > count) i + count else i + n + tail
+    var stop := if(n > count) Min(i + n, i + count + tail) else i + count + tail
+    if stop > from then FillBytes(addr(list[from]), (stop - from) * size)
+  if n < count then list.SetLen(list.Len() + n - count)
+  for(var k := 0; k < n; k += 1) do list[i + k] := parts[k]
+
+type PDocByte = ^UInt8
+
+func FillBytes(p: Pointer; n: Int)
+  for(var i := 0; i < n; i += 1) do PDocByte(PtrInt(p) + i)^ := 0
+
+func SpliceInts(ref list: array of Int; i, count, new_: Int)
+  var tail := list.Len() - i - count
+  if new_ > count then list.SetLen(list.Len() + new_ - count)
+  if (new_ != count) and (tail > 0) then
+    Memmove(addr(list[i + count]), addr(list[i + new_]), tail * SizeOf(Int))
+  if new_ < count then list.SetLen(list.Len() + new_ - count)
+
+func FindIn(s, what: String; start: Int): Int
+  var n := what.Len()
+  if n = 0 then return start
+  var first := Ord(what[0])
+  for(var i := start; i <= s.Len() - n; i += 1) do
+    if Ord(s[i]) != first then continue
+    var k := 1
+    while (k < n) and (s[i + k] = what[k]) do k += 1
+    if k = n then return i
+  return -1
+
+// -- characters -------------------------------------------------------------------
+
+func CodeAt(s: String; i: Int): Int
+  if i >= s.Len() then return 0
+  var c := Ord(s[i])
+  if c < $C0 then return c
+  var n := if(c >= $F0) 3 else (if(c >= $E0) 2 else 1)
+  if i + n >= s.Len() + 0 and i + n > s.High() then return c
+  Result := c and ((1 shl (6 - n)) - 1)
+  for(var k := 1; k <= n; k += 1) do Result := (Result shl 6) or (Ord(s[i + k]) and $3F)
+
+func OneNext(s: String; i: Int): Int
+  i += 1
+  while (i < s.Len()) and ((Ord(s[i]) and $C0) = $80) do i += 1
+  return i
+
+func OnePrev(s: String; i: Int): Int
+  i -= 1
+  while (i > 0) and ((Ord(s[i]) and $C0) = $80) do i -= 1
+  return Max(0, i)
+
+// Does it belong to the character before it?
+func Joins(c: Int): Bool
+  return (((c >= $300) and (c <= $36F)) or ((c >= $483) and (c <= $489)) or ((c >= $591) and (c <= $5BD)) or
+          ((c >= $610) and (c <= $61A)) or ((c >= $64B) and (c <= $65F)) or ((c >= $93A) and (c <= $94F) and (c != $93D)) or
+          (c = $E31) or ((c >= $E34) and (c <= $E3A)) or ((c >= $E47) and (c <= $E4E)) or
+          ((c >= $1AB0) and (c <= $1AFF)) or ((c >= $1DC0) and (c <= $1DFF)) or ((c >= $20D0) and (c <= $20FF)) or
+          (c = $200D) or ((c >= $FE00) and (c <= $FE0F)) or ((c >= $FE20) and (c <= $FE2F)) or
+          ((c >= $1F3FB) and (c <= $1F3FF)) or ((c >= $E0020) and (c <= $E007F)))
+
+func IsFlag(c: Int): Bool
+  return (c >= $1F1E6) and (c <= $1F1FF)
+
+func NextChar(s: String; i: Int): Int
+  if i >= s.Len() then return s.Len()
+  if (Ord(s[i]) < 128) and ((i + 1 >= s.Len()) or (Ord(s[i + 1]) < 128)) then return i + 1
+  var flag := IsFlag(CodeAt(s, i))
+  i := OneNext(s, i)
+  if flag and IsFlag(CodeAt(s, i)) then i := OneNext(s, i)
+  while i < s.Len() do
+    var c := CodeAt(s, i)
+    if not Joins(c) then return i
+    i := OneNext(s, i)
+    if (c = $200D) and (i < s.Len()) then i := OneNext(s, i) // and what it joins
+  return i
+
+func PrevChar(s: String; i: Int): Int
+  if i <= 0 then return 0
+  if (Ord(s[i - 1]) < 128) then return i - 1
+  // from a place where one certainly starts
+  var start := i
+  while start > 0 do
+    start := OnePrev(s, start)
+    if Ord(s[start]) < 128 then break
+  while True do
+    var next := NextChar(s, start)
+    if next >= i then return start
+    start := next
+
+func IsWordPart(s: String; i: Int): Bool
+  if (i < 0) or (i >= s.Len()) then return False
+  var c := s[i]
+  return ((c in ['a'..'z']) or (c in ['A'..'Z']) or (c in ['0'..'9']) or (c in ['_']) or (Ord(c) >= 128))
+
+func IsBlank(s: String; i: Int): Bool
+  return (Ord(s[i]) = 32) or (Ord(s[i]) = 9)
+
+func NextWord(s: String; i: Int): Int
+  if i >= s.Len() then return s.Len()
+  if IsWordPart(s, i) then
+    while IsWordPart(s, i) do i += 1
+  elif not IsBlank(s, i) then
+    while (i < s.Len()) and (not IsWordPart(s, i)) and not IsBlank(s, i) do i += 1
+  while (i < s.Len()) and IsBlank(s, i) do i += 1
+  return i
+
+func PrevWord(s: String; i: Int): Int
+  while (i > 0) and IsBlank(s, i - 1) do i -= 1
+  if i = 0 then return 0
+  if IsWordPart(s, i - 1) then
+    while IsWordPart(s, i - 1) do i -= 1
+  else
+    while (i > 0) and (not IsWordPart(s, i - 1)) and not IsBlank(s, i - 1) do i -= 1
+  return i
