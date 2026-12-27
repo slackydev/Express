@@ -150,7 +150,7 @@ and the look from before stays. A theme of a few lines that set `$bg`, `$text` a
 | `Memo(text)` | more lines |
 | `Progress(part)` | `.Value := 0.4` |
 | `ColorField(color)` | a colour, and a way to choose another one |
-| `Icon(name)` | `IconNames()` has them all. `AddIcon(name, path)` takes the path of an SVG icon |
+| `Icon(name)` | `IconNames()` has them all. `AddIcon(name, path)` takes the path of an SVG icon. `ColorIcon(name, color)` gives one a colour of its own |
 | `Divider()` | a line |
 
 All of them have `.Style`, `.Css`, `.Grow`, `.Named(id)` for `win.Find(id)`, `.Tip(text)`, `.OnClick`,

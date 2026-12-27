@@ -4,6 +4,7 @@
 
     Icon('save')
     AddIcon('kite', 'M12 2 L20 10 L12 22 L4 10 Z')
+    ColorIcon('kite', $E0A030)
 
   The outline is that of a path in an SVG file, in a square of 24 by 24. Those of
   most icon sets on the web can be used as they are.
@@ -45,6 +46,9 @@ type
 func Icon(name: String): TIcon
 // Another one, or your own instead of one that is here. With solid it is filled
 func AddIcon(name, path: String; solid: Bool = False)
+// This icon has a colour of its own from here on, wherever it is drawn, and the shape
+// can be filled with another one. NO_COLOR gives it that of the text again
+func ColorIcon(name: String; color: TColor; inside: TColor = NO_COLOR)
 func HasIcon(name: String): Bool
 func IconNames(): array of String
 func DrawIcon(c: TCanvas; name: String; x, y, size: Double; color: TColor)
@@ -60,6 +64,7 @@ type
   TDrawnIcon = class
     var Path: TPath
     var Solid: Bool
+    var Color, Inside: TColor     // NO_COLOR: that of the text, and nothing inside
 
   TIconTable = specialize TDictionary<String, TDrawnIcon>
 
@@ -234,8 +239,16 @@ func AddIcon(name, path: String; solid: Bool = False)
   var icon := new TDrawnIcon()
   icon.Path  := SvgPath(path)
   icon.Solid := solid
+  icon.Color  := NO_COLOR
+  icon.Inside := NO_COLOR
   if not _icons.ContainsKey(name) then _names.Append(name)
   _icons[name] := icon
+
+func ColorIcon(name: String; color: TColor; inside: TColor = NO_COLOR)
+  ref _icons
+  if not HasIcon(name) then return
+  _icons[name].Color  := color
+  _icons[name].Inside := inside
 
 func HasIcon(name: String): Bool
   ref _icons
@@ -259,8 +272,9 @@ func DrawIcon(c: TCanvas; name: String; x, y, size: Double; color: TColor)
   c.Scale(size / 24)
   // thin lines in a large icon, and still clear ones in a small one
   var width := Max(1.25 * 24 / size, 1.6)
+  if icon.Color != NO_COLOR then color := icon.Color
   if icon.Solid then c.Path(icon.Path, color)
-  else               c.Path(icon.Path, NO_COLOR, color, width)
+  else               c.Path(icon.Path, icon.Inside, color, width)
   c.Restore()
 
 func Defaults()
