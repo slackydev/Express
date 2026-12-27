@@ -1,0 +1,20 @@
+// Run by test_ui_program: a program with a window says if it can be seen
+import 'system/ui.xpr' as *
+
+{$ifdef WINDOWS}
+@native('user32.dll::FindWindowW')
+func _findWindow(cls, title: Pointer): Pointer; stdcall
+@native('user32.dll::IsWindowVisible')
+func _isVisible(hwnd: Pointer): Int32; stdcall
+{$endif}
+
+var win := Window('Express window_shown', 200, 100)
+win.Start()
+var seen := win.IsOpen
+{$ifdef WINDOWS}
+var title: UnicodeString := 'Express window_shown' + Chr(0)
+seen := _isVisible(_findWindow(nil, Pointer(title))) != 0
+{$endif}
+print if(seen) 'it is seen' else 'it is hidden'
+win.Close()
+win.Wait()

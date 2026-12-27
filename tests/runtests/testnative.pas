@@ -19,9 +19,9 @@ const
   SCRIPT_FILE = 'native-test.xpr';
   STUB_DIR    = '../../compiler/backends/native_x64/bin/';
 
-  // One is part of another test and does not compile by itself, the other runs
-  // until its host stops it
-  LEFT_OUT: array[0..1] of string = ('test_genericfunc', 'test_softstop');
+  // One is part of another test and does not compile by itself, one runs until
+  // its host stops it, and one has its host run another script
+  LEFT_OUT: array[0..2] of string = ('test_genericfunc', 'test_softstop', 'test_ui_program');
   // They write how fast something was, or threads write in no order
   VARYING: array[0..4] of string = ('test_inline', 'test_sort', 'test_thread', 'test_threadlib', 'test_ui_window');
   // These need the libraries that draw, and one a screen: see testui
