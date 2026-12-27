@@ -1,0 +1,178 @@
+(*
+  Work that takes long, in a thread of its own, so that the windows go on.
+
+    type TCount = class(TJob)
+      var upTo, sum: Int           // what it needs and what it finds are its fields
+
+      @override
+      func Execute()               // in the other thread
+        for(var i := 0; (i < self.upTo) and not self.Cancelled; i += 1) do
+          self.sum += i
+          if i % 1000 = 0 then self.Progress(i / self.upTo)
+
+    job := new TCount()
+    job.OnDone(addr(self.Finished)).OnError(addr(self.Failed)).Start()
+
+  OnProgress, OnDone and OnError run on the UI thread. Fill in its fields before it
+  starts, and read them when it is done. Nothing else has to be locked then.
+*)
+unit UIJob
+
+interface
+{$hints off}
+import 'system/threading.xpr' as *
+import 'system/ui/widget.xpr' as *
+
+type
+  TJob = class
+    var Error: Exception            // what Execute raised, or nil
+    private var FDone, FFailed: TUIJob
+    private var FProgress: TNumberProc
+    private var FCancelled: Int32
+    private var FRunning, FAgain, FTold: Bool
+    private var FPart: Double
+    private var FThread: Int64
+
+    // The work. It should look at Cancelled now and then
+    @virtual
+    func Execute()
+      pass
+
+    func OnDone(f: TUIJob): TJob
+      self.FDone := f
+      return self
+
+    // Without it the exception goes to OnUnhandled
+    func OnError(f: TUIJob): TJob
+      self.FFailed := f
+      return self
+
+    // Gets 0.0 to 1.0
+    func OnProgress(f: TNumberProc): TJob
+      self.FProgress := f
+      return self
+
+    // It is cancelled when the control is gone, or its window closed
+    func ForControl(w: TWidget): TJob
+      w.WhenGone(addr(self.Cancel))
+      return self
+
+    // Starts it, if it does not run already
+    func Start(): TJob
+      SyncUI(lambda()
+        if self.FRunning then return
+        self.FRunning := True
+        self.Error    := nil
+        self.FPart    := 0
+        AtomicStore(self.FCancelled, 0)
+        Spawned(self))
+      return self
+
+    // Has it end early. Neither OnDone nor OnError run then
+    @virtual
+    func Cancel()
+      AtomicStore(self.FCancelled, 1)
+      self.FAgain := False
+
+    // Cancels it and starts it again as soon as it has ended: for a picture that
+    // follows a slider. Set the fields in OnUIThread code after Cancelled only
+    // if Execute works on copies of them
+    func Restart()
+      PostUI(lambda()
+        if self.FRunning then
+          self.Cancel()
+          self.FAgain := True
+        else
+          self.Start())
+
+    // For Execute, and for others: any thread
+    property Cancelled(): Bool
+      return AtomicLoad(self.FCancelled) != 0
+
+    property IsRunning(): Bool
+      return self.FRunning
+
+    // From Execute, as often as it likes: the window hears of the last one
+    func Progress(part: Double)
+      self.FPart := part
+      if self.FTold or (self.FProgress = nil) then return
+      self.FTold := True
+      PostUI(lambda()
+        self.FTold := False
+        if (self.FProgress != nil) and not self.Cancelled then self.FProgress(self.FPart))
+
+    // (inside) the thread
+    func Work()
+      self.OwnThread := GetThreadID()
+      try
+        self.Execute()
+      except on e: Exception do
+        self.Error := e
+      PostUI(addr(self.Finish))
+
+    // (inside) on the UI thread again
+    func Finish()
+      Ended(self)
+      self.FRunning := False
+      if self.FAgain then
+        self.FAgain := False
+        self.Start()
+        return
+      if self.Cancelled then return
+      if self.Error = nil then
+        if self.FDone != nil then self.FDone()
+      elif self.FFailed != nil then
+        self.FFailed()
+      else
+        raise self.Error
+
+    var OwnThread: UInt64 // as the system numbers it
+
+    property Thread(): Int64
+      return self.FThread
+    property Thread(id: Int64)
+      self.FThread := id
+
+  TWorkProc = lambda(TJob)
+
+  TSimpleJob = class(TJob)
+    var Run: TWorkProc
+
+    @override
+    func Execute()
+      self.Run(self)
+
+// A job from a function: Job(lambda(job: TJob) ..)
+func Job(work: TWorkProc): TJob
+
+// (inside)
+func Spawned(job: TJob)
+func Ended(job: TJob)
+
+implementation
+{$hints off}
+
+var _jobs: array of TJob
+
+func Job(work: TWorkProc): TJob
+  var j := new TSimpleJob()
+  j.Run := work
+  return j
+
+func Spawned(job: TJob)
+  ref _jobs
+  _jobs.Append(job)
+  job.Thread := ThreadSpawn(addr(job.Work))
+
+func Ended(job: TJob)
+  ref _jobs
+  for(var i := _jobs.High(); i >= 0; i -= 1) do
+    if Pointer(_jobs[i]) = Pointer(job) then _jobs.Delete(i)
+  // without a window all this runs in the thread of the job itself
+  if job.OwnThread != GetThreadID() then ThreadJoin(job.Thread)
+
+finalization
+  // no thread may stay behind when the script goes
+  for var job in _jobs[0.._jobs.Len()] do
+    job.Cancel()
+    ThreadJoin(job.Thread)

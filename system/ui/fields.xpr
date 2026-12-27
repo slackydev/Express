@@ -1,0 +1,705 @@
+(*
+  More to choose and to fill in: Select, Number, Radio, Toggle, Progress and
+  ColorField.
+*)
+unit UIFields
+
+interface
+{$hints off}
+import 'system/ui/list.xpr' as *
+import 'system/ui/popup.xpr' as *
+{$jit max}
+
+type
+  // One of several, in a list that opens
+  TSelect = class(TWidget)
+    private var FItems: array of String
+    private var FNow: Int
+    private var FHint: String
+    private var FChange: TIndexProc
+    private var FOpen: TPopup
+
+    constructor Create(items: array of String; now: Int)
+      inherited('select')
+      self.Focusable := True
+      self.Wide      := True
+      self.FItems    := items
+      self.Selected  := now
+
+    func Hint(s: String): TSelect
+      self.FHint := s
+      return self
+
+    // Gets the number of the one that the user chose
+    func OnChange(f: TIndexProc): TSelect
+      self.FChange := f
+      return self
+
+    property Items(): array of String
+      return self.FItems
+
+    property Items(list: array of String)
+      self.Change(lambda()
+        self.FItems := list
+        self.FNow   := if(list.Len() > 0) 0 else -1
+        self.Relayout())
+
+    property Selected(): Int
+      return self.FNow
+
+    property Selected(i: Int)
+      self.Change(lambda()
+        self.FNow  := Max(-1, Min(self.FItems.High(), i))
+        self.State := self.Text
+        self.Repaint())
+
+    property Text(): String
+      return if(self.FNow >= 0) self.FItems[self.FNow] else ''
+
+    property Text(s: String)
+      for(var i := 0; i < self.FItems.Len(); i += 1) do
+        if self.FItems[i] = s then self.Selected := i
+
+    func Pick(i: Int)
+      if (i < 0) or (i >= self.FItems.Len()) or (i = self.FNow) then return
+      self.Selected := i
+      if self.FChange != nil then self.FChange(i)
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      var w := self.TextSize(self.FHint).w
+      for(var i := 0; i < Min(200, self.FItems.Len()); i += 1) do w := Max(w, self.TextSize(self.FItems[i]).w)
+      return [Min(maxWidth, Ceil(w) + 26), self.LineHeight]
+
+    @override
+    func Paint(c: TCanvas)
+      var r := self.Inner
+      if self.FNow >= 0 then self.PaintLine(c, self.Text, r.x, r.y, r.w - 22)
+      elif self.FHint != '' then c.Text(r.x, r.y, self.FHint, self.Color('muted'), self.Look.Font)
+      DrawIcon(c, 'down', r.x + r.w - 13, r.y + (r.h - 12) / 2, 12, self.Color('muted'))
+
+    func Drop_()
+      if self.FOpen != nil then
+        self.FOpen.Shut()
+        return
+      if self.FItems.Len() = 0 then return
+      var list := new TSelectList(self.FItems)
+      list.Focusable := False
+      list.RowHeight(26)
+      var p := new TSelectPopup(list)
+      var o := self.Origin
+      p.By     := self
+      p.Match  := True
+      p.Anchor := [o.x, o.y, self.Width, self.Height + 3]
+      p.Choose := lambda(i: Int)
+        self.FOpen.Shut()
+        self.Pick(i)
+      p.OnShut := lambda()
+        self.FOpen := nil
+      self.FOpen := p
+      self.Stage.Open(p)
+      list.Select(self.FNow)
+
+    @override
+    func Input(e: TInputEvent)
+      if e.Kind = EEvent.Click then
+        e.Handled := True
+        self.Drop_()
+      elif (e.Kind = EEvent.KeyDown) and (self.FOpen = nil) then
+        e.Handled := True
+        switch e.Keys of
+          case 'Down':  self.Pick(self.FNow + 1)
+          case 'Up':    self.Pick(self.FNow - 1)
+          case 'Home':  self.Pick(0)
+          case 'End':   self.Pick(self.FItems.High())
+          case 'Alt+Down', 'F4', 'Enter', 'Space': self.Drop_()
+          else e.Handled := False
+      elif (e.Kind = EEvent.Text) and (e.Text != ' ') then // the next one with this letter
+        for(var n := 1; n <= self.FItems.Len(); n += 1) do
+          var i := (Max(0, self.FNow) + n) % self.FItems.Len()
+          var s := self.FItems[i]
+          if (s != '') and (Lowercase(s[0..1]) = Lowercase(e.Text)) then
+            self.Pick(i)
+            break
+        e.Handled := True
+
+    @override
+    func Forget()
+      self.FChange := nil
+      self.FOpen   := nil
+
+  TSelectList = class(TTextList)
+    @override
+    func Measure(maxWidth: Double): TPoint
+      var w := 0.0
+      for(var i := 0; i < Min(200, self.Items.Len()); i += 1) do w := Max(w, self.TextSize(self.Items[i]).w)
+      return [Min(maxWidth, w + 30), Min(300.0, self.Heights.Total)]
+
+  TSelectPopup = class(TPopup)
+    var List: TSelectList
+    var Choose: TIndexProc
+
+    constructor Create(list: TSelectList)
+      inherited('completion', [list])
+      self.List := list
+
+    @override
+    func SpokenPart(): TWidget
+      return self.List.SpokenPart()
+
+    @override
+    func Input(e: TInputEvent)
+      if e.Kind = EEvent.MouseUp then
+        e.Handled := True
+        var o := self.List.Origin
+        var i := self.List.RowAt(e.Pos.y + self.Origin.y - o.y)
+        if i >= 0 then self.Choose(i)
+      elif e.Kind = EEvent.KeyDown then
+        if (e.Keys = 'Enter') or (e.Keys = 'Space') then
+          e.Handled := True
+          self.Choose(self.List.Selected)
+        elif e.Keys != 'Escape' then
+          self.List.KeyInput(e)
+          e.Handled := True
+      elif e.Kind = EEvent.Text then
+        self.List.Seek(e)
+
+    @override
+    func Forget()
+      inherited()
+      self.Choose := nil
+
+  // A number to type, with steps by the arrows, the wheel and the two buttons
+  TNumber = class(TWidget)
+    private var FField: TInput
+    private var FMore, FLess: TButton
+    private var FMin, FMax, FStep, FValue: Double
+    private var FChange: TNumberProc
+
+    constructor Create(least, most, value: Double)
+      inherited('number')
+      self.Wide  := True
+      self.FMin  := least
+      self.FMax  := Max(least, most)
+      self.FStep := 1
+      self.FField := Input('')
+      self.FField.OnEnter(lambda(s: String)
+        self.Typed())
+      self.FMore := IconButton('up').OnClick(lambda()
+        self.StepBy(1))
+      self.FLess := IconButton('down').OnClick(lambda()
+        self.StepBy(-1))
+      self.FMore.Focusable := False
+      self.FLess.Focusable := False
+      self.FMore.SetKind('number-button')
+      self.FLess.SetKind('number-button')
+      self.Add(self.FField)
+      self.Add(self.FMore)
+      self.Add(self.FLess)
+      self.FValue := least - 1
+      self.Value  := value
+
+    func Step(step: Double): TNumber
+      self.FStep := step
+      return self
+
+    func OnChange(f: TNumberProc): TNumber
+      self.FChange := f
+      return self
+
+    property Value(): Double
+      return self.FValue
+
+    property Value(x: Double)
+      self.Change(lambda()
+        self.Move(x, False))
+
+    func Move(x: Double; tell: Bool)
+      x := Max(self.FMin, Min(self.FMax, x))
+      var same := x = self.FValue
+      self.FValue := x
+      self.State  := ShortNumber(x)
+      if self.FField.Text != self.State then
+        self.FField.Text := self.State
+        self.FField.SelectAll()
+      if tell and (not same) and (self.FChange != nil) then self.FChange(x)
+
+    func Typed()
+      self.Move(StrToFloat(self.FField.Text, self.FValue), True)
+
+    func StepBy(n: Double)
+      self.Typed()
+      self.Move(self.FValue + n * self.FStep, True)
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      return [Min(maxWidth, 110.0), self.FField.Wants(110).y]
+
+    @override
+    func Arrange()
+      var r := self.Inner
+      self.FField.Place(r.x, r.y, r.w, r.h)
+      var h := Floor((r.h - 4) / 2)
+      self.FMore.Place(r.x + r.w - 22, r.y + 2, 20, h)
+      self.FLess.Place(r.x + r.w - 22, r.y + 2 + h, 20, h)
+
+    @override
+    func Input(e: TInputEvent)
+      if e.Kind = EEvent.KeyDown then
+        e.Handled := True
+        switch e.Keys of
+          case 'Up':       self.StepBy(1)
+          case 'Down':     self.StepBy(-1)
+          case 'PageUp':   self.StepBy(10)
+          case 'PageDown': self.StepBy(-10)
+          else e.Handled := False
+      elif (e.Kind = EEvent.Wheel) and self.FField.Focused then
+        self.StepBy(e.Delta)
+        e.Handled := True
+
+    // what was typed counts when the keyboard goes somewhere else
+    @override
+    func ChildBlur()
+      self.Typed()
+
+    @override
+    func Forget()
+      self.FChange := nil
+
+  // On or off, at once: a setting that needs no OK
+  TToggle = class(TWidget)
+    private var FOn: Bool
+    private var FText: TText
+    private var FKnob: TWidget
+    private var FTrack: TWidget
+    private var FChange: TBoolProc
+
+    constructor Create(text: String; checked: Bool)
+      inherited('toggle')
+      self.Focusable := True
+      self.Role  := 'switch'
+      self.Title := text
+      self.FTrack := new TWidget('toggle-track')
+      self.FKnob  := new TWidget('toggle-knob')
+      self.Add(self.FTrack)
+      self.Add(self.FKnob)
+      if text != '' then
+        self.FText := Text(text)
+        self.Add(self.FText)
+      self.Checked := checked
+
+    func OnChange(f: TBoolProc): TToggle
+      self.FChange := f
+      return self
+
+    property Checked(): Bool
+      return self.FOn
+
+    property Checked(yes: Bool)
+      self.Change(lambda()
+        self.FOn   := yes
+        self.State := if(yes) 'on' else 'off'
+        self.SetState(EState.Checked, yes)
+        self.FTrack.SetState(EState.Checked, yes)
+        self.FKnob.SetState(EState.Checked, yes))
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      var track := self.FTrack.Wants(maxWidth)
+      if self.FText = nil then return track
+      var text := self.FText.Wants(Max(0.0, maxWidth - track.x - self.Look.Gap))
+      return [track.x + self.Look.Gap + text.x, Max(track.y, text.y)]
+
+    @override
+    func Arrange()
+      var r := self.Inner
+      var t := self.FTrack.Wants(r.w)
+      var k := self.FKnob.Wants(r.w)
+      var y := r.y + Floor((r.h - t.y) / 2)
+      self.FTrack.Place(r.x, y, t.x, t.y)
+      self.FKnob.Place(r.x + 3, y + (t.y - k.y) / 2, k.x, k.y) // the theme moves it when it is on
+      if self.FText != nil then
+        var x := t.x + self.Look.Gap
+        var h := self.FText.Wants(r.w - x).y
+        self.FText.Place(r.x + x, r.y + Floor((r.h - h) / 2), r.w - x, h)
+
+    @override
+    func Input(e: TInputEvent)
+      if e.Kind = EEvent.Click then
+        self.Checked := not self.FOn
+        e.Handled    := True
+        if self.FChange != nil then self.FChange(self.FOn)
+
+    @override
+    func Forget()
+      self.FChange := nil
+
+  // One of several that are all seen
+  TRadio = class(TColumn)
+    private var FNow: Int
+    private var FChange: TIndexProc
+    private var FMarks: array of TWidget
+
+    constructor Create(items: array of String; now: Int)
+      inherited([])
+      self.SetKind('radio-group')
+      self.Focusable := True
+      self.Role := 'radio-group'
+      for(var i := 0; i < items.Len(); i += 1) do self.AddOne(items[i], i)
+      self.FNow := -1
+      self.Selected := now
+
+    func AddOne(s: String; i: Int)
+      var mark := new TWidget('radio-dot')
+      var line := Row([mark, Text(s)])
+      line.SetKind('radio')
+      line.Role  := 'radio'
+      line.Title := s
+      line.OnClick(lambda()
+        self.Pick(i))
+      self.FMarks.Append(mark)
+      self.Add(line)
+
+    func OnChange(f: TIndexProc): TRadio
+      self.FChange := f
+      return self
+
+    property Selected(): Int
+      return self.FNow
+
+    property Selected(i: Int)
+      self.Change(lambda()
+        self.FNow  := i
+        self.State := i.ToStr()
+        for(var k := 0; k < self.FMarks.Len(); k += 1) do
+          self.FMarks[k].SetState(EState.Checked, k = i)
+          self.FMarks[k].Parent.SetState(EState.Checked, k = i))
+
+    @override
+    func SpokenPart(): TWidget
+      return if(self.FNow >= 0) self.FMarks[self.FNow].Parent else self
+
+    func Pick(i: Int)
+      if (i < 0) or (i >= self.FMarks.Len()) or (i = self.FNow) then return
+      self.Selected := i
+      if self.FChange != nil then self.FChange(i)
+
+    @override
+    func Input(e: TInputEvent)
+      if e.Kind != EEvent.KeyDown then return
+      e.Handled := True
+      if (e.Keys = 'Down') or (e.Keys = 'Right') then self.Pick(self.FNow + 1)
+      elif (e.Keys = 'Up') or (e.Keys = 'Left') then self.Pick(self.FNow - 1)
+      else e.Handled := False
+
+    @override
+    func Forget()
+      self.FChange := nil
+
+  // How far something is: 0 to 1, or less than 0 when nobody knows
+  TProgress = class(TWidget)
+    private var FPart: Double
+    private var FAt: Double
+
+    constructor Create(part: Double)
+      inherited('progress')
+      self.Fill  := True
+      self.Wide  := True
+      self.Clips := True
+      self.Value := part
+      self.Every(30, lambda()
+        if (self.FPart < 0) and self.Visible then
+          self.FAt := self.FAt + 0.012
+          if self.FAt > 1 then self.FAt := 0
+          self.Repaint())
+
+    property Value(): Double
+      return self.FPart
+
+    property Value(part: Double)
+      self.Change(lambda()
+        self.FPart := Min(1.0, part)
+        self.State := Round(Max(0.0, part) * 100).ToStr() + '%'
+        self.Repaint())
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      return [Min(maxWidth, 160.0), 6.0]
+
+    @override
+    func Paint(c: TCanvas)
+      var w := self.Width
+      var h := self.Height
+      if self.FPart >= 0 then
+        if self.FPart > 0 then c.RoundRect(0, 0, Max(h, w * self.FPart), h, self.Shown.Radius, self.Shown.Color)
+      else
+        var x := (self.FAt * 1.4 - 0.4) * w
+        c.Clip(0, 0, w, h)
+        c.RoundRect(x, 0, w * 0.4, h, self.Shown.Radius, self.Shown.Color)
+
+  // A colour: a click opens a field to choose from
+  TColorProc = lambda(TColor)
+
+  TColorPicker = class(TWidget)
+    private var FHue, FSat, FVal, FAlpha: Double
+    private var FHold: Int
+    private var FField: TInput
+    private var FChange: TColorProc
+    private var FMap: TImage
+    private var FMapHue: Double
+
+    constructor Create(color: TColor)
+      inherited('color-picker')
+      self.FAlpha := 1
+      self.FMapHue := -1
+      self.FField := Input('')
+      self.FField.OnEnter(lambda(s: String)
+        var c: TColor
+        if ReadColor(s, c) then
+          self.Value := c
+          self.Tell())
+      self.Add(self.FField)
+      self.Value := color
+
+    func OnChange(f: TColorProc): TColorPicker
+      self.FChange := f
+      return self
+
+    property Value(): TColor
+      return Fade(FromHSV(self.FHue, self.FSat, self.FVal), self.FAlpha)
+
+    property Value(color: TColor)
+      self.Change(lambda()
+        var hue := self.FHue
+        ToHSV(color, self.FHue, self.FSat, self.FVal)
+        if self.FSat = 0 then self.FHue := hue // grey has none: the slider stays
+        self.FAlpha := Opacity(color)
+        self.ShowText()
+        self.Repaint())
+
+    func ShowText()
+      self.FField.Text := ColorText(self.Value)
+
+    func Tell()
+      self.ShowText()
+      self.Repaint()
+      if self.FChange != nil then self.FChange(self.Value)
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      return [220.0, 160 + 10 + 14 + 8 + 14 + 10 + 30]
+
+    @override
+    func Arrange()
+      var r := self.Inner
+      self.FField.Place(r.x + 38, r.y + r.h - 30, r.w - 38, 30)
+
+    @override
+    func Paint(c: TCanvas)
+      var r := self.Inner
+      if self.FMapHue != self.FHue then
+        self.FMapHue := self.FHue
+        self.FMap := new TImage(56, 40)
+        for(var y := 0; y < 40; y += 1) do
+          for(var x := 0; x < 56; x += 1) do
+            self.FMap.Pixels[x, y] := FromHSV(self.FHue, Double(x) / 55, 1 - Double(y) / 39)
+      c.Draw(self.FMap, r.x, r.y, r.w, 160)
+      for(var i := 0; i < 55; i += 1) do
+        c.Rect(r.x + r.w * i / 55, r.y + 170, r.w / 55 + 1, 14, FromHSV(i * 360.0 / 55, 1, 1))
+      var plain := FromHSV(self.FHue, self.FSat, self.FVal)
+      for(var i := 0; i < 55; i += 1) do
+        var x := r.x + r.w * i / 55
+        c.Rect(x, r.y + 192, r.w / 55 + 1, 14, Mix(if((i div 2) % 2 = 0) $BBBBBB else $888888, plain, Double(i) / 54))
+      self.Knob(c, r.x + self.FSat * r.w, r.y + (1 - self.FVal) * 160, plain)
+      self.Knob(c, r.x + self.FHue / 360 * r.w, r.y + 177, FromHSV(self.FHue, 1, 1))
+      self.Knob(c, r.x + self.FAlpha * r.w, r.y + 199, plain)
+      c.RoundRect(r.x, r.y + r.h - 30, 30, 30, 5, self.Value, self.Color('line'))
+
+    func Knob(c: TCanvas; x, y: Double; color: TColor)
+      c.Circle(x, y, 7, color, $000000, 1)
+      c.Circle(x, y, 6, NO_COLOR, $FFFFFF, 2)
+
+    @override
+    func Input(e: TInputEvent)
+      var r := self.Inner
+      if (e.Kind = EEvent.MouseDown) and (e.Button = EButton.Left) then
+        var y := e.Pos.y - r.y
+        self.FHold := if(y < 164) 1 else if(y < 188) 2 else if(y < 210) 3 else 0
+      elif e.Kind = EEvent.MouseUp then
+        self.FHold := 0
+      if (self.FHold = 0) or (e.Kind > EEvent.MouseDown) then return
+      e.Handled := True
+      var x := Max(0.0, Min(1.0, (e.Pos.x - r.x) / r.w))
+      switch self.FHold of
+        case 1:
+          self.FSat := x
+          self.FVal := 1 - Max(0.0, Min(1.0, (e.Pos.y - r.y) / 160))
+        case 2: self.FHue := x * 359.9
+        case 3: self.FAlpha := x
+      self.Tell()
+
+    @override
+    func Forget()
+      self.FChange := nil
+
+  // The colour as a small field, that opens the picker
+  TColorField = class(TWidget)
+    private var FValue: TColor
+    private var FChange: TColorProc
+
+    constructor Create(color: TColor)
+      inherited('color-field')
+      self.Focusable := True
+      self.FValue := color
+
+    func OnChange(f: TColorProc): TColorField
+      self.FChange := f
+      return self
+
+    property Value(): TColor
+      return self.FValue
+
+    property Value(color: TColor)
+      self.Change(lambda()
+        self.FValue := color
+        self.State  := ColorText(color)
+        self.Repaint())
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      return [28.0, 18.0]
+
+    @override
+    func Paint(c: TCanvas)
+      var r := self.Inner
+      if Opacity(self.FValue) < 1 then
+        c.RoundRect(r.x, r.y, r.w, r.h, 3, $BBBBBB)
+        c.Rect(r.x + r.w / 2, r.y, r.w / 2 - 2, r.h / 2, $888888)
+      c.RoundRect(r.x, r.y, r.w, r.h, 3, self.FValue)
+
+    @override
+    func Input(e: TInputEvent)
+      if e.Kind != EEvent.Click then return
+      e.Handled := True
+      var picker := new TColorPicker(self.FValue)
+      picker.OnChange(lambda(color: TColor)
+        self.Value := color
+        if self.FChange != nil then self.FChange(color))
+      var p := new TPopup('popup', [picker])
+      var o := self.Origin
+      p.By     := self
+      p.Anchor := [o.x, o.y, self.Width, self.Height + 3]
+      self.Stage.Open(p)
+
+    @override
+    func Forget()
+      self.FChange := nil
+
+func Select(items: array of String; now: Int = 0): TSelect
+func Number(least, most, value: Double): TNumber
+func Toggle(text: String; checked: Bool = False): TToggle
+func Radio(items: array of String; now: Int = 0): TRadio
+func Progress(part: Double = 0): TProgress
+func ColorField(color: TColor): TColorField
+func ColorPicker(color: TColor): TColorPicker
+
+// hue 0 to 360, the others 0 to 1
+func FromHSV(h, s, v: Double): TColor
+func ToHSV(color: TColor; ref h, s, v: Double)
+// '#4C8DFF', and with two more digits if one sees through it
+func ColorText(color: TColor): String
+func ReadColor(s: String; ref color: TColor): Bool
+
+implementation
+{$hints off}
+{$jit max}
+
+func Select(items: array of String; now: Int = 0): TSelect
+  return new TSelect(items, now)
+func Number(least, most, value: Double): TNumber
+  return new TNumber(least, most, value)
+func Toggle(text: String; checked: Bool = False): TToggle
+  return new TToggle(text, checked)
+func Radio(items: array of String; now: Int = 0): TRadio
+  return new TRadio(items, now)
+func Progress(part: Double = 0): TProgress
+  return new TProgress(part)
+func ColorField(color: TColor): TColorField
+  return new TColorField(color)
+func ColorPicker(color: TColor): TColorPicker
+  return new TColorPicker(color)
+
+func FromHSV(h, s, v: Double): TColor
+  h := h / 60
+  var i := Trunc(h) % 6
+  var f := h - Floor(h)
+  var p := v * (1 - s)
+  var q := v * (1 - s * f)
+  var t := v * (1 - s * (1 - f))
+  var r, g, b: Double
+  switch i of
+    case 0:
+      r := v
+      g := t
+      b := p
+    case 1:
+      r := q
+      g := v
+      b := p
+    case 2:
+      r := p
+      g := v
+      b := t
+    case 3:
+      r := p
+      g := q
+      b := v
+    case 4:
+      r := t
+      g := p
+      b := v
+    else
+      r := v
+      g := p
+      b := q
+  return RGB(Round(r * 255), Round(g * 255), Round(b * 255))
+
+func ToHSV(color: TColor; ref h, s, v: Double)
+  var r := Double((color shr 16) and $FF) / 255
+  var g := Double((color shr 8) and $FF) / 255
+  var b := Double(color and $FF) / 255
+  var high := Max(r, Max(g, b))
+  var low  := Min(r, Min(g, b))
+  var d := high - low
+  h := 0
+  if d > 0 then
+    if high = r then   h := (g - b) / d
+    elif high = g then h := (b - r) / d + 2
+    else               h := (r - g) / d + 4
+    h := h * 60
+    if h < 0 then h += 360
+  s := if(high > 0) d / high else 0.0
+  v := high
+
+const HEX := '0123456789ABCDEF'
+
+func Hex2(n: Int): String
+  ref HEX
+  return '' + HEX[(n shr 4) and 15] + HEX[n and 15]
+
+func ColorText(color: TColor): String
+  Result := '#' + Hex2(Int((color shr 16) and $FF)) + Hex2(Int((color shr 8) and $FF)) + Hex2(Int(color and $FF))
+  if (color shr 24) != 0 then Result += Hex2(255 - Int(color shr 24))
+
+func ReadColor(s: String; ref color: TColor): Bool
+  var digits: array of Int
+  for(var i := 0; i < s.Len(); i += 1) do
+    var c := Ord(Uppercase(s)[i])
+    if (c >= 48) and (c <= 57) then digits.Append(c - 48)
+    elif (c >= 65) and (c <= 70) then digits.Append(c - 55)
+    elif (c != 35) and (c != 32) and (c != 36) then return False
+  if digits.Len() = 3 then digits := [digits[0], digits[0], digits[1], digits[1], digits[2], digits[2]]
+  if (digits.Len() != 6) and (digits.Len() != 8) then return False
+  color := RGB(digits[0] * 16 + digits[1], digits[2] * 16 + digits[3], digits[4] * 16 + digits[5])
+  if digits.Len() = 8 then color := Fade(color, Double(digits[6] * 16 + digits[7]) / 255)
+  return True

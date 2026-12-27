@@ -5101,6 +5101,7 @@ begin
     if (Waiting.FinalFieldCount = 0) and not Waiting.IsForwardShell then
       ctx.ResolveToFinalType(XType(Waiting));
   end;
+  ctx.CompleteMethods();
 
   // an inner alias of the class itself (TSelfType = TDict<K,V>) could not
   // be resolved before the class existed: now it can
@@ -5800,7 +5801,7 @@ end;
 
 function XTree_IfExpr.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
-  boolVar, thenResult, elseResult: TXprVar;
+  boolVar: TXprVar;
   elseJump, endJump: PtrInt;
   finalType: XType;
   ResultStub: XTree_VarStub;
@@ -5823,14 +5824,14 @@ begin
 
   elseJump := Self.Emit(GetInstr(icJZ, [boolVar.IfRefDeref(ctx), NullVar]), Condition.FDocPos);
 
-  // Then branch - forward through assign for full refcount/type handling
+  // Each branch is an assignment as in the source, which has the refcounts, the conversions,
+  // and the copy of a whole record that is behind a reference
   hwmBranch := ctx.TempHighWater();
-  thenResult := ThenExpr.Compile(NullResVar, Flags);
   ResultStub := XTree_VarStub.Create(Result, ctx, ThenExpr.FDocPos);
   ResultStub.VarDecl.IsTemporary := False;
 
   with XTree_Assign.Create(op_Asgn, ResultStub,
-       XTree_VarStub.Create(thenResult, ctx, ThenExpr.FDocPos), ctx, ThenExpr.FDocPos) do
+       ThenExpr, ctx, ThenExpr.FDocPos) do
   try
     FSettings := ctx.CurrentSetting(Self.FSettings);
     Compile(NullResVar, Flags);
@@ -5845,11 +5846,10 @@ begin
 
   // Else branch
   hwmBranch := ctx.TempHighWater();
-  elseResult := ElseExpr.Compile(NullResVar, Flags);
   ResultStub := XTree_VarStub.Create(Result, ctx, ElseExpr.FDocPos);
   ResultStub.VarDecl.IsTemporary := False;
   with XTree_Assign.Create(op_Asgn, ResultStub,
-       XTree_VarStub.Create(elseResult, ctx, ElseExpr.FDocPos), ctx, ElseExpr.FDocPos) do
+       ElseExpr, ctx, ElseExpr.FDocPos) do
   try
     FSettings := ctx.CurrentSetting(Self.FSettings);
     Compile(NullResVar, Flags);
@@ -6564,6 +6564,7 @@ begin
   // this variable will be pushed to a list for late resolution.
   methodVar := TXprVar.Create(method, 0);
   method.IsForward := IsForwardDecl;
+  ctx.NoteMethod(method);
   i := ctx.RegMethod(Name, methodVar, FDocPos);
   if ctx.IsInsideFunction() and (SelfType = nil) and (ctx.Generating = 0) and (ctx.DetachedCompile = 0) then
     ctx.NoteNested(i);
@@ -6747,6 +6748,10 @@ begin
   ctx.PushCurrentMethod(Self.MethodVar.VarType);
   CreationCTX := ctx.GetMiniContext();
   ctx.SetMiniContext(MiniCTX);
+  // a class that was declared after the header of this one is there now
+  for i := 0 to High(ArgTypes) do ctx.ResolveToFinalType(ArgTypes[i]);
+  ctx.ResolveToFinalType(RetType);
+  ctx.ResolveToFinalType(FResType);
   SavedTemps := ctx.StatementTemps;
   ctx.StatementTemps := nil;
   SavedNames := ctx.LambdaNames;
@@ -7227,6 +7232,11 @@ var
           Exit(FallbackArg);
         end;
       end;
+
+      // An ordinary type: that one, and not whatever the first call passed. The
+      // lambda of one call uses other variables than that of the next
+      concrete := ctx.GetType(Template.Name);
+      if (concrete <> nil) and (concrete.BaseType <> xtUnknown) then Exit(concrete);
 
       // Not a type param, not a constraint - could be a generic type name
       // used as a self type placeholder (e.g. xtUnknown('TArray') for
@@ -8155,6 +8165,13 @@ begin
   Result := FStatic;
 end;
 
+// m.Tip, where Tip is a field: no generic func T.Tip<T> is made for the type of m
+function HasField(T: XType; const Name: string): Boolean;
+begin
+  Result := ((T is XType_Class) and (XType_Class(T).FieldOffset(Name) <> -1)) or
+            ((T is XType_Record) and (XType_Record(T).FieldOffset(Name) <> -1));
+end;
+
 function XTree_Field.ResType(): XType;
 var
   invoke: XTree_Invoke;
@@ -8190,7 +8207,7 @@ begin
     // 1. Try to resolve as a Property (Read) method first
     if Self.Left.ResType() <> nil then
     begin
-      PropMethod := ctx.ResolveMethod(FunctionName, [], Self.Left.ResType(), nil, [], FDocPos);
+      PropMethod := ctx.ResolveMethod(FunctionName, [], Self.Left.ResType(), nil, [], FDocPos, nil, False, HasField(Self.Left.ResType(), FunctionName));
       if (PropMethod <> NullResVar) and (PropMethod.VarType is XType_Method) and
          (XType_Method(PropMethod.VarType).AccessStyle = mtRead) then
       begin
@@ -8271,7 +8288,7 @@ begin
     // 1. Check for Property (Read) Access
     if Self.Left.ResType() <> nil then
     begin
-      PropMethod := ctx.ResolveMethod(Field.Name, [], Self.Left.ResType(), nil, [], FDocPos);
+      PropMethod := ctx.ResolveMethod(Field.Name, [], Self.Left.ResType(), nil, [], FDocPos, nil, False, HasField(Self.Left.ResType(), Field.Name));
       if (PropMethod <> NullResVar) and (PropMethod.VarType is XType_Method) and
          (XType_Method(PropMethod.VarType).AccessStyle = mtRead) then
       begin
@@ -9298,8 +9315,9 @@ begin
   end;
 
   // obj.Count as an argument: the value of a call, where no overload took
-  // the bound method
-  if not GArgsCallNoArgFuncs then
+  // the bound method (which is what addr() is for)
+  if not GArgsCallNoArgFuncs and
+     not ((Method is XTree_Identifier) and (XprCase(XTree_Identifier(Method).Name) = 'addr')) then
   begin
     GArgsCallNoArgFuncs := True;
     try
@@ -15858,7 +15876,7 @@ begin
         PropArgTypes,
         PropSelfType,
         nil, [],
-        FDocPos
+        FDocPos, nil, False, (PropIndices = nil) and HasField(PropSelfType, FunctionName)
       );
     finally
       ctx.WritesProperty := False;
@@ -15874,7 +15892,8 @@ begin
         PropArgTypes[High(PropArgTypes)] := nil;
       end;
       if PropArgTypes[High(PropArgTypes)] <> nil then
-        func := ctx.ResolveMethod(FunctionName, PropArgTypes, PropSelfType, nil, [], FDocPos);
+        func := ctx.ResolveMethod(FunctionName, PropArgTypes, PropSelfType, nil, [], FDocPos, nil, False,
+                                  (PropIndices = nil) and HasField(PropSelfType, FunctionName));
     end;
 
     // write properties will be resolved here!

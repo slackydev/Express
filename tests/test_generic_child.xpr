@@ -1,0 +1,64 @@
+// A generic extension that was used with a class before is made anew for a child of
+// it, a field with the name of a generic extension is still the field, and an
+// if-expression has all of a record that is in an object
+{$assertions on}
+
+type
+  TGcParent = class
+    var x: Int
+  TGcChild = class(TGcParent)
+    var y: Int
+  TGcTip = class
+    var Tip: String
+  TGcWidget = class
+    var Text: String
+  EGcState = enum(On_, Away)
+  TGcBox = record x, y, w, h: Double
+  TGcHolder = class
+    var Box: TGcBox
+
+func T.GcSet<T>(n: Int): T
+  self.x := n
+  return self
+
+func T.Tip<T>(s: String): T
+  self.Text := s
+  return self
+
+func T.Away<T>(): T
+  self.Text := ''
+  return self
+
+func GcParents()
+  var a: TGcParent := new TGcParent()
+  a.GcSet(2)
+  var b: TGcChild := (new TGcChild()).GcSet(3)
+  b.y := 4
+  assert((a.x = 2) and (b.x = 3) and (b.y = 4), 'the child class is given back')
+
+func GcFields()
+  var m := new TGcTip()
+  m.Tip := 'a'
+  assert(m.Tip = 'a', 'the field, not the extension')
+  assert(EGcState.Away.ToStr() != '', 'an enum member with the name of one')
+  assert((new TGcWidget()).Tip('q').Text = 'q', 'and the extension')
+
+func GcPick(first: Bool; a, b: TGcHolder): TGcBox
+  Result := if(first) a.Box else b.Box
+
+func GcRecords()
+  var c := new TGcHolder()
+  c.Box := [1.0, 2, 3, 4]
+  var d := new TGcHolder()
+  d.Box := [5.0, 6, 7, 8]
+  var r := GcPick(True, c, d)
+  assert((r.x = 1) and (r.y = 2) and (r.w = 3) and (r.h = 4), 'the first one')
+  r := GcPick(False, c, d)
+  assert((r.x = 5) and (r.y = 6) and (r.w = 7) and (r.h = 8), 'the other one')
+  var q := if(r.x = 5) c.Box else r
+  assert(q.h = 4, 'a new variable')
+
+GcParents()
+GcFields()
+GcRecords()
+print 'test_generic_child done'

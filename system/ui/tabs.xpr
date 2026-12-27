@@ -1,0 +1,1082 @@
+(*
+  What divides a window: Split has parts with a bar between them that can be
+  dragged, Tabs shows one of several pages, and Dock is made of both. There the
+  user can drag a panel by its tab to another place, or out of the window.
+
+    Dock().Left('Files', FileTree('Scripts'), 220)
+          .Center(Tabs().Closable())
+          .Bottom('Output', Log(), 180)
+          .Remember('layout.txt')
+*)
+unit UITabs
+
+interface
+{$hints off}
+import 'system/ui/popup.xpr' as *
+{$jit max}
+
+type
+  TTabProc = lambda(TTab)
+  TMayProc = lambda(TTab): Bool
+
+  // -- Split ----------------------------------------------------------------------
+
+  TSplitBar = class(TWidget)
+    var Index: Int
+    private var FFrom: Double
+
+    constructor Create(index: Int; sideways: Bool)
+      inherited(if(sideways) 'split-bar' else 'split-bar-flat')
+      self.Index := index
+
+    @override
+    func Input(e: TInputEvent)
+      var split := TSplit(self.Parent)
+      var at_ := if(split.Sideways) e.Pos.x else e.Pos.y
+      if (e.Kind = EEvent.MouseDown) and (e.Button = EButton.Left) then
+        self.FFrom := at_
+        e.Handled := True
+      elif (e.Kind = EEvent.MouseMove) and self.Has(EState.Active) then
+        split.Drag(self.Index, at_ - self.FFrom)
+        e.Handled := True
+
+  // Parts next to each other, or below each other. One of them takes what is left
+  // when the window changes, the others keep their size
+  TSplit = class(TWidget)
+    var Sideways: Bool
+    var Parts: array of TWidget      // to be read
+    var Sizes: array of Double
+    var Rest: Int                    // the part that takes what is left
+    var Least: Double
+    private var FBars: array of TSplitBar
+
+    constructor Create(sideways: Bool; parts: array of TWidget; sizes: array of Double)
+      inherited('split')
+      self.Sideways := sideways
+      self.Least  := 60
+      self.Fill   := True
+      self.Wide   := True
+      self.GrowBy := 1
+      self.Clips  := True
+      self.Rest   := -1
+      for(var i := 0; i < parts.Len(); i += 1) do
+        self.AddPart(i, parts[i], if(i < sizes.Len()) sizes[i] else 0.0)
+
+    // A size of 0 is for the one that takes what is left
+    func AddPart(index: Int; w: TWidget; size: Double)
+      if self.Rest >= index then self.Rest += 1
+      if (size <= 0) or (self.Rest < 0) and (self.Parts.Len() = 0) and (size <= 0) then self.Rest := index
+      self.Parts.Append(w)
+      self.Sizes.Append(size)
+      for(var i := self.Parts.High(); i > index; i -= 1) do
+        self.Parts[i] := self.Parts[i - 1]
+        self.Sizes[i] := self.Sizes[i - 1]
+      self.Parts[index] := w
+      self.Sizes[index] := size
+      self.Add(w)
+      if self.Parts.Len() > 1 then
+        self.FBars.Append(new TSplitBar(self.FBars.Len(), self.Sideways))
+        self.Add(self.FBars[self.FBars.High()])
+
+    // Takes a part out. It is gone, unless it is put somewhere else
+    func RemovePart(index: Int)
+      var w := self.Parts[index]
+      self.Parts.Delete(index)
+      self.Sizes.Delete(index)
+      if self.Rest = index then self.Rest := -1
+      elif self.Rest > index then self.Rest -= 1
+      if (self.Rest < 0) and (self.Parts.Len() > 0) then self.Rest := Max(0, Min(self.Parts.High(), index))
+      if Pointer(w.Parent) = Pointer(self) then self.Remove(w)
+      if self.FBars.Len() > 0 then self.Remove(self.FBars.Pop())
+
+    // Puts w in the place of a part
+    func ReplacePart(index: Int; w: TWidget)
+      var old := self.Parts[index]
+      self.Parts[index] := w
+      if Pointer(old.Parent) = Pointer(self) then self.Remove(old)
+      self.Add(w)
+
+    func PartOf(w: TWidget): Int
+      for(var i := 0; i < self.Parts.Len(); i += 1) do
+        if Pointer(self.Parts[i]) = Pointer(w) then return i
+      return -1
+
+    func BarSize(): Double
+      if self.FBars.Len() = 0 then return 0
+      var look := self.FBars[0].Look
+      return Max(1.0, if(self.Sideways) look.Width else look.Height)
+
+    // What each part gets of this room
+    func Shares(room: Double): array of Double
+      var bar := self.BarSize()
+      var left := room - bar * self.FBars.Len()
+      var rest := Max(0, self.Rest)
+      var least := Min(self.Least, left / Max(1, self.Parts.Len()))
+      for(var i := 0; i < self.Parts.Len(); i += 1) do
+        Result.Append(Max(least, Round(self.Sizes[i])))
+        if (i != rest) and self.Parts[i].Visible then left -= Result[i]
+        elif not self.Parts[i].Visible then Result[i] := 0
+      Result[rest] := Max(least, left)
+      // too much in a small window: the others give
+      for(var i := Result.High(); (i >= 0) and (left < least); i -= 1) do
+        if i = rest then continue
+        var by := Min(Result[i] - least, least - left)
+        if by > 0 then
+          Result[i] -= by
+          left += by
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      return [Min(maxWidth, 400.0), 300.0]
+
+    @override
+    func Arrange()
+      if self.Parts.Len() = 0 then return
+      var r := self.Inner
+      var sizes := self.Shares(if(self.Sideways) r.w else r.h)
+      var bar := self.BarSize()
+      var at_ := if(self.Sideways) r.x else r.y
+      for(var i := 0; i < self.Parts.Len(); i += 1) do
+        if self.Sideways then self.Parts[i].Place(at_, r.y, sizes[i], r.h)
+        else                  self.Parts[i].Place(r.x, at_, r.w, sizes[i])
+        at_ += sizes[i]
+        if i < self.FBars.Len() then
+          if self.Sideways then self.FBars[i].Place(at_, r.y, bar, r.h)
+          else                  self.FBars[i].Place(r.x, at_, r.w, bar)
+          at_ += bar
+
+    func Drag(bar: Int; by: Double)
+      var r := self.Inner
+      var sizes := self.Shares(if(self.Sideways) r.w else r.h)
+      by := Max(self.Least - sizes[bar], Min(sizes[bar + 1] - self.Least, by))
+      if by = 0 then return
+      sizes[bar] += by
+      sizes[bar + 1] -= by
+      self.Sizes := sizes
+      self.Relayout()
+
+  // -- Tabs -----------------------------------------------------------------------
+
+  // One page and its tab
+  TTab = class(TWidget)
+    private var FTitle, FIcon: String
+    private var FDot, FOver: Bool
+    private var FClosable: Bool
+    private var FFrom: TPoint
+    private var FDrags: Bool
+    var Content: TWidget
+    var Tabs: Pointer         // the TTabs, not counted
+
+    constructor Create(title: String; content: TWidget)
+      inherited('tab')
+      self.FTitle  := title
+      self.Title   := title
+      self.Role    := 'tab'
+      self.Content := content
+
+    property Caption(): String
+      return self.FTitle
+
+    property Caption(s: String)
+      self.Change(lambda()
+        self.FTitle := s
+        self.Title  := s
+        self.Relayout())
+
+    property IconName(): String
+      return self.FIcon
+
+    property IconName(s: String)
+      self.Change(lambda()
+        self.FIcon := s
+        self.Relayout())
+
+    // A dot in place of the cross: there is something that was not saved
+    property Changed(): Bool
+      return self.FDot
+
+    property Changed(yes: Bool)
+      self.Change(lambda()
+        self.FDot := yes
+        self.Repaint())
+
+    property Closable(): Bool
+      return self.FClosable
+
+    property Closable(yes: Bool)
+      self.FClosable := yes
+      self.Relayout()
+
+    property Home(): TTabs
+      return TTabs(self.Tabs)
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      Result := [Ceil(self.TextSize(self.FTitle).w), self.LineHeight]
+      if self.FIcon != '' then Result.x += 22
+      if self.FClosable or self.FDot then Result.x += 20
+
+    func OnCross(x: Double): Bool
+      return self.FClosable and (x > self.Width - self.Look.PadRight - 15)
+
+    @override
+    func Paint(c: TCanvas)
+      var r := self.Inner
+      var color := self.Shown.Color
+      if self.FIcon != '' then
+        DrawIcon(c, self.FIcon, r.x, r.y + (r.h - 16) / 2, 16, color)
+        r.x += 22
+        r.w -= 22
+      if self.FClosable or self.FDot then
+        r.w -= 20
+        var x := r.x + r.w + 7
+        var y := r.y + r.h / 2
+        if self.FOver and self.FClosable then c.RoundRect(x - 1, y - 8, 16, 16, 4, self.Color('fade-text'))
+        if self.FDot and not self.FOver then c.Circle(x + 7, y, 4, color)
+        elif self.FClosable and (self.Has(EState.Hover) or self.Has(EState.Selected)) then DrawIcon(c, 'close', x + 1, y - 6, 12, color)
+      self.PaintLine(c, self.FTitle, r.x, r.y + Floor((r.h - self.LineHeight) / 2), r.w)
+
+    @override
+    func Input(e: TInputEvent)
+      var home := self.Home
+      switch e.Kind of
+        case EEvent.MouseDown:
+          self.FFrom  := e.Pos
+          self.FDrags := False
+          if e.Button = EButton.Middle then
+            e.Handled := True
+            if self.FClosable then home.Close(self)
+          elif (e.Button = EButton.Left) and self.OnCross(e.Pos.x) then
+            e.Handled := True
+          elif e.Button = EButton.Left then
+            e.Handled := True
+            home.Pick(self, True)
+        case EEvent.MouseMove:
+          var over := self.OnCross(e.Pos.x) and self.Has(EState.Hover)
+          if over != self.FOver then
+            self.FOver := over
+            self.Repaint()
+          if self.Has(EState.Active) and home.CanMove and not self.OnCross(self.FFrom.x) then
+            if (not self.FDrags) and (Abs(e.Pos.x - self.FFrom.x) + Abs(e.Pos.y - self.FFrom.y) > 6) then self.FDrags := True
+            if self.FDrags then
+              var o := self.Origin
+              home.Drag(self, o.x + e.Pos.x, o.y + e.Pos.y)
+        case EEvent.MouseUp:
+          if self.FDrags then
+            self.FDrags := False
+            var o := self.Origin
+            home.Drop_(self, o.x + e.Pos.x, o.y + e.Pos.y)
+          elif (e.Button = EButton.Left) and self.OnCross(e.Pos.x) and self.OnCross(self.FFrom.x) then
+            home.Close(self)
+        case EEvent.KeyDown:
+          if (e.Key = 'Escape') and self.FDrags then
+            self.FDrags := False
+            home.Drop_(self, -1e6, -1e6)
+        case EEvent.MouseLeave:
+          if self.FOver then
+            self.FOver := False
+            self.Repaint()
+
+  // The strip with the tabs. The wheel moves it if there are too many
+  TTabBar = class(TWidget)
+    var Offset: Double
+
+    constructor Create()
+      inherited('tab-bar')
+      self.Clips := True
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      for var k in self.Kids do
+        var size := k.Wants(ENDLESS)
+        Result.x += size.x + self.Look.Gap
+        Result.y := Max(Result.y, size.y)
+      Result.x := Min(maxWidth, Result.x)
+
+    @override
+    func Arrange()
+      var r := self.Inner
+      var all := 0.0
+      for var k in self.Kids do all += k.Wants(ENDLESS).x + self.Look.Gap
+      self.Offset := Max(0.0, Min(all - r.w, self.Offset))
+      var x := r.x - self.Offset
+      for var k in self.Kids do
+        var w := k.Wants(ENDLESS).x
+        k.Place(x, r.y, w, r.h)
+        x += w + self.Look.Gap
+
+    func ShowTab(t: TWidget)
+      if self.Width <= 0 then return
+      self.Arrange()
+      if t.Box.x < 0 then self.Offset += t.Box.x
+      if t.Box.x + t.Box.w > self.Width then self.Offset += t.Box.x + t.Box.w - self.Width
+      self.Relayout()
+
+    @override
+    func Input(e: TInputEvent)
+      if e.Kind = EEvent.Wheel then
+        self.Offset -= (e.Delta - e.DeltaX) * 60
+        self.Relayout()
+        e.Handled := True
+
+  TTabs = class(TWidget)
+    private var FBar: TTabBar
+    private var FTabs: array of TTab
+    private var FNow: TTab
+    private var FClosable: Bool
+    var CanMove: Bool
+    private var FMay: TMayProc
+    private var FPick: TTabProc
+    private var FEmpty: String
+    var Dock: Pointer           // the TDock that it belongs to, not counted
+    var Size: Double            // what it wants in a dock when it gets a neighbour
+
+    constructor Create()
+      inherited('tabs')
+      self.Fill   := True
+      self.Wide   := True
+      self.GrowBy := 1
+      self.Clips  := True
+      self.FBar   := new TTabBar()
+      self.Add(self.FBar)
+
+    // With a cross on each tab, and Ctrl+W
+    func Closable(): TTabs
+      self.FClosable := True
+      for var t in self.FTabs do t.Closable := True
+      return self
+
+    // They can be dragged to another place
+    func Movable(): TTabs
+      self.CanMove := True
+      return self
+
+    // Asked before the user closes a tab. False keeps it
+    func OnClose(may: TMayProc): TTabs
+      self.FMay := may
+      return self
+
+    // Another page is seen now. nil if there is none any more
+    func OnPick(f: TTabProc): TTabs
+      self.FPick := f
+      return self
+
+    // Shown while there are no pages
+    func WhenEmpty(s: String): TTabs
+      self.FEmpty := s
+      return self
+
+    property Count(): Int
+      return self.FTabs.Len()
+
+    property Tabs(i: Int): TTab
+      return self.FTabs[i]
+
+    // The page that is seen, or nil
+    property Active(): TWidget
+      return if(self.FNow != nil) self.FNow.Content else nil
+
+    property Active(w: TWidget)
+      self.Change(lambda()
+        var t := self.TabOf(w)
+        if t != nil then self.Pick(t, False))
+
+    property ActiveTab(): TTab
+      return self.FNow
+
+    property Bar(): TTabBar
+      return self.FBar
+
+    func TabOf(w: TWidget): TTab
+      for var t in self.FTabs do
+        if Pointer(t.Content) = Pointer(w) then return t
+      return nil
+
+    // Adds a page and shows it
+    func Page(title: String; w: TWidget; icon: String = ''): TTab
+      var t := new TTab(title, w)
+      t.IconName := icon
+      t.Closable := self.FClosable
+      self.PutTab(self.FTabs.Len(), t)
+      self.Pick(t, True)
+      return t
+
+    // The same while it is made, in a chain
+    func Tab(title: String; w: TWidget; icon: String = ''): TTabs
+      var now := self.FNow
+      self.Page(title, w, icon)
+      if now != nil then self.Pick(now, False)
+      return self
+
+    // (inside) a tab that may come from another one of these
+    func PutTab(index: Int; t: TTab)
+      index := Max(0, Min(self.FTabs.Len(), index))
+      self.FTabs.Append(t)
+      for(var i := self.FTabs.High(); i > index; i -= 1) do self.FTabs[i] := self.FTabs[i - 1]
+      self.FTabs[index] := t
+      t.Tabs := Pointer(self)
+      self.FBar.Insert(index, t)
+      t.Content.Visible := False
+      self.Add(t.Content)
+
+    func TakeTab(t: TTab)
+      var i := t in self.FTabs
+      for(var k := 0; k < self.FTabs.Len(); k += 1) do
+        if Pointer(self.FTabs[k]) = Pointer(t) then
+          self.FTabs.Delete(k)
+          if Pointer(self.FNow) = Pointer(t) then
+            self.FNow := nil
+            if self.FTabs.Len() > 0 then self.Pick(self.FTabs[Min(k, self.FTabs.High())], True)
+            elif self.FPick != nil then self.FPick(nil)
+          break
+      self.FBar.Remove(t)
+      self.Remove(t.Content)
+      t.SetState(EState.Selected, False)
+
+    func Pick(t: TTab; tell: Bool)
+      if Pointer(t) = Pointer(self.FNow) then return
+      var had := (self.Stage != nil) and (self.FNow != nil) and (self.Stage.Focused != nil) and self.FNow.Content.Holds(self.Stage.Focused)
+      if self.FNow != nil then
+        self.FNow.SetState(EState.Selected, False)
+        self.FNow.Content.Visible := False
+      self.FNow := t
+      t.SetState(EState.Selected, True)
+      t.Content.Visible := True
+      self.FBar.ShowTab(t)
+      if had then t.Content.Focus()
+      if tell and (self.FPick != nil) then self.FPick(t)
+
+    // Asks OnClose first. False if it stays
+    func Close(t: TTab): Bool
+      if self.FMay != nil then
+        if not self.FMay(t) then return False
+      self.TakeTab(t)
+      if self.Dock != nil then TDock(self.Dock).Emptied(self)
+      return True
+
+    func ClosePage(w: TWidget): Bool
+      var t := self.TabOf(w)
+      return (t != nil) and self.Close(t)
+
+    func Next(by: Int)
+      if self.FTabs.Len() < 2 then return
+      for(var i := 0; i < self.FTabs.Len(); i += 1) do
+        if Pointer(self.FTabs[i]) = Pointer(self.FNow) then
+          self.Pick(self.FTabs[(i + by + self.FTabs.Len()) % self.FTabs.Len()], True)
+          return
+
+    // x, y are in the window
+    func Drag(t: TTab; x, y: Double)
+      var o := self.FBar.Origin
+      if (y > o.y - 12) and (y < o.y + self.FBar.Height + 12) and (x > o.x) and (x < o.x + self.FBar.Width) then
+        if self.Dock != nil then TDock(self.Dock).ShowDrop(nil, x, y)
+        for(var i := 0; i < self.FTabs.Len(); i += 1) do
+          var k := self.FTabs[i]
+          if (x >= o.x + k.Box.x) and (x < o.x + k.Box.x + k.Box.w) and (Pointer(k) != Pointer(t)) then
+            var from := 0
+            while Pointer(self.FTabs[from]) != Pointer(t) do from += 1
+            // only when the mouse is over where it would be then: they don't jump back and forth
+            var there := if(from < i) x >= o.x + k.Box.x + k.Box.w - t.Box.w else x < o.x + k.Box.x + t.Box.w
+            if not there then return
+            self.FTabs.Delete(from)
+            self.FTabs.Append(t)
+            for(var n := self.FTabs.High(); n > i; n -= 1) do self.FTabs[n] := self.FTabs[n - 1]
+            self.FTabs[i] := t
+            for(var n := 0; n < self.FTabs.Len(); n += 1) do self.FBar.Kids[n] := self.FTabs[n]
+            self.FBar.Relayout()
+            return
+      elif self.Dock != nil then
+        TDock(self.Dock).ShowDrop(t, x, y)
+
+    func Drop_(t: TTab; x, y: Double)
+      if self.Dock != nil then TDock(self.Dock).DropTab(t, x, y)
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      Result := self.FBar.Wants(maxWidth)
+      if self.FNow != nil then
+        var size := self.FNow.Content.Wants(maxWidth)
+        Result.x := Max(Result.x, size.x)
+        Result.y += size.y
+
+    @override
+    func Arrange()
+      var r := self.Inner
+      var h := if((self.FTabs.Len() > 0) and self.FBar.Visible) self.FBar.Wants(r.w).y else 0.0
+      self.FBar.Place(r.x, r.y, r.w, h)
+      if self.FNow != nil then self.FNow.Content.Place(r.x, r.y + h, r.w, Max(0.0, r.h - h))
+
+    @override
+    func Paint(c: TCanvas)
+      if (self.FTabs.Len() > 0) or (self.FEmpty = '') then return
+      var r := self.Inner
+      var s := Elide(self, self.FEmpty, r.w - 20)
+      c.Text(r.x + (r.w - self.TextSize(s).w) / 2, r.y + r.h * 0.4, s, self.Color('muted'), self.Look.Font)
+
+    @override
+    func Input(e: TInputEvent)
+      if e.Kind != EEvent.KeyDown then return
+      switch e.Shortcut of
+        case 'Ctrl+Tab', 'Ctrl+PageDown':     self.Next(1)
+        case 'Ctrl+Shift+Tab', 'Ctrl+PageUp': self.Next(-1)
+        case 'Ctrl+W':
+          if (self.FNow = nil) or not self.FNow.Closable then return
+          self.Close(self.FNow)
+        else return
+      e.Handled := True
+
+    @override
+    func Forget()
+      self.FMay  := nil
+      self.FPick := nil
+      self.Dock  := nil
+
+  // -- Dock -------------------------------------------------------------------------
+
+  EZone = enum(None, Middle, West, East, North, South, Outside)
+
+  // Shows where a panel would go
+  TDropMark = class(TPopup)
+    constructor Create()
+      inherited('drop-mark', [])
+      self.Through := True
+      self.Passive := True
+
+    @override
+    func PutIn(w, h: Double)
+      self.Place(self.Anchor.x, self.Anchor.y, self.Anchor.w, self.Anchor.h)
+
+  TDock = class(TWidget)
+    private var FRoot: TWidget      // a TSplit, a TTabs or the center
+    private var FCenter: TWidget
+    private var FTitles: array of String      // of all panels, as they were added
+    private var FPanels: array of TTab
+    private var FMark: TDropMark
+    private var FFile: String
+    private var FAway: array of TWindow       // the windows of panels that were dragged out
+    var Home: Pointer                         // of a dock in such a window: the first one, not counted
+
+    constructor Create()
+      inherited('dock')
+      self.Fill   := True
+      self.Wide   := True
+      self.GrowBy := 1
+      self.Clips  := True
+
+    // What is always there, in the middle
+    func Center(w: TWidget): TDock
+      if self.FCenter != nil then raise new Exception('A dock has one center')
+      self.FCenter := w
+      if self.FRoot = nil then self.SetRoot(w)
+      else                     self.Beside(self.FRoot, EZone.East, w, 0)
+      return self
+
+    func Left(title: String; w: TWidget; size: Double = 220; icon: String = ''): TDock
+      return self.Panel(title, w, size, icon, EZone.West)
+    func Right(title: String; w: TWidget; size: Double = 220; icon: String = ''): TDock
+      return self.Panel(title, w, size, icon, EZone.East)
+    func Bottom(title: String; w: TWidget; size: Double = 180; icon: String = ''): TDock
+      return self.Panel(title, w, size, icon, EZone.South)
+    func Upper(title: String; w: TWidget; size: Double = 180; icon: String = ''): TDock
+      return self.Panel(title, w, size, icon, EZone.North)
+
+    // Behind the panel with that title, as another tab
+    func Behind(other, title: String; w: TWidget; icon: String = ''): TDock
+      var t := self.NewTab(title, w, icon)
+      var tabs := self.Find_(other).Home
+      tabs.PutTab(tabs.Count, t)
+      return self
+
+    func Panel(title: String; w: TWidget; size: Double; icon: String; zone: EZone): TDock
+      var tabs := self.NewStack()
+      tabs.PutTab(0, self.NewTab(title, w, icon))
+      tabs.Pick(tabs.Tabs[0], False)
+      tabs.Size := size
+      if self.FRoot = nil then self.SetRoot(tabs)
+      elif (self.FCenter != nil) and (zone in [EZone.South, EZone.North]) then self.Beside(self.FCenter, zone, tabs, size)
+      else self.Beside(self.FRoot, zone, tabs, size)
+      return self
+
+    func NewTab(title: String; w: TWidget; icon: String): TTab
+      Result := new TTab(title, w)
+      Result.IconName := icon
+      self.FTitles.Append(title)
+      self.FPanels.Append(Result)
+
+    func NewStack(): TTabs
+      Result := new TTabs()
+      Result.CanMove := True
+      Result.Dock := Pointer(self)
+      Result.SetStyle('panel-tabs', True)
+
+    func Find_(title: String): TTab
+      for var t in self.Main().FPanels do
+        if t.Caption = title then return t
+      raise new Exception('The dock has no panel `' + title + '`')
+
+    func Main(): TDock
+      if self.Home != nil then return TDock(self.Home)
+      return self
+
+    // Is that panel somewhere to be seen?
+    property IsShown(title: String): Bool
+      return self.Find_(title).Tabs != nil
+
+    // Closes it or brings it back
+    property IsShown(title: String; yes: Bool)
+      self.Change(lambda()
+        var t := self.Find_(title)
+        if yes = (t.Tabs != nil) then return
+        if yes then
+          var tabs := self.NewStack()
+          tabs.PutTab(0, t)
+          tabs.Pick(t, False)
+          if self.FRoot = nil then self.SetRoot(tabs)
+          else self.Beside(self.FRoot, EZone.West, tabs, 220)
+        else
+          var home := t.Home
+          home.TakeTab(t)
+          t.Tabs := nil
+          TDock(home.Dock).Emptied(home))
+
+    func Show(title: String)
+      self.IsShown[title] := True
+      var t := self.Find_(title)
+      t.Home.Pick(t, True)
+
+    func SetRoot(w: TWidget)
+      if (self.FRoot != nil) and (Pointer(self.FRoot.Parent) = Pointer(self)) and (Pointer(self.FRoot) != Pointer(w)) then self.Remove(self.FRoot)
+      self.FRoot := w
+      if w != nil then self.Insert(0, w)
+
+    // Puts w next to what is there. With a size of 0 it takes what is left
+    func Beside(there: TWidget; zone: EZone; w: TWidget; size: Double)
+      var sideways := zone in [EZone.West, EZone.East]
+      var before := zone in [EZone.West, EZone.North]
+      var up: TSplit
+      if (there.Parent != nil) and (there.Parent is TSplit) then up := TSplit(there.Parent)
+      if (there is TSplit) and (TSplit(there).Sideways = sideways) then
+        TSplit(there).AddPart(if(before) 0 else TSplit(there).Parts.Len(), w, size)
+        return
+      if (up != nil) and (up.Sideways = sideways) then
+        up.AddPart(up.PartOf(there) + (if(before) 0 else 1), w, size)
+        return
+      var split: TSplit
+      if up != nil then
+        var i := up.PartOf(there)
+        split := new TSplit(sideways, [], [])
+        up.Parts[i] := split // (there is only moved, so it is not gone)
+        up.Remove(there)
+        up.Add(split)
+      else
+        split := new TSplit(sideways, [], [])
+        self.Remove(there)
+        self.FRoot := split
+        self.Insert(0, split)
+      split.AddPart(0, there, if((size <= 0) and (there is TTabs)) TTabs(there).Size else 0.0)
+      split.AddPart(if(before) 0 else 1, w, size)
+      if size <= 0 then split.Rest := if(before) 0 else 1
+
+    // A stack has no tabs any more: its place goes
+    func Emptied(tabs: TTabs)
+      if (tabs.Count > 0) or (Pointer(tabs) = Pointer(self.FCenter)) then
+        self.Save()
+        return
+      tabs.Dock := nil
+      self.Without(tabs)
+      if (self.FRoot = nil) and (self.Home != nil) then
+        var win := self.Window
+        if win != nil then win.Post(addr(win.Close))
+      self.Main().Save()
+
+    func Without(w: TWidget)
+      if Pointer(self.FRoot) = Pointer(w) then
+        self.Remove(w)
+        self.FRoot := nil
+        return
+      var split := TSplit(w.Parent)
+      split.RemovePart(split.PartOf(w))
+      if split.Parts.Len() != 1 then return
+      // one part alone needs no split
+      var last := split.Parts[0]
+      split.Parts := []
+      split.Remove(last)
+      if Pointer(self.FRoot) = Pointer(split) then
+        self.Remove(split)
+        self.FRoot := last
+        self.Insert(0, last)
+      else
+        var up := TSplit(split.Parent)
+        var i := up.PartOf(split)
+        up.Parts[i] := last
+        up.Remove(split)
+        up.Add(last)
+
+    // -- dragging a panel ---------------------------------------------------------
+
+    // All places where one can be dropped
+    func Stacks(w: TWidget; ref list: array of TWidget)
+      if w = nil then return
+      if w is TSplit then
+        for var k in TSplit(w).Parts do self.Stacks(k, list)
+      else
+        list.Append(w)
+
+    func ZoneAt(t: TTab; x, y: Double; ref there: TWidget; ref r: TRect): EZone
+      var list: array of TWidget
+      self.Stacks(self.FRoot, list)
+      for var w in list do
+        var o := w.Origin
+        r := [o.x, o.y, w.Width, w.Height]
+        if (x < r.x) or (y < r.y) or (x >= r.x + r.w) or (y >= r.y + r.h) then continue
+        there := w
+        var fx := (x - r.x) / r.w
+        var fy := (y - r.y) / r.h
+        var tabs := (w is TTabs) and (Pointer(w) != Pointer(self.FCenter))
+        var own := tabs and (Pointer(t.Home) = Pointer(w))
+        if own and (t.Home.Count = 1) then return EZone.None
+        if tabs and (y < r.y + TTabs(w).Bar.Height) then return EZone.Middle
+        var edge := Min(Min(fx, 1 - fx), Min(fy, 1 - fy))
+        if (edge > 0.28) then return if(tabs) EZone.Middle else EZone.None
+        if edge = fx then
+          r.w := r.w / 2
+          return EZone.West
+        if edge = 1 - fx then
+          r.x += r.w / 2
+          r.w := r.w / 2
+          return EZone.East
+        if edge = fy then
+          r.h := r.h / 2
+          return EZone.North
+        r.y += r.h / 2
+        r.h := r.h / 2
+        return EZone.South
+      return EZone.Outside
+
+    // The dock at this place, which may be in another window
+    func DockAt(ref x, y: Double): TDock
+      var win := self.Window
+      if (x >= 0) and (y >= 0) and (x < win.Width) and (y < win.Height) then return self
+      var sx, sy: Double
+      if not win.ToScreen(x, y, sx, sy) then return self
+      for var d in self.Main().Docks() do
+        if (Pointer(d) = Pointer(self)) or (d.Window = nil) then continue
+        var tx, ty: Double
+        if d.Window.FromScreen(sx, sy, tx, ty) and (tx >= 0) and (ty >= 0) and (tx < d.Window.Width) and (ty < d.Window.Height) then
+          x := tx
+          y := ty
+          return d
+      return self
+
+    func Docks(): array of TDock
+      Result := [self]
+      for var w in self.FAway do
+        if (w.Inside is TStage) and w.IsOpen then
+          var root := TStage(w.Inside).Root
+          if (root != nil) and (root.Kids[0] is TDock) then Result.Append(TDock(root.Kids[0]))
+
+    func HideMark()
+      for var d in self.Main().Docks() do
+        if d.FMark != nil then
+          if d.FMark.Parent != nil then d.FMark.Parent.Remove(d.FMark)
+          d.FMark := nil
+
+    func ShowDrop(t: TTab; x, y: Double)
+      if t = nil then
+        self.HideMark()
+        return
+      var d := self.DockAt(x, y)
+      var there: TWidget
+      var r: TRect
+      var zone := d.ZoneAt(t, x, y, there, r)
+      if (zone = EZone.None) or (zone = EZone.Outside) then
+        self.HideMark()
+        return
+      if d.FMark = nil then
+        self.HideMark()
+        d.FMark := new TDropMark()
+        d.Stage.Root.Add(d.FMark)
+      d.FMark.Anchor := r
+      d.Relayout()
+
+    func DropTab(t: TTab; x, y: Double)
+      self.HideMark()
+      if x < -1e5 then return
+      var from := t.Home
+      var o := from.Bar.Origin
+      if (y > o.y - 12) and (y < o.y + from.Bar.Height + 12) and (x > o.x) and (x < o.x + from.Bar.Width) then
+        self.Main().Save() // it was only moved in its own bar
+        return
+      var d := self.DockAt(x, y)
+      var there: TWidget
+      var r: TRect
+      var zone := d.ZoneAt(t, x, y, there, r)
+      if zone = EZone.None then return
+      if zone = EZone.Outside then
+        self.TearOff(t, x, y)
+        return
+      if (zone = EZone.Middle) and (Pointer(there) = Pointer(from)) then return
+      var size := if(zone in [EZone.West, EZone.East]) r.w else r.h
+      from.TakeTab(t)
+      if zone = EZone.Middle then
+        TTabs(there).PutTab(TTabs(there).Count, t)
+        TTabs(there).Pick(t, True)
+      else
+        var tabs := d.NewStack()
+        tabs.PutTab(0, t)
+        tabs.Pick(t, True)
+        d.Beside(there, zone, tabs, size)
+      TDock(from.Dock).Emptied(from)
+      self.Main().Save()
+
+    // Gives a panel a window of its own
+    func TearOff(t: TTab; x, y: Double)
+      var from := t.Home
+      var win := self.Window
+      if (from.Count = 1) and (self.Home != nil) and (Pointer(self.FRoot) = Pointer(from)) then // it has one already: move that
+        var sx, sy: Double
+        if win.ToScreen(x, y, sx, sy) then win.MoveTo(sx - 60, sy - 12)
+        return
+      var w := Max(180.0, t.Content.Width)
+      var h := Max(120.0, t.Content.Height) + 34
+      from.TakeTab(t)
+      var tabs := self.NewStack()
+      tabs.PutTab(0, t)
+      tabs.Pick(t, True)
+      var sx, sy: Double
+      self.Main().OpenAway(tabs, w, h, win.ToScreen(x, y, sx, sy), sx - 60, sy - 12)
+      TDock(from.Dock).Emptied(from)
+      self.Main().Save()
+
+    func OpenAway(root: TWidget; w, h: Double; placed: Bool; x, y: Double)
+      var title := ''
+      var list: array of TWidget
+      self.Stacks(root, list)
+      if (list.Len() > 0) and (TTabs(list[0]).ActiveTab != nil) then title := TTabs(list[0]).ActiveTab.Caption
+      var dock := new TDock()
+      dock.Home := Pointer(self)
+      dock.SetRoot(root)
+      for var k in list do TTabs(k).Dock := Pointer(dock)
+      var win := ToolWindow(title, w, h, self.Window)
+      win.Content(dock)
+      win.OnClose(lambda(): Bool
+        self.TakeBack(dock)
+        return True)
+      self.FAway.Append(win)
+      if placed then win.PlaceAt(x, y)
+      if self.Window.IsOpen then win.Start()
+
+    // The window of a panel is closed: its panels are hidden, and can be shown again
+    func TakeBack(dock: TDock)
+      var list: array of TWidget
+      dock.Stacks(dock.FRoot, list)
+      for var w in list do
+        var tabs := TTabs(w)
+        while tabs.Count > 0 do
+          var t := tabs.Tabs[0]
+          tabs.TakeTab(t)
+          t.Tabs := nil
+      for(var i := self.FAway.High(); i >= 0; i -= 1) do
+        if Pointer(self.FAway[i]) = Pointer(dock.Window) then self.FAway.Delete(i)
+      self.Save()
+
+    // -- keeping it -----------------------------------------------------------------
+
+    // Keeps the places of the panels in this file, from one run to the next
+    func Remember(path: String): TDock
+      self.FFile := path
+      if FileExists(path) then
+        try
+          self.Layout := ReadFile(path)
+        except on e: Exception do
+          pass // a file that is broken is not worth more than the usual layout
+      return self
+
+    func Save()
+      if self.FFile != '' then WriteFile(self.FFile, self.Layout)
+
+    // As a line of text
+    property Layout(): String
+      Result := self.Describe_(self.FRoot)
+      for var d in self.Docks() do
+        if Pointer(d) = Pointer(self) then continue
+        var w := d.Window
+        var x, y: Double
+        w.ToScreen(0, 0, x, y)
+        Result += Chr(10) + Round(x).ToStr() + ',' + Round(y).ToStr() + ',' + Round(w.Width).ToStr() + ',' + Round(w.Height).ToStr() + ',' + self.Describe_(d.FRoot)
+
+    func Describe_(w: TWidget): String
+      if w = nil then return '-'
+      if Pointer(w) = Pointer(self.FCenter) then return '*'
+      if w is TSplit then
+        var s := TSplit(w)
+        Result := if(s.Sideways) 'h(' else 'v('
+        var r := s.Inner
+        var sizes := if((r.w > 0) and (r.h > 0)) s.Shares(if(s.Sideways) r.w else r.h) else s.Sizes
+        for(var i := 0; i < s.Parts.Len(); i += 1) do
+          if i > 0 then Result += ','
+          Result += (if(i = s.Rest) '0' else Round(sizes[i]).ToStr()) + ':' + self.Describe_(s.Parts[i])
+        return Result + ')'
+      var tabs := TTabs(w)
+      Result := '['
+      for(var i := 0; i < tabs.Count; i += 1) do
+        if i > 0 then Result += '|'
+        if Pointer(tabs.Tabs[i]) = Pointer(tabs.ActiveTab) then Result += '!'
+        Result += tabs.Tabs[i].Caption
+      Result += ']'
+
+    // Panels that the text does not name are where they are by default: hidden
+    property Layout(s: String)
+      self.Change(lambda()
+        var lines := SplitLines(s)
+        if (lines.Len() = 0) or (lines[0] = '') then return
+        var check := new TLayoutReader()
+        check.Text := lines[0]
+        check.Skip()  // raises something if it is not a layout
+        if check.At_ != lines[0].Len() then raise new Exception('This is not a layout of a dock: ' + lines[0])
+        for var t in self.FPanels do
+          if t.Tabs != nil then
+            t.Home.TakeTab(t)
+            t.Tabs := nil
+        if (self.FCenter != nil) and (self.FCenter.Parent != nil) then self.FCenter.Parent.Remove(self.FCenter)
+        if self.FRoot != nil then self.Remove(self.FRoot)
+        self.FRoot := nil
+        for var w in self.FAway[0..self.FAway.Len()] do w.Close()
+        self.FAway := []
+        var r := new TLayoutReader()
+        r.Text := lines[0]
+        self.SetRoot(self.Build(r))
+        if (self.FCenter != nil) and (self.FCenter.Parent = nil) then
+          if self.FRoot = nil then self.SetRoot(self.FCenter)
+          else self.Beside(self.FRoot, EZone.East, self.FCenter, 0)
+        for(var i := 1; i < lines.Len(); i += 1) do self.BuildAway(lines[i]))
+
+    func BuildAway(s: String)
+      var r := new TLayoutReader()
+      r.Text := s
+      var n: array of Int
+      for(var i := 0; i < 4; i += 1) do
+        n.Append(r.Number())
+        r.Expect(',')
+      var root := self.Build(r)
+      if root = nil then return
+      if (self.Window != nil) and self.Window.IsOpen then
+        self.OpenAway(root, n[2], n[3], True, n[0], n[1])
+      else // as soon as the window is there
+        self.After(1, lambda()
+          self.OpenAway(root, n[2], n[3], True, n[0], n[1]))
+
+    func Build(r: TLayoutReader): TWidget
+      if r.Took('-') then return nil
+      if r.Took('*') then return self.FCenter
+      if r.Took('[') then
+        var tabs := self.NewStack()
+        var active: TTab
+        while not r.Took(']') do
+          var now := r.Took('!')
+          var title := r.Name()
+          r.Took('|')
+          for var t in self.FPanels do
+            if (t.Caption = title) and (t.Tabs = nil) then
+              tabs.PutTab(tabs.Count, t)
+              if now then active := t
+        if tabs.Count = 0 then return nil
+        if active != nil then tabs.Pick(active, False)
+        elif tabs.ActiveTab = nil then tabs.Pick(tabs.Tabs[0], False)
+        return tabs
+      var sideways := r.Took('h')
+      if not sideways then r.Expect('v')
+      r.Expect('(')
+      var parts: array of TWidget
+      var sizes: array of Double
+      while not r.Took(')') do
+        var size := r.Number()
+        r.Expect(':')
+        var w := self.Build(r)
+        r.Took(',')
+        if w != nil then
+          parts.Append(w)
+          sizes.Append(size)
+      if parts.Len() = 0 then return nil
+      if parts.Len() = 1 then return parts[0]
+      var split := new TSplit(sideways, parts, sizes)
+      if split.Rest < 0 then split.Rest := 0
+      return split
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      return [Min(maxWidth, 600.0), 400.0]
+
+    @override
+    func Arrange()
+      var r := self.Inner
+      if self.FRoot != nil then self.FRoot.Place(r.x, r.y, r.w, r.h)
+
+    @override
+    func Forget()
+      if self.Home = nil then
+        self.Save()
+        for var w in self.FAway[0..self.FAway.Len()] do w.Close()
+      self.FAway   := []
+      self.FMark   := nil
+
+  TLayoutReader = class
+    var Text: String
+    var At_: Int
+
+    func Took(s: String): Bool
+      if (self.At_ < self.Text.Len()) and (Ord(self.Text[self.At_]) = Ord(s[0])) then
+        self.At_ += 1
+        return True
+      return False
+
+    func Expect(s: String)
+      if not self.Took(s) then raise new Exception('This is not a layout of a dock: ' + self.Text)
+
+    func Number(): Int
+      var start := self.At_
+      self.Took('-')
+      while (self.At_ < self.Text.Len()) and (self.Text[self.At_] in ['0'..'9']) do self.At_ += 1
+      return StrToInt(self.Text[start..self.At_], 0)
+
+    func Name(): String
+      var start := self.At_
+      while (self.At_ < self.Text.Len()) and not (self.Text[self.At_] in ['|', ']']) do self.At_ += 1
+      if self.At_ = self.Text.Len() then self.Expect(']')
+      return self.Text[start..self.At_]
+
+    // Goes over one part of a layout
+    func Skip()
+      if self.Took('-') or self.Took('*') then return
+      if self.Took('[') then
+        while not self.Took(']') do
+          self.Name()
+          self.Took('|')
+        return
+      if not self.Took('h') then self.Expect('v')
+      self.Expect('(')
+      while not self.Took(')') do
+        self.Number()
+        self.Expect(':')
+        self.Skip()
+        self.Took(',')
+
+func Tabs(): TTabs
+func Dock(): TDock
+// Parts next to each other with bars between them. A size of 0 takes what is left
+func Split(parts: array of TWidget; sizes: array of Double): TSplit
+// Below each other
+func SplitDown(parts: array of TWidget; sizes: array of Double): TSplit
+
+implementation
+{$hints off}
+{$jit max}
+
+func Tabs(): TTabs
+  return new TTabs()
+func Dock(): TDock
+  return new TDock()
+func Split(parts: array of TWidget; sizes: array of Double): TSplit
+  return new TSplit(True, parts, sizes)
+func SplitDown(parts: array of TWidget; sizes: array of Double): TSplit
+  return new TSplit(False, parts, sizes)

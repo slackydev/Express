@@ -1,0 +1,615 @@
+(*
+  Charts: lines, areas, bars and dots. The mouse shows the numbers.
+
+    Chart(['Mon', 'Tue', 'Wed']).Bars('Gold', [120.0, 80, 140]).Bars('Fish', [40.0, 90, 60]).Stacked()
+
+    var load := Chart().Line('CPU', []).Line('Memory', []).Between(0, 100).Keep(300).Limit('Too much', 90)
+    win.Every(500, lambda()
+      load.Push([cpu, memory]))
+
+  There is one scale at the left for all of it: two things that are not measured in
+  the same unit are two charts. The colours are $$chart-1 to $$chart-8 of the theme,
+  in this order, which people who are colour-blind can tell apart as well. A line of
+  a million points is no trouble: what falls on one pixel is drawn once.
+*)
+unit UIChart
+
+interface
+{$hints off}
+import 'system/ui/controls.xpr' as *
+{$jit max}
+
+type
+  ESeries     = enum(Line, Area, Bars, Dots)
+  TNumberText = lambda(Double): String
+
+  TSeries = class
+    var Name: String
+    var Kind: ESeries
+    var X, Y: array of Double   // X is for dots only
+    var Color: TColor           // 0 is the next one of the theme
+
+  TChartLimit = class
+    var Name: String
+    var Value: Double
+
+  TChart = class(TWidget)
+    var Series: array of TSeries
+    var Labels: array of String
+    private var FLimits: array of TChartLimit
+    private var FStacked, FBare, FFixed: Bool
+    private var FLow, FHigh, FStep: Double
+    private var FKeep, FGone: Int
+    private var FShowY, FShowX: TNumberText
+    private var FOver: Int               // the place that the mouse is at, or -1
+    private var FPlot: TRect
+    private var FSmall: TWidget
+    private var FEmpty: String
+
+    constructor Create(labels: array of String)
+      inherited('chart')
+      self.Labels := labels
+      self.FOver  := -1
+      self.Fill   := True
+      self.Role   := 'chart'
+      self.FSmall := new TWidget('chart-text')
+      self.Add(self.FSmall)
+
+    // -- what is in it ------------------------------------------------------------------
+
+    func AddSeries(name: String; kind: ESeries; x, y: array of Double): TChart
+      self.Change(lambda()
+        if self.Series.Len() = 8 then
+          raise new Exception('A chart shows 8 series at most: nobody can tell more colours apart')
+        var s := new TSeries()
+        s.Name := name
+        s.Kind := kind
+        s.X    := x
+        s.Y    := y
+        self.Series.Append(s)
+        self.Repaint())
+      return self
+
+    func Line(name: String; values: array of Double): TChart
+      return self.AddSeries(name, ESeries.Line, [], values)
+
+    // a line that is filled down to 0
+    func Area(name: String; values: array of Double): TChart
+      return self.AddSeries(name, ESeries.Area, [], values)
+
+    func Bars(name: String; values: array of Double): TChart
+      return self.AddSeries(name, ESeries.Bars, [], values)
+
+    func Dots(name: String; x, y: array of Double): TChart
+      return self.AddSeries(name, ESeries.Dots, x, y)
+
+    // Bars on top of each other, and not side by side
+    func Stacked(): TChart
+      self.FStacked := True
+      return self
+
+    // Without the numbers and the legend: a small one in a row of a list
+    func Bare(): TChart
+      self.FBare := True
+      return self
+
+    // The scale always goes from here to there. Without it, it fits what there is
+    func Between(least, most: Double): TChart
+      self.FFixed := True
+      self.FLow   := least
+      self.FHigh  := most
+      return self
+
+    // A line across all of it, for what should not be passed
+    func Limit(name: String; value: Double): TChart
+      var m := new TChartLimit()
+      m.Name  := name
+      m.Value := value
+      self.FLimits.Append(m)
+      return self
+
+    // How the numbers are written: lambda(v: Double): String .. '$' + ..
+    func ShowY(f: TNumberText): TChart
+      self.FShowY := f
+      return self
+
+    func ShowX(f: TNumberText): TChart
+      self.FShowX := f
+      return self
+
+    func WhenEmpty(s: String): TChart
+      self.FEmpty := s
+      return self
+
+    // Push takes the oldest out when there are more
+    func Keep(n: Int): TChart
+      self.FKeep := Max(2, n)
+      return self
+
+    // One more value for each series, from any thread
+    func Push(values: array of Double)
+      self.Post_(lambda()
+        for(var i := 0; i < Min(values.Len(), self.Series.Len()); i += 1) do
+          var s := self.Series[i]
+          s.Y.Append(values[i])
+          // in one go now and then, and not with each
+          if (self.FKeep > 0) and (s.Y.Len() >= self.FKeep * 2) then
+            var most := s.Y.Len() - self.FKeep
+            s.Y := s.Y[most..s.Y.Len()]
+            if i = 0 then self.FGone += most
+        self.Repaint())
+
+    func Post_(job: TUIJob)
+      if self.Window != nil then self.Window.Post(job)
+      else                       job()
+
+    // Other numbers for a series that is there
+    func SetValues(name: String; values: array of Double)
+      self.Change(lambda()
+        for var s in self.Series do
+          if s.Name = name then s.Y := values
+        self.Repaint())
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      if self.FBare then return [Min(maxWidth, 100.0), 24.0]
+      return [Min(maxWidth, 420.0), 220.0]
+
+    // -- numbers ---------------------------------------------------------------------------
+
+    func First(s: TSeries): Int
+      return if(self.FKeep > 0) Max(0, s.Y.Len() - self.FKeep) else 0
+
+    func Points(): Int
+      Result := self.Labels.Len()
+      for var s in self.Series do
+        if s.Kind != ESeries.Dots then Result := Max(Result, s.Y.Len() - self.First(s))
+
+    func IsDots(): Bool
+      return (self.Series.Len() > 0) and (self.Series[0].Kind = ESeries.Dots)
+
+    func HasBars(): Bool
+      for var s in self.Series do
+        if s.Kind = ESeries.Bars then return True
+      return False
+
+    func Bounds(ref low, high: Double)
+      low  := 1e300
+      high := -1e300
+      if self.FFixed then
+        low  := self.FLow
+        high := self.FHigh
+        return
+      var ups, downs: array of Double
+      for var s in self.Series do
+        var from := self.First(s)
+        if (s.Kind = ESeries.Bars) or (s.Kind = ESeries.Area) then
+          low  := Min(low, 0.0)
+          high := Max(high, 0.0)
+        if (s.Kind = ESeries.Bars) and self.FStacked then
+          while ups.Len() < s.Y.Len() do
+            ups.Append(0.0)
+            downs.Append(0.0)
+          for(var i := from; i < s.Y.Len(); i += 1) do
+            if s.Y[i] >= 0 then ups[i] += s.Y[i]
+            else                downs[i] += s.Y[i]
+            high := Max(high, ups[i])
+            low  := Min(low, downs[i])
+        else
+          for(var i := from; i < s.Y.Len(); i += 1) do
+            var v := s.Y[i]
+            if v < low then low := v
+            if v > high then high := v
+      for var m in self.FLimits do
+        low  := Min(low, m.Value)
+        high := Max(high, m.Value)
+      if low > high then
+        low  := 0
+        high := 1
+      if low = high then
+        low  -= 1
+        high += 1
+      if not self.FBare then // up to round numbers
+        var step := RoundStep(high - low, self.Steps())
+        low  := Floor(low / step + 1e-9) * step
+        high := Ceil(high / step - 1e-9) * step
+
+    // so many lines through it
+    func Steps(): Int
+      return Max(2, Min(8, Trunc((self.Height - 50) / 40)))
+
+    // The colour behind it, for the rings around dots
+    func Behind(): TColor
+      var w: TWidget := self
+      while w != nil do
+        if Opacity(w.Shown.Back) >= 1 then return w.Shown.Back
+        w := w.Parent
+      return self.Color('bg')
+
+    func TextOfY(v: Double): String
+      if self.FShowY != nil then return self.FShowY(v)
+      return ShortNumber(v, self.FStep)
+
+    func TextOfX(i: Int): String
+      if (i >= 0) and (i < self.Labels.Len()) then return self.Labels[i]
+      if self.FShowX != nil then return self.FShowX(i + self.Skipped())
+      if self.Labels.Len() > 0 then return ''
+      return (i + self.Skipped()).ToStr()
+
+    // so many values are gone from the front by now
+    func Skipped(): Int
+      if self.Series.Len() = 0 then return 0
+      return self.FGone + self.First(self.Series[0])
+
+    func ColorOf(i: Int): TColor
+      if self.Series[i].Color != 0 then return self.Series[i].Color
+      return self.Color('chart-' + (i + 1).ToStr())
+
+    // -- painting ------------------------------------------------------------------------------
+
+    @override
+    func Paint(c: TCanvas)
+      var r := self.Inner
+      var small := self.FSmall.Look
+      var low, high: Double
+      self.Bounds(low, high)
+      var count := self.Points()
+      var dots  := self.IsDots()
+      var least, most: Double
+      if dots then self.BoundsX(least, most)
+      var plot := r
+      var line := c.TextSize('0', small.Font).h
+      if not self.FBare then
+        if self.Series.Len() > 1 then plot := self.PaintLegend(c, r, line)
+        // the numbers at the left, with lines through the chart
+        self.FStep := RoundStep(high - low, self.Steps())
+        var wide := 0.0
+        var first := Ceil(low / self.FStep - 1e-9) * self.FStep
+        for(var v := first; v <= high + self.FStep * 1e-6; v += self.FStep) do
+          wide := Max(wide, c.TextSize(self.TextOfY(v), small.Font).w)
+        plot.x += Ceil(wide) + 10
+        plot.w -= Ceil(wide) + 10
+        plot.y += Ceil(line / 2)
+        plot.h -= Ceil(line / 2) + line + 8
+        if (plot.w < 10) or (plot.h < 10) then return
+        for(var v := first; v <= high + self.FStep * 1e-6; v += self.FStep) do
+          var y := Round(plot.y + plot.h * (high - v) / (high - low))
+          var s := self.TextOfY(v)
+          c.Rect(plot.x, y, plot.w, 1, self.Color('chart-line'))
+          c.Text(plot.x - 10 - c.TextSize(s, small.Font).w, y - line / 2, s, small.Color, small.Font)
+        if dots then self.PaintRulerX(c, plot, least, most, line)
+        else         self.PaintLabels(c, plot, count, line)
+      self.FPlot := plot
+      if (count = 0) and not dots then
+        var s := if(self.FEmpty != '') self.FEmpty else 'No numbers yet'
+        if not self.FBare then
+          c.Text(plot.x + (plot.w - c.TextSize(s, small.Font).w) / 2, plot.y + plot.h / 2 - line / 2, s, small.Color, small.Font)
+        return
+
+      c.Save()
+      c.Clip(plot.x - 6, plot.y - 6, plot.w + 12, plot.h + 12)
+      if self.FOver >= 0 then
+        if self.HasBars() then
+          var slot := plot.w / Max(1, count)
+          c.Rect(plot.x + self.FOver * slot, plot.y, slot, plot.h, Fade(self.Color('text'), 0.05))
+        elif not dots then
+          c.Rect(Round(self.XOf(self.FOver, count)), plot.y, 1, plot.h, small.Color)
+      self.PaintBars(c, plot, low, high, count)
+      for var m in self.FLimits do
+        var y := Round(plot.y + plot.h * (high - m.Value) / (high - low))
+        var x := plot.x
+        while x < plot.x + plot.w do
+          c.Rect(x, y - 0.5, Min(6.0, plot.x + plot.w - x), 1.5, small.Color)
+          x += 10
+      for(var i := 0; i < self.Series.Len(); i += 1) do
+        var s := self.Series[i]
+        var color := self.ColorOf(i)
+        if s.Kind = ESeries.Dots then
+          for(var k := 0; k < Min(s.X.Len(), s.Y.Len()); k += 1) do
+            var x := plot.x + plot.w * (s.X[k] - least) / (most - least)
+            var y := plot.y + plot.h * (high - s.Y[k]) / (high - low)
+            c.Circle(x, y, 5, color, self.Behind(), 1)
+        elif s.Kind != ESeries.Bars then
+          self.PaintLine_(c, plot, low, high, count, s, color)
+      c.Restore()
+      if self.FBare then return
+      for var m in self.FLimits do
+        var text := m.Name + ' ' + self.TextOfY(m.Value)
+        var y := Round(plot.y + plot.h * (high - m.Value) / (high - low))
+        c.Text(plot.x + plot.w - c.TextSize(text, small.Font).w - 4, if(y - line - 3 < plot.y) y + 3 else y - line - 3, text, small.Color, small.Font)
+      if (self.FOver >= 0) and not dots then self.PaintNumbers(c, plot, low, high, count, line)
+
+    // Where value i is, from left to right
+    func XOf(i, count: Int): Double
+      var p := self.FPlot
+      if self.HasBars() then return p.x + p.w * (i + 0.5) / Max(1, count)
+      return p.x + p.w * i / Max(1, count - 1)
+
+    func PaintLegend(c: TCanvas; r: TRect; line: Double): TRect
+      var look := self.FSmall.Look
+      var x := r.x
+      var y := r.y
+      for(var i := 0; i < self.Series.Len(); i += 1) do
+        var w := 16 + c.TextSize(self.Series[i].Name, look.Font).w
+        if (x > r.x) and (x + w > r.x + r.w) then
+          x := r.x
+          y += line + 4
+        if self.Series[i].Kind = ESeries.Line then c.RoundRect(x, y + line / 2 - 1.5, 10, 3, 1.5, self.ColorOf(i))
+        else                                       c.RoundRect(x, y + line / 2 - 5, 10, 10, 3, self.ColorOf(i))
+        c.Text(x + 16, y, self.Series[i].Name, self.Shown.Color, look.Font)
+        x += w + 18
+      y += line + 12
+      return [r.x, y, r.w, Max(0.0, r.y + r.h - y)]
+
+    func PaintLabels(c: TCanvas; plot: TRect; count: Int; line: Double)
+      if count = 0 then return
+      var look := self.FSmall.Look
+      self.FPlot := plot
+      var wide := 24.0
+      for(var i := 0; i < count; i += Max(1, count div 50)) do wide := Max(wide, c.TextSize(self.TextOfX(i), look.Font).w)
+      // so many that they do not touch
+      var each := Max(1, Trunc(RoundUp((wide + 14) * count / Max(1.0, plot.w))))
+      var skipped := if(self.Labels.Len() = 0) self.Skipped() else 0
+      for(var i := (each - skipped % each) % each; i < count; i += each) do
+        var s := self.TextOfX(i)
+        var w := c.TextSize(s, look.Font).w
+        var x := self.XOf(i, count) - w / 2
+        c.Text(Max(plot.x - 4, Min(plot.x + plot.w - w + 4, x)), plot.y + plot.h + 8, s, look.Color, look.Font)
+
+    func BoundsX(ref least, most: Double)
+      least := 1e300
+      most  := -1e300
+      for var s in self.Series do
+        for var x in s.X do
+          least := Min(least, x)
+          most  := Max(most, x)
+      if least >= most then
+        least := (if(least > most) 0.0 else least) - 1
+        most  := least + 2
+      var step := RoundStep(most - least, 6)
+      least := Floor(least / step + 1e-9) * step
+      most  := Ceil(most / step - 1e-9) * step
+
+    func PaintRulerX(c: TCanvas; plot: TRect; least, most, line: Double)
+      var look := self.FSmall.Look
+      var step := RoundStep(most - least, Max(2, Trunc(plot.w / 80)))
+      for(var v := Ceil(least / step - 1e-9) * step; v <= most + step * 1e-6; v += step) do
+        var s := if(self.FShowX != nil) self.FShowX(v) else ShortNumber(v, step)
+        var w := c.TextSize(s, look.Font).w
+        c.Text(Max(plot.x - 4, Min(plot.x + plot.w - w + 4, plot.x + plot.w * (v - least) / (most - least) - w / 2)), plot.y + plot.h + 8, s, look.Color, look.Font)
+
+    func PaintBars(c: TCanvas; plot: TRect; low, high: Double; count: Int)
+      var bars: array of Int
+      for(var i := 0; i < self.Series.Len(); i += 1) do
+        if self.Series[i].Kind = ESeries.Bars then bars.Append(i)
+      if (bars.Len() = 0) or (count = 0) then return
+      var slot := plot.w / count
+      var side := if(self.FStacked) 1 else bars.Len()
+      var wide := Max(1.0, Min(24.0, Floor((slot * 0.8 - (side - 1) * 2) / side)))
+      var zero := plot.y + plot.h * (high - Max(low, Min(high, 0.0))) / (high - low)
+      for(var k := 0; k < count; k += 1) do
+        var x := plot.x + k * slot + (slot - side * wide - (side - 1) * 2) / 2
+        var up, down: Double
+        for(var b := 0; b < bars.Len(); b += 1) do
+          var s := self.Series[bars[b]]
+          var i := k + self.First(s)
+          if i >= s.Y.Len() then continue
+          var v := s.Y[i]
+          var from := if(not self.FStacked) 0.0 else if(v >= 0) up else down
+          var y1 := plot.y + plot.h * (high - from) / (high - low)
+          var y2 := plot.y + plot.h * (high - from - v) / (high - low)
+          if self.FStacked then
+            if v >= 0 then up += v
+            else           down += v
+            // a gap between two parts, and not a line around them
+            if (from != 0) and (Abs(y1 - y2) > 4) then y1 += if(v >= 0) -2 else 2
+          var last := (not self.FStacked) or (b = bars.High())
+          PaintBar(c, x + (if(self.FStacked) 0.0 else b * (wide + 2)), y1, y2, wide, if(last) 4.0 else 0.0, self.ColorOf(bars[b]))
+      if low < 0 then c.Rect(plot.x, Round(zero), plot.w, 1, self.FSmall.Look.Color)
+
+    func PaintLine_(c: TCanvas; plot: TRect; low, high: Double; count: Int; s: TSeries; color: TColor)
+      self.FPlot := plot
+      var from := self.First(s)
+      var n := s.Y.Len() - from
+      if n = 0 then return
+      var p := new TPath()
+      var area := new TPath()
+      var zero := plot.y + plot.h * (high - Max(low, Min(high, 0.0))) / (high - low)
+      var tall := plot.h / (high - low)
+      var wide := Trunc(plot.w * self.PixelScale)
+      if s.Kind = ESeries.Area then area.MoveTo(self.XOf(0, count), zero)
+      var add := lambda(x, y: Double; first: Bool)
+        if first then p.MoveTo(x, y)
+        else          p.LineTo(x, y)
+        if s.Kind = ESeries.Area then area.LineTo(x, y)
+      if n <= wide * 3 then
+        for(var i := 0; i < n; i += 1) do add(self.XOf(i, count), plot.y + (high - s.Y[from + i]) * tall, i = 0)
+      else // for each pixel: how it comes in, its lowest, its highest, and how it leaves
+        var i := 0
+        var values := s.Y
+        for(var x := 0; x < wide; x += 1) do
+          var till := Min(n, ((x + 1) * count) div wide)
+          if till <= i then continue
+          var least := values[from + i]
+          var most  := least
+          for(var k := i + 1; k < till; k += 1) do
+            var v := values[from + k]
+            if v < least then least := v
+            if v > most then  most := v
+          var at_ := plot.x + (x + 0.5) * plot.w / wide
+          add(at_, plot.y + (high - least) * tall, x = 0)
+          if most > least then add(at_, plot.y + (high - most) * tall, False)
+          i := till
+      if s.Kind = ESeries.Area then
+        area.LineTo(self.XOf(n - 1, count), zero).Close()
+        c.Path(area, Fade(color, 0.12))
+      if n = 1 then c.Circle(self.XOf(0, count), plot.y + (high - s.Y[from]) * tall, 4, color)
+      else          c.Path(p, NO_COLOR, color, if(self.FBare) 1.5 else 2)
+
+    // What the mouse is at: a dot on each line, and a box with all numbers
+    func PaintNumbers(c: TCanvas; plot: TRect; low, high: Double; count: Int; line: Double)
+      var look := self.FSmall.Look
+      var at_ := Min(self.FOver, count - 1)
+      if at_ < 0 then return
+      var x := self.XOf(at_, count)
+      var head := self.TextOfX(at_)
+      var names, numbers: array of String
+      var colors: array of TColor
+      for(var i := 0; i < self.Series.Len(); i += 1) do
+        var s := self.Series[i]
+        var k := at_ + self.First(s)
+        if k >= s.Y.Len() then continue
+        names.Append(s.Name)
+        numbers.Append(if(self.FShowY != nil) self.FShowY(s.Y[k]) else ShortNumber(s.Y[k], self.FStep / 100))
+        colors.Append(self.ColorOf(i))
+        if s.Kind != ESeries.Bars then
+          c.Circle(x, plot.y + plot.h * (high - s.Y[k]) / (high - low), 4, self.ColorOf(i), self.Behind(), 2)
+      if names.Len() = 0 then return
+      var wide := c.TextSize(head, look.Font).w
+      var numberW := 0.0
+      for var s in numbers do numberW := Max(numberW, c.TextSize(s, look.Font).w)
+      for var s in names do wide := Max(wide, 16 + c.TextSize(s, look.Font).w + 18 + numberW)
+      var w := Ceil(wide) + 20
+      var h := (names.Len() + 1) * (line + 4) + 12
+      var left := x + 14
+      if left + w > plot.x + plot.w then left := x - 14 - w
+      left := Max(plot.x, left)
+      var top := Max(plot.y, Min(plot.y + plot.h - h, self.Mouse.y - h / 2))
+      c.Shadow(left, top + 3, w, h, 6, 10, self.Color('shade'))
+      c.RoundRect(left, top, w, h, 6, self.Color('panel'), self.Color('line'))
+      c.Text(left + 10, top + 8, head, look.Color, look.Font)
+      for(var i := 0; i < names.Len(); i += 1) do
+        var y := top + 8 + (i + 1) * (line + 4)
+        c.RoundRect(left + 10, y + line / 2 - 5, 10, 10, 3, colors[i])
+        c.Text(left + 26, y, names[i], look.Color, look.Font)
+        c.Text(left + w - 10 - c.TextSize(numbers[i], look.Font).w, y, numbers[i], self.Shown.Color, look.Font)
+
+    // -- input ------------------------------------------------------------------------------------
+
+    @override
+    func Input(e: TInputEvent)
+      var now := self.FOver
+      if e.Kind = EEvent.MouseLeave then
+        now := -1
+      elif e.Kind = EEvent.MouseMove then
+        var p := self.FPlot
+        var count := self.Points()
+        now := -1
+        if (count > 0) and (p.w > 0) and (e.Pos.x >= p.x - 8) and (e.Pos.x < p.x + p.w + 8) and not (self.IsDots() or self.FBare) then
+          if self.HasBars() then now := Trunc((e.Pos.x - p.x) / p.w * count)
+          else                   now := Round((e.Pos.x - p.x) / p.w * (count - 1))
+          now := Max(0, Min(count - 1, now))
+          self.Repaint()
+      if now != self.FOver then
+        self.FOver := now
+        self.Repaint()
+
+    // All numbers as rows, for a spreadsheet
+    func AsText(): String
+      var tab := Chr(9) + ''
+      for var s in self.Series do Result += tab + s.Name
+      Result += Chr(10)
+      if self.IsDots() then
+        for var s in self.Series do
+          for(var i := 0; i < Min(s.X.Len(), s.Y.Len()); i += 1) do
+            Result += s.Name + tab + s.X[i].ToStr() + tab + s.Y[i].ToStr() + Chr(10)
+        return
+      for(var i := 0; i < self.Points(); i += 1) do
+        Result += self.TextOfX(i)
+        for var s in self.Series do
+          var k := i + self.First(s)
+          Result += tab + (if(k < s.Y.Len()) s.Y[k].ToStr() else '')
+        Result += Chr(10)
+
+    @override
+    func MenuAt(x, y: Double): array of TCommand
+      Result := inherited(x, y)
+      if (Result.Len() = 0) and not self.FBare then
+        Result.Append(Command('Copy the numbers', lambda()
+          Clipboard(self.AsText())))
+
+    @override
+    func Forget()
+      inherited()
+      self.FShowX := nil
+      self.FShowY := nil
+
+func Chart(labels: array of String = []): TChart
+
+// 1, 2, 2.5 or 5 with zeros: about so many steps for this much
+func RoundStep(range: Double; steps: Int): Double
+// 1200000 as 1.2M, with as many digits as steps of this size need
+func ShortNumber(v, step: Double): String
+func RoundUp(v: Double): Double
+func PaintBar(c: TCanvas; x, from, to_, w, radius: Double; color: TColor)
+
+implementation
+{$hints off}
+{$jit max}
+
+func Chart(labels: array of String = []): TChart
+  return new TChart(labels)
+
+func RoundStep(range: Double; steps: Int): Double
+  var raw := range / Max(1, steps)
+  if raw <= 0 then return 1.0
+  Result := 1.0
+  while Result > raw do Result := Result / 10
+  while Result * 10 <= raw do Result := Result * 10
+  if raw > Result * 5 then     return Result * 10
+  if raw > Result * 2.5 then   return Result * 5
+  if raw > Result * 2 then     return Result * 2.5
+  if raw > Result then         return Result * 2
+
+func RoundUp(v: Double): Double
+  if v <= 1 then return 1.0
+  return Ceil(RoundStep(v, 1))
+
+func ShortNumber(v, step: Double): String
+  var size := Max(Abs(v), Abs(step))
+  var by := 1.0
+  var mark := ''
+  if size >= 1e9 then
+    by   := 1e9
+    mark := 'B'
+  elif size >= 1e6 then
+    by   := 1e6
+    mark := 'M'
+  elif size >= 1e4 then
+    by   := 1e3
+    mark := 'K'
+  if v = 0 then return '0'
+  v    := v / by
+  step := Abs(step) / by
+  var digits := 0
+  while (digits < 6) and (Abs(step - Round(step)) > 1e-6 * step) do
+    step := step * 10
+    digits += 1
+  var tens := 1
+  for(var i := 0; i < digits; i += 1) do tens := tens * 10
+  var n := Round(Abs(v) * tens)
+  Result := (n div tens).ToStr()
+  var part := (n % tens + tens).ToStr()
+  part := part[1..part.Len()]
+  while (part != '') and (part[part.High()] in ['0']) do part := part[0..part.High()]
+  if part != '' then Result += '.' + part
+  if (v < 0) and (n > 0) then Result := '-' + Result
+  Result += mark
+
+// Round at the end of the value, straight where it starts
+func PaintBar(c: TCanvas; x, from, to_, w, radius: Double; color: TColor)
+  var h := Abs(from - to_)
+  if h < 0.3 then return
+  radius := Min(radius, Min(h, w / 2))
+  if radius < 1 then
+    c.Rect(x, Min(from, to_), w, h, color)
+    return
+  var s := if(to_ < from) 1.0 else -1.0
+  var k := radius * 0.448
+  var p := new TPath()
+  p.MoveTo(x, from).LineTo(x, to_ + s * radius)
+  p.CurveTo(x, to_ + s * k, x + k, to_, x + radius, to_)
+  p.LineTo(x + w - radius, to_)
+  p.CurveTo(x + w - k, to_, x + w, to_ + s * k, x + w, to_ + s * radius)
+  p.LineTo(x + w, from).Close()
+  c.Path(p, color)

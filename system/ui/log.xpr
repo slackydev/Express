@@ -1,0 +1,118 @@
+(*
+  A log: lines that come in from any thread, each with a name of the theme. It
+  follows the last one until the user scrolls up, and text in it can be copied.
+
+    log := Log().MaxLines(100000)
+    log.Post('Started')                    // from any thread
+    log.Post('No such file', 'error')
+*)
+unit UILog
+
+interface
+{$hints off}
+import 'system/ui/text.xpr' as *
+{$jit max}
+
+type
+  TLog = class(TTextView)
+    private var FNames: array of String     // one for each line
+    private var FMost: Int
+    private var FNew, FNewNames: array of String
+    private var FTold: Bool
+    private var FLock: TCriticalSection
+    private var FFollows: Bool
+    private var FAdding: Bool
+
+    constructor Create()
+      inherited('log')
+      self.ReadOnly := True
+      self.BarX     := True
+      self.FMost    := 100000
+      self.FFollows := True
+      self.Role     := 'log'
+      self.FLock    := self.FLock.Create()
+
+    // The oldest go when there are more
+    func MaxLines(n: Int): TLog
+      self.FMost := Max(1, n)
+      return self
+
+    // Long lines go on in the next one
+    func Wrapped(): TLog
+      self.Wrap := True
+      return self
+
+    // From any thread, and it does not wait. All lines of a frame are shown at once
+    func Post(s: String; name: String = '')
+      self.FLock.Lock()
+      self.FNew.Append(s)
+      self.FNewNames.Append(name)
+      // nobody can read more than the last ones: a flood does not fill the memory
+      if self.FNew.Len() > self.FMost * 2 then
+        self.FNew      := self.FNew[self.FMost..self.FNew.Len()]
+        self.FNewNames := self.FNewNames[self.FMost..self.FNewNames.Len()]
+      var told := self.FTold
+      self.FTold := True
+      self.FLock.Unlock()
+      if not told then PostUI(addr(self.Take_))
+
+    func Take_()
+      self.FLock.Lock()
+      var lines := self.FNew
+      var names := self.FNewNames
+      self.FNew      := []
+      self.FNewNames := []
+      self.FTold     := False
+      self.FLock.Unlock()
+      if lines.Len() = 0 then return
+      var all: array of String
+      for(var i := 0; i < lines.Len(); i += 1) do // a line can be several
+        var parts := SplitLines(lines[i])
+        all += parts
+        for(var k := 0; k < parts.Len(); k += 1) do self.FNames.Append(names[i])
+      var d := self.Document
+      var empty := (d.Count = 1) and (d.Lines[0] = '')
+      var last := d.Count - 1
+      var stop: TPos := [last, d.Lines[last].Len()]
+      var text := JoinLines(all, Chr(10) + '')
+      var follow := self.FFollows
+      self.FAdding := True
+      d.Replace(stop, stop, if(empty) text else Chr(10) + text)
+      if d.Count > self.FMost + self.FMost div 10 then // not one by one
+        var many := d.Count - self.FMost
+        d.Replace([0, 0], [many, 0], '')
+        self.FNames := self.FNames[many..self.FNames.Len()]
+      d.ForgetUndo()
+      self.FAdding := False
+      self.Prepare_()
+      if follow then
+        self.FFollows := True
+        self.ScrollTo(self.ScrollX, 1e12)
+
+    func Prepare_()
+      if self.Stage != nil then self.Stage.Prepare()
+
+    func Clear()
+      self.Change(lambda()
+        self.FNames := []
+        self.Document.Text := ''
+        self.Document.ForgetUndo()
+        self.FFollows := True)
+
+    @override
+    func Moved()
+      inherited()
+      if not self.FAdding then self.FFollows := self.ScrollY + self.View.h >= self.ExtentY - 4
+
+    @override
+    func SpansOf(index: Int; line: String; state: Int; spans: TSpans): Int
+      if (index < self.FNames.Len()) and (self.FNames[index] != '') then spans.Add(0, line.Len(), self.FNames[index])
+      return 0
+
+func Log(): TLog
+
+implementation
+{$hints off}
+
+func Log(): TLog
+  return new TLog()

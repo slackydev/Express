@@ -59,9 +59,16 @@ type
 
 var
   Job: TJob;
+  Running: Int32; // set by the script
 
+// The first statement of the script tells that it runs. Before that the JIT takes its
+// time, which is longer on a slow machine
 procedure TStopper.Execute();
+var
+  From: QWord;
 begin
+  From := GetTickCount64();
+  while (Running = 0) and (GetTickCount64() - From < LIMIT) do Sleep(5);
   Sleep(500);
   Script.Stop();
 end;
@@ -165,6 +172,9 @@ begin
     Exit;
   end;
   RunFile('test_ui_canvas.xpr');
+  RunFile('test_ui_document.xpr');
+  RunFile('test_ui_widget.xpr');
+  RunFile('test_ui_parts.xpr');
   {$IFDEF LINUX}
   if GetEnvironmentVariable('DISPLAY') = '' then
   begin
@@ -181,12 +191,15 @@ begin
     Job.Code := '{$hints off}' + LineEnding +
                 'import ''system/ui.xpr'' as *' + LineEnding +
                 'var state: Int32 = 1' + LineEnding +
+                'var running: ^Int32 := Pointer(PtrInt(' + IntToStr(PtrInt(@Running)) + '))' + LineEnding +
+                'running^ := 1' + LineEnding +
                 'var win := Window(''Stop'', 200, 100)' + LineEnding +
                 STOPS[i].Code + LineEnding +
                 'state := 2'; // the script ends before this
+    Running := 0;
     Start := GetTickCount64();
     Run();
-    if (Job.Error = '') and (Job.State = 1) and (GetTickCount64() - Start < LIMIT) then
+    if (Job.Error = '') and (Job.State = 1) and (GetTickCount64() - Start < 2 * LIMIT) then
       WriteLn('ok   stop: ', STOPS[i].Name)
     else
     begin

@@ -1,0 +1,132 @@
+// The text engine without a window: lines, undo, marks, characters
+import 'system/ui/document.xpr' as *
+
+var dt_failed := 0
+func dt_check(ok: Bool; what: String)
+  ref dt_failed
+  if ok then
+    print 'passed:', what
+  else
+    dt_failed += 1
+    print 'FAILED:', what
+
+const NL: String := Chr(10) + ''
+
+func dt_mark(a, b: TPos; name: String): TMark
+  Result := new TMark()
+  Result.Start := a
+  Result.Stop  := b
+  Result.Name  := NameId(name)
+
+func dt_edits()
+  ref NL
+  var d := new TDocument('one' + NL + 'two' + NL + 'three')
+  dt_check((d.Count = 3) and (d.Lines[1] = 'two') and not d.Modified, 'lines')
+  var p := d.Replace([1, 1], [1, 2], 'X' + NL + 'Y')
+  dt_check((d.Text = 'one' + NL + 'tX' + NL + 'Yo' + NL + 'three') and (p.line = 2) and (p.col = 1), 'two lines for a part of one')
+  p := d.Replace([0, 3], [3, 0], '-')
+  dt_check((d.Text = 'one-three') and (p.line = 0) and (p.col = 4), 'three line ends gone')
+  d.Undo()
+  dt_check(d.Text = 'one' + NL + 'tX' + NL + 'Yo' + NL + 'three', 'undo')
+  d.Undo()
+  dt_check((d.Text = 'one' + NL + 'two' + NL + 'three') and (not d.CanUndo) and not d.Modified, 'and again')
+  d.Redo()
+  d.Redo()
+  dt_check((d.Text = 'one-three') and not d.CanRedo, 'redo')
+  d.Undo()
+  d.Replace([0, 0], [0, 0], 'a')
+  dt_check(not d.CanRedo, 'a change ends what can be redone')
+  d.Load('a' + Chr(13) + NL + 'b' + Chr(13) + NL)
+  dt_check((d.Count = 3) and (d.ForFile() = 'a' + Chr(13) + NL + 'b' + Chr(13) + NL) and (d.Text = 'a' + NL + 'b' + NL), 'the line ends of a file are kept')
+
+  // typing is one step
+  d.Load('')
+  var carets: array of TCaret
+  carets.SetLen(1)
+  for(var i := 0; i < 3; i += 1) do
+    d.BeginEdit(carets, 1, i * 100)
+    carets[0].pos    := d.Replace(carets[0].pos, carets[0].pos, 'x')
+    carets[0].anchor := carets[0].pos
+    d.EndEdit(carets[0..1])
+  d.BeginEdit(carets, 1, 9000)
+  d.Replace([0, 3], [0, 3], 'y')
+  d.EndEdit(carets[0..1])
+  d.Undo()
+  dt_check(d.Text = 'xxx', 'after a pause it is another step')
+  var back := d.Undo()
+  dt_check((d.Text = '') and (back.Len() = 1) and (back[0].pos.col = 0), 'letters typed soon after each other are one')
+
+func dt_many()
+  // against a plain list of strings, with changes that hop around
+  ref NL
+  var d := new TDocument('')
+  var plain := ['']
+  var seed := 12345
+  for(var round := 0; round < 400; round += 1) do
+    seed := (seed * 1103515245 + 12345) and $7FFFFFFF
+    var a := (seed shr 4) % plain.Len()
+    seed := (seed * 1103515245 + 12345) and $7FFFFFFF
+    var b := Min(plain.High(), a + (seed shr 4) % 6)
+    seed := (seed * 1103515245 + 12345) and $7FFFFFFF
+    var n := (seed shr 4) % 8
+    var parts: array of String
+    for(var i := 0; i <= n; i += 1) do parts.Append('l' + round.ToStr() + '.' + i.ToStr())
+    d.Replace([a, 0], [b, plain[b].Len()], JoinLines(parts, NL))
+    var next := plain[0..a]
+    next += parts
+    if b < plain.High() then next += plain[b + 1..plain.Len()]
+    plain := next
+  dt_check(d.Text = JoinLines(plain, NL), 'four hundred changes')
+  while d.CanUndo do d.Undo()
+  dt_check(d.Text = '', 'and all of them undone')
+
+func dt_marks()
+  ref NL
+  var d := new TDocument('one two' + NL + 'three')
+  d.SetMarks('a', [dt_mark([0, 4], [0, 7], 'error'), dt_mark([1, 0], [1, 5], 'error')])
+  d.SetMarks('b', [dt_mark([0, 0], [0, 3], 'hit')])
+  d.Replace([0, 4], [0, 4], 'xx')
+  dt_check((d.Marks[0].Start.col = 6) and (d.Marks[0].Stop.col = 9), 'typing before a mark moves it')
+  d.Replace([0, 9], [0, 9], 'yy')
+  dt_check(d.Marks[0].Stop.col = 9, 'after it does not')
+  d.Replace([0, 7], [0, 7], NL)
+  dt_check((d.Marks[0].Start.line = 0) and (d.Marks[0].Stop.line = 1) and (d.Marks[0].Stop.col = 2) and (d.Marks[1].Start.line = 2), 'a new line in it')
+  d.Replace([2, 0], [2, 5], '')
+  dt_check(d.Marks.Len() = 2, 'without its text it is gone')
+  d.SetMarks('b', [])
+  dt_check((d.Marks.Len() = 1) and (d.Marks[0].Group = 'a'), 'one group is replaced')
+
+func dt_chars()
+  dt_check((NextChar('aé', 1) = 3) and (PrevChar('aé', 3) = 1), 'two bytes')
+  var family := '👨‍👩‍👧'
+  dt_check((NextChar(family, 0) = family.Len()) and (PrevChar(family + 'x', family.Len()) = 0), 'a family is one')
+  var flags := '🇰🇪🇳🇴'
+  dt_check((NextChar(flags, 0) = 8) and (PrevChar(flags, 16) = 8), 'two flags')
+  var accent := 'e' + Chr($CC) + Chr($81) + 'x'
+  dt_check((NextChar(accent, 0) = 3) and (PrevChar(accent, 3) = 0), 'an accent of its own')
+  var s := 'foo.bar  := 12'
+  dt_check((NextWord(s, 0) = 3) and (NextWord(s, 3) = 4) and (NextWord(s, 4) = 9) and (PrevWord(s, 9) = 4) and (PrevWord(s, 4) = 3), 'words')
+  dt_check((FindIn('abcabd', 'abd', 0) = 3) and (FindIn('abc', 'x', 0) = -1), 'find')
+  var d := new TDocument('Foo' + Chr(10) + 'a foo')
+  var p: TPos
+  dt_check(d.Find('foo', [0, 1], False, p) and (p.line = 1) and (p.col = 2) and not d.Find('FOO', [0, 0], True, p), 'find in a document')
+
+func dt_heights()
+  var h := new THeights(1000, 10)
+  dt_check((h.Total = 10000) and (h.Row(55) = 5) and (h.Top(7) = 70), 'heights that are all the same')
+  h.Heights[300] := 30
+  h.Heights[2]   := 0
+  dt_check((h.Total = 10010) and (h.Top(301) = 3020) and (h.Row(3010) = 300) and (h.Row(20) = 3), 'and some that are not')
+  h.Splice(100, 10, 500)
+  dt_check((h.Count = 1490) and (h.Heights[790] = 30) and (h.Total = 14910), 'more rows')
+  h.Splice(0, 800, 0)
+  dt_check((h.Count = 690) and (h.Total = 6900) and (h.Row(1e9) = 689) and (h.Row(-5) = 0), 'fewer rows')
+
+dt_edits()
+dt_many()
+dt_marks()
+dt_chars()
+dt_heights()
+
+if dt_failed > 0 then raise new Exception(dt_failed.ToStr() + ' checks of documents failed')
+print 'test_ui_document done'

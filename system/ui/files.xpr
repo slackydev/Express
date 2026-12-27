@@ -1,0 +1,560 @@
+(*
+  Look through folders, and choose files.
+
+    var path := OpenFile('Open a script', 'Scripts|*.xpr;*.pas|All files|*')
+    if path != '' then ..
+
+  FileBrowser is what is in these dialogs, as a control for a window of your own.
+*)
+unit UIFiles
+
+interface
+{$hints off}
+import 'system/ui/table.xpr' as *
+import 'system/ui/tree.xpr' as *
+import 'system/ui/tabs.xpr' as *
+import 'system/ui/fields.xpr' as *
+import 'system/ui/controls.xpr' as *
+{$jit max}
+
+type
+  // An icon as a control
+  TIconMark = class(TWidget)
+    var Name: String
+
+    @override
+    constructor Create(name: String)
+      inherited('icon')
+      self.Name := name
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      return [16, 16]
+
+    @override
+    func Paint(c: TCanvas)
+      DrawIcon(c, self.Name, (self.Width - 14) / 2, (self.Height - 14) / 2, 14, self.Shown.Color)
+
+  // The folders on the way to this one, as buttons. A click behind them lets you type
+  TPathBar = class(TRow)
+    private var FPath: String
+    private var FGo: TPathProc
+    private var FField: TInput
+
+    constructor Create(go: TPathProc)
+      inherited([])
+      self.SetKind('path-bar')
+      self.FGo := go
+
+    property Path(): String
+      return self.FPath
+
+    property Path(s: String)
+      self.FPath := s
+      self.FField := nil
+      self.Clear()
+      var parts: array of String
+      var path := s
+      while True do
+        parts.Append(path)
+        var up := FolderOf(path)
+        if (up = path) or (up = '') then break
+        path := up
+      var first := Min(parts.High(), 5)
+      for(var i := first; i >= 0; i -= 1) do
+        if i < first then self.Add(new TIconMark('right'))
+        self.Add(self.Part(parts[i]))
+
+    func Part(path: String): TButton
+      var name := NameOfFile(path)
+      if name = '' then name := path
+      return Button(name).Style('path').OnClick(lambda()
+        self.FGo(path))
+
+    // A field with the whole path
+    func Edit()
+      self.Clear()
+      var f := Input(self.FPath).Grow()
+      f.OnEnter(lambda(s: String)
+        self.FGo(s))
+      f.Role := 'path'
+      self.FField := f
+      self.Add(f)
+      self.Stage.Prepare()
+      f.Focus()
+      f.SelectAll()
+
+    @override
+    func ChildBlur()
+      if (self.FField != nil) and not self.FField.Focused then self.Path := self.FPath
+
+    @override
+    func Input(e: TInputEvent)
+      if (e.Kind = EEvent.MouseDown) and (self.FField = nil) then
+        e.Handled := True
+        self.Edit()
+      elif (e.Kind = EEvent.KeyDown) and (e.Key = 'Escape') and (self.FField != nil) then
+        e.Handled := True
+        self.Path := self.FPath
+
+  // The files of a folder
+  TFileTable = class(TTable)
+    var Files: array of TFileInfo
+    var Root: String         // paths are shown from here on while searching
+
+    constructor Create()
+      inherited(['Name', 'Size', 'Changed'])
+      self.Column(1).Numbers := True
+      self.Column(1).Width   := 90
+      self.Column(2).Width   := 140
+      self.CanSort  := True
+      self.SortedBy := 0
+      self.Cells(0, lambda(row, col: Int): String
+        var f := self.Files[row]
+        switch col of
+          case 0: return if(self.Root = '') f.Name else f.Path[self.Root.Len()..f.Path.Len()]
+          case 1: return if(f.IsFolder) '' else SizeText(f.Size)
+        return FileDate(f.Time))
+      self.Icons(lambda(row: Int): String
+        var f := self.Files[row]
+        return if(f.IsFolder) 'folder' else IconOfFile(f.Name))
+      self.CellStyles(lambda(row, col: Int): String
+        return if((col > 0) or self.Files[row].IsHidden) 'muted' else '')
+
+    func Before(a, b: TFileInfo): Bool
+      if a.IsFolder != b.IsFolder then return a.IsFolder
+      var order := 0
+      switch self.SortedBy of
+        case 1: if a.Size != b.Size then order := if(a.Size < b.Size) -1 else 1
+        case 2: if a.Time != b.Time then order := if(a.Time < b.Time) -1 else 1
+      if order = 0 then order := NaturalOrder(a.Name, b.Name)
+      return if(self.SortedDown) order > 0 else order < 0
+
+    // Folders stay above the files
+    @override
+    func SortBy(col: Int; down: Bool = False)
+      self.SortedBy   := col
+      self.SortedDown := down
+      self.SetFiles(self.Files)
+
+    func SetFiles(list: array of TFileInfo)
+      var was := self.Picked_
+      var a := list[0..list.Len()]
+      self.SortPart(a, 0, a.High())
+      self.Files := a
+      self.SetCount(a.Len())
+      self.Repaint()
+      for(var i := 0; i < a.Len(); i += 1) do
+        if a[i].Path = was then self.Select(i)
+
+    property Picked_(): String
+      return if((self.Selected >= 0) and (self.Selected < self.Files.Len())) self.Files[self.Selected].Path else ''
+
+    func SortPart(ref a: array of TFileInfo; low, high: Int)
+      while low < high do
+        var mid := a[(low + high) div 2]
+        var i := low
+        var j := high
+        while i <= j do
+          while self.Before(a[i], mid) do i += 1
+          while self.Before(mid, a[j]) do j -= 1
+          if i <= j then
+            var t := a[i]
+            a[i] := a[j]
+            a[j] := t
+            i += 1
+            j -= 1
+        if j - low < high - i then
+          self.SortPart(a, low, j)
+          low := i
+        else
+          self.SortPart(a, i, high)
+          high := j
+
+  TFileBrowser = class(TColumn)
+    var Files: TFileTable
+    private var FBar: TPathBar
+    private var FFolder, FMask: String
+    private var FHiddenToo: Bool
+    private var FBack, FForth: array of String
+    private var FBackButton, FForthButton: TButton
+    private var FSearch: TInput
+    private var FFind: TFindFiles
+    private var FOpenFile, FPickFile, FMove: TPathProc
+    private var FAge: Int64
+    private var FPlaces: TTextList
+
+    constructor Create(folder: String; mask: String)
+      inherited([])
+      self.SetKind('file-browser')
+      self.FMask := mask
+      self.FBar  := new TPathBar(lambda(path: String)
+        self.Go(path))
+      self.FBar.Grow()
+      self.FBackButton := IconButton('arrow-left', 'Back').OnClick(lambda()
+        self.Back())
+      self.FForthButton := IconButton('arrow-right', 'Forward').OnClick(lambda()
+        self.Forth())
+      self.FSearch := Input().Hint('Search').Debounce(200)
+      self.FSearch.OnChange(lambda(s: String)
+        self.Search(s))
+      self.FSearch.Css('width: 170')
+      self.Add(Row([
+        self.FBackButton, self.FForthButton,
+        IconButton('arrow-up', 'The folder above').OnClick(lambda()
+          self.Up()),
+        self.FBar, self.FSearch]).Style('file-bar'))
+      var places := UsualPlaces()
+      var names: array of String
+      for var p in places do names.Append(p[0])
+      self.FPlaces := List(names).Icons(lambda(i: Int): String
+        return places[i][2])
+      self.FPlaces.OnPick(lambda(i: Int)
+        if i >= 0 then self.Go(places[i][1]))
+      self.Files := new TFileTable()
+      self.Files.WhenEmpty('This folder is empty')
+      self.Files.OnPick(lambda(i: Int)
+        if (i >= 0) and (self.FPickFile != nil) then self.FPickFile(self.Files.Files[i].Path))
+      self.Files.OnOpen(lambda(i: Int)
+        self.OpenRow(i))
+      self.Files.MenuFrom(lambda(): array of TCommand
+        return self.MenuOf())
+      self.Add(Split([self.FPlaces, self.Files], [160, 0]).Grow())
+      self.Go(folder)
+      self.Every(2000, addr(self.Check_))
+
+    // Gets the path when a file is opened: two clicks, or Enter
+    func OnOpen(f: TPathProc): TFileBrowser
+      self.FOpenFile := f
+      return self
+
+    // One was selected, a file or a folder
+    func OnPick(f: TPathProc): TFileBrowser
+      self.FPickFile := f
+      return self
+
+    // Another folder is shown
+    func OnMove(f: TPathProc): TFileBrowser
+      self.FMove := f
+      return self
+
+    property Folder(): String
+      return self.FFolder
+
+    property Mask(): String
+      return self.FMask
+
+    property Mask(s: String)
+      self.Change(lambda()
+        self.FMask := s
+        self.Reload())
+
+    property ShowHidden(): Bool
+      return self.FHiddenToo
+
+    property ShowHidden(yes: Bool)
+      self.Change(lambda()
+        self.FHiddenToo := yes
+        self.Reload())
+
+    // The paths that are selected
+    property Selection(): array of String
+      for var i in self.Files.Selection.Items() do Result.Append(self.Files.Files[i].Path)
+
+    // Goes to a folder, or to the folder of a file and selects it
+    func Go(path: String; keep: Bool = True)
+      self.Change(lambda()
+        var file := ''
+        if not FolderExists(path) then
+          if FileExists(path) then
+            file := path
+            path := FolderOf(path)
+          else
+            self.FBar.Path := self.FFolder
+            if self.Window != nil then self.Window.Toast('There is no folder ' + path, 'warning')
+            return
+        if (self.FFolder != '') and keep and (path != self.FFolder) then
+          self.FBack.Append(self.FFolder)
+          self.FForth := []
+        self.FFolder := path
+        self.FBar.Path := path
+        self.FBackButton.Enabled  := self.FBack.Len() > 0
+        self.FForthButton.Enabled := self.FForth.Len() > 0
+        if self.FSearch.Text != '' then self.FSearch.Text := ''
+        self.Reload()
+        self.Files.ScrollY := 0
+        if file != '' then self.Pick(file)
+        elif self.Files.Count > 0 then self.Files.Select(-1)
+        if self.FMove != nil then self.FMove(path))
+
+    func Pick(path: String)
+      for(var i := 0; i < self.Files.Count; i += 1) do
+        if self.Files.Files[i].Path = path then
+          self.Files.Select(i, True)
+          self.Files.ShowRow(i)
+
+    func Back()
+      if self.FBack.Len() = 0 then return
+      self.FForth.Append(self.FFolder)
+      var from := self.FFolder
+      self.Go(self.FBack.Pop(), False)
+      self.Pick(from)
+
+    func Forth()
+      if self.FForth.Len() = 0 then return
+      self.FBack.Append(self.FFolder)
+      self.Go(self.FForth.Pop(), False)
+
+    func Up()
+      var from := self.FFolder
+      var up := FolderOf(from)
+      if (up = '') or (up = from) then return
+      self.Go(up)
+      self.Pick(from)
+
+    func Reload()
+      if self.FFind != nil then self.FFind.Cancel()
+      self.FFind := nil
+      self.Files.Root := ''
+      self.FAge := AgeOf(self.FFolder)
+      var list: array of TFileInfo
+      for var f in ListFolder(self.FFolder, self.FHiddenToo) do
+        if f.IsFolder or FitsMask(f.Name, self.FMask) then list.Append(f)
+      self.Files.WhenEmpty('This folder is empty')
+      self.Files.SetFiles(list)
+
+    func Check_()
+      if (self.FFind = nil) and (AgeOf(self.FFolder) != self.FAge) then self.Reload()
+
+    // Files with this in their name, from here and all folders below
+    func Search(text: String)
+      if text = '' then
+        self.Reload()
+        return
+      if self.FFind != nil then self.FFind.Cancel()
+      var job := new TFindFiles()
+      job.Root     := self.FFolder
+      job.Text     := Lowercase(text)
+      job.Mask     := self.FMask
+      job.AllFiles := self.FHiddenToo
+      self.FFind   := job
+      self.Files.WhenEmpty('Searching')
+      job.ForControl(self).OnDone(lambda()
+        self.Files.Root := JoinPath(self.FFolder, '')
+        self.Files.WhenEmpty('Nothing found')
+        self.Files.SetFiles(job.Found)).Start()
+
+    func OpenRow(i: Int)
+      if (i < 0) or (i >= self.Files.Count) then return
+      var f := self.Files.Files[i]
+      if f.IsFolder then self.Go(f.Path)
+      elif self.FOpenFile != nil then self.FOpenFile(f.Path)
+
+    func MenuOf(): array of TCommand
+      var i := self.Files.Selected
+      if i >= 0 then
+        var f := self.Files.Files[i]
+        Result.Append(Command('Open', '', lambda()
+          self.OpenRow(i)))
+        Result.Append(Command('Rename', 'F2', lambda()
+          self.Rename(f)))
+        Result.Append(Command('Copy the path', '', lambda()
+          Clipboard(f.Path)))
+        Result.Append(Command('Delete', '', lambda()
+          self.Erase(f)))
+        Result.Append(Separator())
+      Result.Append(Command('New folder', '', lambda()
+        self.NewFolder()))
+      Result.Append(Command(if(self.FHiddenToo) 'Hide hidden files' else 'Show hidden files', 'Ctrl+H', lambda()
+        self.ShowHidden := not self.FHiddenToo))
+
+    func NewFolder()
+      var name := 'New folder'
+      if not Prompt('Name of the folder', name) or (name = '') then return
+      var path := JoinPath(self.FFolder, name)
+      if not MakeFolder(path) then Alert('The folder could not be made: ' + path)
+      self.Reload()
+      self.Pick(path)
+
+    func Rename(f: TFileInfo)
+      var name := f.Name
+      if not Prompt('New name', name) or (name = '') or (name = f.Name) then return
+      var path := JoinPath(FolderOf(f.Path), name)
+      if FileExists(path) or not RenameFile(f.Path, path) then
+        Alert('It could not get the name ' + name)
+      self.Reload()
+      self.Pick(path)
+
+    func Erase(f: TFileInfo)
+      if not Confirm('Delete ' + f.Name + '? It can not be brought back.', 'Delete') then return
+      if not EraseFile(f.Path) then Alert(if(f.IsFolder) 'The folder is not empty.' else 'It could not be deleted.')
+      self.Reload()
+
+    @override
+    func Input(e: TInputEvent)
+      if e.Kind != EEvent.KeyDown then return
+      e.Handled := True
+      switch e.Keys of
+        case 'Backspace', 'Alt+Up': self.Up()
+        case 'Alt+Left':  self.Back()
+        case 'Alt+Right': self.Forth()
+        case 'Ctrl+H':    self.ShowHidden := not self.FHiddenToo
+        case 'Ctrl+L':    self.FBar.Edit()
+        case 'Ctrl+F':    self.FSearch.Focus()
+        case 'F5':        self.Reload()
+        case 'F2':
+          if self.Files.Selected >= 0 then self.Rename(self.Files.Files[self.Files.Selected])
+        else e.Handled := False
+
+    @override
+    func Forget()
+      inherited()
+      self.FOpenFile := nil
+      self.FPickFile := nil
+      self.FMove     := nil
+
+  EFileDialog = enum(Open, Save, Folder)
+
+  // OpenFile, SaveFile and ChooseFolder are easier. This one can be opened without waiting
+  TFileDialog = class(TDialog)
+    var Browser: TFileBrowser
+    var Mode: EFileDialog
+    private var FName: TInput
+    private var FMasks: array of String
+
+    @override
+    constructor Create(title: String; content: TWidget; buttons: array of String)
+      inherited(title, content, buttons)
+
+    // False if this can't be the answer
+    func Accept(): Bool
+      var name := self.FName.Text
+      var path := self.Browser.Folder
+      if name != '' then
+        path := if(IsFullPath(name)) name else JoinPath(path, name)
+      if self.Mode = EFileDialog.Folder then
+        if not FolderExists(path) then return False
+      elif FolderExists(path) then
+        if name != '' then
+          self.FName.Text := ''
+          self.Browser.Go(path)
+        return False
+      elif self.Mode = EFileDialog.Open then
+        if not FileExists(path) then return False
+      else
+        if ExtensionOf(path) = '' then path += self.Extension()
+        if FileExists(path) and not Confirm(NameOfFile(path) + ' is already there. Replace it?', 'Replace') then return False
+      self.Close(path)
+      return True
+
+    // '.png' of '*.png;*.jpg'
+    func Extension(): String
+      var s := self.Browser.Mask
+      if (s.Len() < 3) or (Ord(s[0]) != 42) or (Ord(s[1]) != 46) then return ''
+      for(var i := 1; i < s.Len(); i += 1) do
+        if Ord(s[i]) = 59 then break
+        Result += s[i]
+      if (Result = '.*') then Result := ''
+
+    func Fill(mode: EFileDialog; filter, start: String)
+      self.Mode := mode
+      var names: array of String
+      var from := 0
+      for(var i := 0; i <= filter.Len(); i += 1) do
+        if (i < filter.Len()) and (Ord(filter[i]) != 124) then continue
+        if i > from then names.Append(filter[from..i])
+        from := i + 1
+      var titles: array of String
+      if names.Len() = 1 then
+        titles := names
+        self.FMasks := names
+      else
+        for(var i := 0; i + 1 < names.Len(); i += 2) do
+          titles.Append(names[i])
+          self.FMasks.Append(names[i + 1])
+      if start = '' then start := LastFolder()
+      var mask := if(self.FMasks.Len() > 0) self.FMasks[0] else ''
+      var folder := start
+      var name := ''
+      if not FolderExists(start) then
+        folder := FolderOf(start)
+        name   := NameOfFile(start)
+        if not FolderExists(folder) then folder := HomeFolder()
+      self.Browser := FileBrowser(folder, if(mode = EFileDialog.Folder) '//' else mask)
+      self.Browser.Css('width: 760; height: 400').Grow()
+      self.FName := Input(name).Hint(if(mode = EFileDialog.Folder) 'This folder' else 'File name').Grow()
+      self.FName.OnEnter(lambda(s: String)
+        self.Accept())
+      self.Browser.OnPick(lambda(path: String)
+        if (mode = EFileDialog.Folder) or not FolderExists(path) then self.FName.Text := NameOfFile(path))
+      self.Browser.OnMove(lambda(path: String)
+        if mode != EFileDialog.Save then self.FName.Text := '')
+      self.Browser.OnOpen(lambda(path: String)
+        self.FName.Text := NameOfFile(path)
+        self.Accept())
+      self.Add(self.Browser)
+      var row := Row([self.FName])
+      if titles.Len() > 1 then
+        row.Add(Select(titles, 0).OnChange(lambda(i: Int)
+          self.Browser.Mask := self.FMasks[i]))
+      self.Add(row)
+      var words := ['Open', 'Save', 'Choose']
+      var cancel := Button('Cancel').OnClick(lambda()
+        self.Close(''))
+      var accept := Button(words[Ord(mode)]).Style('primary').Named('accept').OnClick(lambda()
+        self.Accept())
+      var last := Row([Spacer(), cancel, accept])
+      last.SetKind('dialog-buttons')
+      self.Add(last)
+
+    @override
+    func FirstFocus()
+      if self.Mode = EFileDialog.Save then
+        self.FName.Focus()
+        self.FName.SelectAll()
+      else
+        self.Browser.Files.Focus()
+
+func FileBrowser(folder: String = ''; mask: String = ''): TFileBrowser
+func FileDialog(mode: EFileDialog; title, filter, start: String): TFileDialog
+
+// The filter is a name and a mask, and more of them: 'Images|*.png;*.jpg|All files|*'.
+// start is a folder, or a file in it. The answer is '' if nothing was chosen
+func OpenFile(title: String = 'Open'; filter: String = ''; start: String = ''): String
+func SaveFile(title: String = 'Save as'; filter: String = ''; start: String = ''): String
+func ChooseFolder(title: String = 'Choose a folder'; start: String = ''): String
+
+func LastFolder(): String
+
+implementation
+{$hints off}
+{$jit max}
+
+var _last: String
+
+func LastFolder(): String
+  ref _last
+  if (_last = '') or not FolderExists(_last) then _last := HomeFolder()
+  return _last
+
+func FileBrowser(folder: String = ''; mask: String = ''): TFileBrowser
+  return new TFileBrowser(if(folder != '') folder else HomeFolder(), mask)
+
+func FileDialog(mode: EFileDialog; title, filter, start: String): TFileDialog
+  SyncUI(lambda()
+    Result := new TFileDialog(title, nil, [])
+    Result.Fill(mode, filter, start))
+
+func Ask(mode: EFileDialog; title, filter, start: String): String
+  ref _last
+  Result := FileDialog(mode, title, filter, start).Show()
+  if Result != '' then _last := if(mode = EFileDialog.Folder) Result else FolderOf(Result)
+
+func OpenFile(title: String = 'Open'; filter: String = ''; start: String = ''): String
+  return Ask(EFileDialog.Open, title, filter, start)
+
+func SaveFile(title: String = 'Save as'; filter: String = ''; start: String = ''): String
+  return Ask(EFileDialog.Save, title, filter, start)
+
+func ChooseFolder(title: String = 'Choose a folder'; start: String = ''): String
+  return Ask(EFileDialog.Folder, title, '', start)

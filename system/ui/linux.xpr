@@ -5,10 +5,16 @@
 unit UINative
 
 interface
+{$hints off}
 import 'system/ui/base.xpr' as *
+import 'system/ui/atspi.xpr' as *
 
-func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double): TNativeWindow
+func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double; style: TWindowStyle): TNativeWindow
+func NewNativeTray(owner: TTrayOwner; tip: String; p: TPixels): TNativeTray
 func NewPixels(w, h: Int): TPixels
+// an image file, and the other way: kind is 'png' or 'jpeg'
+func NativeDecode(bytes: String): TPixels
+func NativeEncode(p: TPixels; kind: String): String
 // the size of one line, in logical units
 func NativeTextSize(s: String; font: TFont; scale: Double): TTextSize
 
@@ -23,9 +29,13 @@ func NativeWait(milliseconds: Int)
 func NativeWake()
 // what the layer calls when the system runs a loop of its own (Windows does
 // while a window is dragged), so that the rest goes on
+// the text in the clipboard
+func NativeClipboard(): String
+func NativeClipboard(s: String)
 var NativeStep: lambda()
 
 implementation
+{$hints off}
 {$jit max}
 
 type TPollFd = record
@@ -57,6 +67,41 @@ func XDefaultScreen(d: Pointer): Int32; cdecl
 func XDefaultVisual(d: Pointer; screen: Int32): Pointer; cdecl
 @native('libX11.so.6::XCreateSimpleWindow')
 func XCreateSimpleWindow(d: Pointer; parent: Int; x, y: Int32; w, h, border: UInt32; borderColor, back: Int): Int; cdecl
+@native('libX11.so.6::XCreateWindow')
+func XCreateWindow(d: Pointer; parent: Int; x, y: Int32; w, h, border: UInt32; depth: Int32; kind: UInt32; visual: Pointer; mask: PtrUInt; attributes: Pointer): Int; cdecl
+@native('libX11.so.6::XMatchVisualInfo')
+func XMatchVisualInfo(d: Pointer; screen, depth, kind: Int32; info: Pointer): Int32; cdecl
+@native('libX11.so.6::XCreateColormap')
+func XCreateColormap(d: Pointer; w: Int; visual: Pointer; alloc: Int32): Int; cdecl
+@native('libX11.so.6::XMoveWindow')
+func XMoveWindow(d: Pointer; w: Int; x, y: Int32): Int32; cdecl
+@native('libX11.so.6::XResizeWindow')
+func XResizeWindow(d: Pointer; w: Int; width, height: UInt32): Int32; cdecl
+@native('libX11.so.6::XRaiseWindow')
+func XRaiseWindow(d: Pointer; w: Int): Int32; cdecl
+@native('libX11.so.6::XIconifyWindow')
+func XIconifyWindow(d: Pointer; w: Int; screen: Int32): Int32; cdecl
+@native('libX11.so.6::XTranslateCoordinates')
+func XTranslateCoordinates(d: Pointer; w, to_: Int; x, y: Int32; outX, outY, child: Pointer): Int32; cdecl
+@native('libX11.so.6::XSetWMNormalHints')
+func XSetWMNormalHints(d: Pointer; w: Int; hints: Pointer); cdecl
+@native('libX11.so.6::XSetTransientForHint')
+func XSetTransientForHint(d: Pointer; w, owner: Int): Int32; cdecl
+@native('libX11.so.6::XUngrabPointer')
+func XUngrabPointer(d: Pointer; time: PtrUInt): Int32; cdecl
+@native('libX11.so.6::XDisplayWidth')
+func XDisplayWidth(d: Pointer; screen: Int32): Int32; cdecl
+@native('libX11.so.6::XDisplayHeight')
+func XDisplayHeight(d: Pointer; screen: Int32): Int32; cdecl
+@native('libX11.so.6::XCreateBitmapFromData')
+func XCreateBitmapFromData(d: Pointer; w: Int; data: Pointer; width, height: UInt32): Int; cdecl
+@native('libX11.so.6::XCreatePixmapCursor')
+func XCreatePixmapCursor(d: Pointer; source, mask: Int; fore, back: Pointer; x, y: UInt32): PtrUInt; cdecl
+// (libcairo needs it too, so it is there)
+@native('libXext.so.6::XShapeCombineRectangles')
+func XShapeCombineRectangles(d: Pointer; w: Int; kind, x, y: Int32; rects: Pointer; count, op, ordering: Int32); cdecl
+@native('libX11.so.6::XWithdrawWindow')
+func XWithdrawWindow(d: Pointer; w: Int; screen: Int32): Int32; cdecl
 @native('libX11.so.6::XDestroyWindow')
 func XDestroyWindow(d: Pointer; w: Int): Int32; cdecl
 @native('libX11.so.6::XSetWindowBackgroundPixmap')
@@ -71,6 +116,25 @@ func XPending(d: Pointer): Int32; cdecl
 func XNextEvent(d, event: Pointer): Int32; cdecl
 @native('libX11.so.6::XFilterEvent')
 func XFilterEvent(event: Pointer; w: Int): Int32; cdecl
+@native('libX11.so.6::XSetSelectionOwner')
+func XSetSelectionOwner(d: Pointer; selection, w, time: PtrUInt): Int32; cdecl
+@native('libX11.so.6::XGetSelectionOwner')
+func XGetSelectionOwner(d: Pointer; selection: PtrUInt): PtrUInt; cdecl
+@native('libX11.so.6::XConvertSelection')
+func XConvertSelection(d: Pointer; selection, target, prop, w, time: PtrUInt): Int32; cdecl
+@native('libX11.so.6::XCheckTypedWindowEvent')
+func XCheckTypedWindowEvent(d: Pointer; w: PtrUInt; kind: Int32; event: Pointer): Int32; cdecl
+@native('libX11.so.6::XGetWindowProperty')
+func XGetWindowProperty(d: Pointer; w, prop: PtrUInt; start, count: Int; delete: Int32; wanted: PtrUInt;
+                        kind, format, items, after, data: Pointer): Int32; cdecl
+@native('libX11.so.6::XSendEvent')
+func XSendEvent(d: Pointer; w: PtrUInt; propagate: Int32; mask: Int; event: Pointer): Int32; cdecl
+@native('libX11.so.6::XFree')
+func XFree(p: Pointer): Int32; cdecl
+@native('libX11.so.6::XCreateFontCursor')
+func XCreateFontCursor(d: Pointer; shape: UInt32): PtrUInt; cdecl
+@native('libX11.so.6::XDefineCursor')
+func XDefineCursor(d: Pointer; w, cursor: PtrUInt): Int32; cdecl
 @native('libX11.so.6::XFlush')
 func XFlush(d: Pointer): Int32; cdecl
 @native('libX11.so.6::XConnectionNumber')
@@ -155,6 +219,41 @@ type
   PXConfigure = ^TXConfigure
   PXMessage   = ^TXMessage
 
+  // somebody wants what was copied here
+  TXSelRequest = record
+    kind: Int32
+    serial: Int
+    sent: Int32
+    display: Pointer
+    owner, requestor, selection, target, prop, time: Int
+  PXSelRequest = ^TXSelRequest
+  // the answer to such a request
+  TXSelection = record
+    kind: Int32
+    serial: Int
+    sent: Int32
+    display: Pointer
+    requestor, selection, target, prop, time: Int
+
+  // of XCreateWindow
+  TXAttributes = record
+    backPixmap, backPixel, borderPixmap, borderPixel: Int
+    bitGravity, winGravity, backing: Int32
+    planes, pixel: Int
+    saveUnder: Int32
+    events, dontPass: Int
+    redirect: Int32         // the window manager has nothing to do with it
+    colors, cursor: Int
+  TXVisual = record
+    visual: Pointer
+    id: PtrUInt
+    screen, depth, kind: Int32
+    red, green, blue: PtrUInt
+    size, bits: Int32
+  TXHints = record
+    flags: Int
+    x, y, w, h, minW, minH, maxW, maxH, incW, incH, a, b, c, d_, baseW, baseH, gravity: Int32
+
 const KeyPress := 2
 const KeyRelease := 3
 const ButtonPress := 4
@@ -166,8 +265,10 @@ const FocusOut := 10
 const Expose := 12
 const ConfigureNotify := 22
 const ClientMessage := 33
-// Key, button, motion, leave, focus, exposure and structure
-const EVENTS := 1 or 2 or 4 or 8 or 32 or 64 or 32768 or 131072 or 2097152
+// Key, button, motion, leave, focus, exposure, structure, property and visibility
+const PropertyNotify := 28
+const VisibilityNotify := 15
+const EVENTS := 1 or 2 or 4 or 8 or 32 or 64 or 32768 or 131072 or 2097152 or 4194304 or 65536
 
 // -- cairo and Pango ----------------------------------------------------------
 @native('libcairo.so.2::cairo_xlib_surface_create')
@@ -236,6 +337,8 @@ func cairo_set_line_cap(c: Pointer; cap: Int32); cdecl
 func cairo_set_source_rgba(c: Pointer; r, g, b, a: Double); cdecl
 @native('libcairo.so.2::cairo_set_source_surface')
 func cairo_set_source_surface(c, s: Pointer; x, y: Double); cdecl
+@native('libcairo.so.2::cairo_set_operator')
+func cairo_set_operator(c: Pointer; op: Int32); cdecl
 @native('libcairo.so.2::cairo_get_source')
 func cairo_get_source(c: Pointer): Pointer; cdecl
 @native('libcairo.so.2::cairo_pattern_set_filter')
@@ -357,16 +460,18 @@ type TCairo = class(TSurface)
     cairo_stroke(self.c)
 
   @override
-  func Draw(data: Pointer; iw, ih: Int; x, y, w, h: Double; smooth: Bool)
-    var img := cairo_image_surface_create_for_data(data, 0, Int32(iw), Int32(ih), Int32(iw * 4))
+  func Draw(data: Pointer; iw, ih, row: Int; x, y, w, h: Double; smooth: Bool; ref steps: array of Double)
+    var img := cairo_image_surface_create_for_data(data, 0, Int32(iw), Int32(ih), Int32(row))
     cairo_save(self.c)
+    if steps.Len() > 0 then self.Outline(steps)
     cairo_translate(self.c, x, y)
     cairo_scale(self.c, w / iw, h / ih)
     cairo_set_source_surface(self.c, img, 0, 0)
-    cairo_pattern_set_filter(cairo_get_source(self.c), if(smooth) 1 else 3)
+    cairo_pattern_set_filter(cairo_get_source(self.c), if(not smooth) 3 else if(w < iw / 2) 1 else 4)
     cairo_pattern_set_extend(cairo_get_source(self.c), 3) // no soft edge
-    cairo_new_path(self.c)
-    cairo_rectangle(self.c, 0, 0, iw, ih)
+    if steps.Len() = 0 then
+      cairo_new_path(self.c)
+      cairo_rectangle(self.c, 0, 0, iw, ih)
     cairo_fill(self.c)
     cairo_restore(self.c)
     cairo_surface_destroy(img)
@@ -419,6 +524,99 @@ type TCairoPixels = class(TPixels)
 func NewPixels(w, h: Int): TPixels
   return new TCairoPixels(w, h)
 
+// -- image files --------------------------------------------------------------
+// By gdk-pixbuf, which every desktop has. It is loaded when the first image is
+
+type
+  TPixP    = func(Pointer): Pointer; cdecl
+  TPixI    = func(Pointer): Int32; cdecl
+  TPixNew  = func(): Pointer; cdecl
+  TPixPut  = func(Pointer, Pointer, Int, Pointer): Int32; cdecl
+  TPixEnd  = func(Pointer, Pointer): Int32; cdecl
+  TPixFrom = func(Pointer, Int32, Int32, Int32, Int32, Int32, Int32, Pointer, Pointer): Pointer; cdecl
+  TPixSave = func(Pointer, Pointer, Pointer, Pointer, Pointer, Pointer, Pointer): Int32; cdecl
+
+func PixProc(name: String): Pointer
+  Result := OptionalProc('libgdk_pixbuf-2.0.so.0', name)
+  if Result = nil then raise new Exception('Image files need libgdk_pixbuf-2.0.so.0 (package libgdk-pixbuf-2.0-0)')
+
+func NativeDecode(bytes: String): TPixels
+  var create := TPixNew(PixProc('gdk_pixbuf_loader_new'))
+  var put    := TPixPut(PixProc('gdk_pixbuf_loader_write'))
+  var close  := TPixEnd(PixProc('gdk_pixbuf_loader_close'))
+  var loader := create()
+  var ok := put(loader, Pointer(bytes), bytes.Len(), nil)
+  ok := close(loader, nil) and ok
+  var pix: Pointer
+  if ok != 0 then
+    pix := TPixP(PixProc('gdk_pixbuf_loader_get_pixbuf'))(loader)
+    // a photo that was taken on its side
+    if pix != nil then pix := TPixP(PixProc('gdk_pixbuf_apply_embedded_orientation'))(pix)
+  g_object_unref(loader)
+  if pix = nil then raise new Exception('This is not an image, or not one of a kind that is known here')
+  var w := Int(TPixI(PixProc('gdk_pixbuf_get_width'))(pix))
+  var h := Int(TPixI(PixProc('gdk_pixbuf_get_height'))(pix))
+  var n := Int(TPixI(PixProc('gdk_pixbuf_get_n_channels'))(pix))
+  var row  := Int(TPixI(PixProc('gdk_pixbuf_get_rowstride'))(pix))
+  var from := TPixP(PixProc('gdk_pixbuf_get_pixels'))(pix)
+  Result := NewPixels(w, h)
+  Result.Flush()
+  for(var y := 0; y < h; y += 1) do
+    var p: ^UInt8  := from + y * row
+    var q: ^UInt32 := Result.Data + y * w * 4
+    if n = 3 then
+      for(var x := 0; x < w; x += 1) do
+        q^ := $FF000000 or (UInt32(p^) shl 16) or (UInt32((p + 1)^) shl 8) or UInt32((p + 2)^)
+        p := p + 3
+        q := q + 4
+    else
+      for(var x := 0; x < w; x += 1) do
+        var a := UInt32((p + 3)^)
+        q^ := ((a shl 24) or ((UInt32(p^) * a + 127) div 255 shl 16) or
+               ((UInt32((p + 1)^) * a + 127) div 255 shl 8) or ((UInt32((p + 2)^) * a + 127) div 255))
+        p := p + 4
+        q := q + 4
+  Result.Flush()
+  g_object_unref(pix)
+
+func NativeEncode(p: TPixels; kind: String): String
+  p.Flush()
+  var n := if(kind = 'jpeg') 3 else 4
+  var row := (p.Width * n + 3) div 4 * 4
+  var plain: array of UInt8
+  plain.SetLen(row * p.Height)
+  for(var y := 0; y < p.Height; y += 1) do
+    var q: ^UInt32 := p.Data + y * p.Width * 4
+    var at_ := y * row
+    for(var x := 0; x < p.Width; x += 1) do
+      var v := q^
+      var a := v shr 24
+      var r := (v shr 16) and 255
+      var g := (v shr 8) and 255
+      var b := v and 255
+      if (a > 0) and (a < 255) and (n = 4) then
+        r := Min(UInt32(255), (r * 255 + a div 2) div a)
+        g := Min(UInt32(255), (g * 255 + a div 2) div a)
+        b := Min(UInt32(255), (b * 255 + a div 2) div a)
+      plain[at_]     := r
+      plain[at_ + 1] := g
+      plain[at_ + 2] := b
+      if n = 4 then plain[at_ + 3] := a
+      at_ += n
+      q := q + 4
+  var make := TPixFrom(PixProc('gdk_pixbuf_new_from_data'))
+  var pix  := make(Pointer(addr(plain[0])), 0, Int32(n = 4), 8, Int32(p.Width), Int32(p.Height), Int32(row), nil, nil)
+  var data: Pointer
+  var size: Int
+  var none: Pointer
+  var save := TPixSave(PixProc('gdk_pixbuf_save_to_bufferv'))
+  var ok := save(pix, addr(data), addr(size), Pointer(kind), addr(none), addr(none), nil)
+  g_object_unref(pix)
+  if ok = 0 then raise new Exception('The image could not be written as ' + kind)
+  Result.SetLen(size)
+  Memmove(data, Pointer(addr(Result[0])), size)
+  TPixP(PixProc('g_free'))(data)
+
 func NativeTextSize(s: String; font: TFont; scale: Double): TTextSize
   var target := cairo_image_surface_create(0, 1, 1)
   var c := cairo_create(target)
@@ -441,6 +639,13 @@ var _display, _im: Pointer
 var _wake: Int32 := -1        // an eventfd: wakes NativeWait
 var _deleteWindow, _protocols, _utf8, _netName: Int
 var _scale: Double
+
+// A function of a library that need not be there, or nil
+func OptionalProc(lib, name: String): Pointer
+  try
+    return Pointer(Int(system::GetProc(system::LoadLib(lib), name)))
+  except on e: Exception do
+    return nil
 
 func Atom(name: String): Int
   ref _display
@@ -468,7 +673,13 @@ func DisplayScale(): Double
   var dpi := StrToFloat(digits, 96.0)
   if (dpi >= 48) and (dpi <= 960) then Result := dpi / 96
 
+const CURSORS: array of String = ['arrow', 'pointer', 'text', 'cross', 'move', 'wait', 'resize-x', 'resize-y', 'resize-nw', 'resize-ne', 'none']
+const CURSOR_SHAPES: array of Int = [68, 60, 152, 34, 52, 150, 108, 116, 14, 12, -1] // of X11/cursorfont.h
+var _cursors: array[0..10] of PtrUInt // made when they are first used, for this display
+
 type TXWindow = class(TNativeWindow)
+  var wasShown: Bool
+  var speak: TSpeakWindow     // nil for what a screen reader does not see
   var owner: TWindowOwner
   var id: Int
   var surface, back: Pointer  // of the window, and what it shows: painted there first
@@ -476,17 +687,22 @@ type TXWindow = class(TNativeWindow)
   var ic: Pointer             // turns keys into text
   var down: Int               // the key that is held, for repeats
   var lastDown, lastX, lastY, lastButton, clicks: Int
+  var style: TWindowStyle
+  var seeThrough: Bool
+  var state: EWindowState
+  var raised: Double
 
   func MakeBack()
     if (self.back != nil) and (self.backW = self.Width) and (self.backH = self.Height) then return
     if self.back != nil then cairo_surface_destroy(self.back)
     cairo_xlib_surface_set_size(self.surface, Int32(self.Width), Int32(self.Height))
-    self.back  := cairo_surface_create_similar(self.surface, $1000, Int32(self.Width), Int32(self.Height))
+    self.back  := cairo_surface_create_similar(self.surface, if(self.seeThrough) $3000 else $1000, Int32(self.Width), Int32(self.Height))
     self.backW := self.Width
     self.backH := self.Height
 
   func ShowBack(x, y, w, h: Double)
     var c := cairo_create(self.surface)
+    if self.seeThrough then cairo_set_operator(c, 1) // in place of what is there
     cairo_set_source_surface(c, self.back, 0, 0)
     cairo_rectangle(c, x, y, w, h)
     cairo_fill(c)
@@ -500,6 +716,10 @@ type TXWindow = class(TNativeWindow)
     self.MakeBack()
     var s := new TCairo(self.back)
     s.Clip(x, y, w, h)
+    if self.seeThrough then
+      cairo_set_operator(s.c, 0)
+      cairo_paint(s.c)
+      cairo_set_operator(s.c, 2)
     self.owner.NativePaint(s, x, y, w, h)
     s.Release()
     if self.id = 0 then return // closed while it was painted
@@ -510,14 +730,170 @@ type TXWindow = class(TNativeWindow)
   func Show()
     ref _display
     XMapWindow(_display, self.id)
+    if self.wasShown then // it comes back: in front of the others
+      XRaiseWindow(_display, self.id)
+      self.Tell('_NET_ACTIVE_WINDOW', 1, 0, 0, 0)
+    self.wasShown := True
+    XFlush(_display)
+
+  @override
+  func Listens(): Bool
+    return (self.speak != nil) and SpeakListens()
+
+  @override
+  func Speaks(s: TSpoken; moved: Bool)
+    if self.speak = nil then return
+    self.speak.Spot := self.Around()
+    SpeakActive(self.speak, True)
+    SpeakNews(self.speak, s, moved)
+
+  func Around(): TRect
+    var p := self.Spot()
+    return [p.x, p.y, Double(self.Width), Double(self.Height)]
+
+  @override
+  func Hide()
+    ref _display
+    XWithdrawWindow(_display, self.id, XDefaultScreen(_display))
     XFlush(_display)
 
   @override
   func SetTitle(s: String)
     ref _display, _netName, _utf8
+    if self.speak != nil then self.speak.Title := s
     XStoreName(_display, self.id, Pointer(s))
     XChangeProperty(_display, self.id, _netName, _utf8, 8, 0, Pointer(s), Int32(s.Len()))
     XFlush(_display)
+
+  @override
+  func SetCursor(name: String)
+    ref _display, _cursors, CURSORS, CURSOR_SHAPES
+    for(var i := 0; i < 11; i += 1) do
+      if CURSORS[i] = name then
+        if (_cursors[i] = 0) and (CURSOR_SHAPES[i] < 0) then
+          var nothing: array[0..3] of Int64
+          var bits := XCreateBitmapFromData(_display, self.id, addr(nothing[0]), 1, 1)
+          _cursors[i] := XCreatePixmapCursor(_display, bits, bits, addr(nothing[1]), addr(nothing[1]), 0, 0)
+        if _cursors[i] = 0 then _cursors[i] := XCreateFontCursor(_display, UInt32(CURSOR_SHAPES[i]))
+        XDefineCursor(_display, self.id, _cursors[i])
+        XFlush(_display)
+
+  // Asks the window manager for something
+  func Tell(name: String; a, b, c, d: Int)
+    ref _display
+    var m: array of Int
+    m.SetLen(32)
+    var p := PXMessage(Pointer(addr(m[0])))
+    p^.kind    := ClientMessage
+    p^.window  := self.id
+    p^.name    := Atom(name)
+    p^.format  := 32
+    var data: ^Int := Pointer(addr(p^.first))
+    data^ := a
+    data := data + SizeOf(Int)
+    data^ := b
+    data := data + SizeOf(Int)
+    data^ := c
+    data := data + SizeOf(Int)
+    data^ := d
+    data := data + SizeOf(Int)
+    data^ := 1
+    XSendEvent(_display, XDefaultRootWindow(_display), 0, 1572864, addr(m[0]))
+    XFlush(_display)
+
+  @override
+  func Spot(): TPoint
+    ref _display
+    var x, y: Int32
+    var child: Int
+    XTranslateCoordinates(_display, self.id, XDefaultRootWindow(_display), 0, 0, addr(x), addr(y), addr(child))
+    return [Double(x), Double(y)]
+
+  @override
+  func MoveTo(x, y: Double)
+    ref _display
+    XMoveWindow(_display, self.id, Int32(Round(x)), Int32(Round(y)))
+    XFlush(_display)
+
+  @override
+  func Resize(w, h: Double)
+    ref _display
+    if self.style.Fixed then self.SetHints(w, h)
+    XResizeWindow(_display, self.id, UInt32(Max(1, Round(w))), UInt32(Max(1, Round(h))))
+    XFlush(_display)
+
+  // Its place is that of the inside, whatever frame it gets
+  func SetHints(w, h: Double)
+    ref _display
+    var hints: TXHints
+    hints.flags   := 512
+    hints.gravity := 10
+    if self.style.Placed then hints.flags := hints.flags or 1
+    if self.style.Fixed then
+      hints.flags := hints.flags or 48
+      hints.minW  := Int32(Round(w))
+      hints.maxW  := hints.minW
+      hints.minH  := Int32(Round(h))
+      hints.maxH  := hints.minH
+    XSetWMNormalHints(_display, self.id, addr(hints))
+
+  @override
+  func State(): EWindowState
+    return self.state
+
+  @override
+  func SetState(s: EWindowState)
+    ref _display
+    if s = EWindowState.Minimized then
+      XIconifyWindow(_display, self.id, XDefaultScreen(_display))
+      XFlush(_display)
+      return
+    if (self.state = EWindowState.Maximized) and (s != self.state) then
+      self.Tell('_NET_WM_STATE', 0, Atom('_NET_WM_STATE_MAXIMIZED_VERT'), Atom('_NET_WM_STATE_MAXIMIZED_HORZ'), 1)
+    if (self.state = EWindowState.FullScreen) and (s != self.state) then
+      self.Tell('_NET_WM_STATE', 0, Atom('_NET_WM_STATE_FULLSCREEN'), 0, 1)
+    if s = EWindowState.Maximized then
+      self.Tell('_NET_WM_STATE', 1, Atom('_NET_WM_STATE_MAXIMIZED_VERT'), Atom('_NET_WM_STATE_MAXIMIZED_HORZ'), 1)
+    if s = EWindowState.FullScreen then
+      self.Tell('_NET_WM_STATE', 1, Atom('_NET_WM_STATE_FULLSCREEN'), 0, 1)
+
+  func ReadState()
+    var s := EWindowState.Normal
+    for var a in ReadNumbers(self.id, '_NET_WM_STATE') do
+      if a = Atom('_NET_WM_STATE_FULLSCREEN') then s := EWindowState.FullScreen
+      elif (a = Atom('_NET_WM_STATE_MAXIMIZED_VERT')) and (s = EWindowState.Normal) then s := EWindowState.Maximized
+      elif a = Atom('_NET_WM_STATE_HIDDEN') then s := EWindowState.Minimized
+    if s = self.state then return
+    self.state := s
+    self.owner.NativeState()
+
+  @override
+  func StartDrag(edge: String)
+    ref _display
+    var how := 8
+    var names := ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
+    for(var i := 0; i < 8; i += 1) do
+      if names[i] = edge then how := i
+    var p := self.Spot()
+    XUngrabPointer(_display, 0)
+    self.Tell('_NET_WM_MOVERESIZE', Round(p.x) + self.lastX, Round(p.y) + self.lastY, how, 1)
+
+  @override
+  func Desk(): TRect
+    ref _display
+    var screen := XDefaultScreen(_display)
+    Result := [0.0, 0.0, Double(XDisplayWidth(_display, screen)), Double(XDisplayHeight(_display, screen))]
+    var p := self.Spot()
+    var m := MonitorAt(p.x + self.Width / 2, p.y + self.Height / 2)
+    if m.w > 0 then Result := m
+    var area := ReadNumbers(XDefaultRootWindow(_display), '_NET_WORKAREA')
+    if area.Len() >= 4 then
+      var r := Min(Result.x + Result.w, Double(area[0] + area[2]))
+      var b := Min(Result.y + Result.h, Double(area[1] + area[3]))
+      Result.x := Max(Result.x, Double(area[0]))
+      Result.y := Max(Result.y, Double(area[1]))
+      Result.w := r - Result.x
+      Result.h := b - Result.y
 
   @override
   func Close()
@@ -525,6 +901,8 @@ type TXWindow = class(TNativeWindow)
     if self.id = 0 then return
     for(var i := _windows.High(); i >= 0; i -= 1) do
       if Pointer(_windows[i]) = Pointer(self) then _windows.Delete(i)
+    if self.speak != nil then SpeakRemove(self.speak)
+    self.speak := nil
     if self.ic != nil then XDestroyIC(self.ic)
     if self.back != nil then cairo_surface_destroy(self.back)
     cairo_surface_destroy(self.surface)
@@ -593,21 +971,104 @@ type TXWindow = class(TNativeWindow)
 
 var _windows: array of TXWindow
 
-func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double): TNativeWindow
+// The numbers in a property of a window
+func ReadNumbers(w: Int; name: String): array of Int
+  ref _display
+  var kind, items, after: Int
+  var format: Int32
+  var data: Pointer
+  if XGetWindowProperty(_display, w, Atom(name), 0, 1024, 0, 0, addr(kind), addr(format), addr(items), addr(after), addr(data)) != 0 then return
+  if (data != nil) and (format = 32) then
+    var p: ^Int := data
+    for(var i := 0; i < items; i += 1) do
+      Result.Append(p^)
+      p := p + SizeOf(Int)
+  if data != nil then XFree(data)
+
+type
+  // Libraries that need not be there: they are asked for when they are used
+  TXineramaScreen = record
+    number: Int32
+    x, y, w, h: Int16
+  TXineramaQuery = func(Pointer, Pointer): Pointer; cdecl
+
+// The monitor at a place, or one without a width if that is not known
+func MonitorAt(x, y: Double): TRect
+  ref _display
+  Result := [0.0, 0.0, 0.0, 0.0]
+  var query := OptionalProc('libXinerama.so.1', 'XineramaQueryScreens')
+  if query = nil then return
+  var count: Int32
+  var list := TXineramaQuery(query)(_display, addr(count))
+  if list = nil then return
+  var p: ^TXineramaScreen := list
+  for(var i := 0; i < count; i += 1) do
+    if (x >= p^.x) and (y >= p^.y) and (x < p^.x + p^.w) and (y < p^.y + p^.h) then
+      Result := [Double(p^.x), Double(p^.y), Double(p^.w), Double(p^.h)]
+    p := p + SizeOf(TXineramaScreen)
+  XFree(list)
+
+func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double; style: TWindowStyle): TNativeWindow
   ref _display, _windows, _scale, _im, _deleteWindow
   var x := new TXWindow()
   x.owner  := owner
   x.Scale  := _scale
   x.Width  := Max(1, Round(w * _scale))
   x.Height := Max(1, Round(h * _scale))
-  x.id := XCreateSimpleWindow(_display, XDefaultRootWindow(_display), 0, 0, UInt32(x.Width), UInt32(x.Height), 0, 0, 0)
-  XSetWindowBackgroundPixmap(_display, x.id, 0) // nothing: it flickers otherwise
+  x.style  := style
+  var root   := XDefaultRootWindow(_display)
+  var screen := XDefaultScreen(_display)
+  var visual := XDefaultVisual(_display, screen)
+  var free   := (style.Kind = EWindowKind.Popup) or (style.Kind = EWindowKind.Overlay)
+  var a: TXAttributes
+  var mask: PtrUInt := 1 or 8 // no background: it flickers otherwise
+  var depth: Int32
+  if style.SeeThrough then
+    var info: TXVisual
+    if XMatchVisualInfo(_display, screen, 32, 4, addr(info)) != 0 then
+      x.seeThrough := True
+      visual   := info.visual
+      depth    := 32
+      a.colors := XCreateColormap(_display, root, visual, 0)
+      mask     := mask or 8192
+  if free then
+    a.redirect := 1
+    mask := mask or 512
+  x.id := XCreateWindow(_display, root, Int32(Round(style.X)), Int32(Round(style.Y)), UInt32(x.Width), UInt32(x.Height), 0, depth, 1, visual, mask, addr(a))
   XSelectInput(_display, x.id, EVENTS)
   XSetWMProtocols(_display, x.id, addr(_deleteWindow), 1)
-  x.surface := cairo_xlib_surface_create(_display, x.id, XDefaultVisual(_display, XDefaultScreen(_display)), Int32(x.Width), Int32(x.Height))
+  x.surface := cairo_xlib_surface_create(_display, x.id, visual, Int32(x.Width), Int32(x.Height))
+  x.SetHints(x.Width, x.Height)
+  var kind := ''
+  switch style.Kind of
+    case EWindowKind.Popup:   kind := '_NET_WM_WINDOW_TYPE_POPUP_MENU'
+    case EWindowKind.Tool:    kind := '_NET_WM_WINDOW_TYPE_UTILITY'
+    case EWindowKind.Overlay: kind := '_NET_WM_WINDOW_TYPE_NOTIFICATION'
+  if kind != '' then
+    var id := Atom(kind)
+    XChangeProperty(_display, x.id, Atom('_NET_WM_WINDOW_TYPE'), 4, 32, 0, addr(id), 1)
+  if style.Owner != nil then XSetTransientForHint(_display, x.id, TXWindow(style.Owner).id)
+  if style.OwnFrame then
+    var hints: array[0..4] of Int
+    hints[0] := 2
+    XChangeProperty(_display, x.id, Atom('_MOTIF_WM_HINTS'), Atom('_MOTIF_WM_HINTS'), 32, 0, addr(hints[0]), 5)
+  if (style.OnTop or (style.Kind = EWindowKind.Tool)) and not free then
+    var states: array[0..1] of Int
+    var n := 0
+    if style.OnTop then
+      states[n] := Atom('_NET_WM_STATE_ABOVE')
+      n += 1
+    if style.Kind = EWindowKind.Tool then
+      states[n] := Atom('_NET_WM_STATE_SKIP_TASKBAR')
+      n += 1
+    XChangeProperty(_display, x.id, Atom('_NET_WM_STATE'), 4, 32, 0, addr(states[0]), Int32(n))
+  if style.ClicksPass then XShapeCombineRectangles(_display, x.id, 2, 0, 0, nil, 0, 0, 0)
+  var version := 5
+  XChangeProperty(_display, x.id, Atom('XdndAware'), 4, 32, 0, addr(version), 1)
   if _im != nil then
     x.ic := XCreateIC(_im, Pointer('inputStyle'), $0408, Pointer('clientWindow'), x.id, nil)
   _windows.Append(x)
+  if (style.Kind = EWindowKind.Normal) or (style.Kind = EWindowKind.Tool) then x.speak := SpeakAdd(owner, title)
   x.SetTitle(title)
   return x
 
@@ -633,14 +1094,179 @@ func KeyName(sym: Int): String
 func InputEvent(kind: EEvent; p: PXInput): TInputEvent
   Result := new TInputEvent()
   Result.Kind  := kind
+  Result.Pressure := 1
   Result.Pos   := [Double(p^.x), Double(p^.y)]
   Result.Shift := (p^.state and 1)  != 0
   Result.Ctrl  := (p^.state and 4)  != 0
   Result.Alt   := (p^.state and 8)  != 0
   Result.Meta  := (p^.state and 64) != 0
 
-func Handle(event: Pointer)
-  ref _windows, _deleteWindow
+// -- clipboard ----------------------------------------------------------------
+// X has none: the program that copied something is asked for it by the one that
+// pastes. It is asked through a window that is never shown
+
+var _copied: String
+var _copyWindow: PtrUInt
+
+func CopyWindow(): PtrUInt
+  ref _display, _copyWindow
+  if _copyWindow = 0 then
+    _copyWindow := XCreateSimpleWindow(_display, XDefaultRootWindow(_display), 0, 0, 1, 1, 0, 0, 0)
+    XSelectInput(_display, _copyWindow, 4194304) // PropertyChange
+  return _copyWindow
+
+func NativeClipboard(s: String)
+  ref _display, _copied
+  _copied := s
+  XSetSelectionOwner(_display, Atom('CLIPBOARD'), CopyWindow(), 0)
+  XFlush(_display)
+
+func GiveCopied(r: PXSelRequest)
+  ref _display, _copied, _utf8
+  var a: TXSelection
+  a.kind      := 31
+  a.display   := _display
+  a.requestor := r^.requestor
+  a.selection := r^.selection
+  a.target    := r^.target
+  a.time      := r^.time
+  if r^.prop = 0 then r^.prop := r^.target // an old program
+  if r^.target = Atom('TARGETS') then
+    var list := [Atom('TARGETS'), _utf8, Atom('STRING'), Atom('text/plain;charset=utf-8')]
+    XChangeProperty(_display, r^.requestor, r^.prop, 4, 32, 0, addr(list[0]), 4)
+    a.prop := r^.prop
+  elif (r^.target = _utf8) or (r^.target = Atom('STRING')) or (r^.target = Atom('text/plain;charset=utf-8')) then
+    XChangeProperty(_display, r^.requestor, r^.prop, r^.target, 8, 0, Pointer(_copied), Int32(_copied.Len()))
+    a.prop := r^.prop
+  XSendEvent(_display, r^.requestor, 0, 0, addr(a))
+  XFlush(_display)
+
+// What a program put on our window. Taking it away asks for more, if there is more
+func TakeProperty(prop: PtrUInt; ref s: String; ref kind: Int): Bool
+  ref _display
+  var format: Int32
+  var items, after: Int
+  var data: Pointer
+  if XGetWindowProperty(_display, CopyWindow(), prop, 0, $1FFFFFFF, 1, 0, addr(kind), addr(format), addr(items), addr(after), addr(data)) != 0 then
+    return False
+  s := ''
+  if (data != nil) and (format = 8) and (items > 0) then
+    s.SetLen(items)
+    Memmove(data, Pointer(s), items)
+  if data != nil then XFree(data)
+  XFlush(_display)
+  return True
+
+// Waits for an event of our window, but not for long: that program may hang
+func WaitForCopy(kind: Int; event: Pointer): Bool
+  ref _display
+  var limit := MarkTime() + 1000
+  while MarkTime() < limit do
+    if XCheckTypedWindowEvent(_display, CopyWindow(), Int32(kind), event) != 0 then return True
+    Sleep(1)
+  return False
+
+func NativeClipboard(): String
+  ref _display, _copied, _utf8
+  var owner := XGetSelectionOwner(_display, Atom('CLIPBOARD'))
+  if owner = 0 then return ''
+  if owner = CopyWindow() then return _copied
+  var event: array of Int
+  event.SetLen(32)
+  var prop := Atom('EXPRESS_PASTE')
+  XConvertSelection(_display, Atom('CLIPBOARD'), _utf8, prop, CopyWindow(), 0)
+  XFlush(_display)
+  if not WaitForCopy(31, addr(event[0])) then return ''
+  var answer: ^TXSelection := Pointer(addr(event[0]))
+  if answer^.prop = 0 then return ''
+  while XCheckTypedWindowEvent(_display, CopyWindow(), 28, addr(event[0])) != 0 do pass
+  var kind: Int
+  if not TakeProperty(prop, Result, kind) then return ''
+  if kind != Atom('INCR') then return
+  Result := '' // it is long, and comes in parts. An empty one is the last
+  while True do
+    if not WaitForCopy(28, addr(event[0])) then return
+    var part := ''
+    var state: ^Int32 := Pointer(PtrInt(addr(event[0])) + SizeOf(Int) * 7)
+    if state^ != 0 then continue // it was deleted: by us
+    if (not TakeProperty(prop, part, kind)) or (part = '') then return
+    Result += part
+
+// -- files that are dropped here (the protocol is called Xdnd) ---------------------
+
+var _dragFrom: Int        // the window of the other program
+var _dragAt: TPoint
+
+func Hex(c: Char): Int
+  if c in ['0'..'9'] then return Ord(c) - 48
+  return (Ord(c) or 32) - 87
+
+// file:///home/a%20b, one in each line
+func FilesOf(s: String): array of String
+  var now := ''
+  for(var i := 0; i <= s.Len(); i += 1) do
+    if (i = s.Len()) or (Ord(s[i]) = 10) or (Ord(s[i]) = 13) then
+      if (now.Len() > 7) and (now[0..7] = 'file://') then
+        var start := 7
+        while (start < now.Len()) and (Ord(now[start]) != 47) do start += 1
+        Result.Append(now[start..now.Len()])
+      now := ''
+    elif (Ord(s[i]) = 37) and (i + 2 < s.Len()) then
+      now += Chr(Hex(s[i + 1]) * 16 + Hex(s[i + 2]))
+      i += 2
+    else
+      now += s[i]
+
+func AnswerDrag(x: TXWindow; name: String; yes: Bool)
+  ref _display, _dragFrom
+  var m: array of Int
+  m.SetLen(32)
+  var p := PXMessage(Pointer(addr(m[0])))
+  p^.kind    := ClientMessage
+  p^.window  := _dragFrom
+  p^.name    := Atom(name)
+  p^.format  := 32
+  var data: ^Int := Pointer(addr(p^.first))
+  data^ := x.id
+  data := data + SizeOf(Int)
+  data^ := if(yes) 1 else 0
+  data := data + (if(name = 'XdndStatus') 3 else 1) * SizeOf(Int)
+  if yes then data^ := Atom('XdndActionCopy')
+  XSendEvent(_display, _dragFrom, 0, 0, addr(m[0]))
+  XFlush(_display)
+
+func DragMessage(x: TXWindow; m: PXMessage)
+  ref _display, _dragFrom, _dragAt
+  var data: ^Int := Pointer(addr(m^.first))
+  if m^.name = Atom('XdndPosition') then
+    _dragFrom := data^
+    var at_ := (data + 2 * SizeOf(Int))^
+    var w := x.Spot()
+    _dragAt := [((at_ shr 16) and $FFFF) - w.x, (at_ and $FFFF) - w.y]
+    AnswerDrag(x, 'XdndStatus', True)
+  elif m^.name = Atom('XdndDrop') then
+    _dragFrom := data^
+    var event: array of Int
+    event.SetLen(32)
+    var prop := Atom('EXPRESS_PASTE')
+    XConvertSelection(_display, Atom('XdndSelection'), Atom('text/uri-list'), prop, CopyWindow(), (data + 2 * SizeOf(Int))^)
+    XFlush(_display)
+    var text: String
+    var kind: Int
+    var there := WaitForCopy(31, addr(event[0])) and TakeProperty(prop, text, kind)
+    AnswerDrag(x, 'XdndFinished', there)
+    if not there then return
+    var e := new TInputEvent()
+    e.Kind  := EEvent.Drop
+    e.Pos   := _dragAt
+    e.Files := FilesOf(text)
+    x.owner.NativeInput(e)
+
+func HandleWindow(event: Pointer)
+  ref _windows, _deleteWindow, _display
+  if PXEvent(event)^.kind = 30 then
+    GiveCopied(PXSelRequest(event))
+    return
   var x: TXWindow
   var p := PXEvent(event)
   for var w in _windows do
@@ -655,6 +1281,9 @@ func Handle(event: Pointer)
       if x.ic != nil then
         if p^.kind = FocusIn then XSetICFocus(x.ic)
         else                      XUnsetICFocus(x.ic)
+      if x.speak != nil then
+        x.speak.Spot := x.Around()
+        SpeakActive(x.speak, p^.kind = FocusIn)
       x.down := 0
       var e := new TInputEvent()
       e.Kind := if(p^.kind = FocusIn) EEvent.Focus else EEvent.Blur
@@ -665,19 +1294,144 @@ func Handle(event: Pointer)
         x.ShowBack(a.x, a.y, a.w, a.h)
     case ConfigureNotify:
       var c := PXConfigure(event)^
+      if x.speak != nil then x.speak.Spot := x.Around()
       if (c.w != x.Width) or (c.h != x.Height) then
         x.Width  := c.w
         x.Height := c.h
         x.owner.NativeResize()
     case ClientMessage:
       if PXMessage(event)^.first = _deleteWindow then x.owner.NativeClose()
+      else DragMessage(x, PXMessage(event))
+    case PropertyNotify:
+      if PXSelRequest(event)^.requestor = Atom('_NET_WM_STATE') then x.ReadState() // (its atom is there)
+    case VisibilityNotify:
+      // an overlay comes up again, but does not fight for it with another one
+      if (x.style.Kind = EWindowKind.Overlay) and (PXConfigure(event)^.of_ != 0) and (MarkTime() - x.raised > 500) then
+        x.raised := MarkTime()
+        XRaiseWindow(_display, x.id)
+        XFlush(_display)
+
+// -- the icon beside the clock ------------------------------------------------------
+// By XEmbed: the desktop puts a small window of ours into its bar. KDE, Xfce, Cinnamon,
+// MATE and small panels have it, GNOME only with an extension
+
+@native('libX11.so.6::XSetWindowBackgroundPixmap')
+func XSetWindowBackgroundPixmap(d: Pointer; w, pixmap: Int): Int32; cdecl
+@native('libX11.so.6::XClearWindow')
+func XClearWindow(d: Pointer; w: Int): Int32; cdecl
+
+type TXTray = class(TNativeTray)
+  var id: Int
+  var owner: TTrayOwner
+  var size: Int
+  var pixels: TPixels
+  var docked: Bool
+
+  @override
+  func Shown(): Bool
+    return self.docked
+
+  // asks for its place. Again when a bar comes that was not there
+  func Dock()
+    ref _display
+    var bar := Int(XGetSelectionOwner(_display, PtrUInt(Atom('_NET_SYSTEM_TRAY_S' + XDefaultScreen(_display).ToStr()))))
+    self.docked := bar != 0
+    if bar = 0 then return
+    var info: array[0..1] of Int // XEMBED: its version, and that it is to be seen
+    info[1] := 1
+    XChangeProperty(_display, self.id, Atom('_XEMBED_INFO'), Atom('_XEMBED_INFO'), 32, 0, addr(info[0]), 2)
+    var m: array of Int
+    m.SetLen(32)
+    var p := PXMessage(Pointer(addr(m[0])))
+    p^.kind   := ClientMessage
+    p^.window := bar
+    p^.name   := Atom('_NET_SYSTEM_TRAY_OPCODE')
+    p^.format := 32
+    var data: ^Int := Pointer(addr(p^.first))
+    data := data + 2 * SizeOf(Int) // a time, and 0: take this one
+    data^ := self.id
+    XSendEvent(_display, PtrUInt(bar), 0, 0, addr(m[0]))
+    XFlush(_display)
+
+  func Draw()
+    ref _display
+    XClearWindow(_display, self.id) // what is behind it is that of the bar
+    if self.pixels = nil then return
+    var s := cairo_xlib_surface_create(_display, self.id, XDefaultVisual(_display, XDefaultScreen(_display)), Int32(self.size), Int32(self.size))
+    var c := cairo_create(s)
+    var part := Double(self.size) / Max(self.pixels.Width, self.pixels.Height)
+    cairo_scale(c, part, part)
+    cairo_set_source_surface(c, TCairoPixels(self.pixels).target, 0, 0)
+    cairo_paint(c)
+    cairo_destroy(c)
+    cairo_surface_destroy(s)
+    XFlush(_display)
+
+  @override
+  func SetImage(p: TPixels)
+    self.pixels := p
+    self.Draw()
+
+  @override
+  func SetTip(s: String)
+    ref _display, _netName, _utf8
+    XChangeProperty(_display, self.id, _netName, _utf8, 8, 0, Pointer(s), Int32(s.Len()))
+
+  @override
+  func Close()
+    ref _display, _trays
+    for(var i := _trays.High(); i >= 0; i -= 1) do
+      if Pointer(_trays[i]) = Pointer(self) then _trays.Delete(i)
+    if (self.id != 0) and (_display != nil) then XDestroyWindow(_display, self.id)
+    self.id    := 0
+    self.owner := nil
+
+  func Event(event: Pointer)
+    ref _display
+    var p := PXEvent(event)
+    switch p^.kind of
+      case Expose: self.Draw()
+      case ConfigureNotify:
+        var c := PXConfigure(event)^
+        self.size := Max(8, Min(c.w, c.h))
+        self.Draw()
+      case ButtonRelease:
+        var b := PXInput(event)
+        var button := if(b^.code = 1) EButton.Left else if(b^.code = 3) EButton.Right else EButton.Middle
+        if b^.code <= 3 then self.owner.NativeTray(button, Double(b^.rootX), Double(b^.rootY))
+
+var _trays: array of TXTray
+
+func NewNativeTray(owner: TTrayOwner; tip: String; p: TPixels): TNativeTray
+  ref _display, _trays
+  var x := new TXTray()
+  x.owner := owner
+  x.size  := 22
+  x.id    := XCreateSimpleWindow(_display, XDefaultRootWindow(_display), 0, 0, 22, 22, 0, 0, 0)
+  XSetWindowBackgroundPixmap(_display, x.id, 1) // that of the window around it
+  XSelectInput(_display, x.id, EVENTS)
+  x.pixels := p
+  _trays.Append(x)
+  x.SetTip(tip)
+  x.Dock()
+  return x
+
+func Handle(event: Pointer)
+  ref _trays
+  var p := PXEvent(event)
+  for var t in _trays do
+    if t.id = p^.window then
+      t.Event(event)
+      return
+  HandleWindow(event)
 
 // -- the loop -----------------------------------------------------------------
 
 func NativeOpen()
-  ref _display, _im, _wake, _deleteWindow, _utf8, _netName, _scale
+  ref _display, _im, _wake, _deleteWindow, _utf8, _netName, _scale, _cursors
   if _wake < 0 then _wake := eventfd(0, $80800) // not blocking, closed by exec
   _display := XOpenDisplay(nil)
+  for(var i := 0; i < 11; i += 1) do _cursors[i] := 0
   if _display = nil then raise new Exception('There is no display to open a window on')
   _deleteWindow := Atom('WM_DELETE_WINDOW')
   _utf8         := Atom('UTF8_STRING')
@@ -690,18 +1444,23 @@ func NativeOpen()
   if _im = nil then // the input method that XMODIFIERS names is not there
     XSetLocaleModifiers(Pointer('@im=none'))
     _im := XOpenIM(_display, nil, nil, nil)
+  SpeakOpen()
 
 func NativeClose()
-  ref _display, _im, _windows
+  ref _display, _im, _windows, _copyWindow, _trays
   if _display = nil then return
+  while _trays.Len() > 0 do _trays[0].Close()
   while _windows.Len() > 0 do _windows[0].Close()
+  _copyWindow := 0
   if _im != nil then XCloseIM(_im)
   _im := nil
+  SpeakClose()
   XCloseDisplay(_display)
   _display := nil
 
 func NativeEvents()
   ref _display
+  SpeakStep()
   var event: array of Int
   event.SetLen(32)
   while (_display != nil) and (XPending(_display) > 0) do
@@ -710,13 +1469,20 @@ func NativeEvents()
 
 func NativeWait(milliseconds: Int)
   ref _display, _wake
-  var fds: array[0..1] of TPollFd
+  var fds: array[0..3] of TPollFd
   fds[0].fd     := XConnectionNumber(_display)
   fds[0].events := 1
   fds[1].fd     := _wake
   fds[1].events := 1
   if XPending(_display) = 0 then
-    c_poll(addr(fds[0]), 2, Int32(milliseconds))
+    var n := 2
+    for(var i := 0; i < 2; i += 1) do
+      var file := SpeakFile(i)
+      if file < 0 then continue
+      fds[n].fd     := file
+      fds[n].events := 1
+      n += 1
+    c_poll(addr(fds[0]), n, Int32(milliseconds))
   var n: Int64
   c_read(_wake, addr(n), 8)
 

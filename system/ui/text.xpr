@@ -1,0 +1,1285 @@
+(*
+  Text that can be edited: Input for one line, Memo for more, Editor for code.
+  All of them are one engine, TTextView, on top of a TDocument.
+
+    Input().Hint('Search').OnChange(lambda(s: String)
+      self.Search(s))
+
+    Editor(ReadFile('script.xpr')).Highlighter(HighlightExpress).Gutter('numbers folds')
+
+  A highlighter gets a line and the state that the line before it ended in, puts
+  names of the theme on parts of it, and returns the state for the next line. It is
+  only called again for lines that changed, or that begin in another state.
+*)
+unit UIText
+
+interface
+{$hints off}
+import 'system/ui/controls.xpr' as *
+import 'system/ui/document.xpr' as *
+{$jit max}
+
+type
+  // What a highlighter says about a line
+  TSpans = class
+    var Starts, Stops, Names: array of Int
+    var Skip: Bool       // only the state is asked for now, Add does nothing
+
+    // name is one of the theme, as in .Style: 'keyword'
+    func Add(start, stop: Int; name: String)
+      if self.Skip or (stop <= start) then return
+      self.Starts.Append(start)
+      self.Stops.Append(stop)
+      self.Names.Append(NameId(name))
+
+    func Clear()
+      self.Starts.SetLen(0)
+      self.Stops.SetLen(0)
+      self.Names.SetLen(0)
+
+  THighlighter = lambda(String, Int, TSpans): Int
+  TLineProc    = lambda(Int)
+  TGutterProc  = lambda(TCanvas, Int, TRect)
+
+  TRun = record
+    start, stop: Int     // of the line, in bytes
+    x, w: Double         // from the left of its row
+    name: Int            // the span, or 0
+    row: Int
+    tab: Bool
+
+  // One line, ready to be painted
+  TLineLayout = class
+    var Line: Int
+    var Text: String
+    var State, Version: Int
+    var Runs: array of TRun
+    var Rows: array of Int // where each row of it starts
+    var Width: Double
+
+  TTextView = class(TScroller)
+    private var FDoc: TDocument
+    private var FLink: TViewLink
+    var Carets: array of TCaret           // the last one is the main one
+    var FHigh: THighlighter
+    private var FSpans: TSpans
+    private var FStates: array of Int     // that each line ended in, -1 is not known
+    var FDirtyAt, FDirtyTo: Int   // the first line to do again, and up to where at least
+    private var FIdle: TTimer
+    var Heights: THeights
+    private var FLayouts: array of TLineLayout // by line, mod 512
+    private var FVersion: Int             // of all layouts: font, width, theme
+    var FMono: Double             // the width of a letter if all have the same, or 0
+    private var FFont: Pointer
+    private var FScale: Double
+    private var FRowWidth: Double         // what lines are wrapped to
+    var FWidest: Double
+    private var FThemeNr: Int
+    private var FBlink: TTimer
+    private var FShowCaret: Bool
+    private var FDragging: Int            // 0, or by letters, words, lines
+    private var FFrom: TCaret             // where the drag began
+    private var FDragTimer: TTimer
+    private var FChanged: Bool
+    private var FDone: TUIJob
+    private var FMoved: TUIJob
+    private var FSettle: TTimer
+    var FBrackets: array of TPos
+    var Single: Bool                      // only one line
+    var Wrap: Bool
+    var ReadOnly: Bool
+    var Password: Bool
+    var TabSize: Int
+    var Debounced: Double                 // so long after the last change OnChange comes
+    var FHint: String
+
+    @override
+    constructor Create(kind: String)
+      inherited(kind)
+      self.Focusable := True
+      self.TakesText := True
+      self.Role      := 'editor'
+      self.TabSize   := 2
+      self.FSpans    := new TSpans()
+      self.FLink     := new TViewLink()
+      self.FLink.View := Pointer(self)
+      self.Heights   := new THeights(1, 16)
+      self.FLayouts.SetLen(512)
+      self.Carets.SetLen(1)
+      self.Document  := new TDocument()
+
+    // -- the text ---------------------------------------------------------------
+
+    property Document(): TDocument
+      return self.FDoc
+
+    // More than one view can show the same one
+    property Document(d: TDocument)
+      if self.FDoc != nil then self.FLink.Leave(self.FDoc)
+      self.FDoc := d
+      d.Views.Append(self.FLink)
+      self.Carets := [NoCaret()]
+      self.StartOver()
+
+    func StartOver()
+      self.FStates.SetLen(self.FDoc.Count)
+      for(var i := 0; i < self.FDoc.Count; i += 1) do self.FStates[i] := -1
+      self.FDirtyAt := 0
+      self.FDirtyTo := self.FDoc.Count
+      self.Heights.Reset(self.FDoc.Count, self.LineHeight)
+      self.FVersion += 1
+      self.FWidest  := 0
+      self.Relayout()
+
+    property Text(): String
+      var s: String
+      self.Ask(lambda()
+        s := self.FDoc.Text)
+      return s
+
+    // Of a long text a screen reader gets the line with the caret
+    @override
+    func Describe(s: TSpoken)
+      inherited(s)
+      var at_ := self.Caret
+      s.Secret   := self.Password
+      s.ReadOnly := self.ReadOnly
+      s.Lines    := not self.Single
+      if self.FDoc.Count > 200 then
+        s.Value := self.FDoc.Lines[at_.line]
+        s.Caret := at_.col
+      else
+        s.Value := self.FDoc.Text
+        s.Caret := at_.col
+        for(var i := 0; i < at_.line; i += 1) do s.Caret += self.FDoc.Lines[i].Len() + 1
+      if self.Password then
+        s.Value := Bullets(s.Value)
+        s.Caret := s.Value.Len()
+
+    // Another text, for which there is nothing to undo
+    property Text(s: String)
+      self.Change(lambda()
+        if self.Single then s := OneLine(s)
+        self.FDoc.Load(s)
+        self.Carets := [NoCaret()]
+        self.ScrollTo(0, 0))
+
+    property Hint(): String
+      return self.FHint
+
+    // (from the document) what was from a to b ends at stop now
+    func Edited(a, b, stop: TPos)
+      var old := b.line - a.line + 1
+      var new_ := stop.line - a.line + 1
+      if old != new_ then
+        self.Heights.Splice(a.line, old, new_)
+        SpliceInts(self.FStates, a.line, old, new_)
+        self.FVersion += 1
+        if self.FDirtyAt > b.line then self.FDirtyAt += new_ - old
+        if self.FDirtyTo > b.line then self.FDirtyTo += new_ - old
+        self.Relayout_()
+      for(var i := a.line; i <= stop.line; i += 1) do self.FStates[i] := -1
+      if self.FDirtyAt >= self.FDoc.Count then self.FDirtyTo := 0
+      self.FDirtyAt := Min(self.FDirtyAt, a.line)
+      self.FDirtyTo := Max(self.FDirtyTo, stop.line + 1)
+      for(var i := 0; i < self.Carets.Len(); i += 1) do
+        self.Carets[i].pos    := Moved(self.Carets[i].pos, a, b, stop, True)
+        self.Carets[i].anchor := Moved(self.Carets[i].anchor, a, b, stop, True)
+      self.FChanged := True
+      if self.Wrap then self.Measure_(a.line, stop.line)
+      self.Work()
+      self.TellSoon()
+      self.Repaint()
+
+    // The height of these lines is another one maybe
+    func Measure_(first, last: Int)
+      if self.FRowWidth <= 0 then return
+      var before := self.Heights.Total
+      for(var i := first; i <= Min(last, first + 200); i += 1) do self.LayoutOf(i)
+      if self.Heights.Total != before then self.Relayout_()
+
+    // The size of the text changed: a control that is as high as its text is laid out again
+    func Relayout_()
+      if (self.Look.Height < 0) and (self.GrowBy = 0) and not self.Single then self.Relayout()
+      else self.SetExtent()
+
+    // -- changing it --------------------------------------------------------------
+
+    // What the user does. kind: see BeginEdit of TDocument
+    func BeginEdit(kind: Int = 0)
+      self.FDoc.BeginEdit(self.Carets, kind, UITime())
+
+    func EndEdit()
+      self.Tidy()
+      self.FDoc.EndEdit(self.Carets)
+      self.CaretMoved()
+
+    // Puts s where the selections are, and the carets behind it
+    func Insert(s: String; kind: Int = 0)
+      if self.ReadOnly then return
+      if self.Single then s := OneLine(s)
+      self.BeginEdit(kind)
+      for(var i := 0; i < self.Carets.Len(); i += 1) do
+        var k := self.Carets[i]
+        self.FDoc.Replace(k.pos, k.anchor, s)
+      self.EndEdit()
+
+    // back: what is before the caret. word: up to the start of it
+    func Delete(back, word: Bool)
+      if self.ReadOnly then return
+      self.BeginEdit(2)
+      for(var i := 0; i < self.Carets.Len(); i += 1) do
+        var k := self.Carets[i]
+        if Same(k.pos, k.anchor) then
+          k.anchor := if(back) self.Left(k.pos, word) else self.Right(k.pos, word)
+          var line := self.FDoc.Lines[k.pos.line]
+          if back and (not word) and (k.pos.col > 0) and (k.anchor.line = k.pos.line) then
+            var n := k.pos.col // in the space before a line it goes back a whole step
+            while (n > 0) and (Ord(line[n - 1]) = 32) do n -= 1
+            if (n = 0) and (self.TabSize > 1) and not self.Single then
+              k.anchor.col := ((k.pos.col - 1) div self.TabSize) * self.TabSize
+        self.FDoc.Replace(k.pos, k.anchor, '')
+      self.EndEdit()
+
+    func Undo()
+      if self.ReadOnly then return
+      var carets := self.FDoc.Undo()
+      if carets.Len() > 0 then self.Carets := carets[0..carets.Len()]
+      self.Tidy()
+      self.CaretMoved()
+
+    func Redo()
+      if self.ReadOnly then return
+      var carets := self.FDoc.Redo()
+      if carets.Len() > 0 then self.Carets := carets[0..carets.Len()]
+      self.Tidy()
+      self.CaretMoved()
+
+    func TellSoon()
+      if self.FDone = nil then return
+      if self.FSettle != nil then self.FSettle.Stop()
+      self.FSettle := self.After(self.Debounced, lambda()
+        if self.FDone != nil then self.FDone())
+
+    func SetChange(f: TUIJob)
+      self.FDone := f
+
+    // Runs when a caret or the selection moved
+    func SetMove(f: TUIJob)
+      self.FMoved := f
+
+    // -- carets and selection -----------------------------------------------------
+
+    property Caret(): TPos
+      return self.Carets[self.Carets.High()].pos
+
+    // From a to b, with the caret at b
+    func Select(a, b: TPos)
+      var k := NoCaret()
+      k.pos    := self.FDoc.Fit(b)
+      k.anchor := self.FDoc.Fit(a)
+      self.Carets := [k]
+      self.CaretMoved()
+
+    func GoTo_(line: Int; col: Int = 0)
+      self.Select([line, col], [line, col])
+
+    func SelectAll()
+      self.Select([0, 0], self.FDoc.Last)
+
+    // What is selected, one part per line if there are more
+    property Selected(): String
+      var s: String
+      self.Ask(lambda()
+        for(var i := 0; i < self.Carets.Len(); i += 1) do
+          var k := self.Carets[i]
+          if i > 0 then s += Chr(10)
+          if Before(k.pos, k.anchor) then s += self.FDoc.Slice(k.pos, k.anchor)
+          else                            s += self.FDoc.Slice(k.anchor, k.pos))
+      return s
+
+    property HasSelection(): Bool
+      for var k in self.Carets do
+        if not Same(k.pos, k.anchor) then return True
+      return False
+
+    // Sorted, and none in another one
+    func Tidy()
+      if self.Carets.Len() < 2 then return
+      var list: array of TCaret
+      for var k in self.Carets do
+        var i := list.Len()
+        while (i > 0) and Before(First(k), First(list[i - 1])) do i -= 1
+        list.Append(k)
+        for(var n := list.High(); n > i; n -= 1) do list[n] := list[n - 1]
+        list[i] := k
+      var out_: array of TCaret
+      for var k in list do
+        if out_.Len() > 0 then
+          var p := out_[out_.High()]
+          if Before(First(k), Last(p)) or Same(First(k), Last(p)) then
+            var a := First(p)
+            var b := if(Before(Last(p), Last(k))) Last(k) else Last(p)
+            var forward := Before(k.anchor, k.pos) or (Same(k.anchor, k.pos) and not Before(p.pos, p.anchor))
+            out_[out_.High()].pos    := if(forward) b else a
+            out_[out_.High()].anchor := if(forward) a else b
+            continue
+        out_.Append(k)
+      self.Carets := out_
+
+    // A caret is somewhere else: it is shown, and the window follows it
+    func CaretMoved(follow: Bool = True)
+      self.FShowCaret := True
+      if self.FBlink != nil then self.Blink()
+      if follow then self.ShowCaret()
+      self.FBrackets := self.Brackets()
+      if self.FMoved != nil then self.FMoved()
+      self.Repaint()
+
+    func Left(p: TPos; word: Bool): TPos
+      if p.col = 0 then
+        if p.line = 0 then return p
+        return [p.line - 1, self.FDoc.Lines[p.line - 1].Len()]
+      var s := self.FDoc.Lines[p.line]
+      return [p.line, if(word) PrevWord(s, p.col) else PrevChar(s, p.col)]
+
+    func Right(p: TPos; word: Bool): TPos
+      var s := self.FDoc.Lines[p.line]
+      if p.col >= s.Len() then
+        if p.line = self.FDoc.Count - 1 then return p
+        return [p.line + 1, 0]
+      return [p.line, if(word) NextWord(s, p.col) else NextChar(s, p.col)]
+
+    // So many rows up or down
+    func Vertical(k: TCaret; rows: Int): TCaret
+      Result := k
+      var t := self.LayoutOf(k.pos.line)
+      var row := RowOf(t, k.pos.col)
+      if k.want < 0 then k.want := self.XOf(t, k.pos.col)
+      Result.want := k.want
+      var line := k.pos.line
+      while rows != 0 do
+        if rows < 0 then
+          if row > 0 then
+            row -= 1
+          else
+            line -= 1
+            while (line >= 0) and (self.Heights.Heights[line] = 0) do line -= 1
+            if line < 0 then
+              Result.pos := [0, 0]
+              return
+            t   := self.LayoutOf(line)
+            row := t.Rows.High()
+          rows += 1
+        else
+          if row < t.Rows.High() then
+            row += 1
+          else
+            line += 1
+            while (line < self.FDoc.Count) and (self.Heights.Heights[line] = 0) do line += 1
+            if line >= self.FDoc.Count then
+              Result.pos := self.FDoc.Last
+              return
+            t   := self.LayoutOf(line)
+            row := 0
+          rows -= 1
+      Result.pos := [line, self.ByteAt(t, row, k.want)]
+
+    // Every caret goes where f says. With keep the selection grows, or shrinks
+    func MoveCarets(key: String; keep: Bool)
+      var page := Max(1, Trunc(self.View.h / self.LineHeight) - 1)
+      for(var i := 0; i < self.Carets.Len(); i += 1) do
+        var k := self.Carets[i]
+        var some := not Same(k.pos, k.anchor)
+        var want := -1.0
+        switch key of
+          case 'Left':       k.pos := if(some and not keep) First(k) else self.Left(k.pos, False)
+          case 'Right':      k.pos := if(some and not keep) Last(k) else self.Right(k.pos, False)
+          case 'Ctrl+Left':  k.pos := self.Left(k.pos, True)
+          case 'Ctrl+Right': k.pos := self.Right(k.pos, True)
+          case 'Up', 'Down', 'PageUp', 'PageDown':
+            var rows := if((key = 'Up') or (key = 'Down')) 1 else page
+            k := self.Vertical(k, if((key = 'Up') or (key = 'PageUp')) -rows else rows)
+            want := k.want
+          case 'Home': // first to where the text of the line starts
+            var t := self.LayoutOf(k.pos.line)
+            var start := t.Rows[RowOf(t, k.pos.col)]
+            var s := self.FDoc.Lines[k.pos.line]
+            var n := start
+            while (n < s.Len()) and ((Ord(s[n]) = 32) or (Ord(s[n]) = 9)) do n += 1
+            k.pos.col := if((k.pos.col = n) or self.Single) start else n
+          case 'End':
+            var t := self.LayoutOf(k.pos.line)
+            var row := RowOf(t, k.pos.col)
+            k.pos.col := if(row < t.Rows.High()) PrevChar(t.Text, t.Rows[row + 1]) else self.FDoc.Lines[k.pos.line].Len()
+          case 'Ctrl+Home': k.pos := [0, 0]
+          case 'Ctrl+End':  k.pos := self.FDoc.Last
+        k.want := want
+        if not keep then k.anchor := k.pos
+        self.Carets[i] := k
+      self.Tidy()
+      self.CaretMoved()
+
+    func WordAt(p: TPos): TCaret
+      var s := self.FDoc.Lines[p.line]
+      Result := NoCaret()
+      var a := p.col
+      var b := p.col
+      if IsWordPart(s, a) or IsWordPart(s, a - 1) then
+        while IsWordPart(s, a - 1) do a -= 1
+        while IsWordPart(s, b) do b += 1
+      elif b < s.Len() then
+        b := NextChar(s, b)
+      Result.anchor := [p.line, a]
+      Result.pos    := [p.line, b]
+
+    // Adds the next place with the text that is selected, or selects the word
+    func AddNext()
+      var k := self.Carets[self.Carets.High()]
+      if Same(k.pos, k.anchor) then
+        self.Carets[self.Carets.High()] := self.WordAt(k.pos)
+      else
+        var s := self.FDoc.Slice(First(k), Last(k))
+        var p: TPos
+        if not self.FDoc.Find(s, Last(k), True, p) then
+          if not self.FDoc.Find(s, [0, 0], True, p) then return
+        for var other in self.Carets do
+          if Same(First(other), p) then return
+        k.anchor := p
+        k.pos    := EndOf(p, s)
+        self.Carets.Append(k)
+      self.CaretMoved()
+
+    // The bracket next to the caret and the one that belongs to it
+    @virtual
+    func Brackets(): array of TPos
+      return []
+
+    // -- layout of a line -----------------------------------------------------------
+
+    func CheckFont()
+      var look := self.Look
+      if (Pointer(look.Font) = self.FFont) and (self.FScale = self.PixelScale) and (self.FThemeNr = ThemeNumber()) then return
+      self.FFont    := Pointer(look.Font)
+      self.FScale   := self.PixelScale
+      self.FThemeNr := ThemeNumber()
+      self.FVersion += 1
+      self.FWidest  := 0
+      var i := self.TextSize('iiiiiiiiii').w
+      self.FMono := if((Abs(i - self.TextSize('MMMMMMMMMM').w) < 0.01) and not self.Password) i / 10 else 0.0
+      if self.Heights.Count > 0 then self.Heights.Reset(self.FDoc.Count, self.LineHeight)
+
+    // Runs the highlighter up to this line, if that is not too far
+    func StateAt(line: Int): Int
+      if self.FHigh = nil then return 0
+      if line - self.FDirtyAt < 3000 then
+        while self.FDirtyAt < line do self.StepState()
+      if line = 0 then return 0
+      return Max(0, self.FStates[line - 1])
+
+    func StepState()
+      var i := self.FDirtyAt
+      self.FSpans.Skip := True
+      var state := self.FHigh(self.FDoc.Lines[i], if(i = 0) 0 else Max(0, self.FStates[i - 1]), self.FSpans)
+      if (i >= self.FDirtyTo) and (self.FStates[i] = state) then
+        self.FDirtyAt := self.FDoc.Count // from here on it is all as it was
+        return
+      self.FStates[i] := state
+      self.FDirtyAt   := i + 1
+
+    // The lines further down are done while nothing else happens
+    func Work()
+      if (self.FHigh = nil) or (self.FDirtyAt >= self.FDoc.Count) or (self.FIdle != nil) then return
+      self.FIdle := self.Every(15, lambda()
+        var stop := MarkTime() + 5
+        while (self.FDirtyAt < self.FDoc.Count) and (MarkTime() < stop) do
+          for(var i := 0; (i < 20) and (self.FDirtyAt < self.FDoc.Count); i += 1) do self.StepState()
+        if self.FDirtyAt >= self.FDoc.Count then
+          self.FIdle.Stop()
+          self.FIdle := nil
+          self.Repaint())
+
+    // Says how a line looks. state is what the one before returned
+    @virtual
+    func SpansOf(index: Int; line: String; state: Int; spans: TSpans): Int
+      return if(self.FHigh != nil) self.FHigh(line, state, spans) else 0
+
+    func LayoutOf(line: Int): TLineLayout
+      self.CheckFont()
+      var state := self.StateAt(line)
+      var text  := self.FDoc.Lines[line]
+      var known := self.FLayouts[line % 512]
+      if known != nil then
+        if ((known.Line = line) and (known.Version = self.FVersion) and (known.State = state) and
+            (Pointer(known.Text) = Pointer(text))) then return known
+      Result := new TLineLayout()
+      Result.Line    := line
+      Result.Text    := text
+      Result.State   := state
+      Result.Version := self.FVersion
+      self.FLayouts[line % 512] := Result
+      self.FSpans.Skip := False
+      self.FSpans.Clear()
+      if text.Len() < 20000 then self.SpansOf(line, text, state, self.FSpans)
+      self.FillRuns(Result)
+      if self.Wrap and (self.FRowWidth > 20) then self.BreakRows(Result)
+      else                                        Result.Rows := [0]
+      var h := Result.Rows.Len() * self.LineHeight
+      if (self.Heights.Heights[line] != h) and (self.Heights.Heights[line] != 0) then self.Heights.Heights[line] := h
+      self.FWidest := Max(self.FWidest, Result.Width)
+
+    func FillRuns(t: TLineLayout)
+      var s := t.Text
+      if self.Password then s := Bullets(s)
+      var spans := self.FSpans
+      var i := 0
+      var x := 0.0
+      var next := 0
+      while i < s.Len() do
+        while (next < spans.Starts.Len()) and (spans.Stops[next] <= i) do next += 1
+        var name := 0
+        var stop := s.Len()
+        if next < spans.Starts.Len() then
+          if spans.Starts[next] <= i then
+            name := spans.Names[next]
+            stop := Min(stop, spans.Stops[next])
+          else
+            stop := Min(stop, spans.Starts[next])
+        var run: TRun
+        run.start := i
+        run.name  := name
+        run.x     := x
+        if Ord(s[i]) = 9 then
+          run.tab := True
+          i += 1
+          var step := (if(self.FMono > 0) self.FMono else self.TextSize('0').w) * self.TabSize
+          run.w := (Trunc(x / step + 0.001) + 1) * step - x
+        else
+          var plain := Ord(s[i]) < 128
+          while (i < stop) and (Ord(s[i]) != 9) and ((self.FMono = 0) or ((Ord(s[i]) < 128) = plain)) do i += 1
+          if (self.FMono > 0) and plain then run.w := (i - run.start) * self.FMono
+          else run.w := MeasureText(s[run.start..i], self.FontOf(name), self.FScale).w
+        run.stop := i
+        x += run.w
+        t.Runs.Append(run)
+      t.Width := x
+
+    func BreakRows(t: TLineLayout)
+      t.Rows := [0]
+      if t.Width <= self.FRowWidth then return
+      var rows := [0]
+      var start := 0
+      while True do
+        var left := self.XOf(t, start)
+        if t.Width - left <= self.FRowWidth then break
+        var fits := self.ByteAt(t, 0, left + self.FRowWidth, True)
+        var at_ := fits
+        while (at_ > start) and (Ord(t.Text[at_ - 1]) != 32) do at_ -= 1
+        if at_ <= start then at_ := Max(fits, NextChar(t.Text, start))
+        // spaces stay at the end of the row
+        while (at_ < t.Text.Len()) and (Ord(t.Text[at_]) = 32) do at_ += 1
+        if at_ >= t.Text.Len() then break
+        rows.Append(at_)
+        start := at_
+      t.Rows := rows
+      if rows.Len() = 1 then return
+      // the runs are cut at the rows
+      var runs := t.Runs
+      t.Runs := []
+      var row := 0
+      var x := 0.0
+      for var r in runs do
+        var i := r.start
+        while i < r.stop do
+          if (row < t.Rows.High()) and (i >= t.Rows[row + 1]) then
+            row += 1
+            x   := 0
+          var stop := if(row < t.Rows.High()) Min(r.stop, t.Rows[row + 1]) else r.stop
+          var part := r
+          part.start := i
+          part.stop  := stop
+          part.row   := row
+          part.x     := x
+          if (i != r.start) or (stop != r.stop) then part.w := self.RunWidth(t, r, stop) - self.RunWidth(t, r, i)
+          x += part.w
+          t.Runs.Append(part)
+          i := stop
+      t.Width := self.FRowWidth
+
+    // From the left of the run to this byte
+    func RunWidth(t: TLineLayout; r: TRun; at_: Int): Double
+      if at_ <= r.start then return 0
+      if at_ >= r.stop then return r.w
+      if (self.FMono > 0) and (Ord(t.Text[r.start]) < 128) then return (at_ - r.start) * self.FMono
+      return MeasureText(t.Text[r.start..at_], self.FontOf(r.name), self.FScale).w
+
+    // Where the caret is before this byte, from the left of its row
+    func XOf(t: TLineLayout; col: Int): Double
+      if self.Password then
+        return CountChars(t.Text[0..col]) * self.TextSize(BULLET).w
+      var row := RowOf(t, col)
+      for(var i := 0; i < t.Runs.Len(); i += 1) do
+        if t.Runs[i].row != row then continue
+        if col < t.Runs[i].stop then
+          if col <= t.Runs[i].start then return t.Runs[i].x
+          return t.Runs[i].x + self.RunWidth(t, t.Runs[i], col)
+        Result := t.Runs[i].x + t.Runs[i].w
+
+    // The byte that is nearest to x in this row, or with below the last that is not beyond it
+    func ByteAt(t: TLineLayout; row: Int; x: Double; below: Bool = False): Int
+      if self.Password then
+        var w := self.TextSize(BULLET).w
+        var n := Max(0, Round(x / w))
+        while (n > 0) and (Result < t.Text.Len()) do
+          Result := NextChar(t.Text, Result)
+          n -= 1
+        return
+      if t.Rows.Len() > 0 then Result := t.Rows[row]
+      for(var i := 0; i < t.Runs.Len(); i += 1) do
+        var r := t.Runs[i]
+        if r.row != row then continue
+        if x >= r.x + r.w then
+          Result := r.stop
+          continue
+        if x <= r.x then return
+        if (self.FMono > 0) and (Ord(t.Text[r.start]) < 128) and not r.tab then
+          return r.start + (if(below) Trunc((x - r.x) / self.FMono) else Round((x - r.x) / self.FMono))
+        // halving, and then to the nearer side of one character
+        var low  := r.start
+        var high := r.stop
+        while NextChar(t.Text, low) < high do
+          var middle := PrevChar(t.Text, (low + high) div 2 + 1)
+          if middle <= low then middle := NextChar(t.Text, low)
+          if self.RunWidth(t, r, middle) <= x - r.x then low := middle
+          else                                           high := middle
+        if below then return low
+        var a := self.RunWidth(t, r, low)
+        var b := self.RunWidth(t, r, high)
+        return if(x - r.x - a < b - (x - r.x)) low else high
+      // the end of a row that goes on is the start of the next one: stay in this one
+      if (row < t.Rows.High()) and (Result >= t.Rows[row + 1]) then Result := PrevChar(t.Text, t.Rows[row + 1])
+
+    // The place under this point of the control
+    func PlaceAt(x, y: Double): TPos
+      var v := self.View
+      y += self.ScrollY - v.y
+      var line := self.Heights.Row(y)
+      while (line > 0) and (self.Heights.Heights[line] = 0) do line -= 1
+      var t := self.LayoutOf(line)
+      var row := Max(0, Min(t.Rows.High(), Trunc((y - self.Heights.Top(line)) / self.LineHeight)))
+      if y >= self.Heights.Total then
+        if not self.Single then return self.FDoc.Last
+      return [line, self.ByteAt(t, row, x + self.ScrollX - v.x - self.Lead(t))]
+
+    // How far a line starts from the left: 0, unless it is aligned otherwise
+    func Lead(t: TLineLayout): Double
+      if not self.Single then return 0
+      switch self.Look.Align of
+        case EAlign.Center: return Max(0.0, (self.View.w - t.Width) / 2)
+        case EAlign.Finish: return Max(0.0, self.View.w - t.Width - 1)
+      return 0
+
+    // Where the caret of this place is drawn
+    func CaretBox(p: TPos): TRect
+      var t := self.LayoutOf(p.line)
+      var v := self.View
+      Result.x := v.x + self.XOf(t, p.col) + self.Lead(t) - self.ScrollX
+      Result.y := v.y + self.Heights.Top(p.line) + RowOf(t, p.col) * self.LineHeight - self.ScrollY
+      Result.w := 1
+      Result.h := self.LineHeight
+
+    func ShowCaret()
+      if self.Box.h <= 0 then return
+      var p := self.Caret
+      self.Unfold(p.line)
+      self.SetExtent()
+      var b := self.CaretBox(p)
+      var v := self.View
+      self.Show(b.x - v.x + self.ScrollX - (if(self.Single) 2 else 20), b.y - v.y + self.ScrollY,
+                if(self.Single) 4.0 else 60.0, b.h)
+      if self.Focused and (self.Window != nil) then
+        var o := self.Origin
+        b := self.CaretBox(p)
+        self.Window.TextAt(o.x + b.x, o.y + b.y, b.h)
+
+    @virtual
+    func Unfold(line: Int)
+      pass
+
+    // -- what TWidget wants -----------------------------------------------------------
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      self.CheckFont()
+      if self.Single then return [Min(180.0, maxWidth), self.LineHeight]
+      if self.Wrap and (maxWidth < ENDLESS / 2) and (self.FRowWidth != maxWidth - self.Margin) then
+        self.SetRowWidth(maxWidth - self.Margin)
+      return [Min(300.0, maxWidth), Max(3 * self.LineHeight, self.Heights.Total)]
+
+    func SetRowWidth(w: Double)
+      if self.FRowWidth = w then return
+      self.FRowWidth := w
+      self.FVersion  += 1
+      for(var i := 0; i < Min(300, self.FDoc.Count); i += 1) do self.LayoutOf(i)
+
+    @override
+    func Arrange()
+      self.CheckFont()
+      self.UpdateMargin()
+      if self.Wrap then self.SetRowWidth(self.View.w - (if(self.GrowBy > 0) 10 else 0))
+      self.SetExtent()
+
+    // The room for the gutter
+    @virtual
+    func UpdateMargin()
+      pass
+
+    @virtual
+    func SetExtent()
+      var v := self.View
+      if self.Single then self.Extent(Max(v.w, self.LayoutOf(0).Width + 2), v.h)
+      else                self.Extent(if(self.Wrap) v.w else Max(v.w, self.FWidest + 40), self.Heights.Total)
+
+    // Colours and fonts of a span
+    func LookOf(name: Int): TLook
+      return NameLook(self, name)
+
+    func FontOf(name: Int): TFont
+      if name = 0 then return self.Look.Font
+      return self.LookOf(name).Font
+
+    @override
+    func Paint(c: TCanvas)
+      self.CheckFont()
+      var look := self.Shown
+      var v := self.View
+      var lh := self.LineHeight
+      var widest := self.FWidest
+      c.Save()
+      c.Clip(v.x - 1, if(self.Single) 0.0 else v.y, v.w + 2, if(self.Single) self.Box.h else v.h)
+      if self.Single and (self.FDoc.Lines[0] = '') and (self.FHint != '') then
+        var color := look.Color
+        look := look.Copy()
+        look.Color := CurrentTheme().Color('muted')
+        c.Text(v.x, v.y + (v.h - c.TextSize(self.FHint, look.Font).h) / 2, Elide(self, self.FHint, v.w), look.Color, look.Font)
+        look.Color := color
+      var top := if(self.Single) Floor((v.h - lh) / 2) else 0.0
+      var first := self.Heights.Row(self.ScrollY)
+      var y := v.y + self.Heights.Top(first) - self.ScrollY + top
+      var lines := first
+      var tops: array of Double
+      while (lines < self.FDoc.Count) and (y < v.y + v.h) do
+        tops.Append(y)
+        if self.Heights.Heights[lines] > 0 then self.LayoutOf(lines) // it can turn out higher
+        y += self.Heights.Heights[lines]
+        lines += 1
+
+      self.PaintBehind(c, first, tops)
+      for(var i := first; i < lines; i += 1) do
+        if self.Heights.Heights[i] = 0 then continue
+        var t := self.LayoutOf(i)
+        var x := v.x - self.ScrollX + self.Lead(t)
+        y := tops[i - first]
+        for(var n := 0; n < t.Runs.Len(); n += 1) do
+          var r := t.Runs[n]
+          if r.tab or (x + r.x > v.x + v.w) or (x + r.x + r.w < v.x) then continue
+          self.PaintRun(c, t, r, x + r.x, y + r.row * lh, look)
+      self.PaintMarks(c, first, tops, False)
+      if self.Has(EState.Focus) and self.FShowCaret then
+        var color := CurrentTheme().Color('caret')
+        for var k in self.Carets do
+          var b := self.CaretBox(k.pos)
+          c.Rect(b.x - 1, b.y + top + 1, 2, b.h - 2, color)
+      c.Restore()
+      self.PaintGutter(c, first, tops)
+      if (self.FWidest != widest) and not self.Wrap then self.SetExtent()
+
+    func PaintRun(c: TCanvas; t: TLineLayout; r: TRun; x, y: Double; look: TLook)
+      var a := r.start
+      var b := r.stop
+      var font  := look.Font
+      var color := look.Color
+      if r.name != 0 then
+        var l := self.LookOf(r.name)
+        font  := l.Font
+        color := l.Color
+        if Opacity(l.Back) > 0 then c.RoundRect(x - 1, y + 1, r.w + 2, self.LineHeight - 2, l.Radius, l.Back)
+      if (self.FMono > 0) and (b - a > 400) and (Ord(t.Text[a]) < 128) then // of a very long line only what is seen
+        var v := self.View
+        var skip := Max(0, Trunc((v.x - x) / self.FMono) - 1)
+        a += skip
+        x += skip * self.FMono
+        b := Min(b, a + Trunc(v.w / self.FMono) + 3)
+      var s := if(self.Password) Bullets(t.Text) else t.Text
+      if (a > 0) or (b < s.Len()) then s := s[a..b]
+      c.Text(x, y + (self.LineHeight - self.FontHeight(c, look)) / 2, s, color, font)
+      if r.name != 0 then
+        var l := self.LookOf(r.name)
+        if l.Underline then c.Line(x, y + self.LineHeight - 2.5, x + r.w, y + self.LineHeight - 2.5, color, 1)
+        if l.Strike then    c.Line(x, y + self.LineHeight * 0.55, x + r.w, y + self.LineHeight * 0.55, color, 1)
+
+    func FontHeight(c: TCanvas; look: TLook): Double
+      return c.TextSize('X', look.Font).h
+
+    // The selection, and what else is behind the letters
+    @virtual
+    func PaintBehind(c: TCanvas; first: Int; tops: array of Double)
+      self.PaintMarks(c, first, tops, True)
+      var color := CurrentTheme().Color(if(self.Has(EState.Focus)) 'selection' else 'fade(selection, 60%)')
+      for var k in self.Carets do
+        if not Same(k.pos, k.anchor) then self.PaintRange(c, first, tops, First(k), Last(k), color, 0, True)
+
+    // Fills what is from a to b
+    func PaintRange(c: TCanvas; first: Int; tops: array of Double; a, b: TPos; color: TColor; radius: Double; ends: Bool)
+      var v := self.View
+      var lh := self.LineHeight
+      for(var line := Max(a.line, first); line <= Min(b.line, first + tops.High()); line += 1) do
+        if self.Heights.Heights[line] = 0 then continue
+        var t := self.LayoutOf(line)
+        var x := v.x - self.ScrollX + self.Lead(t)
+        for(var row := 0; row < t.Rows.Len(); row += 1) do
+          var start := t.Rows[row]
+          var stop  := if(row < t.Rows.High()) t.Rows[row + 1] else t.Text.Len()
+          var from  := if(line = a.line) Max(start, a.col) else start
+          var till  := if(line = b.line) Min(stop, b.col) else stop
+          if (from > stop) or (till < start) or ((from >= till) and not (ends and (line < b.line) and (row = t.Rows.High()))) then continue
+          var l := self.XOf(t, from)
+          var r := if((till = stop) and (row < t.Rows.High())) self.RowEnd(t, row) else self.XOf(t, till)
+          if ends and (line < b.line) and (row = t.Rows.High()) then r += 6 // the end of the line is in it
+          c.RoundRect(x + l, tops[line - first] + row * lh, r - l, lh, radius, color)
+
+    func RowEnd(t: TLineLayout; row: Int): Double
+      for(var i := 0; i < t.Runs.Len(); i += 1) do
+        if t.Runs[i].row = row then Result := t.Runs[i].x + t.Runs[i].w
+
+    // Marks have a background, an underline, or both
+    func PaintMarks(c: TCanvas; first: Int; tops: array of Double; behind: Bool)
+      if self.FDoc.Marks.Len() = 0 then return
+      var last := first + tops.High()
+      var v := self.View
+      for var m in self.FDoc.Marks do
+        if (m.Stop.line < first) or (m.Start.line > last) then continue
+        var look := self.LookOf(m.Name)
+        if behind then
+          if Opacity(look.Back) = 0 then continue
+          if m.Whole then
+            for(var i := Max(first, m.Start.line); i <= Min(last, m.Stop.line); i += 1) do
+              c.Rect(v.x, tops[i - first], v.w, self.Heights.Heights[i], look.Back)
+          else
+            self.PaintRange(c, first, tops, m.Start, m.Stop, look.Back, look.Radius, False)
+        elif look.Underline then
+          for(var i := Max(first, m.Start.line); i <= Min(last, m.Stop.line); i += 1) do
+            var t := self.LayoutOf(i)
+            var a := if(i = m.Start.line) m.Start.col else 0
+            var b := if(i = m.Stop.line) m.Stop.col else t.Text.Len()
+            var x := v.x - self.ScrollX + self.Lead(t)
+            Wave(c, x + self.XOf(t, a), x + Max(self.XOf(t, a) + 6, self.XOf(t, b)),
+                 tops[i - first] + (RowOf(t, a) + 1) * self.LineHeight - 3, look.Color)
+
+    @virtual
+    func PaintGutter(c: TCanvas; first: Int; tops: array of Double)
+      pass
+
+    func Blink()
+      if self.FBlink != nil then self.FBlink.Stop()
+      self.FBlink := self.Every(530, lambda()
+        self.FShowCaret := not self.FShowCaret
+        for var k in self.Carets do
+          var b := self.CaretBox(k.pos)
+          self.Repaint(b.x - 1, b.y, 4, b.h + 4))
+
+    // -- input --------------------------------------------------------------------------
+
+    @override
+    func Input(e: TInputEvent)
+      switch e.Kind of
+        case EEvent.MouseDown:
+          if (e.Button = EButton.Left) and (e.Pos.x >= self.View.x - 2) then self.Press(e)
+          elif e.Button = EButton.Right then
+            var p := self.PlaceAt(e.Pos.x, e.Pos.y)
+            var k := self.Carets[self.Carets.High()]
+            if Same(k.pos, k.anchor) or Before(p, First(k)) or Before(Last(k), p) then self.Select(p, p)
+        case EEvent.MouseMove:
+          if self.FDragging > 0 then
+            self.DragTo(e.Pos)
+            e.Handled := True
+        case EEvent.MouseUp:
+          if self.FDragging > 0 then self.EndDrag()
+        case EEvent.Wheel:
+          self.ScrollInput(e)
+        case EEvent.Text:
+          if (e.Text != '') and (Ord(e.Text[0]) >= 32) and (Ord(e.Text[0]) != 127) and not self.ReadOnly then
+            // another word is another step for undo
+            if (Ord(e.Text[0]) = 32) then self.FDoc.Seal()
+            self.Typed(e.Text)
+            e.Handled := True
+        case EEvent.KeyDown:
+          self.KeyInput(e)
+        case EEvent.Focus:
+          self.FShowCaret := True
+          self.Blink()
+          if self.Single and not self.Has(EState.Active) and (self.FDragging = 0) then self.SelectAll()
+        case EEvent.Blur:
+          if self.FBlink != nil then self.FBlink.Stop()
+          self.FBlink := nil
+          self.EndDrag()
+          self.Repaint()
+
+    @virtual
+    func Typed(s: String)
+      self.Insert(s, 1)
+
+    func Press(e: TInputEvent)
+      var p := self.PlaceAt(e.Pos.x, e.Pos.y)
+      var k := NoCaret()
+      k.pos    := p
+      k.anchor := p
+      e.Handled := True
+      if e.Shift then
+        self.Carets[self.Carets.High()].pos := p
+        self.FFrom := self.Carets[self.Carets.High()]
+        self.FFrom.pos := self.FFrom.anchor
+        self.FDragging := 1
+      else
+        self.FDragging := 1 + (e.Clicks - 1) % 3
+        if self.FDragging = 2 then k := self.WordAt(p)
+        if self.FDragging = 3 then
+          k.anchor := [p.line, 0]
+          k.pos    := if(p.line + 1 < self.FDoc.Count) PosAt(p.line + 1, 0) else self.FDoc.Last
+        self.FFrom := k
+        if e.Alt and not self.Single then self.Carets.Append(k)
+        else                              self.Carets := [k]
+      self.FDoc.Seal()
+      self.CaretMoved(False)
+      if self.FDragTimer = nil then
+        self.FDragTimer := self.Every(40, lambda()
+          var v := self.View // outside of it the text goes on moving
+          if (self.FDragging > 0) and ((self.Mouse.y < v.y) or (self.Mouse.y > v.y + v.h) or (self.Mouse.x > v.x + v.w)) then
+            self.DragTo(self.Mouse))
+
+    func EndDrag()
+      self.FDragging := 0
+      if self.FDragTimer != nil then self.FDragTimer.Stop()
+      self.FDragTimer := nil
+
+    func DragTo(at_: TPoint)
+      var p := self.PlaceAt(at_.x, at_.y)
+      var a := NoCaret()
+      a.pos    := p
+      a.anchor := p
+      if self.FDragging = 2 then a := self.WordAt(p)
+      if self.FDragging = 3 then
+        a.anchor := [p.line, 0]
+        a.pos    := if(p.line + 1 < self.FDoc.Count) PosAt(p.line + 1, 0) else self.FDoc.Last
+      var k := self.FFrom
+      if Before(First(a), First(k)) then
+        k.anchor := Last(self.FFrom)
+        k.pos    := First(a)
+      else
+        k.anchor := First(self.FFrom)
+        k.pos    := if(Before(Last(a), Last(self.FFrom))) Last(self.FFrom) else Last(a)
+      if Same(k.pos, self.Carets[self.Carets.High()].pos) then return
+      self.Carets[self.Carets.High()] := k
+      self.CaretMoved()
+
+    @virtual
+    func KeyInput(e: TInputEvent)
+      e.Handled := True
+      var keys := e.Shortcut
+      switch keys of
+        case 'Left', 'Right', 'Ctrl+Left', 'Ctrl+Right', 'Home', 'End': self.MoveCarets(keys, False)
+        case 'Shift+Left', 'Shift+Right', 'Shift+Home', 'Shift+End':    self.MoveCarets(e.Key, True)
+        case 'Ctrl+Shift+Left', 'Ctrl+Shift+Right':                     self.MoveCarets('Ctrl+' + e.Key, True)
+        case 'Backspace', 'Shift+Backspace': self.Delete(True, False)
+        case 'Delete':         self.Delete(False, False)
+        case 'Ctrl+Backspace': self.Delete(True, True)
+        case 'Ctrl+Delete':    self.Delete(False, True)
+        case 'Ctrl+A':         self.SelectAll()
+        case 'Ctrl+C', 'Ctrl+Insert': self.Copy(False)
+        case 'Ctrl+X', 'Shift+Delete': self.Copy(True)
+        case 'Ctrl+V', 'Shift+Insert': self.Paste()
+        case 'Ctrl+Z':         self.Undo()
+        case 'Ctrl+Y', 'Ctrl+Shift+Z': self.Redo()
+        else
+          if not self.Single then
+            switch keys of
+              case 'Up', 'Down', 'PageUp', 'PageDown', 'Ctrl+Home', 'Ctrl+End': self.MoveCarets(keys, False)
+              case 'Shift+Up', 'Shift+Down', 'Shift+PageUp', 'Shift+PageDown': self.MoveCarets(e.Key, True)
+              case 'Ctrl+Shift+Home', 'Ctrl+Shift+End': self.MoveCarets('Ctrl+' + e.Key, True)
+              case 'Ctrl+Up':   self.ScrollBy(0, -self.LineHeight)
+              case 'Ctrl+Down': self.ScrollBy(0, self.LineHeight)
+              case 'Enter', 'Shift+Enter': self.NewLine()
+              case 'Escape':
+                if self.Carets.Len() > 1 then self.Carets := [self.Carets[0]]
+                elif self.HasSelection then   self.Select(self.Caret, self.Caret)
+                else e.Handled := False
+                self.Repaint()
+              else e.Handled := False
+          else
+            e.Handled := False
+
+    @virtual
+    func NewLine()
+      self.Insert(Chr(10) + '')
+
+    // Without a selection it is the line, as in most editors
+    // What the menu has if the program did not give it another one
+    @override
+    func MenuAt(x, y: Double): array of TCommand
+      Result := inherited(x, y)
+      if Result.Len() > 0 then return
+      var write := not self.ReadOnly
+      var some  := self.HasSelection and not self.Password
+      if write then
+        var undo := Command('Undo', 'Ctrl+Z', addr(self.Undo)).Icon('undo')
+        undo.Enabled := self.FDoc.CanUndo
+        var redo := Command('Redo', 'Ctrl+Y', addr(self.Redo)).Icon('redo')
+        redo.Enabled := self.FDoc.CanRedo
+        Result += [undo, redo, Separator()]
+        var cut := Command('Cut', 'Ctrl+X', lambda()
+          self.Copy(True))
+        cut.IconName := 'cut'
+        cut.Enabled  := some
+        Result.Append(cut)
+      var copy := Command('Copy', 'Ctrl+C', lambda()
+        self.Copy(False))
+      copy.IconName := 'copy'
+      copy.Enabled  := some
+      Result.Append(copy)
+      if write then Result.Append(Command('Paste', 'Ctrl+V', addr(self.Paste)).Icon('paste'))
+      Result.Append(Separator())
+      Result.Append(Command('Select all', 'Ctrl+A', addr(self.SelectAll)))
+
+    @override
+    func MenuPlace(): TPoint
+      var b := self.CaretBox(self.Caret)
+      return [b.x, b.y + b.h]
+
+    // The mark under the mouse says what is wrong there
+    @override
+    func TipAt(x, y: Double): String
+      if self.FDoc.Marks.Len() > 0 then
+        var v := self.View
+        var line := self.Heights.Row(y - v.y + self.ScrollY)
+        if x >= v.x then
+          var p := self.PlaceAt(x, y)
+          for var m in self.FDoc.Marks do
+            if (m.Tip != '') and (not m.Whole) and not Before(p, m.Start) and not Before(m.Stop, p) then return m.Tip
+        else
+          for var m in self.FDoc.Marks do
+            if (m.Tip != '') and m.Whole and (m.Start.line = line) then return m.Tip
+      return self.TipText
+
+    func Copy(cut: Bool)
+      if self.Password then return
+      if self.HasSelection then
+        Clipboard(self.Selected)
+        if cut then self.Insert('')
+        return
+      if self.Single then return
+      var line := self.Caret.line
+      Clipboard(self.FDoc.Lines[line] + Chr(10))
+      if cut and not self.ReadOnly then
+        self.BeginEdit()
+        self.RemoveLines(line, line)
+        self.EndEdit()
+
+    func RemoveLines(first, last: Int)
+      if last + 1 < self.FDoc.Count then self.FDoc.Replace([first, 0], [last + 1, 0], '')
+      elif first > 0 then self.FDoc.Replace([first - 1, 1 shl 40], [last, 1 shl 40], '')
+      else                self.FDoc.Replace([0, 0], self.FDoc.Last, '')
+
+    func Paste()
+      var s := Clipboard()
+      if (s = '') or self.ReadOnly then return
+      var parts := SplitLines(s)
+      self.FDoc.Seal()
+      if (self.Carets.Len() > 1) and (parts.Len() = self.Carets.Len()) then
+        self.BeginEdit() // a line for each caret, as they were copied
+        for(var i := 0; i < parts.Len(); i += 1) do
+          self.FDoc.Replace(self.Carets[i].pos, self.Carets[i].anchor, parts[i])
+        self.EndEdit()
+      else
+        self.Insert(JoinLines(parts, Chr(10)))
+      self.FDoc.Seal()
+
+    @override
+    func Forget()
+      self.FDone  := nil
+      self.FMoved := nil
+      self.FHigh  := nil
+      if self.FDoc != nil then self.FLink.Leave(self.FDoc)
+
+  // What a document knows of a view of it
+  TViewLink = class(TDocumentView)
+    var View: Pointer // not counted
+
+    func Leave(d: TDocument)
+      for(var i := d.Views.High(); i >= 0; i -= 1) do
+        if Pointer(d.Views[i]) = Pointer(self) then d.Views.Delete(i)
+
+    @override
+    func Edited(a, b, stop: TPos)
+      TTextView(self.View).Edited(a, b, stop)
+
+    @override
+    func MarksChanged()
+      TTextView(self.View).Repaint()
+
+  // One line to type in
+  TInput = class(TTextView)
+    private var FEnter: TTextProc
+    private var FTold: TTextProc
+
+    @override
+    constructor Create(text: String)
+      inherited('input')
+      self.Single := True
+      self.GrowBy := 0
+      self.Wide   := True
+      self.Role   := 'input'
+      self.Text   := text
+
+    // Grey text as long as there is nothing in it
+    func Hint(s: String): TInput
+      self.FHint := s
+      self.Title := s
+      return self
+
+    // Runs with the text after each change by the user or the program
+    func OnChange(f: TTextProc): TInput
+      self.FTold := f
+      self.SetChange(lambda()
+        if self.FTold != nil then self.FTold(self.Text))
+      return self
+
+    // OnChange waits until so many milliseconds went by without another change
+    func Debounce(ms: Double): TInput
+      self.Debounced := ms
+      return self
+
+    func OnEnter(f: TTextProc): TInput
+      self.FEnter := f
+      return self
+
+    // Shows dots, and can't be copied
+    func Secret(): TInput
+      self.Password := True
+      return self
+
+    @override
+    func KeyInput(e: TInputEvent)
+      if (e.Keys = 'Enter') and (self.FEnter != nil) then
+        e.Handled := True
+        self.FEnter(self.Text)
+      else
+        inherited(e)
+
+    @override
+    func Forget()
+      inherited()
+      self.FEnter := nil
+      self.FTold  := nil
+
+  // Lines that go on in the next one where there is no more room
+  TMemo = class(TTextView)
+    constructor Create(text: String; kind: String = 'memo')
+      inherited(kind)
+      self.Wrap := True
+      self.Text := text
+
+    func OnChange(f: TUIJob): TMemo
+      self.SetChange(f)
+      return self
+
+func Input(text: String = ''): TInput
+func Memo(text: String = ''): TMemo
+
+func First(k: TCaret): TPos
+func Last(k: TCaret): TPos
+func NoCaret(): TCaret
+// The look of a name in this control: .keyword
+func NameLook(w: TWidget; name: Int): TLook
+func Wave(c: TCanvas; x1, x2, y: Double; color: TColor)
+func RowOf(t: TLineLayout; col: Int): Int
+func OneLine(s: String): String
+func Bullets(s: String): String
+func CountChars(s: String): Int
+const BULLET: String := '•'
+
+implementation
+{$hints off}
+{$jit max}
+
+func Input(text: String = ''): TInput
+  return new TInput(text)
+func Memo(text: String = ''): TMemo
+  return new TMemo(text)
+
+func First(k: TCaret): TPos
+  return if(Before(k.pos, k.anchor)) k.pos else k.anchor
+
+func Last(k: TCaret): TPos
+  return if(Before(k.pos, k.anchor)) k.anchor else k.pos
+
+func NoCaret(): TCaret
+  Result.want := -1
+
+type TNameLook = class
+  var Name, Inherits: Int
+  var Look: TLook
+
+var _nameLooks: array of TNameLook
+var _nameTheme: Int
+
+func NameLook(w: TWidget; name: Int): TLook
+  ref _nameLooks, _nameTheme
+  if _nameTheme != ThemeNumber() then
+    _nameTheme := ThemeNumber()
+    _nameLooks.SetLen(0)
+  var around := w.Look
+  for var n in _nameLooks do
+    if (n.Name = name) and (n.Inherits = around.InheritId) then return n.Look
+  var s := new TWidget('span')
+  s.FNameIds := [name]
+  s.FUp := Pointer(w)
+  var n := new TNameLook()
+  n.Name     := name
+  n.Inherits := around.InheritId
+  n.Look     := CurrentTheme().Look(s, around, if(w.Stage = nil) CurrentTheme().Holding(1e6, 1e6) else w.Stage.Holding)
+  s.FUp := nil
+  _nameLooks.Append(n)
+  return n.Look
+
+func Wave(c: TCanvas; x1, x2, y: Double; color: TColor)
+  var p := new TPath()
+  p.MoveTo(x1, y + 1)
+  var up := True
+  var x := x1
+  while x < x2 do
+    x += 2.5
+    p.LineTo(x, if(up) y - 1 else y + 1)
+    up := not up
+  c.Path(p, NO_COLOR, color, 1)
+
+func RowOf(t: TLineLayout; col: Int): Int
+  Result := t.Rows.High()
+  while (Result > 0) and (t.Rows[Result] > col) do Result -= 1
+  Result := Max(0, Result)
+
+func OneLine(s: String): String
+  for(var i := 0; i < s.Len(); i += 1) do
+    if (Ord(s[i]) = 10) or (Ord(s[i]) = 13) then
+      var parts := SplitLines(s)
+      return JoinLines(parts, ' ')
+  return s
+
+func CountChars(s: String): Int
+  var i := 0
+  while i < s.Len() do
+    i := NextChar(s, i)
+    Result += 1
+
+func Bullets(s: String): String
+  ref BULLET
+  for(var n := CountChars(s); n > 0; n -= 1) do Result += BULLET

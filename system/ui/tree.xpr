@@ -1,0 +1,415 @@
+(*
+  Trees. A node can be filled the first time that it is opened, so a tree of files
+  reads only the folders that were looked into.
+
+    var t := Tree([Node('Fruit', [Node('Apple'), Node('Pear')])]).OnOpen(..)
+
+  FileTree(path) shows a folder, and Search finds files in it.
+*)
+unit UITree
+
+interface
+{$hints off}
+import 'system/ui/list.xpr' as *
+import 'system/ui/popup.xpr' as *
+import 'system/ui/job.xpr' as *
+import 'system/ui/disk.xpr' as *
+{$jit max}
+
+type
+  TNodeProc = lambda(TNode)
+
+  TNode = class
+    var Title, Icon, Detail: String
+    var Kids: array of TNode
+    var IsOpen: Bool
+    var Data: String              // for the program: the path of a file, for example
+    var Fill: TNodeProc           // makes its Kids when it is opened first
+    var Depth: Int
+    var Up: Pointer               // the node around it, not counted
+
+    constructor Create(title: String; icon: String = '')
+      self.Title := title
+      self.Icon  := icon
+
+    func Add(n: TNode): TNode
+      n.Up := Pointer(self)
+      self.Kids.Append(n)
+      return n
+
+    property HasKids(): Bool
+      return (self.Kids.Len() > 0) or (self.Fill != nil)
+
+    property Parent(): TNode
+      if self.Up = nil then return nil
+      return TNode(self.Up)
+
+    @virtual
+    func Free()
+      for var k in self.Kids do
+        if k.Up = Pointer(self) then k.Up := nil
+
+  TTreeRow = class(TWidget)
+    var Item: TItem
+    var Node: TNode
+
+    constructor Create()
+      inherited('tree-row')
+      self.Item := new TItem('', '')
+      self.Add(self.Item)
+
+    func Set(n: TNode)
+      self.Node  := n
+      self.Title := n.Title
+      self.Item.Set(n.Icon, n.Title, n.Detail)
+
+    func Indent(): Double
+      return self.Node.Depth * 16 + 18
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      Result := self.Item.Wants(maxWidth)
+      Result.x += self.Indent()
+
+    @override
+    func Arrange()
+      var r := self.Inner
+      var x := self.Indent()
+      self.Item.Place(r.x + x, r.y, Max(0.0, r.w - x), r.h)
+
+    @override
+    func Paint(c: TCanvas)
+      if not self.Node.HasKids then return
+      var r := self.Inner
+      DrawIcon(c, if(self.Node.IsOpen) 'down' else 'right', r.x + self.Node.Depth * 16, r.y + (r.h - 12) / 2, 12, self.Color('muted'))
+
+  TTree = class(TRows)
+    var Roots: array of TNode
+    var FShown: array of TNode            // one for each row
+    var FOpenNode, FPickNode: TNodeProc
+
+    constructor Create(roots: array of TNode)
+      inherited('tree')
+      self.Role := 'tree'
+      self.SetRowHeight(26, False)
+      self.Nodes := roots
+
+    property Nodes(): array of TNode
+      return self.Roots
+
+    // All of them. What was open and is there again, by its Data or its title, is open again
+    property Nodes(roots: array of TNode)
+      self.Change(lambda()
+        self.Roots := roots
+        self.FShown := []
+        for var n in roots do self.Collect(n, 0, self.FShown)
+        self.SetCount(self.FShown.Len()))
+
+    func Collect(n: TNode; depth: Int; ref list: array of TNode)
+      n.Depth := depth
+      list.Append(n)
+      if n.IsOpen then
+        for var k in n.Kids do self.Collect(k, depth + 1, list)
+
+    // Runs with a double click or Enter on a node that has nothing in it
+    func OnOpen(f: TNodeProc): TTree
+      self.FOpenNode := f
+      return self
+
+    func OnPick(f: TNodeProc): TTree
+      self.FPickNode := f
+      return self
+
+    // The one that is selected, or nil
+    property Node(): TNode
+      return if((self.Selected >= 0) and (self.Selected < self.FShown.Len())) self.FShown[self.Selected] else nil
+
+    func NodeAt(i: Int): TNode
+      return self.FShown[i]
+
+    func RowOf(n: TNode): Int
+      for(var i := 0; i < self.FShown.Len(); i += 1) do
+        if Pointer(self.FShown[i]) = Pointer(n) then return i
+      return -1
+
+    // Opens or closes a node
+    func SetOpen_(n: TNode; open: Bool)
+      self.Change(lambda()
+        if n.IsOpen = open then return
+        if open and (n.Fill != nil) then
+          var fill := n.Fill
+          n.Fill := nil
+          fill(n)
+        var i := self.RowOf(n)
+        if i < 0 then
+          n.IsOpen := open
+          return
+        var list: array of TNode
+        if open then
+          n.IsOpen := True
+          for var k in n.Kids do self.Collect(k, n.Depth + 1, list)
+          self.Swap(i + 1, 0, list)
+        else
+          for var k in n.Kids do self.Collect(k, n.Depth + 1, list)
+          n.IsOpen := False
+          var count := list.Len()
+          var had := self.Current
+          self.Swap(i + 1, count, [])
+          if (had > i) and (had <= i + count) then self.Select(i, True)
+        // its arrow is another one
+        var r := self.Live(i)
+        if r != nil then r.Repaint())
+
+    // Its Kids are other ones now
+    func Refresh(n: TNode)
+      var i := self.RowOf(n)
+      if (i < 0) or not n.IsOpen then return
+      var stop := i + 1
+      while (stop < self.FShown.Len()) and (self.FShown[stop].Depth > n.Depth) do stop += 1
+      var list: array of TNode
+      for var k in n.Kids do self.Collect(k, n.Depth + 1, list)
+      self.Swap(i + 1, stop - i - 1, list)
+
+    func Swap(i, old: Int; list: array of TNode)
+      var now := self.FShown[0..i]
+      now += list
+      now += self.FShown[i + old..self.FShown.Len()]
+      self.FShown := now
+      self.Splice(i, old, list.Len())
+
+    // Opens all around it, and selects it
+    func Show(n: TNode)
+      var up := n.Parent
+      var list: array of TNode
+      while up != nil do
+        list.Append(up)
+        up := up.Parent
+      for(var i := list.High(); i >= 0; i -= 1) do self.SetOpen_(list[i], True)
+      self.Select(self.RowOf(n))
+
+    @override
+    func Picked()
+      inherited()
+      if (self.FPickNode != nil) and (self.Node != nil) then self.FPickNode(self.Node)
+
+    @override
+    func RowText(i: Int): String
+      return self.FShown[i].Title
+
+    @override
+    func RowFor(i: Int; spare: TWidget): TWidget
+      var row := if(spare != nil) TTreeRow(spare) else new TTreeRow()
+      row.Set(self.FShown[i])
+      return row
+
+    @override
+    func Open(i: Int): Bool
+      if i < 0 then return False
+      var n := self.FShown[i]
+      if n.HasKids then self.SetOpen_(n, not n.IsOpen)
+      elif self.FOpenNode != nil then self.FOpenNode(n)
+      else return False
+      return True
+
+    @override
+    func Input(e: TInputEvent)
+      if (e.Kind = EEvent.MouseDown) and (e.Button = EButton.Left) then
+        var i := self.RowAt(e.Pos.y)
+        if i >= 0 then
+          var n := self.FShown[i]
+          var x := e.Pos.x - self.Inner.x - 8
+          if n.HasKids and (x >= n.Depth * 16 - 4) and (x < n.Depth * 16 + 16) then
+            self.SetOpen_(n, not n.IsOpen)
+            e.Handled := True
+            return
+      if (e.Kind = EEvent.KeyDown) and (self.Node != nil) and not (e.Ctrl or e.Alt or e.Meta) then
+        var n := self.Node
+        if e.Key = 'Right' then
+          e.Handled := True
+          if n.HasKids and not n.IsOpen then self.SetOpen_(n, True)
+          elif n.IsOpen and (n.Kids.Len() > 0) then
+            self.Select(self.Selected + 1, True)
+          return
+        if e.Key = 'Left' then
+          e.Handled := True
+          if n.IsOpen then self.SetOpen_(n, False)
+          elif n.Parent != nil then self.Select(self.RowOf(n.Parent), True)
+          return
+      inherited(e)
+
+    @override
+    func Forget()
+      inherited()
+      self.FOpenNode := nil
+      self.FPickNode := nil
+
+  // -- files ----------------------------------------------------------------------
+
+  TPathProc = lambda(String)
+
+  // Looks for files in a folder and in those below it
+  TFindFiles = class(TJob)
+    var Root, Text, Mask: String
+    var AllFiles: Bool       // hidden ones too
+    var Found: array of TFileInfo
+
+    @override
+    func Execute()
+      self.Look(self.Root, 0)
+
+    func Look(path: String; depth: Int)
+      if self.Cancelled or (self.Found.Len() >= 2000) or (depth > 24) then return
+      for var f in ListFolder(path, self.AllFiles) do
+        if self.Cancelled then return
+        if f.IsFolder then self.Look(f.Path, depth + 1)
+        elif FitsMask(f.Name, self.Mask) and (FindIn(Lowercase(f.Name), self.Text, 0) >= 0) then self.Found.Append(f)
+
+  // A folder as a tree. New files in the folders that are open are seen by itself
+  TFileTree = class(TTree)
+    var Root: String
+    var Mask: String
+    var AllFiles: Bool       // hidden ones too
+    private var FOpenFile, FPickFile: TPathProc
+    private var FAges: array of Int64
+    private var FFind: TFindFiles
+    private var FText: String
+
+    constructor Create(path: String; mask: String = '')
+      inherited([])
+      self.SetKind('tree')
+      self.Mask := mask
+      self.Path := path
+      self.FOpenNode := lambda(n: TNode)
+        if self.FOpenFile != nil then self.FOpenFile(n.Data)
+      self.FPickNode := lambda(n: TNode)
+        if self.FPickFile != nil then self.FPickFile(n.Data)
+      self.SetEmpty('Nothing here')
+      self.Every(2000, addr(self.CheckFolders))
+
+    property Path(): String
+      return self.Root
+
+    property Path(s: String)
+      self.Change(lambda()
+        self.Root := s
+        self.Nodes := self.Read(s))
+
+    // Gets the path of the file
+    func OnOpen(f: TPathProc): TFileTree
+      self.FOpenFile := f
+      return self
+
+    // The same when one is selected
+    func OnPick(f: TPathProc): TFileTree
+      self.FPickFile := f
+      return self
+
+    property Selected_(): String
+      return if(self.Node != nil) self.Node.Data else ''
+
+    func NodeOf(f: TFileInfo): TNode
+      Result := new TNode(f.Name, if(f.IsFolder) 'folder' else IconOfFile(f.Name))
+      Result.Data := f.Path
+      if f.IsFolder then
+        Result.Fill := lambda(n: TNode)
+          n.Kids := []
+          for var k in self.Read(n.Data) do n.Add(k)
+
+    func Read(path: String): array of TNode
+      for var f in ListFolder(path, self.AllFiles) do
+        if f.IsFolder or FitsMask(f.Name, self.Mask) then Result.Append(self.NodeOf(f))
+
+    // Has something changed in the folders that are open?
+    func CheckFolders()
+      if (self.FText != '') or not self.Visible then return
+      var age := AgeOf(self.Root)
+      if (self.FAges.Len() > 0) and (self.FAges[0] != age) then self.Reload()
+      elif self.FAges.Len() = 0 then self.FAges := [age]
+      for var n in self.FShown[0..self.FShown.Len()] do
+        if n.IsOpen and (n.Depth >= 0) then
+          var now := self.Read(n.Data)
+          if not self.SameNames(n.Kids, now) then
+            self.Keep(n.Kids, now)
+            n.Kids := []
+            for var k in now do n.Add(k)
+            self.Refresh(n)
+
+    func SameNames(a, b: array of TNode): Bool
+      if a.Len() != b.Len() then return False
+      for(var i := 0; i < a.Len(); i += 1) do
+        if a[i].Title != b[i].Title then return False
+      return True
+
+    // Those that were there before stay the same nodes
+    func Keep(old: array of TNode; ref now: array of TNode)
+      for(var i := 0; i < now.Len(); i += 1) do
+        for var o in old do
+          if o.Title = now[i].Title then now[i] := o
+
+    func Reload()
+      self.Change(lambda()
+        if self.FText != '' then return
+        self.FAges := [AgeOf(self.Root)]
+        var now := self.Read(self.Root)
+        if self.SameNames(self.Roots, now) then return
+        self.Keep(self.Roots, now)
+        var picked := self.Selected_
+        self.Nodes := now
+        for(var i := 0; i < self.FShown.Len(); i += 1) do
+          if self.FShown[i].Data = picked then self.Select(i))
+
+    // Only files with this in their name, from all folders. '' shows the tree again
+    func Search(text: String)
+      self.Change(lambda()
+        if self.FFind != nil then self.FFind.Cancel()
+        self.FText := text
+        if text = '' then
+          self.SetEmpty('Nothing here')
+          self.Nodes := self.Read(self.Root)
+          return
+        self.SetEmpty('Searching')
+        var job := new TFindFiles()
+        job.Root   := self.Root
+        job.Text   := Lowercase(text)
+        job.Mask   := self.Mask
+        job.AllFiles := self.AllFiles
+        self.FFind := job
+        job.ForControl(self).OnDone(lambda()
+          var nodes: array of TNode
+          for var f in job.Found do
+            var n := new TNode(f.Name, IconOfFile(f.Name))
+            n.Data   := f.Path
+            var folder := FolderOf(f.Path)
+            n.Detail := if(folder.Len() > self.Root.Len()) folder[self.Root.Len() + 1..folder.Len()] else ''
+            nodes.Append(n)
+          self.SetEmpty('Nothing found')
+          self.Nodes := nodes).Start())
+
+    @override
+    func Forget()
+      inherited()
+      self.FOpenFile := nil
+      self.FPickFile := nil
+
+func Node(title: String; icon: String = ''): TNode
+func Node(title: String; kids: array of TNode; icon: String = ''): TNode
+func Tree(roots: array of TNode): TTree
+// The mask is '*.xpr;*.txt', or '' for all
+func FileTree(path: String; mask: String = ''): TFileTree
+
+implementation
+{$hints off}
+{$jit max}
+
+func Node(title: String; icon: String = ''): TNode
+  return new TNode(title, icon)
+
+func Node(title: String; kids: array of TNode; icon: String = ''): TNode
+  Result := new TNode(title, icon)
+  for var k in kids do Result.Add(k)
+
+func Tree(roots: array of TNode): TTree
+  return new TTree(roots)
+
+func FileTree(path: String; mask: String = ''): TFileTree
+  return new TFileTree(path, mask)

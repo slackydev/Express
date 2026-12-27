@@ -1,0 +1,224 @@
+// A small editor for scripts: files, tabs, find and replace, running and stopping.
+// What a script prints comes into the log line by line, and a mistake is marked
+// in the text
+import 'system/ui.xpr' as *
+
+type
+  TIDE = class
+    var win: TWindow
+    var tabs: TTabs
+    var log: TLog
+    var tree: TFileTree
+    var find, replace: TInput
+    var bar: TRow
+    var status: TText
+    var program_: TProgram
+    var run, stop, save, dark: TCommand
+
+    constructor Create(folder: String)
+      self.run  := Command('Run',  'F9',     addr(self.DoRun)).Icon('play')
+      self.stop := Command('Stop', 'Ctrl+F2', addr(self.DoStop)).Icon('stop').Disabled()
+      self.save := Command('Save', 'Ctrl+S', addr(self.DoSave)).Icon('save')
+      self.dark := Command('Dark', '',       addr(self.DoTheme)).Checkable(True)
+      self.tabs := Tabs().Closable().Movable().WhenEmpty('Open a script at the left, or press Ctrl+N')
+      self.tabs.OnClose(addr(self.MayClose))
+      self.log  := Log().MaxLines(100000)
+      self.tree := FileTree(folder, '*.xpr;*.pas;*.simba;*.txt;*.md').OnOpen(addr(self.Open))
+      self.status  := Text('').Style('muted')
+      self.find    := Input().Hint('Find').OnChange(addr(self.ShowHits)).OnEnter(addr(self.FindNext))
+      self.replace := Input().Hint('Replace with').OnEnter(addr(self.ReplaceAll))
+      self.bar := Row([
+        self.find.Grow(), self.replace.Grow(),
+        Button('Replace all').OnClick(addr(self.ReplaceNow)),
+        IconButton('close', 'Close').OnClick(addr(self.HideFind))
+      ]).Style('toolbar').Hidden()
+
+      self.win := Window('Mini Simba', 1100, 740)
+      self.win.Menu([
+        SubMenu('File', [
+          Command('New', 'Ctrl+N', addr(self.NewScript)),
+          Command('Open ..', 'Ctrl+O', addr(self.DoOpen)),
+          self.save,
+          Command('Save as ..', 'Ctrl+Shift+S', addr(self.SaveAs)),
+          Separator(),
+          Command('Quit', 'Ctrl+Q', addr(self.win.Close))
+        ]),
+        SubMenu('Script', [self.run, self.stop]),
+        SubMenu('Edit', [
+          Command('Find', 'Ctrl+F', addr(self.ShowFind)),
+          Command('Go to line ..', 'Ctrl+G', addr(self.GoToLine))
+        ]),
+        SubMenu('View', [self.dark])
+      ])
+      self.win.Content(Column([
+        Row([
+          Button(self.run).Style('primary'), Button(self.stop), Button(self.save),
+          Spacer(), self.status
+        ]).Style('toolbar'),
+        self.bar,
+        Dock().Left('Files', Column([
+                Input().Hint('Search files').OnChange(addr(self.tree.Search)).Debounce(200),
+                self.tree.Grow()]).Css('gap: 6; pad: 6'), 230)
+              .Center(self.tabs)
+              .Bottom('Output', self.log, 170)
+              .Grow()
+      ]).Style('full'))
+      self.win.OnClose(addr(self.MayQuit))
+
+    // -- files ------------------------------------------------------------------
+
+    func Current(): TEditor
+      return self.tabs.Active as TEditor
+
+    // An editor in a tab. The path is '' for a new script
+    func AddEditor(path, text: String): TEditor
+      var ed := Editor(text).Language(if(path = '') ExpressLanguage() else LanguageOf(path)).Gutter('numbers folds signs').CompleteWords()
+      ed.Tag := path
+      var tab := self.tabs.Page(if(path = '') 'new.xpr' else NameOfFile(path), ed)
+      ed.OnMove(lambda()
+        self.status.Text := 'Line ' + (ed.Caret.line + 1).ToStr() + ', ' + (ed.Caret.col + 1).ToStr())
+      ed.OnChange(lambda()
+        tab.Changed := ed.Document.Modified
+        ed.Unmark('error'))
+      ed.Focus()
+      return ed
+
+    func NewScript()
+      self.AddEditor('', '')
+
+    func Open(path: String)
+      for(var i := 0; i < self.tabs.Count; i += 1) do
+        if self.tabs.Tabs[i].Content.Tag = path then
+          self.tabs.Active := self.tabs.Tabs[i].Content
+          return
+      self.AddEditor(path, ReadFile(path))
+
+    func DoOpen()
+      var path := OpenFile('Open a script', 'Scripts|*.xpr;*.pas;*.simba|All files|*')
+      if path != '' then self.Open(path)
+
+    func DoSave()
+      var ed := self.Current()
+      if ed = nil then return
+      if ed.Tag = '' then
+        self.SaveAs()
+        return
+      WriteFile(ed.Tag, ed.Document.ForFile())
+      ed.Document.Saved()
+      self.tabs.ActiveTab.Changed := False
+      self.win.Toast('Saved ' + NameOfFile(ed.Tag), 'done', 1500)
+
+    func SaveAs()
+      var ed := self.Current()
+      if ed = nil then return
+      var path := SaveFile('Save the script', 'Express|*.xpr|All files|*', if(ed.Tag = '') JoinPath(self.tree.Path, 'new.xpr') else ed.Tag)
+      if path = '' then return
+      ed.Tag := path
+      ed.Language(LanguageOf(path))
+      self.tabs.ActiveTab.Caption := NameOfFile(path)
+      self.DoSave()
+
+    func MayClose(tab: TTab): Bool
+      if not tab.Changed then return True
+      return Confirm(tab.Caption + ' was not saved. Close it?', 'Close')
+
+    func MayQuit(): Bool
+      for(var i := 0; i < self.tabs.Count; i += 1) do
+        if not self.MayClose(self.tabs.Tabs[i]) then return False
+      self.DoStop()
+      return True
+
+    // -- running ------------------------------------------------------------------
+
+    func DoRun()
+      var ed := self.Current()
+      if ed = nil then return
+      ed.Unmark('error')
+      self.log.Clear()
+      // what is in the editor runs, also if it was not saved
+      var path := if(ed.Tag = '') JoinPath(self.tree.Path, '.unsaved.xpr') else ed.Tag
+      if (ed.Tag = '') or ed.Document.Modified then
+        path := JoinPath(FolderOf(path), '.running' + ExtensionOf(path))
+        WriteFile(path, ed.Document.ForFile())
+      self.run.Enabled  := False
+      self.stop.Enabled := True
+      var start := MarkTime()
+      self.program_ := Program_(ThisProgram(), ['-q', path])
+      self.program_.OnLine(lambda(s: String)
+        self.log.Post(s, if(FindIn(s, 'rror', 0) >= 0) 'error' else '')
+        PostUI(lambda()
+          self.ShowError(ed, path, s)))
+      self.program_.OnDone(lambda()
+        self.log.Post('Ended after ' + ShortNumber(Round(MarkTime() - start)) + ' ms', 'muted')
+        self.Ended(ed, path))
+      self.program_.OnError(lambda()
+        self.log.Post(self.program_.Error.ToString(), 'error')
+        self.Ended(ed, path))
+      self.program_.Start()
+
+    func Ended(ed: TEditor; path: String)
+      self.run.Enabled  := True
+      self.stop.Enabled := False
+      if path != ed.Tag then EraseFile(path)
+
+    func DoStop()
+      if (self.program_ = nil) or not self.program_.IsRunning then return
+      self.program_.Cancel()
+      self.log.Post('Stopped', 'warning')
+      self.run.Enabled  := True
+      self.stop.Enabled := False
+
+    // 'path:12:5: error: ..' marks line 12
+    func ShowError(ed: TEditor; path, s: String)
+      var i := FindIn(s, NameOfFile(path) + ':', 0)
+      if (i < 0) or (FindIn(s, 'error', 0) < 0) or ed.IsMarked('error', ed.Caret.line) then return
+      i += NameOfFile(path).Len() + 1
+      var stop := FindIn(s, ':', i)
+      if stop < 0 then return
+      var line := StrToInt(s[i..stop], 0) - 1
+      if line < 0 then return
+      ed.MarkLine('error', line, s)
+      if ed.Caret.line != line then ed.GoTo_(line)
+
+    // -- the rest --------------------------------------------------------------------
+
+    func ShowFind()
+      var ed := self.Current()
+      if ed = nil then return
+      self.bar.Visible := True
+      if ed.HasSelection then self.find.Text := ed.Selected
+      self.find.Focus()
+      self.find.SelectAll()
+
+    func HideFind()
+      self.bar.Visible := False
+      if self.Current() != nil then
+        self.Current().Unmark('hit')
+        self.Current().Focus()
+
+    func ShowHits(s: String)
+      if self.Current() != nil then
+        self.status.Text := self.Current().ShowHits(s).ToStr() + ' found'
+
+    func FindNext(s: String)
+      if self.Current() != nil then self.Current().FindNext(s)
+
+    func ReplaceAll(s: String)
+      if self.Current() != nil then
+        self.status.Text := self.Current().ReplaceAll(self.find.Text, s).ToStr() + ' replaced'
+
+    func ReplaceNow()
+      self.ReplaceAll(self.replace.Text)
+
+    func GoToLine()
+      var line := ''
+      if (self.Current() != nil) and Prompt('Go to line', line) then
+        self.Current().GoTo_(StrToInt(line, 1) - 1)
+        self.Current().Focus()
+
+    func DoTheme()
+      self.dark.Checked := not self.dark.Checked
+      UseTheme(if(self.dark.Checked) 'dark' else 'light')
+
+var ide := new TIDE('examples')
+ide.win.Run()

@@ -1,0 +1,764 @@
+(*
+  Tells screen readers on Linux what is in the windows, by AT-SPI: messages over
+  D-Bus. The layer for Linux calls it, see linux.xpr. As long as no reader runs, all
+  it does is to ask once if there is one, and to wait for word that one was started.
+
+  A window is one object, and what can be read in it are its children, in order. There
+  is nothing kept here: each question of the reader is answered from the controls.
+  libdbus is loaded when the first window opens. Without it the program runs as well.
+*)
+unit UIAtSpi
+
+interface
+{$hints off}
+import 'system/ui/base.xpr' as *
+
+type TSpeakWindow = class
+  var Owner: TWindowOwner
+  var Title: String
+  var Number: Int
+  var Spot: TRect       // of its inside, on the screen
+  var Active: Bool
+
+func SpeakOpen()
+func SpeakClose()
+// what came in. True if a reader is there
+func SpeakStep()
+func SpeakListens(): Bool
+// the file that poll waits for, or -1
+func SpeakFile(n: Int): Int32
+func SpeakAdd(owner: TWindowOwner; title: String): TSpeakWindow
+func SpeakRemove(w: TSpeakWindow)
+func SpeakActive(w: TSpeakWindow; yes: Bool)
+func SpeakNews(w: TSpeakWindow; s: TSpoken; moved: Bool)
+
+implementation
+{$hints off}
+
+@native('libc.so.6::dlopen')
+func dlopen(name: Pointer; flags: Int32): Pointer; cdecl
+@native('libc.so.6::dlsym')
+func dlsym(lib, name: Pointer): Pointer; cdecl
+@native('libc.so.6::getenv')
+func c_getenv(name: Pointer): Pointer; cdecl
+
+type
+  TIter  = record
+    room: array[0..15] of Int64
+  // named by what they take: P is a pointer, I a 32-bit number
+  TP_P   = func(Pointer): Pointer; cdecl
+  TP_I   = func(Pointer): Int32; cdecl
+  TP     = func(Pointer); cdecl
+  TIP_P  = func(Int32, Pointer): Pointer; cdecl
+  TPP_P  = func(Pointer, Pointer): Pointer; cdecl
+  TPP_I  = func(Pointer, Pointer): Int32; cdecl
+  TPP    = func(Pointer, Pointer); cdecl
+  TPI    = func(Pointer, Int32); cdecl
+  TPI_I  = func(Pointer, Int32): Int32; cdecl
+  TPPP_P = func(Pointer, Pointer, Pointer): Pointer; cdecl
+  TPPP_I = func(Pointer, Pointer, Pointer): Int32; cdecl
+  TP4_P  = func(Pointer, Pointer, Pointer, Pointer): Pointer; cdecl
+  TPIP_I = func(Pointer, Int32, Pointer): Int32; cdecl
+  TOpenI = func(Pointer, Int32, Pointer, Pointer): Int32; cdecl
+
+var _lib: Pointer
+var bus_get: TIP_P
+var bus_register, get_fd, close_container: TPP_I
+var append_basic: TPIP_I
+var bus_name, get_path, get_interface, get_member, get_sender, pop_message, new_return: TP_P
+var conn_open: TPP_P
+var conn_close, conn_unref, conn_flush, msg_unref: TP
+var no_exit: TPI
+var read_write: TPI_I
+var send: TPPP_I
+var new_call: TP4_P
+var new_signal, new_error: TPPP_P
+var get_type, get_reply, iter_type, iter_next: TP_I
+var iter_init: TPP_I
+var iter_append: TPP
+var iter_get, iter_recurse: TPP
+var iter_open: TOpenI
+
+const ROOT := '/org/a11y/atspi/accessible/root'
+const BASE := '/org/a11y/atspi/accessible/w'
+
+var _session, _bus: Pointer  // the bus of the user, and the one for readers
+var _name: String            // ours on that one
+var _asked, _where: Int32    // the numbers of the calls whose answers are awaited
+var _parent, _parentPath: String
+var _windows: array of TSpeakWindow
+var _count: Int
+var _on: Bool
+
+func Text_(p: Pointer): String
+  Result := ''
+  if p = nil then return
+  var c: ^Char := p
+  while c^ != Chr(0) do
+    Result += c^
+    c := c + 1
+
+func Load(): Bool
+  ref _lib, bus_get, bus_register, get_fd, append_basic, close_container, bus_name, get_path, get_interface, get_member, get_sender
+  ref pop_message, new_return, conn_open, conn_close, conn_unref, conn_flush, msg_unref, no_exit, read_write, send, new_call
+  ref new_signal, new_error, get_type, get_reply, iter_type, iter_next, iter_init, iter_append, iter_get, iter_recurse, iter_open
+  if _lib != nil then return True
+  var lib := dlopen(Pointer('libdbus-1.so.3'), 2)
+  if lib = nil then return False
+  _lib := lib
+  bus_get         := TIP_P(dlsym(lib, Pointer('dbus_bus_get_private')))
+  bus_register    := TPP_I(dlsym(lib, Pointer('dbus_bus_register')))
+  bus_name        := TP_P(dlsym(lib, Pointer('dbus_bus_get_unique_name')))
+  conn_open       := TPP_P(dlsym(lib, Pointer('dbus_connection_open_private')))
+  conn_close      := TP(dlsym(lib, Pointer('dbus_connection_close')))
+  conn_unref      := TP(dlsym(lib, Pointer('dbus_connection_unref')))
+  conn_flush      := TP(dlsym(lib, Pointer('dbus_connection_flush')))
+  no_exit         := TPI(dlsym(lib, Pointer('dbus_connection_set_exit_on_disconnect')))
+  get_fd          := TPP_I(dlsym(lib, Pointer('dbus_connection_get_unix_fd')))
+  read_write      := TPI_I(dlsym(lib, Pointer('dbus_connection_read_write')))
+  pop_message     := TP_P(dlsym(lib, Pointer('dbus_connection_pop_message')))
+  send            := TPPP_I(dlsym(lib, Pointer('dbus_connection_send')))
+  msg_unref       := TP(dlsym(lib, Pointer('dbus_message_unref')))
+  new_call        := TP4_P(dlsym(lib, Pointer('dbus_message_new_method_call')))
+  new_return      := TP_P(dlsym(lib, Pointer('dbus_message_new_method_return')))
+  new_signal      := TPPP_P(dlsym(lib, Pointer('dbus_message_new_signal')))
+  new_error       := TPPP_P(dlsym(lib, Pointer('dbus_message_new_error')))
+  get_type        := TP_I(dlsym(lib, Pointer('dbus_message_get_type')))
+  get_reply       := TP_I(dlsym(lib, Pointer('dbus_message_get_reply_serial')))
+  get_path        := TP_P(dlsym(lib, Pointer('dbus_message_get_path')))
+  get_interface   := TP_P(dlsym(lib, Pointer('dbus_message_get_interface')))
+  get_member      := TP_P(dlsym(lib, Pointer('dbus_message_get_member')))
+  get_sender      := TP_P(dlsym(lib, Pointer('dbus_message_get_sender')))
+  iter_init       := TPP_I(dlsym(lib, Pointer('dbus_message_iter_init')))
+  iter_append     := TPP(dlsym(lib, Pointer('dbus_message_iter_init_append')))
+  iter_next       := TP_I(dlsym(lib, Pointer('dbus_message_iter_next')))
+  iter_type       := TP_I(dlsym(lib, Pointer('dbus_message_iter_get_arg_type')))
+  iter_get        := TPP(dlsym(lib, Pointer('dbus_message_iter_get_basic')))
+  iter_recurse    := TPP(dlsym(lib, Pointer('dbus_message_iter_recurse')))
+  append_basic    := TPIP_I(dlsym(lib, Pointer('dbus_message_iter_append_basic')))
+  iter_open       := TOpenI(dlsym(lib, Pointer('dbus_message_iter_open_container')))
+  close_container := TPP_I(dlsym(lib, Pointer('dbus_message_iter_close_container')))
+  return True
+
+// libdbus ends the program when it is given a text that is not UTF-8
+func Clean(s: String): String
+  var good := True
+  for(var i := 0; i < s.Len(); i += 1) do
+    if (Ord(s[i]) >= 128) or (Ord(s[i]) = 0) then good := False
+  if good then return s
+  var i := 0
+  while i < s.Len() do
+    var c := Ord(s[i])
+    var n := if(c < 128) 1 else if((c >= $C2) and (c < $E0)) 2 else if((c >= $E0) and (c < $F0)) 3 else if((c >= $F0) and (c < $F5)) 4 else 0
+    if (n = 0) or (c = 0) or (i + n > s.Len()) then
+      Result += '?'
+      i += 1
+    else
+      var ok := True
+      for(var k := 1; k < n; k += 1) do ok := ok and ((Ord(s[i + k]) and $C0) = $80)
+      if n > 2 then
+        var d := Ord(s[i + 1])
+        if ((c = $E0) and (d < $A0)) or ((c = $ED) and (d >= $A0)) or ((c = $F0) and (d < $90)) or ((c = $F4) and (d >= $90)) then ok := False
+      Result += if(ok) s[i..i + n] else '?'
+      i += if(ok) n else 1
+
+func CharsIn(s: String): Int
+  for var c in s do
+    if (Ord(c) and $C0) != $80 then Result += 1
+
+// where the character number n starts
+func ByteAt(s: String; n: Int): Int
+  while (Result < s.Len()) and ((n > 0) or ((Ord(s[Result]) and $C0) = $80)) do
+    Result += 1
+    while (Result < s.Len()) and ((Ord(s[Result]) and $C0) = $80) do Result += 1
+    n -= 1
+
+// What goes into a message, one after the other
+type TOut = class
+  var its: array of TIter
+  var depth: Int
+  var msg: Pointer
+
+  constructor Create(m: Pointer)
+    ref iter_append
+    self.its.SetLen(6)
+    self.msg := m
+    iter_append(m, addr(self.its[0]))
+
+  func Put(kind: Char; p: Pointer): TOut
+    ref append_basic
+    append_basic(addr(self.its[self.depth]), Int32(Ord(kind)), p)
+    return self
+
+  func S(text: String): TOut
+    text := Clean(text) + Chr(0)
+    var p := Pointer(text)
+    return self.Put('s', addr(p))
+
+  func Path(text: String): TOut
+    var p := Pointer(text)
+    return self.Put('o', addr(p))
+
+  func I(x: Int): TOut
+    var v := Int32(x)
+    return self.Put('i', addr(v))
+
+  func U(x: Int): TOut
+    var v := UInt32(x)
+    return self.Put('u', addr(v))
+
+  func B(x: Bool): TOut
+    var v := Int32(if(x) 1 else 0)
+    return self.Put('b', addr(v))
+
+  func D(x: Double): TOut
+    var v := x
+    return self.Put('d', addr(v))
+
+  // 'a' an array of what, 'v' something of the type what, 'r' a structure
+  func Open(kind: Char; what: String = ''): TOut
+    ref iter_open
+    iter_open(addr(self.its[self.depth]), Int32(Ord(kind)), if(what = '') nil else Pointer(what), addr(self.its[self.depth + 1]))
+    self.depth += 1
+    return self
+
+  func Shut(): TOut
+    ref close_container
+    self.depth -= 1
+    close_container(addr(self.its[self.depth]), addr(self.its[self.depth + 1]))
+    return self
+
+  // an object of ours
+  func Ref_(path: String): TOut
+    ref _name
+    return self.Open('r').S(_name).Path(path).Shut()
+
+// What came with a message
+type TIn = class
+  var it: TIter
+  var more: Bool
+
+  constructor Create(m: Pointer)
+    ref iter_init
+    self.more := iter_init(m, addr(self.it)) != 0
+
+  // goes into a value whose type was not known before, or into a structure
+  func Inside()
+    ref iter_recurse, iter_type
+    var from := self.it
+    var to_: TIter
+    iter_recurse(addr(from), addr(to_))
+    self.it   := to_
+    self.more := iter_type(addr(self.it)) != 0
+
+  func Kind(): Char
+    ref iter_type
+    return Chr(iter_type(addr(self.it)))
+
+  func Text(): String
+    ref iter_get, iter_next
+    if self.more and (self.Kind() in ['s', 'o']) then
+      var p: Pointer
+      iter_get(addr(self.it), addr(p))
+      Result := Text_(p)
+    if self.more then self.more := iter_next(addr(self.it)) != 0
+
+  func Number(): Int
+    ref iter_get, iter_next
+    if self.more and (self.Kind() in ['i', 'u', 'b']) then
+      var v: Int32
+      iter_get(addr(self.it), addr(v))
+      Result := v
+    if self.more then self.more := iter_next(addr(self.it)) != 0
+
+// Sends it. The number is for knowing the answer
+func Post(c, m: Pointer): Int32
+  ref send, msg_unref, conn_flush
+  var n: Int32
+  send(c, m, addr(n))
+  conn_flush(c)
+  msg_unref(m)
+  return n
+
+func CallFor(to_, path, kind, name: String): Pointer
+  ref new_call
+  return new_call(Pointer(to_), Pointer(path), Pointer(kind), Pointer(name))
+
+func AskIfOn()
+  ref _session, _asked
+  var m := CallFor('org.a11y.Bus', '/org/a11y/bus', 'org.freedesktop.DBus.Properties', 'Get')
+  var o := new TOut(m)
+  o.S('org.a11y.Status').S('IsEnabled')
+  _asked := Post(_session, m)
+
+func SpeakOpen()
+  ref _session, bus_get, no_exit
+  if (_session != nil) or (c_getenv(Pointer('DBUS_SESSION_BUS_ADDRESS')) = nil) then return
+  if not Load() then return
+  _session := bus_get(0, nil)
+  if _session = nil then return
+  no_exit(_session, 0)
+  // a reader can be started later
+  var m := CallFor('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'AddMatch')
+  var o := new TOut(m)
+  o.S("type='signal',interface='org.freedesktop.DBus.Properties',path='/org/a11y/bus'")
+  Post(_session, m)
+  AskIfOn()
+
+func Leave(ref c: Pointer)
+  ref conn_close, conn_unref
+  if c = nil then return
+  conn_close(c)
+  conn_unref(c)
+  c := nil
+
+func SpeakClose()
+  ref _session, _bus, _on
+  Leave(_bus)
+  Leave(_session)
+  _on := False
+
+func SpeakListens(): Bool
+  ref _on
+  return _on
+
+func SpeakFile(n: Int): Int32
+  ref _session, _bus, get_fd
+  var c := if(n = 0) _session else _bus
+  Result := -1
+  if c != nil then get_fd(c, addr(Result))
+
+func Enter(address: String)
+  ref _bus, _name, _on, conn_open, no_exit, bus_register, bus_name
+  _bus := conn_open(Pointer(address), nil)
+  if _bus = nil then return
+  no_exit(_bus, 0)
+  if bus_register(_bus, nil) = 0 then
+    Leave(_bus)
+    return
+  _name := Text_(bus_name(_bus))
+  var m := CallFor('org.a11y.atspi.Registry', ROOT, 'org.a11y.atspi.Socket', 'Embed')
+  var o := new TOut(m)
+  o.Ref_(ROOT)
+  Post(_bus, m)
+  _on := True
+
+// -- the answers ----------------------------------------------------------------------
+
+func PathOf(w: TSpeakWindow; id: Int = 0): String
+  Result := BASE + w.Number.ToStr()
+  if id != 0 then Result += '/n' + id.ToStr()
+
+type TPlace = class // what a path stands for
+  var Window: TSpeakWindow
+  var Node: TSpoken
+  var Index: Int
+  var All: array of TSpoken
+
+func Find(path: String): TPlace
+  ref _windows
+  if path = ROOT then return new TPlace()
+  if (path.Len() <= BASE.Len()) or (path[0..BASE.Len()] != BASE) then return nil
+  var a := 0
+  var i := BASE.Len()
+  while (i < path.Len()) and (path[i] >= '0'[0]) and (path[i] <= '9'[0]) do
+    a := a * 10 + Ord(path[i]) - 48
+    i += 1
+  var p := new TPlace()
+  for(var k := 0; k < _windows.Len(); k += 1) do
+    if _windows[k].Number = a then
+      p.Window := _windows[k]
+      p.Index  := k
+  if p.Window = nil then return nil
+  p.All := p.Window.Owner.NativeSpoken()
+  if i = path.Len() then return p
+  var id := 0
+  for(var k := i + 2; k < path.Len(); k += 1) do id := id * 10 + Ord(path[k]) - 48
+  for(var k := 0; k < p.All.Len(); k += 1) do
+    if p.All[k].Id = id then
+      p.Node  := p.All[k]
+      p.Index := k
+  return if(p.Node = nil) nil else p
+
+const ROLES: array of String := ['button', 'check', 'switch', 'radio', 'slider', 'input', 'editor', 'log', 'select', 'list', 'row', 'tree', 'table', 'tab',
+  'menu-item', 'menu-title', 'dialog', 'text', 'rich-text', 'image', 'progress', 'chart', 'color-field']
+const NUMBERS: array of Int := [43, 7, 62, 44, 51, 79, 61, 61, 11, 31, 32, 65, 55, 37,
+  35, 33, 16, 29, 73, 27, 42, 80, 43]
+const NAMES: array of String := ['push button', 'check box', 'toggle button', 'radio button', 'slider', 'entry', 'text', 'text', 'combo box', 'list', 'list item', 'tree', 'table', 'page tab',
+  'menu item', 'menu', 'dialog', 'label', 'paragraph', 'image', 'progress bar', 'chart', 'push button']
+
+func RoleNumber(p: TPlace): Int
+  ref ROLES, NUMBERS
+  if p.Window = nil then return 75
+  if p.Node = nil then return 23
+  if p.Node.Secret then return 40
+  for(var i := 0; i < ROLES.Len(); i += 1) do
+    if ROLES[i] = p.Node.Role then return NUMBERS[i]
+  return 39
+
+func RoleName(p: TPlace): String
+  ref ROLES, NAMES
+  if p.Window = nil then return 'application'
+  if p.Node = nil then return 'frame'
+  if p.Node.Secret then return 'password text'
+  for(var i := 0; i < ROLES.Len(); i += 1) do
+    if ROLES[i] = p.Node.Role then return NAMES[i]
+  return 'panel'
+
+func HasText(p: TPlace): Bool
+  return (p.Node != nil) and (p.Node.Role in ['input', 'editor', 'log', 'text', 'rich-text'])
+
+func TextOf(p: TPlace): String
+  return if(p.Node.Role in ['text', 'rich-text']) p.Node.Name else p.Node.Value
+
+func StateBits(p: TPlace): Int64
+  var bits := [8, 24, 25, 30]
+  if p.Window = nil then bits := [8, 24, 25, 30]
+  elif p.Node = nil then
+    bits.Append(21)
+    if p.Window.Active then bits.Append(1)
+  else
+    var s := p.Node
+    if s.Off then bits := [25, 30]
+    if s.Focusable or s.Selects then bits.Append(11)
+    if s.Focused then   bits.Append(12)
+    if s.Checks then    bits.Append(41)
+    if s.Checked then   bits.Append(4)
+    if s.Selects then   bits.Append(22)
+    if s.Selected then  bits.Append(23)
+    if s.Role in ['input', 'editor', 'log'] then
+      bits.Append(38)
+      bits.Append(if(s.Lines) 17 else 26)
+      bits.Append(if(s.ReadOnly) 43 else 7)
+  for var b in bits do Result := Result or (Int64(1) shl b)
+
+func KidsOf(p: TPlace): array of String
+  ref _windows
+  if p.Window = nil then
+    for var w in _windows do Result.Append(PathOf(w))
+  elif p.Node = nil then
+    for var s in p.All do Result.Append(PathOf(p.Window, s.Id))
+
+func PutProperty(o: TOut; p: TPlace; kind, name: String): Bool
+  ref _parent, _parentPath, _windows
+  Result := True
+  switch name of
+    case 'Name':
+      var s := if(p.Window = nil) 'Express' else if(p.Node = nil) p.Window.Title else p.Node.Name
+      if (p.Node != nil) and (p.Node.Role = 'select') and (p.Node.Value != '') then s += (if(s != '') ', ' else '') + p.Node.Value
+      o.Open('v', 's').S(s).Shut()
+    case 'Description':
+      o.Open('v', 's').S(if(p.Node = nil) '' else p.Node.Hint).Shut()
+    case 'Parent':
+      o.Open('v', '(so)')
+      if p.Window = nil then
+        o.Open('r').S(_parent).Path(if(_parentPath = '') '/org/a11y/atspi/null' else _parentPath).Shut()
+      else
+        o.Ref_(if(p.Node = nil) ROOT else PathOf(p.Window))
+      o.Shut()
+    case 'ChildCount':   o.Open('v', 'i').I(KidsOf(p).Len()).Shut()
+    case 'Locale', 'AccessibleId', 'HelpText': o.Open('v', 's').S('').Shut()
+    case 'ToolkitName':  o.Open('v', 's').S('Express').Shut()
+    case 'Version', 'ToolkitVersion': o.Open('v', 's').S('1').Shut()
+    case 'AtspiVersion': o.Open('v', 's').S('2.1').Shut()
+    case 'Id':           o.Open('v', 'i').I(0).Shut()
+    case 'version', 'InterfaceVersion': o.Open('v', 'u').U(1).Shut()
+    case 'NActions':     o.Open('v', 'i').I(1).Shut()
+    case 'CharacterCount': o.Open('v', 'i').I(if(HasText(p)) CharsIn(TextOf(p)) else 0).Shut()
+    case 'CaretOffset':  o.Open('v', 'i').I(if(HasText(p) and (p.Node.Caret >= 0)) CharsIn(TextOf(p)[0..Min(TextOf(p).Len(), p.Node.Caret)]) else -1).Shut()
+    case 'CurrentValue': o.Open('v', 'd').D(if(p.Node = nil) 0.0 else p.Node.Number).Shut()
+    case 'MinimumValue': o.Open('v', 'd').D(if(p.Node = nil) 0.0 else p.Node.Least).Shut()
+    case 'MaximumValue': o.Open('v', 'd').D(if(p.Node = nil) 0.0 else p.Node.Most).Shut()
+    case 'MinimumIncrement': o.Open('v', 'd').D(0.0).Shut()
+    case 'Text': o.Open('v', 's').S(if(p.Node = nil) '' else p.Node.Value).Shut()
+    else Result := False
+
+func PropertiesOf(kind: String): array of String
+  switch kind of
+    case 'org.a11y.atspi.Accessible':  return ['Name', 'Description', 'Parent', 'ChildCount', 'Locale', 'AccessibleId', 'HelpText']
+    case 'org.a11y.atspi.Application': return ['ToolkitName', 'Version', 'AtspiVersion', 'Id']
+    case 'org.a11y.atspi.Action':      return ['NActions']
+    case 'org.a11y.atspi.Text':        return ['CharacterCount', 'CaretOffset']
+    case 'org.a11y.atspi.Value':       return ['CurrentValue', 'MinimumValue', 'MaximumValue', 'MinimumIncrement', 'Text']
+  return []
+
+// The piece of a text around a place: what is 'char', 'word', 'line' or 'all'. By bytes
+func Around(s: String; at_: Int; what: String; ref a, b: Int)
+  at_ := Max(0, Min(s.Len(), at_))
+  a := at_
+  b := at_
+  if what = 'char' then
+    if at_ < s.Len() then
+      b += 1
+      while (b < s.Len()) and ((Ord(s[b]) and $C0) = $80) do b += 1
+  elif what = 'line' then
+    while (a > 0) and (Ord(s[a - 1]) != 10) do a -= 1
+    while (b < s.Len()) and (Ord(s[b]) != 10) do b += 1
+    if b < s.Len() then b += 1
+  elif what = 'word' then // with the room after it
+    while (a > 0) and ((Ord(s[a - 1]) > 32) or ((a < s.Len()) and (Ord(s[a]) <= 32))) do a -= 1
+    while (b < s.Len()) and (Ord(s[b]) > 32) do b += 1
+    while (b < s.Len()) and (Ord(s[b]) <= 32) do b += 1
+  else
+    a := 0
+    b := s.Len()
+
+func BoxOf(p: TPlace; from: Int): TRect
+  if p.Window = nil then return [0.0, 0.0, 0.0, 0.0]
+  Result := if(p.Node = nil) p.Window.Spot else p.Node.Box
+  if from != 0 then // seen from the window, and not from the screen
+    Result.x -= p.Window.Spot.x
+    Result.y -= p.Window.Spot.y
+
+func PutBox(o: TOut; r: TRect)
+  o.Open('r').I(Round(r.x)).I(Round(r.y)).I(Round(r.w)).I(Round(r.h)).Shut()
+
+// False if there is no such call
+func Reply(o: TOut; p: TPlace; kind, name: String; q: TIn): Bool
+  ref _windows, _name
+  Result := True
+  var path := if(p.Window = nil) ROOT else PathOf(p.Window, if(p.Node = nil) 0 else p.Node.Id)
+  switch name of
+    case 'Get':
+      var of_ := q.Text()
+      return PutProperty(o, p, of_, q.Text())
+    case 'GetAll':
+      var of_ := q.Text()
+      o.Open('a', '{sv}')
+      for var s in PropertiesOf(of_) do
+        o.Open('e').S(s)
+        PutProperty(o, p, of_, s)
+        o.Shut()
+      o.Shut()
+    case 'Set': pass
+
+    case 'GetChildAtIndex':
+      var kids := KidsOf(p)
+      var i := q.Number()
+      if (i >= 0) and (i < kids.Len()) then o.Ref_(kids[i])
+      else o.Open('r').S('').Path('/org/a11y/atspi/null').Shut()
+    case 'GetChildren':
+      o.Open('a', '(so)')
+      for var s in KidsOf(p) do o.Ref_(s)
+      o.Shut()
+    case 'GetIndexInParent': o.I(if(p.Window = nil) -1 else p.Index)
+    case 'GetRelationSet':   o.Open('a', '(ua(so))').Shut()
+    case 'GetRole':          o.U(RoleNumber(p))
+    case 'GetRoleName', 'GetLocalizedRoleName': o.S(RoleName(p))
+    case 'GetState':
+      var bits := StateBits(p)
+      o.Open('a', 'u').U(bits and $FFFFFFFF).U(bits shr 32).Shut()
+    case 'GetApplication': o.Ref_(ROOT)
+    case 'GetInterfaces':
+      o.Open('a', 's').S('org.a11y.atspi.Accessible')
+      if p.Window = nil then o.S('org.a11y.atspi.Application')
+      else                   o.S('org.a11y.atspi.Component')
+      if (p.Node != nil) and not (p.Node.Role in ['text', 'rich-text']) then o.S('org.a11y.atspi.Action')
+      if HasText(p) then o.S('org.a11y.atspi.Text')
+      if (p.Node != nil) and p.Node.HasNumber then o.S('org.a11y.atspi.Value')
+      o.Shut()
+
+    // Component
+    case 'GetExtents':  PutBox(o, BoxOf(p, q.Number()))
+    case 'GetPosition':
+      var r := BoxOf(p, q.Number())
+      o.I(Round(r.x)).I(Round(r.y))
+    case 'GetSize':
+      var r := BoxOf(p, 0)
+      o.I(Round(r.w)).I(Round(r.h))
+    case 'Contains', 'GetAccessibleAtPoint':
+      var x := Double(q.Number())
+      var y := Double(q.Number())
+      var from := q.Number()
+      if name = 'Contains' then
+        var r := BoxOf(p, from)
+        o.B((x >= r.x) and (y >= r.y) and (x < r.x + r.w) and (y < r.y + r.h))
+      else
+        if (from != 0) and (p.Window != nil) then
+          x += p.Window.Spot.x
+          y += p.Window.Spot.y
+        var found := ''
+        for var s in p.All do
+          if (x >= s.Box.x) and (y >= s.Box.y) and (x < s.Box.x + s.Box.w) and (y < s.Box.y + s.Box.h) then found := PathOf(p.Window, s.Id)
+        if (found = '') or (p.Node != nil) then found := path
+        o.Ref_(found)
+    case 'GetLayer':     o.U(if(p.Node = nil) 7 else 3)
+    case 'GetMDIZOrder': return False
+    case 'GetAlpha':     o.D(1.0)
+    case 'GrabFocus':
+      if p.Node != nil then p.Window.Owner.NativePress(p.Node.Id, True)
+      o.B(p.Node != nil)
+
+    // Action
+    case 'DoAction':
+      if p.Node != nil then p.Window.Owner.NativePress(p.Node.Id, False)
+      o.B(p.Node != nil)
+    case 'GetName', 'GetLocalizedName': o.S('press')
+    case 'GetDescription', 'GetKeyBinding': o.S('')
+    case 'GetActions': o.Open('a', '(sss)').Open('r').S('press').S('').S('').Shut().Shut()
+
+    // Value
+    // Text
+    case 'GetText', 'GetStringAtOffset', 'GetTextAtOffset', 'GetTextBeforeOffset', 'GetTextAfterOffset', 'GetCharacterAtOffset':
+      if not HasText(p) then return False
+      var s := TextOf(p)
+      var first := q.Number()
+      var second := q.Number()
+      if name = 'GetText' then
+        o.S(s[ByteAt(s, first)..(if(second < 0) s.Len() else Max(ByteAt(s, first), ByteAt(s, second)))])
+        return
+      var a, b: Int
+      var what := 'all'
+      if name = 'GetCharacterAtOffset' then what := 'char'
+      elif name = 'GetStringAtOffset' then  what := ['char', 'word', 'line', 'line', 'line'][Max(0, Min(4, second))]
+      else                                  what := ['char', 'word', 'word', 'line', 'line', 'line', 'line'][Max(0, Min(6, second))]
+      Around(s, ByteAt(s, first), what, a, b)
+      if (name = 'GetTextBeforeOffset') and (a > 0) then Around(s, a - 1, what, a, b)
+      elif name = 'GetTextAfterOffset' then Around(s, b, what, a, b)
+      if name = 'GetCharacterAtOffset' then
+        var code := 0
+        for(var i := a; i < b; i += 1) do
+          var c := Ord(s[i])
+          if i > a then        code := code * 64 + (c and 63)
+          elif b - a = 1 then  code := c
+          else                 code := c and ((128 shr (b - a)) - 1)
+        o.I(code)
+      else
+        o.S(s[a..b]).I(CharsIn(s[0..a])).I(CharsIn(s[0..b]))
+    case 'GetNSelections':  o.I(0)
+    case 'GetSelection':    o.I(0).I(0)
+    case 'SetCaretOffset', 'AddSelection', 'RemoveSelection', 'SetSelection': o.B(False)
+    case 'GetCharacterExtents', 'GetRangeExtents':
+      q.Number()
+      if name = 'GetRangeExtents' then q.Number()
+      var r := BoxOf(p, q.Number())
+      o.I(Round(r.x)).I(Round(r.y)).I(Round(r.w)).I(Round(r.h))
+    case 'GetOffsetAtPoint': o.I(-1)
+    case 'GetAttributes':
+      o.Open('a', '{ss}')
+      if kind = 'org.a11y.atspi.Accessible' then o.Open('e').S('toolkit').S('Express').Shut()
+      o.Shut()
+      if kind = 'org.a11y.atspi.Text' then o.I(0).I(if(HasText(p)) CharsIn(TextOf(p)) else 0)
+    case 'GetDefaultAttributes', 'GetDefaultAttributeSet': o.Open('a', '{ss}').Shut()
+    case 'GetAttributeRun': o.Open('a', '{ss}').Shut().I(0).I(if(HasText(p)) CharsIn(TextOf(p)) else 0)
+
+    case 'GetLocale': o.S('')
+    case 'Ping': pass
+    else Result := False
+
+func Answer(m: Pointer)
+  ref _bus, get_path, get_interface, get_member, new_return, new_error, msg_unref, _name
+  var path := Text_(get_path(m))
+  var kind := Text_(get_interface(m))
+  var name := Text_(get_member(m))
+  if (path = '/org/a11y/atspi/cache') and (name = 'GetItems') then
+    var r := new_return(m)
+    new TOut(r).Open('a', '((so)(so)(so)iiassusau)').Shut()
+    Post(_bus, r)
+    return
+  var p := Find(path)
+  if p = nil then
+    Post(_bus, new_error(m, Pointer('org.freedesktop.DBus.Error.UnknownObject'), Pointer('It is gone')))
+    return
+  var r := new_return(m)
+  var good := False
+  try
+    good := Reply(new TOut(r), p, kind, name, new TIn(m))
+  except on e: Exception do
+    good := False
+  if good then
+    Post(_bus, r)
+  else
+    msg_unref(r)
+    Post(_bus, new_error(m, Pointer('org.freedesktop.DBus.Error.UnknownMethod'), Pointer('There is no such call')))
+
+func SpeakStep()
+  ref _session, _bus, _asked, _where, _on, _parent, _parentPath, read_write, pop_message, msg_unref, get_type, get_reply, get_member
+  if _session = nil then return
+  if read_write(_session, 0) = 0 then
+    Leave(_session)
+    return
+  while _session != nil do
+    var m := pop_message(_session)
+    if m = nil then break
+    var kind := get_type(m)
+    if (kind = 2) and (get_reply(m) = _asked) then
+      var q := new TIn(m)
+      q.Inside()
+      if (q.Number() = 1) and (_bus = nil) then
+        _where := Post(_session, CallFor('org.a11y.Bus', '/org/a11y/bus', 'org.a11y.Bus', 'GetAddress'))
+    elif (kind = 2) and (get_reply(m) = _where) and (_bus = nil) then
+      Enter(new TIn(m).Text())
+    elif (kind = 4) and (Text_(get_member(m)) = 'PropertiesChanged') and (_bus = nil) then
+      AskIfOn()
+    msg_unref(m)
+
+  if _bus = nil then return
+  if read_write(_bus, 0) = 0 then
+    Leave(_bus)
+    _on := False
+    return
+  while _bus != nil do
+    var m := pop_message(_bus)
+    if m = nil then break
+    if get_type(m) = 1 then
+      Answer(m)
+    elif (get_type(m) = 2) and (_parent = '') then // what Embed gave back
+      var q := new TIn(m)
+      if q.Kind() = 'r'[0] then
+        q.Inside()
+        _parent     := q.Text()
+        _parentPath := q.Text()
+    msg_unref(m)
+
+// -- the news -------------------------------------------------------------------------
+
+// more is a text or a number that comes with it
+func Tell(path, group, name, detail: String; a, b: Int; more: String = '')
+  ref _bus, new_signal
+  if _bus = nil then return
+  var m := new_signal(Pointer(path), Pointer('org.a11y.atspi.Event.' + group), Pointer(name))
+  var o := new TOut(m)
+  o.S(detail).I(a).I(b)
+  if more = '' then o.Open('v', 'i').I(0).Shut()
+  else              o.Open('v', 's').S(more).Shut()
+  o.Open('a', '{sv}').Shut()
+  Post(_bus, m)
+
+func SpeakAdd(owner: TWindowOwner; title: String): TSpeakWindow
+  ref _windows, _count
+  _count += 1
+  Result := new TSpeakWindow()
+  Result.Owner  := owner
+  Result.Title  := title
+  Result.Number := _count
+  _windows.Append(Result)
+  Tell(PathOf(Result), 'Window', 'Create', '', 0, 0, title)
+
+func SpeakRemove(w: TSpeakWindow)
+  ref _windows
+  var left: array of TSpeakWindow
+  for var o in _windows do
+    if Pointer(o) != Pointer(w) then left.Append(o)
+  _windows := left
+  w.Owner := nil
+  Tell(PathOf(w), 'Window', 'Destroy', '', 0, 0, w.Title)
+
+func SpeakActive(w: TSpeakWindow; yes: Bool)
+  if w.Active = yes then return
+  w.Active := yes
+  Tell(PathOf(w), 'Window', if(yes) 'Activate' else 'Deactivate', '', 0, 0, w.Title)
+  Tell(PathOf(w), 'Object', 'StateChanged', 'active', if(yes) 1 else 0, 0)
+
+func SpeakNews(w: TSpeakWindow; s: TSpoken; moved: Bool)
+  var path := PathOf(w, s.Id)
+  if moved then
+    Tell(path, 'Object', 'StateChanged', 'focused', 1, 0)
+    return
+  if s.Checks then
+    Tell(path, 'Object', 'StateChanged', 'checked', if(s.Checked) 1 else 0, 0)
+  elif s.Caret >= 0 then
+    Tell(path, 'Object', 'TextCaretMoved', '', CharsIn(s.Value[0..Min(s.Value.Len(), s.Caret)]), 0)
+  else
+    Tell(path, 'Object', 'PropertyChange', 'accessible-value', 0, 0)
+    Tell(path, 'Object', 'PropertyChange', 'accessible-name', 0, 0, s.Name)

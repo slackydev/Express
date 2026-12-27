@@ -311,6 +311,7 @@ type
     FSettings: TCompilerSettings;
     FResolvingTypes: array of XType; // types ResolveToFinalType is inside, for recursive types
     FResolvingCount: Int32;          // how many of FResolvingTypes are in use (it only grows)
+    FWaitingMethods: array of XType; // see NoteMethod
     FUnresolvedSeen: Int64;          // counts placeholders ResolveToFinalType could not resolve
     FCompilingStack: XStringList;
     FInAutocast: Boolean; // GetConversionCost is looking for an autocast
@@ -743,6 +744,8 @@ type
     function SubstTypeParams(T: XType; const Params: TStringArray;
                              const Concretes: XTypeArray): XType;
     procedure ResolveToFinalType(var PseudoType: XType);
+    procedure NoteMethod(Method: XType);
+    procedure CompleteMethods();
     procedure TieType(T: XType; const Name: string; Before, Now: XType);
     procedure AssertType(T: XType; Docpos: TDocPos);
 
@@ -3376,7 +3379,8 @@ begin
     while Cur <> nil do
     begin
       for k := 0 to Cur.FieldTypes.High do
-        AddManaged(Cur.FieldTypes.Data[k], C.FieldOffset(Cur.FieldNames.Data[k]));
+        // from Cur: a subclass can have a field of the same name as a private one here
+        AddManaged(Cur.FieldTypes.Data[k], Cur.FieldOffset(Cur.FieldNames.Data[k]));
       Cur := Cur.Parent;
     end;
     Table.ManagedCount := Length(Types);
@@ -5319,6 +5323,21 @@ const
     end;
   end;
 
+  // Style<TWidget> of `func T.Style<T>(): T`, for a TButton: it would give back a
+  // TWidget, and only because somebody asked for that one first
+  function MadeForParent(Func: XType): Boolean;
+  var
+    FType: XType_Method;
+    k: Int32;
+  begin
+    Result := False;
+    if (Length(ExplicitTypeParams) > 0) or not ((SelfType is XType_Class) and (Func is XType_Method)) then Exit;
+    FType := XType_Method(Func);
+    if (Length(FType.TypeArgs) = 0) or (Length(FType.Params) = 0) or FType.Params[0].Equals(SelfType) then Exit;
+    for k := 0 to High(FType.TypeArgs) do
+      if FType.Params[0].Equals(FType.TypeArgs[k]) then Exit(True);
+  end;
+
   // Named arguments (ArgNames[i] <> ''): place each argument in the slot of
   // the parameter it names, positional ones in order. Unfilled slots stay nil
   // and must have a default. False if a name is unknown or a slot is given twice.
@@ -5669,7 +5688,8 @@ begin
   Result := Resolve(Self.GetVarList(Name, True, SelfType <> nil, First, Length(Arguments) + Ord(SelfType <> nil)), ByName);
 
   // a specialization that fits by a conversion only: ask the generic itself
-  if (Result <> NullVar) and (not ConcreteOnly) and ConvertsToTypeArg(Result.VarType) then
+  if (Result <> NullVar) and (not ConcreteOnly) and
+     (ConvertsToTypeArg(Result.VarType) or MadeForParent(Result.VarType)) then
     if InferTypeArgs(ExplicitTypeParams) then
       Result := Resolve(Self.GetVarList(Name, True, SelfType <> nil, First, Length(Arguments) + Ord(SelfType <> nil)));
 
@@ -5794,6 +5814,44 @@ begin
   Seen  := nil;
   LName := XprCase(Name);
   Tie(T);
+end;
+
+// The header of a method can name a class that comes after it. Such a method is
+// kept until all of its types are there (see CompleteMethods)
+procedure TCompilerContext.NoteMethod(Method: XType);
+var
+  seen: Int64;
+  copy_: XType;
+begin
+  seen  := FUnresolvedSeen;
+  copy_ := Method;
+  Self.ResolveToFinalType(copy_);
+  if FUnresolvedSeen <> seen then
+    Insert(Method, FWaitingMethods, Length(FWaitingMethods));
+end;
+
+// Changed in place: the variable of the method, the table of virtual methods and
+// the function itself all have this one object
+procedure TCompilerContext.CompleteMethods();
+var
+  i, k, n: Int32;
+  seen: Int64;
+  M: XType_Method;
+begin
+  n := 0;
+  for i := 0 to High(FWaitingMethods) do
+  begin
+    M := FWaitingMethods[i] as XType_Method;
+    seen := FUnresolvedSeen;
+    for k := 0 to High(M.Params) do Self.ResolveToFinalType(M.Params[k]);
+    if M.ReturnType <> nil then Self.ResolveToFinalType(M.ReturnType);
+    if FUnresolvedSeen <> seen then
+    begin
+      FWaitingMethods[n] := M;
+      Inc(n);
+    end;
+  end;
+  SetLength(FWaitingMethods, n);
 end;
 
 procedure TCompilerContext.ResolveToFinalType(var PseudoType: XType);
