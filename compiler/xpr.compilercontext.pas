@@ -5313,6 +5313,21 @@ const
     end;
   end;
 
+  // Style<TWidget> of `func T.Style<T>(): T`, for a TButton: it would give back a
+  // TWidget, and only because somebody asked for that one first
+  function MadeForParent(Func: XType): Boolean;
+  var
+    FType: XType_Method;
+    k: Int32;
+  begin
+    Result := False;
+    if (Length(ExplicitTypeParams) > 0) or not ((SelfType is XType_Class) and (Func is XType_Method)) then Exit;
+    FType := XType_Method(Func);
+    if (Length(FType.TypeArgs) = 0) or (Length(FType.Params) = 0) or FType.Params[0].Equals(SelfType) then Exit;
+    for k := 0 to High(FType.TypeArgs) do
+      if FType.Params[0].Equals(FType.TypeArgs[k]) then Exit(True);
+  end;
+
   // Named arguments (ArgNames[i] <> ''): place each argument in the slot of
   // the parameter it names, positional ones in order. Unfilled slots stay nil
   // and must have a default. False if a name is unknown or a slot is given twice.
@@ -5663,7 +5678,8 @@ begin
   Result := Resolve(Self.GetVarList(Name, True, SelfType <> nil, First, Length(Arguments) + Ord(SelfType <> nil)), ByName);
 
   // a specialization that fits by a conversion only: ask the generic itself
-  if (Result <> NullVar) and (not ConcreteOnly) and ConvertsToTypeArg(Result.VarType) then
+  if (Result <> NullVar) and (not ConcreteOnly) and
+     (ConvertsToTypeArg(Result.VarType) or MadeForParent(Result.VarType)) then
     if InferTypeArgs(ExplicitTypeParams) then
       Result := Resolve(Self.GetVarList(Name, True, SelfType <> nil, First, Length(Arguments) + Ord(SelfType <> nil)));
 

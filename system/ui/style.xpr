@@ -945,6 +945,14 @@ editor            { back: code; font: monospace 13 400; line-height: 1.45; curso
 .directive { color: code-directive; }
 .error-mark   { color: danger; underline: true; }
 .warning-mark { color: #D9A13B; underline: true; }
+rich-text  { cursor: text; line-height: 1.25; }
+.strong    { bold: true; }
+.emphasis  { italic: true; }
+.struck    { strike: true; }
+.code      { font: monospace 12 400; back: fade(text, 9%); radius: 4; pad: 1 4; }
+.link      { color: mix(accent, text, 15%); }
+.quote     { color: muted; border-left: 3 mix(line, text, 20%); pad: 0 0 0 12; }
+.code-block { font: monospace 12 400; back: fade(text, 6%); radius: 6; pad: 8 10; }
 .hit       { back: hit; radius: 2; }
 .bracket   { back: fade(accent, 30%); radius: 2; }
 .running   { back: fade(#E5C04B, 22%); }
@@ -992,6 +1000,15 @@ tab:selected { color: text; back: code; border-top: 2 accent; }
 .panel-tabs tab { pad: 6 11; font: 12 500; }
 .panel-tabs tab:selected { back: panel; border-top: 2 transparent; }
 drop-mark   { back: fade(accent, 25%); border: 2 accent; radius: 4; }
+
+title-bar   { height: 38; pad: 0 0 0 14; gap: 8; align: center; back: mix(bg, panel, 60%); border-bottom: 1 line; }
+title-text  { font: 13 600; color: mix(text, muted, 30%); wrap: false; }
+window-buttons { height: 38; }
+window-button  { width: 44; height: 37; color: muted; }
+window-button:hover  { back: fade(text, 10%); color: text; }
+window-button:active { back: fade(text, 18%); }
+window-button.close:hover  { back: #E5484D; color: white; }
+window-button.close:active { back: mix(#E5484D, black, 20%); color: white; }
 
 log         { back: code; font: monospace 12 400; line-height: 1.4; pad: 6 4; cursor: text; }
 completion { pad: 0; }

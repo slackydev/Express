@@ -1,0 +1,256 @@
+// A chat with a frame of its own, 100,000 messages in one of its channels, and
+// somebody who answers
+import 'system/ui.xpr' as *
+
+type
+  TPerson = class
+    var Name: String
+    var Color: TColor
+    var Online: Bool
+
+    constructor Create(name: String; color: TColor; online: Bool)
+      self.Name   := name
+      self.Color  := color
+      self.Online := online
+
+  TMessage = class
+    var From: TPerson
+    var Text, Time: String
+    var First: Bool        // it has the name above it: the one before is of somebody else
+    var Likes: Int
+    var Liked: Bool
+
+  TChannel = class
+    var Name, Topic: String
+    var Messages: array of TMessage
+    var Unread: Int
+
+  TMessages = specialize TList<TMessage>
+  TChannels = specialize TList<TChannel>
+
+  // A circle with the first letter of the name
+  TFace = class(TWidget)
+    var Person: TPerson
+
+    constructor Create(p: TPerson)
+      inherited('face')
+      self.Person := p
+
+    @override
+    func Paint(c: TCanvas)
+      var r := self.Width / 2
+      c.Circle(r, r, r, self.Person.Color)
+      var letter := self.Person.Name[0..1]
+      var font := Font(r * 0.95, 600)
+      var size := c.TextSize(letter, font)
+      c.Text(r - size.w / 2, r - size.h / 2, letter, $FFFFFF, font)
+
+  TChat = class
+    var win: TWindow
+    var channels: array of TChannel
+    var people: array of TPerson
+    var now: TChannel
+    var me: TPerson
+    var list: TMessages
+    var names: TChannels
+    var title, topic, typing: TText
+    var input: TInput
+    var light: Bool
+
+    constructor Create(count: Int)
+      self.me := new TPerson('You', $4C8DFF, True)
+      self.people := [
+        self.me,
+        new TPerson('Ada', $E5678B, True), new TPerson('Linus', $3FB27F, True),
+        new TPerson('Grace', $E5A03B, True), new TPerson('Dennis', $8E6CEF, False),
+        new TPerson('Niklaus', $3FA7C9, False)
+      ]
+      for var name in ['general', 'scripts', 'showcase', 'help'] do
+        var c := new TChannel()
+        c.Name := name
+        self.channels.Append(c)
+      self.channels[0].Topic := 'Everything about Express'
+      self.channels[1].Topic := 'Share what you wrote'
+      self.channels[2].Topic := 'Pictures of what it does'
+      self.channels[3].Topic := 'Ask here'
+      self.channels[2].Unread := 3
+      self.Fill(self.channels[0], count)
+      for var c in self.channels[1..4] do self.Fill(c, 12)
+      self.now := self.channels[0]
+
+      self.list := new TMessages(self.now.Messages, addr(self.MessageRow))
+      self.list.StickToEnd().NoPicking().Style('messages').Grow()
+      self.names := new TChannels(self.channels, addr(self.ChannelRow))
+      self.names.Style('channels').OnPick(addr(self.Show)).Grow()
+      self.names.Select(0)
+      self.title  := Text('# ' + self.now.Name).Style('heading')
+      self.topic  := Text(self.now.Topic).Style('muted')
+      self.typing := Text(' ').Style('typing')
+      self.input  := Input().Hint('Message #general').OnEnter(lambda(text: String)
+        self.Send())
+      self.input.Style('say')
+
+      self.win := Window('Chat', 1040, 680)
+      self.win.Framed(
+        TitleBar('Express chat'),
+        Row([
+          Column([
+            Text('CHANNELS').Style('part'),
+            self.names,
+            Row([new TFace(self.me), Column([Text('You').Style('person'), Text('Online').Style('small')]).Css('gap: 0')]).Style('myself')
+          ]).Style('side').Css('width: 210'),
+          Column([
+            Row([self.title, self.topic, Spacer(), IconButton('bell', 'Quiet'), IconButton('dark', 'Theme').Icon('eye').OnClick(addr(self.Theme))]).Style('head'),
+            self.list,
+            Row([IconButton('attach', 'Attach a file').OnClick(addr(self.Attach)), self.input.Grow(), IconButton('send', 'Send').OnClick(addr(self.Send))]).Style('writing'),
+            self.typing
+          ]).Style('middle').Grow(),
+          Column(self.PeopleRows()).Style('side').Css('width: 180')
+        ]).Style('all')
+      )
+
+    func PeopleRows(): array of TWidget
+      Result.Append(Text('PEOPLE').Style('part'))
+      for var p in self.people do
+        var row := Row([new TFace(p), Text(p.Name).Style('person')]).Style('human').Tip(if(p.Online) 'Online' else 'Away')
+        if not p.Online then row.Css('opacity: 0.45')
+        Result.Append(row)
+
+    // -- what was said -----------------------------------------------------------
+
+    func Fill(c: TChannel; count: Int)
+      var said := [
+        'Morning!',
+        'Did anybody try the new **forms**? They look like *this* now.',
+        'Yes. Write `win.Framed(TitleBar(..), content)` and the window is yours, corners and all.',
+        'I have a list with a million rows and it scrolls as if there were ten. Only the rows in view exist, the others are a number each.',
+        'See [the guide](https://github.com/slackydev/express) for more',
+        '```' + Chr(10) + 'for var x in list do' + Chr(10) + '  print x' + Chr(10) + '```',
+        'ok',
+        '> it can not be that easy' + Chr(10) + 'It is.',
+        'Things I like:' + Chr(10) + '- themes that change while it runs' + Chr(10) + '- timers that end with the window' + Chr(10) + '- ~~Pascal~~ Express',
+        'A longer one, to see how the text goes on when there is no more room in the row. It has to be so long that this happens in a wide window as well, which takes some words more than one would think at first, and then some.'
+      ]
+      var last: TPerson
+      for(var i := 0; i < count; i += 1) do
+        var p := self.people[1 + (i div 3 + i div 7) % 5]
+        var m := self.Message(p, said[(i * 7 + i div 10) % said.Len()], last)
+        m.Time := (8 + i % 12).ToStr() + ':' + (10 + i % 49).ToStr()
+        if i % 11 = 0 then m.Likes := 1 + i % 4
+        c.Messages.Append(m)
+        last := p
+
+    func Message(p: TPerson; text: String; last: TPerson): TMessage
+      Result := new TMessage()
+      Result.From  := p
+      Result.Text  := text
+      Result.Time  := 'now'
+      Result.First := Pointer(p) != Pointer(last)
+
+    func Say(c: TChannel; p: TPerson; text: String)
+      var last: TPerson
+      if c.Messages.Len() > 0 then last := c.Messages[c.Messages.High()].From
+      var m := self.Message(p, text, last)
+      c.Messages.Append(m)
+      if Pointer(c) = Pointer(self.now) then
+        self.list.Append(m)
+      else
+        c.Unread += 1
+        self.names.Rebuild()
+
+    // -- rows ----------------------------------------------------------------------
+
+    func MessageRow(m: TMessage): TWidget
+      var parts: array of TWidget
+      if m.First then
+        parts.Append(Row([
+          Text(m.From.Name).Style('person').Css('color: ' + ColorText(m.From.Color)),
+          Text(m.Time).Style('small')
+        ]))
+      parts.Append(RichText(m.Text))
+      if m.Likes > 0 then
+        parts.Append(Row([Button('+' + m.Likes.ToStr()).Style(if(m.Liked) 'like mine' else 'like').OnClick(lambda()
+          m.Liked := not m.Liked
+          m.Likes += if(m.Liked) 1 else -1
+          self.list.Rebuild())]))
+      var left: TWidget := if(m.First) new TFace(m.From) else new TWidget('no-face')
+      Result := Row([left, Column(parts).Css('gap: 3').Grow()]).Css('align: start; gap: 12')
+      Result.SetStyle('message', True)
+      if m.First then Result.SetStyle('first', True)
+      Result.ContextMenu([
+        Command('Copy', lambda()
+          Clipboard(m.Text)),
+        Command('Like', lambda()
+          m.Likes += 1
+          self.list.Rebuild())
+      ])
+
+    func ChannelRow(c: TChannel): TWidget
+      var name := Text('# ' + c.Name).Style(if(c.Unread > 0) 'channel new' else 'channel')
+      if c.Unread = 0 then return name
+      return Row([name, Spacer(), Text(c.Unread.ToStr()).Style('count')])
+
+    // -- what the user does -----------------------------------------------------------
+
+    func Show(i: Int)
+      if i < 0 then return
+      self.now := self.channels[i]
+      self.now.Unread := 0
+      self.title.Text := '# ' + self.now.Name
+      self.topic.Text := self.now.Topic
+      self.input.Hint('Message #' + self.now.Name)
+      self.list.Items := self.now.Messages
+      self.names.Rebuild()
+      self.input.Focus()
+
+    func Send()
+      if self.input.Text = '' then return
+      var text := self.input.Text
+      self.input.Text := ''
+      var here := self.now
+      self.Say(here, self.me, text)
+      self.list.ScrollToEnd()
+      var other := self.people[1 + text.Len() % 3]
+      self.win.After(500, lambda()
+        self.typing.Text := other.Name + ' is typing ..'
+        self.win.After(1200, lambda()
+          self.typing.Text := ' '
+          self.Say(here, other, 'You said **' + text.Len().ToStr() + ' characters**. Tell me more!')))
+
+    func Attach()
+      var path := OpenFile('Attach a file')
+      if path != '' then self.Say(self.now, self.me, '`' + path + '`')
+
+    func Theme()
+      self.light := not self.light
+      UseTheme(if(self.light) 'light' else 'dark')
+
+AddTheme('chat', '
+face        { width: 34; height: 34; }
+no-face     { width: 34; height: 1; }
+.all        { gap: 0; align: stretch; }
+.side       { back: panel; pad: 12 8; gap: 4; }
+.part       { font: 11 700; color: muted; pad: 4 8; }
+.channels   { back: none; border: 0 line; pad: 0; }
+.channel    { color: muted; pad: 6 2; }
+.channel.new { color: text; bold: true; }
+.count      { back: danger; color: white; font: 11 700; pad: 1 6; radius: 8; }
+.human      { pad: 4 8; gap: 10; }
+.human face, .myself face { width: 26; height: 26; }
+.myself     { pad: 8; gap: 10; back: fade(text, 5%); radius: 8; }
+.person     { bold: true; }
+.small      { font: 11; color: muted; }
+.middle     { gap: 0; }
+.head       { height: 46; pad: 0 14; gap: 12; border-bottom: 1 line; }
+.messages   { back: none; border: 0 line; radius: 0; pad: 4 6; }
+.message    { pad: 2 8; }
+.message.first { pad: 12 8 2 8; }
+.like       { pad: 1 8; min-height: 20; radius: 10; font: 11 600; }
+.like.mine  { back: fade(accent, 25%); border: 1 accent; }
+.writing    { pad: 8 14 4 14; }
+.say        { radius: 10; min-height: 38; }
+.typing     { font: 11; color: muted; pad: 0 18 6 18; }
+')
+
+var chat := new TChat(100000)
+chat.win.Run()

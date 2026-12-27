@@ -1,0 +1,109 @@
+(*
+  A window with a frame of its own: the program draws the bar at the top, and what
+  it likes can be in it.
+
+    var win := Window('Chat', 900, 600)
+    win.Framed(TitleBar('Chat', [Input().Css('width: 220')]), content)
+
+  The bar moves the window, a double click on it maximizes, and the edges of the
+  window change its size, as everywhere. For a bar that is quite another one:
+
+    win.OwnFrame()
+    Row([.., WindowButtons()]).DragsTheWindow()
+*)
+unit UIFrame
+
+interface
+{$hints off}
+import 'system/ui/controls.xpr' as *
+{$jit max}
+
+type
+  // Minimize, maximize, close: 0, 1, 2
+  TWindowButton = class(TWidget)
+    var What: Int
+
+    constructor Create(what: Int)
+      inherited('window-button')
+      self.What  := what
+      self.Title := ['Minimize', 'Maximize', 'Close'][what]
+      self.Role  := 'button'
+      if what = 2 then self.SetStyle('close', True)
+      self.SetClick(addr(self.Do_))
+
+    func Do_()
+      var win := self.Window
+      switch self.What of
+        case 0: win.State := EWindowState.Minimized
+        case 1: win.State := if(win.State = EWindowState.Maximized) EWindowState.Normal else EWindowState.Maximized
+        case 2: win.AskToClose()
+
+    @override
+    func Paint(c: TCanvas)
+      var x := Floor(self.Width / 2) - 5
+      var y := Floor(self.Height / 2) - 5
+      var color := self.Shown.Color
+      switch self.What of
+        case 0: c.Rect(x, y + 5, 10, 1, color)
+        case 1:
+          if self.Window.State = EWindowState.Maximized then
+            c.RoundRect(x + 2, y, 8, 8, 1.5, NO_COLOR, color, 1)
+            c.RoundRect(x, y + 2, 8, 8, 1.5, self.Shown.Back, color, 1)
+          else
+            c.RoundRect(x, y, 10, 10, 1.5, NO_COLOR, color, 1)
+        case 2:
+          c.Line(x + 0.5, y + 0.5, x + 9.5, y + 9.5, color, 1.2)
+          c.Line(x + 9.5, y + 0.5, x + 0.5, y + 9.5, color, 1.2)
+
+  // The bar and the content below it, up to the edges of the window
+  TFrame = class(TWidget)
+    var Bar, Content: TWidget
+
+    constructor Create(bar, content: TWidget)
+      inherited('frame')
+      self.Bar     := bar
+      self.Content := content
+      self.SetStyle('full', True)
+      self.Add(content)
+      self.Add(bar)
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      var a := self.Bar.Wants(maxWidth)
+      var b := self.Content.Wants(maxWidth)
+      return [Max(a.x, b.x), a.y + b.y]
+
+    @override
+    func Arrange()
+      var h := self.Bar.Wants(self.Width).y
+      self.Bar.Place(0, 0, self.Width, h)
+      self.Content.Place(0, h, self.Width, Max(0.0, self.Height - h))
+
+func WindowButtons(): TRow
+// With the title, what else you put there, and the buttons of the window
+func TitleBar(title: String; kids: array of TWidget = []): TRow
+// The window gets no frame of the system. Say it before it is opened
+func TWindow.Framed(bar, content: TWidget): TWindow
+
+implementation
+{$hints off}
+{$jit max}
+
+func WindowButtons(): TRow
+  Result := new TRow([new TWindowButton(0), new TWindowButton(1), new TWindowButton(2)])
+  Result.SetKind('window-buttons')
+
+func TitleBar(title: String; kids: array of TWidget = []): TRow
+  var all: array of TWidget
+  all.Append(new TText(title, 'title-text'))
+  all += kids
+  all.Append(Spacer())
+  all.Append(WindowButtons())
+  Result := new TRow(all)
+  Result.SetKind('title-bar')
+  Result.DragsWindow := True
+
+func TWindow.Framed(bar, content: TWidget): TWindow
+  self.OwnFrame()
+  self.Content(new TFrame(bar, content))
+  return self

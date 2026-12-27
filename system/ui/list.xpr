@@ -7,8 +7,7 @@
     var names := List(['one', 'two', 'three']).OnPick(addr(self.Picked))
 
     var chat := new TList<TMessage>(messages, addr(self.MessageRow))
-    messages.Append(m)
-    chat.Update()
+    chat.Append(m)                     // or chat.Update(messages) after more changes
 *)
 unit UIList
 
@@ -546,14 +545,13 @@ type
   // Rows from an array. A function makes the control for an item
   TList<T> = class(TRows)
     private var FMake: lambda(T): TWidget
-    private var FItems, FSeen: array of T
+    private var FItems: array of T
     private var FText: lambda(T): String
 
     constructor Create(items: array of T; make: lambda(T): TWidget)
       inherited('list')
       self.FMake  := make
       self.FItems := items
-      self.FSeen  := items[0..items.Len()]
       self.Heights.Splice(0, 0, items.Len())
 
     // Another array
@@ -563,22 +561,43 @@ type
     property Items(list: array of T)
       self.Change(lambda()
         self.FItems := list
-        self.FSeen  := list[0..list.Len()]
         self.SetCount(list.Len()))
 
-    // Say this after items were added to the array or taken from it. The others
-    // keep their row, and the view and the selection stay
-    func Update()
+    // Another array, or the same one with changes in it. The items that are still
+    // there keep their row, and the view and the selection stay
+    func Update(now: array of T)
       self.Change(lambda()
-        var old := self.FSeen
-        var now := self.FItems
+        var old := self.FItems
         var same := 0
         var most := Min(old.Len(), now.Len())
         while (same < most) and (old[same] = now[same]) do same += 1
         var tail := 0
         while (tail < most - same) and (old[old.High() - tail] = now[now.High() - tail]) do tail += 1
-        self.FSeen := now[0..now.Len()]
+        self.FItems := now
         self.Splice(same, old.Len() - same - tail, now.Len() - same - tail))
+
+    func Append(item: T)
+      self.Change(lambda()
+        self.FItems.Append(item)
+        self.Splice(self.FItems.High(), 0, 1))
+
+    func Insert(i: Int; item: T)
+      self.Change(lambda()
+        self.FItems.Append(item)
+        for(var k := self.FItems.High(); k > i; k -= 1) do self.FItems[k] := self.FItems[k - 1]
+        self.FItems[i] := item
+        self.Splice(i, 0, 1))
+
+    func Delete(i: Int)
+      self.Change(lambda()
+        self.FItems.Delete(i)
+        self.Splice(i, 1, 0))
+
+    // Item i is another one now, or looks different
+    func Renew(i: Int; item: T)
+      self.Change(lambda()
+        self.FItems[i] := item
+        self.Splice(i, 1, 1))
 
     // The one that is selected
     property Item(): T
@@ -715,6 +734,11 @@ func T.OnOpen<T>(f: TIndexProc): T
 // More than one row can be selected, with Ctrl and Shift
 func T.Many<T>(): T
   self.Multiple := True
+  return self
+
+// A list for reading: its rows can't be selected
+func T.NoPicking<T>(): T
+  self.Picks := False
   return self
 
 // All rows are so high. Then a long list knows exactly how long it is

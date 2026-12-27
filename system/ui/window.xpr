@@ -153,6 +153,10 @@ type
       if IsUIThread() then self.Shut()
       elif self.IsOpen then self.Post(addr(self.Shut))
 
+    // As the user does it with the button of its frame: OnClose can say no
+    func AskToClose()
+      self.Post(addr(self.NativeClose))
+
     // Runs job on the UI thread, and returns when it is done. What it raises is
     // raised here. With no window open the job runs right here
     func Sync(job: TUIJob)

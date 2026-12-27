@@ -8097,6 +8097,13 @@ begin
   Result := FStatic;
 end;
 
+// m.Tip, where Tip is a field: no generic func T.Tip<T> is made for the type of m
+function HasField(T: XType; const Name: string): Boolean;
+begin
+  Result := ((T is XType_Class) and (XType_Class(T).FieldOffset(Name) <> -1)) or
+            ((T is XType_Record) and (XType_Record(T).FieldOffset(Name) <> -1));
+end;
+
 function XTree_Field.ResType(): XType;
 var
   invoke: XTree_Invoke;
@@ -8132,7 +8139,7 @@ begin
     // 1. Try to resolve as a Property (Read) method first
     if Self.Left.ResType() <> nil then
     begin
-      PropMethod := ctx.ResolveMethod(FunctionName, [], Self.Left.ResType(), nil, [], FDocPos);
+      PropMethod := ctx.ResolveMethod(FunctionName, [], Self.Left.ResType(), nil, [], FDocPos, nil, False, HasField(Self.Left.ResType(), FunctionName));
       if (PropMethod <> NullResVar) and (PropMethod.VarType is XType_Method) and
          (XType_Method(PropMethod.VarType).AccessStyle = mtRead) then
       begin
@@ -8213,7 +8220,7 @@ begin
     // 1. Check for Property (Read) Access
     if Self.Left.ResType() <> nil then
     begin
-      PropMethod := ctx.ResolveMethod(Field.Name, [], Self.Left.ResType(), nil, [], FDocPos);
+      PropMethod := ctx.ResolveMethod(Field.Name, [], Self.Left.ResType(), nil, [], FDocPos, nil, False, HasField(Self.Left.ResType(), Field.Name));
       if (PropMethod <> NullResVar) and (PropMethod.VarType is XType_Method) and
          (XType_Method(PropMethod.VarType).AccessStyle = mtRead) then
       begin
@@ -15479,7 +15486,7 @@ begin
         PropArgTypes,
         PropSelfType,
         nil, [],
-        FDocPos
+        FDocPos, nil, False, (PropIndices = nil) and HasField(PropSelfType, FunctionName)
       );
     finally
       ctx.WritesProperty := False;
@@ -15495,7 +15502,8 @@ begin
         PropArgTypes[High(PropArgTypes)] := nil;
       end;
       if PropArgTypes[High(PropArgTypes)] <> nil then
-        func := ctx.ResolveMethod(FunctionName, PropArgTypes, PropSelfType, nil, [], FDocPos);
+        func := ctx.ResolveMethod(FunctionName, PropArgTypes, PropSelfType, nil, [], FDocPos, nil, False,
+                                  (PropIndices = nil) and HasField(PropSelfType, FunctionName));
     end;
 
     // write properties will be resolved here!

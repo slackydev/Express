@@ -54,6 +54,10 @@ type
     var Focusable: Bool         // gets the keyboard by Tab and by a click
     var TakesText: Bool         // shows that it has the keyboard after a click too
     // for a screen reader, a test, or a program that drives another one
+    var ByMouse: Bool          // Tab goes past it: only a click gives it the keyboard
+    var DragsWindow: Bool      // see T.DragsTheWindow
+    var Veil: Double           // how much of it is seen, 0 to 1. See FadeIn
+    var Nudge: TPoint          // it is drawn so far from its place
     var BackArt: TBackArt      // see BackImage
     var Tag: String            // yours: the toolkit does not look at it
     var Role, Title, State: String
@@ -62,6 +66,8 @@ type
     var Command: TCommand       // what a button or a menu item was made from
     private var FTip: String
     private var FMenu: TCommandsProc
+    private var FCursor: String
+    private var FAppear, FAppearX, FAppearY: Double
     private var FLast: array of TUIJob
     private var FId: String
     var FStage: Pointer // the TStage it is in, not counted
@@ -87,6 +93,7 @@ type
       self.FKindId := NameId(kind)
       self.Role := kind
       self.KidScale := 1
+      self.Veil := 1
       self.Unmeasure()
 
     // How large it wants to be if it can be this wide, without padding and border
@@ -155,10 +162,10 @@ type
       self.CommandChanged()
       for var k in self.Kids do k.CommandsChanged()
 
-    property Tip(): String
+    property TipText(): String
       return self.FTip
 
-    property Tip(s: String)
+    property TipText(s: String)
       self.FTip := s
 
     // Runs when it is gone for good
@@ -508,6 +515,7 @@ type
       if self.FTimers.Len() > 0 then stage.AddTimed(self)
       self.SetState(EState.Off, self.FOff or ((self.Parent != nil) and self.Parent.Has(EState.Off)))
       self.Restyle(False)
+      if self.FAppear > 0 then self.Appear(stage)
       for var k in self.Kids do k.Attach(stage)
 
     func Detach()
@@ -634,6 +642,30 @@ type
       self.Change(lambda()
         if self.Stage != nil then self.Stage.AddMotion(self, ms, f))
 
+    // Each time it comes into a window it is there bit by bit, from so far beside its place
+    func SetAppear(ms, x, y: Double)
+      self.FAppear  := ms
+      self.FAppearX := x
+      self.FAppearY := y
+
+    func Appear(stage: TStage)
+      self.Veil := 0
+      stage.AddMotion(self, self.FAppear, lambda(t: Double)
+        var left := (1 - t) * (1 - t)
+        self.Repaint()
+        self.Veil  := t
+        self.Nudge := [self.FAppearX * left, self.FAppearY * left]
+        self.Repaint())
+
+    // The mouse looks like this over it, whatever the theme says. '' is as in the theme
+    func CursorIs(name: String)
+      if self.FCursor = name then return
+      self.FCursor := name
+      if self.Stage != nil then self.Stage.ShowCursor()
+
+    property CursorNow(): String
+      return if(self.FCursor != '') self.FCursor else self.Look.Cursor
+
     // Gives it the keyboard
     func Focus()
       self.Change(lambda()
@@ -679,16 +711,17 @@ type
     func PaintAll(c: TCanvas)
       if self.FHidden then return
       var look := self.Shown
-      if look.Opacity <= 0 then return
-      var x := self.Box.x + look.MoveX
-      var y := self.Box.y + look.MoveY
+      var seenBy := look.Opacity * self.Veil
+      if seenBy <= 0 then return
+      var x := self.Box.x + look.MoveX + self.Nudge.x
+      var y := self.Box.y + look.MoveY + self.Nudge.y
       var w := self.Box.w
       var h := self.Box.h
       var reach := Max(look.Outline + 3, Abs(look.ShadowY) + look.ShadowBlur) + 1
       var seen := c.Sees(x - reach, y - reach, w + 2 * reach, h + 2 * reach)
       if (not seen) and (self.Clips or (self.Kids.Len() = 0)) then return
       var depth := c.Depth
-      if look.Opacity < 1 then c.Layer(look.Opacity)
+      if seenBy < 1 then c.Layer(seenBy)
       else                     c.Save()
       c.Translate(x, y)
       if seen then
@@ -881,6 +914,9 @@ type
     private var FHover: array of TWidget // the one under the mouse, and those around it
     private var FAt: TPoint              // the mouse, and whether it is there
     private var FInside: Bool
+    private var FDrags: Bool             // the mouse is down on what moves the window
+    private var FDragFrom: TPoint
+    private var FEdge: String            // of a window with its own frame, under the mouse
     private var FHeld: TWidget           // gets the mouse until the button is up
     private var FPress: TWidget          // will be clicked then
     private var FButton: EButton
@@ -1251,7 +1287,7 @@ type
 
     func Focusables(w: TWidget; ref list: array of TWidget)
       if (not w.Visible) or w.Has(EState.Off) then return
-      if w.Focusable then list.Append(w)
+      if w.Focusable and not w.ByMouse then list.Append(w)
       for var k in w.Kids do self.Focusables(k, list)
 
     func FocusNext(back: Bool)
@@ -1307,7 +1343,12 @@ type
     func ShowCursor()
       var name := 'arrow'
       for(var i := self.FHover.High(); i >= 0; i -= 1) do
-        if self.FHover[i].Look.Cursor != '' then name := self.FHover[i].Look.Cursor
+        if self.FHover[i].CursorNow != '' then name := self.FHover[i].CursorNow
+      switch self.FEdge of
+        case 'n', 's':   name := 'resize-y'
+        case 'w', 'e':   name := 'resize-x'
+        case 'nw', 'se': name := 'resize-nw'
+        case 'ne', 'sw': name := 'resize-ne'
       self.Window.Cursor := name
 
     // Who is under the mouse now?
@@ -1348,6 +1389,22 @@ type
           self.FAt     := e.Pos
           self.FInside := True
           self.Rehover()
+          if self.FDrags then
+            if e.Kind = EEvent.MouseMove then
+              if Abs(e.Pos.x - self.FDragFrom.x) + Abs(e.Pos.y - self.FDragFrom.y) > 3 then
+                self.FDrags := False
+                self.Window.StartDrag()
+              return
+            self.FDrags := False
+          if self.FHeld = nil then
+            var edge := self.EdgeAt(e.Pos)
+            if edge != self.FEdge then
+              self.FEdge := edge
+              self.ShowCursor()
+            if (edge != '') and (e.Kind = EEvent.MouseDown) and (e.Button = EButton.Left) then
+              e.Handled := True
+              self.Window.StartDrag(edge)
+              return
           if e.Kind = EEvent.MouseDown then
             self.HideTip()
             if self.ShutBy(e) then return
@@ -1399,6 +1456,30 @@ type
         w := w.Parent
       return False
 
+    // A press on what moves the window. The system does the rest of it
+    func DragWindow(w: TWidget; e: TInputEvent): Bool
+      while (w != nil) and not w.DragsWindow do w := w.Parent
+      if w = nil then return False
+      e.Handled := True
+      var win := self.Window
+      if (e.Clicks = 2) and not win.Style.Fixed then
+        win.State := if(win.State = EWindowState.Maximized) EWindowState.Normal else EWindowState.Maximized
+      else // when the mouse moves with it: the system takes the mouse away then, and a double click could not come
+        self.FDragFrom := e.Pos
+        self.FDrags    := True
+      return True
+
+    // The edge of a window without a frame of the system that is there: n, se, ..
+    func EdgeAt(p: TPoint): String
+      var win := self.Window
+      if (not win.Style.OwnFrame) or win.Style.Fixed or (win.State != EWindowState.Normal) then return ''
+      if (p.x < 0) or (p.y < 0) or (p.x > win.Width) or (p.y > win.Height) then return ''
+      const EDGE := 5.0
+      if p.y < EDGE then                 Result := 'n'
+      elif p.y >= win.Height - EDGE then Result := 's'
+      if p.x < EDGE then                 Result += 'w'
+      elif p.x >= win.Width - EDGE then  Result += 'e'
+
     func MouseInput(e: TInputEvent)
       var target := if(self.FHeld != nil) self.FHeld else self.Hovered
       if target = nil then return
@@ -1424,6 +1505,7 @@ type
             if self.OpenMenu(target, e.Pos.x, e.Pos.y) then
               e.Handled := True
               return
+          if (by = nil) and (press = nil) and (e.Button = EButton.Left) and self.DragWindow(target, e) then return
           if (by = nil) and (press != nil) and (e.Button = EButton.Left) then
             self.FPress := press
             e.Handled := True
@@ -1504,7 +1586,7 @@ type
           self.FocusNext(e.Shift)
           e.Handled := True
         case 'Enter', 'Space':
-          if (self.FFocus != nil) and not e.Repeated then
+          if (self.FFocus != nil) and not e.Repeated and not (self.FFocus.TakesText and (e.Key = 'Space')) then
             self.Click(self.FFocus, 1)
             e.Handled := True
         case 'Menu', 'Shift+F10':
@@ -1558,13 +1640,23 @@ func T.Disabled<T>(): T
   self.Enabled := False
   return self
 
+// It comes into view bit by bit, from x, y beside its place
+func T.FadeIn<T>(ms: Double = 150; x: Double = 0; y: Double = 0): T
+  self.SetAppear(ms, x, y)
+  return self
+
+// With the mouse on it the user moves the window, and a double click maximizes it
+func T.DragsTheWindow<T>(): T
+  self.DragsWindow := True
+  return self
+
 func T.OnClick<T>(f: TUIJob): T
   self.SetClick(f)
   return self
 
 // What a small window next to the mouse says after a moment
 func T.Tip<T>(s: String): T
-  self.Tip := s
+  self.TipText := s
   return self
 
 // The menu for the right button of the mouse, and for the keys of its commands

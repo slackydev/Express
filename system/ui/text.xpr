@@ -1049,7 +1049,7 @@ type
         else
           for var m in self.FDoc.Marks do
             if (m.Tip != '') and m.Whole and (m.Start.line = line) then return m.Tip
-      return self.Tip
+      return self.TipText
 
     func Copy(cut: Bool)
       if self.Password then return
