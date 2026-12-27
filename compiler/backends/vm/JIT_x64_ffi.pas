@@ -40,7 +40,7 @@ unit JIT_x64_ffi;
 interface
 
 uses
-  SysUtils, Math, xpr.Types, xpr.Bytecode, xpr.Interpreter, xpr.ffi, xpr.libffi, JIT_x64;
+  SysUtils, Math, xpr.Types, xpr.Bytecode, xpr.Interpreter, xpr.ffi, xpr.libffi, xpr.x64, JIT_x64;
 
 // Native code that calls the JIT compiled body of a function (Data^.JitBodyPtr)
 // with C's arguments. nil when its frame is too large.

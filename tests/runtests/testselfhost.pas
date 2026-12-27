@@ -24,8 +24,9 @@ const
   // What is kept with the compiled code. About 6 MB of it at JIT max.
   MAX_JIT = 20 * 1024 * 1024;
 
-  SourceDirs: array[0..5] of string = (
-    'compiler', 'compiler/includes', 'compiler/imports', 'compiler/backends',
+  SourceDirs: array[0..6] of string = (
+    'compiler', 'compiler/imports', 'compiler/backends/vm', 'compiler/backends/vm/includes',
+    'compiler/backends/x64',
     'compiler/ffi', 'compiler/extra'
   );
 
@@ -77,8 +78,8 @@ begin
   OldDir   := GetCurrentDir();
   OldPaths := PascalIncludePaths;
   SetCurrentDir('../../'); // the paths in it are from there
-  PascalIncludePaths := ['compiler', 'compiler/includes', 'compiler/imports',
-                         'compiler/backends', 'compiler/ffi', 'compiler/extra'];
+  PascalIncludePaths := ['compiler', 'compiler/imports', 'compiler/backends/vm', 'compiler/backends/vm/includes',
+                         'compiler/backends/x64', 'compiler/ffi', 'compiler/extra'];
   try
     if not RunHello('off') then Inc(Result);
     if not RunHello('max') then Inc(Result);

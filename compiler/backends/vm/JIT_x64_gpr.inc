@@ -320,7 +320,7 @@ begin
     preload.Data.Addr := FM[i].Offset;
     preload.BaseType  := FM[i].BType;
     if not FM[i].FirstUseIsWrite then
-      Emitter^.Load_Int_Operand(preload, GPR_POOL[ri]);
+      Load_Int_Operand(Emitter^, preload, GPR_POOL[ri]);
   end;
 end;
 
@@ -333,7 +333,7 @@ var
 begin
   if arg.Pos in [mpImm, mpConst] then begin
     idx := AllocSlot(ExclMask);
-    Emitter^.Load_Int_Operand(arg, GPR_POOL[idx]);
+    Load_Int_Operand(Emitter^, arg, GPR_POOL[idx]);
     Slots[idx].IsSet   := True;
     Slots[idx].IsDirty := False;
     Slots[idx].Offset  := -2;
@@ -355,7 +355,7 @@ begin
         tmp.Data.Addr := arg.Data.Addr;
         tmp.BaseType  := VIPBTypes[vi - GPR_VIP_IDX_START];
         bt            := tmp.BaseType;
-        Emitter^.Load_Int_Operand(tmp, GPR_POOL[vi]);
+        Load_Int_Operand(Emitter^, tmp, GPR_POOL[vi]);
         Slots[vi].IsSet   := True;
         Slots[vi].IsDirty := False;
         Slots[vi].Offset  := arg.Data.Addr;
@@ -382,7 +382,7 @@ begin
     tmp.Pos       := arg.Pos;
     tmp.Data.Addr := arg.Data.Addr;
     tmp.BaseType  := bt;
-    Emitter^.Load_Int_Operand(tmp, GPR_POOL[idx]);
+    Load_Int_Operand(Emitter^, tmp, GPR_POOL[idx]);
     Slots[idx].IsSet   := True;
     Slots[idx].IsDirty := False;
     Slots[idx].Offset  := arg.Data.Addr;
@@ -391,7 +391,7 @@ begin
     Result := GPR_POOL[idx];
   end else begin
     idx := AllocSlot(ExclMask);
-    Emitter^.Load_Int_Operand(arg, GPR_POOL[idx]);
+    Load_Int_Operand(Emitter^, arg, GPR_POOL[idx]);
     Slots[idx].IsSet   := True;
     Slots[idx].IsDirty := False;
     Slots[idx].Offset  := -2;
@@ -495,7 +495,7 @@ begin
     preload.Pos       := VIPPos[k];
     preload.Data.Addr := VIPOffsets[k];
     preload.BaseType  := VIPBTypes[k];
-    Emitter^.Load_Int_Operand(preload, GPR_POOL[i]);
+    Load_Int_Operand(Emitter^, preload, GPR_POOL[i]);
     Slots[i].IsSet   := True;
     Slots[i].IsDirty := False;
     Slots[i].Offset  := VIPOffsets[k];
@@ -582,7 +582,7 @@ begin
     preload.Pos       := VIPPos[i - GPR_VIP_IDX_START];
     preload.Data.Addr := VIPOffsets[i - GPR_VIP_IDX_START];
     preload.BaseType  := VIPBTypes[i - GPR_VIP_IDX_START];
-    Emitter^.Load_Int_Operand(preload, GPR_POOL[i]);
+    Load_Int_Operand(Emitter^, preload, GPR_POOL[i]);
     Slots[i].IsSet   := True;
     Slots[i].IsDirty := False;
     Slots[i].Offset  := preload.Data.Addr;

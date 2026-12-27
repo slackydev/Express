@@ -667,8 +667,8 @@ var
     GPRAlloc.ForceEvict(rcx);
     GPRAlloc.ForceEvict(rdx);
 
-    Emitter.Load_Int_Operand(bc.Args[0], rax);
-    Emitter.Load_Int_Operand(bc.Args[1], rcx);
+    Load_Int_Operand(Emitter, bc.Args[0], rax);
+    Load_Int_Operand(Emitter, bc.Args[1], rcx);
     c := -1;
     if not IsSafeDivisor(bc.Args[1], MemBases[mpConst]) then
       c := EmitDivGuard(Unsigned);
@@ -786,13 +786,13 @@ var
         g := GPRAlloc.GetScratch(GPRAlloc.MaskOf(v));
         LoadAddress(g, globalDest);
         if code = bcADDR then globalDest.BaseType := xtInt64;
-        Emitter.Store_Int_Result_To_Addr(globalDest, v, g);
+        Store_Int_Result_To_Addr(Emitter, globalDest, v, g);
       end
       else if XMMAlloc.Take(globalStandIn, x) then
       begin
         g := GPRAlloc.GetScratch();
         LoadAddress(g, globalDest);
-        Emitter.Store_Float_Result_To_Addr(globalDest, x, g);
+        Store_Float_Result_To_Addr(Emitter, globalDest, x, g);
       end else
       begin
         v := GPRAlloc.GetScratch();
@@ -804,7 +804,7 @@ var
           xtDouble: globalDest.BaseType := xtInt64;
         end;
         if code = bcADDR then globalDest.BaseType := xtInt64;
-        Emitter.Store_Int_Result_To_Addr(globalDest, v, g);
+        Store_Int_Result_To_Addr(Emitter, globalDest, v, g);
       end;
     end;
     for a := 0 to MAX_GLOBAL_OPERANDS - 1 do
@@ -1670,8 +1670,8 @@ var
       for n := 0 to High(Cold.Spills) do
         if Cold.Spills[n].Dirty then
           with Cold.Spills[n] do
-            if InXMM then Emitter.Store_Float_Result(Local, Xmm)
-            else          Emitter.Store_Int_Result(Local, Gpr);
+            if InXMM then Store_Float_Result(Emitter, Local, Xmm)
+            else          Store_Int_Result(Emitter, Local, Gpr);
     end;
 
     // leave the block: the interpreter runs this instruction
@@ -1696,8 +1696,8 @@ var
         Emitter.WriteBytes(Colds[c].Lo, PtrUInt(Colds[c].Hi) - PtrUInt(Colds[c].Lo));
         for k := 0 to High(Colds[c].Spills) do
           with Colds[c].Spills[k] do
-            if InXMM then Emitter.Load_Float_Operand(Local, Xmm)
-            else          Emitter.Load_Int_Operand(Local, Gpr);
+            if InXMM then Load_Float_Operand(Emitter, Local, Xmm)
+            else          Load_Int_Operand(Emitter, Local, Gpr);
         JumpBack(Colds[c].Resume);
         Continue;
       end;
@@ -2899,7 +2899,7 @@ begin
 
           // only now can we write it
           access := Emitter.CurrentPosition;
-          Emitter.Store_Int_Result_To_Addr(bc.Args[0], gB, gA, bc.Args[3].Data.i32);
+          Store_Int_Result_To_Addr(Emitter, bc.Args[0], gB, gA, bc.Args[3].Data.i32);
           MarkAccess(access);
           if k >= 0 then EndStore(k);
 
@@ -3153,7 +3153,7 @@ begin
           if bc.Args[1].Pos = mpConst then
           begin
             GPRAlloc.ForceEvict(rcx);
-            Emitter.Load_Int_Operand(bc.Args[1], rcx)
+            Load_Int_Operand(Emitter, bc.Args[1], rcx)
           end
           else
           begin
@@ -3428,7 +3428,7 @@ begin
           if IsSafe_ArrayStore() or guard then SpillAliased();
           if guard then k := GuardStore(gA, bc.Args[3].Data.i32);
           access := Emitter.CurrentPosition;
-          Emitter.Store_Float_Result_To_Addr(ptr_arg, reg1, gA, bc.Args[3].Data.i32);
+          Store_Float_Result_To_Addr(Emitter, ptr_arg, reg1, gA, bc.Args[3].Data.i32);
           MarkAccess(access);
           if k >= 0 then EndStore(k);
 
@@ -3477,7 +3477,7 @@ begin
           if IsSafe_ArrayStore() or guard then SpillAliased();
           if guard then k := GuardStore(gA, bc.Args[3].Data.i32);
           access := Emitter.CurrentPosition;
-          Emitter.Store_Float_Result_To_Addr(ptr_arg, reg1, gA, bc.Args[3].Data.i32);
+          Store_Float_Result_To_Addr(Emitter, ptr_arg, reg1, gA, bc.Args[3].Data.i32);
           MarkAccess(access);
           if k >= 0 then EndStore(k);
 

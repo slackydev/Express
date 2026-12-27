@@ -431,7 +431,7 @@ uses
   xpr.ffi,
   TypInfo
   {$IFNDEF xpr_DisableJIT},
-    JIT_x64
+    xpr.x64, JIT_x64
     {$IFDEF WINDOWS},
     Windows
     {$ENDIF}

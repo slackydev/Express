@@ -76,11 +76,12 @@ begin
 
   // these are added here for now to test selfhosting readyness
   Script.Context.LibrarySearchPaths.Add('compiler/');
-  Script.Context.LibrarySearchPaths.Add('compiler/includes');
   Script.Context.LibrarySearchPaths.Add('compiler/imports');
   Script.Context.LibrarySearchPaths.Add('compiler/ffi');
   Script.Context.LibrarySearchPaths.Add('compiler/extra');
-  Script.Context.LibrarySearchPaths.Add('compiler/backends');
+  Script.Context.LibrarySearchPaths.Add('compiler/backends/vm');
+  Script.Context.LibrarySearchPaths.Add('compiler/backends/vm/includes');
+  Script.Context.LibrarySearchPaths.Add('compiler/backends/x64');
 end;
 
 procedure RunScript(const AFileName: string);

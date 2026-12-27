@@ -7,10 +7,10 @@ program cprobe;
 *)
 {$i header.inc}
 uses {$IFDEF UNIX}cthreads,{$ENDIF} SysUtils, Classes, xpr.Utils, xpr.Types, xpr.Express, xpr.PascalTokenizer;
-const Dirs: array[0..5] of string = ('compiler', 'compiler/includes', 'compiler/imports', 'compiler/backends', 'compiler/ffi', 'compiler/extra');
+const Dirs: array[0..6] of string = ('compiler', 'compiler/imports', 'compiler/backends/vm', 'compiler/backends/vm/includes', 'compiler/backends/x64', 'compiler/ffi', 'compiler/extra');
 var Script: TExpress; i, k: Integer;
 begin
-  PascalIncludePaths := ['compiler', 'compiler/includes', 'compiler/imports', 'compiler/backends', 'compiler/ffi', 'compiler/extra'];
+  PascalIncludePaths := ['compiler', 'compiler/imports', 'compiler/backends/vm', 'compiler/backends/vm/includes', 'compiler/backends/x64', 'compiler/ffi', 'compiler/extra'];
   for i := 1 to ParamCount do
   begin
     Script := TExpress.Create();
