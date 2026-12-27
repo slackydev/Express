@@ -14,6 +14,7 @@ uses
   xpr.Utils,
   xpr.Types,
   xpr.Express,
+  xpr.MainThread,
   xpr.nativebench,
   xpr.PascalTokenizer,
   xpr.Bytecode
@@ -338,6 +339,16 @@ begin
   end;
 end;
 
+procedure Work();
+begin
+  if ExportDir <> '' then
+    ExportUnit()
+  else if PascalMode then
+    RunPascalScript()
+  else
+    RunTests();
+end;
+
 begin
   if TrackMemoryAllocCount then
   begin
@@ -365,10 +376,11 @@ begin
     Exit;
   end;
 
-  if ExportDir <> '' then
-    ExportUnit()
-  else if PascalMode then
-    RunPascalScript()
-  else
-    RunTests();
+  // macOS has windows on the main thread only: it is kept free for them
+  // (-dBESIDE_MAIN_THREAD does the same elsewhere, to try it)
+  {$IF defined(DARWIN) or defined(BESIDE_MAIN_THREAD)}
+  RunBesideMainThread(@Work);
+  {$ELSE}
+  Work();
+  {$ENDIF}
 end.

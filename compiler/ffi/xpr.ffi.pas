@@ -113,6 +113,7 @@ type
     // CopySize is theirs together.
     CopySizes:       array[0..63] of Int32;
     CopySize:        Int32;
+    Waits:           Boolean; // @waits: called outside of the VM, see XprStepOut
     // How to call it without libffi, see PlanNativeCall
     Planned:         Boolean;
     StackSlots:      Int32;
@@ -177,6 +178,7 @@ type
     Lock:        TRTLCriticalSection;
     Shared:      Boolean;  // see XprSharedCallback
     ABI:         TFFIABI;
+    Owner:       Pointer; // of the lambda: what it uses lives as long as this
   end;
 
   TXprCallbackTypeInfo = packed record
@@ -264,7 +266,7 @@ procedure ScanPrologue(Data: PXprClosureData; var BC: TBytecode);
 implementation
 
 uses
-  Math, xpr.Tokenizer, xpr.Utils, xpr.CompilerContext,
+  Math, xpr.Tokenizer, xpr.Utils, xpr.CompilerContext, xpr.Cycles,
   JIT_x64_ffi;
 
 // -- Context -------------------------------------------------------------------
@@ -393,6 +395,7 @@ var
     Entry: PtrInt;
     Count: SizeInt;
     Refs:  Pointer;
+    Owner: Pointer;
   end;
 begin
   if FuncEntry = 0 then Exit(nil);
@@ -416,6 +419,7 @@ begin
     Lambda.Entry := FuncEntry;
     Lambda.Count := 0;
     Lambda.Refs  := nil;
+    Lambda.Owner := nil;
     Data := XprCreateClosureFromTypeInfo(@Lambda, TypeInfo);
     if Data = nil then
       raise Exception.Create('Could not make a native callback for a function');
@@ -993,10 +997,31 @@ begin
   raise Exception.Create('An error in a callback');
 end;
 
+// The thread sleeps in there, so the cycles of the others are collected
+// meanwhile. (A callback from it is inside while it runs.)
+procedure CallWaiting(var Interp: TInterpreter; var Import: TXprNativeImport);
+var Outside: Int32;
+begin
+  Interp.InNativeCall := True;
+  Outside := XprStepOut();
+  try
+    CallNative(Interp, Import, Import.Func);
+  finally
+    XprStepIn(Outside);
+  end;
+  Interp.InNativeCall := False;
+  if Interp.CallbackError <> nil then RaiseCallbackError();
+end;
+
 procedure XprCallImport(
   var Interp: TInterpreter;
   var Import: TXprNativeImport);
 begin
+  if Import.Waits then
+  begin
+    CallWaiting(Interp, Import);
+    Exit;
+  end;
   Interp.InNativeCall := True;
   {$IFNDEF xpr_NoNativeCall}
   if Import.Planned then
@@ -1461,6 +1486,8 @@ begin
     if (CaptureCount > 0) and (CaptureRefs <> nil) then
       for i := 0 to CaptureCount - 1 do
         Data^.CaptureRefs[i] := CaptureRefs^[i];
+    Data^.Owner := PPointerArray(Lambda)^[3];
+    if Data^.Owner <> nil then GCurrent.Interp^.IncRef(Data^.Owner, xtClass);
 
     for i := 0 to Data^.ArgCount - 1 do
     begin
@@ -1639,6 +1666,7 @@ begin
   else if Assigned(Closure^.FFIFuncPtr) then
     XprFreeJITCode(Closure^.FFIFuncPtr);
   DoneCriticalSection(Closure^.Lock);
+  XprReleaseManaged(Closure^.Owner, xtClass, nil, -1);
   if Assigned(Closure^.Interp) then
   begin
     SetLength(Closure^.Interp^.Data,              0);  // thread stack

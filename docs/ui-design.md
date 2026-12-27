@@ -146,8 +146,7 @@ common events.
 - A control removed from its parent is taken apart the same way, unless it is put
   somewhere else before the current event is over. That is what lets a tab or a panel move.
 
-This does not depend on the cycle collector, which can't be relied on here
-(see [F3](#7-what-express-needs-first)).
+This does not depend on the cycle collector, so it happens at once.
 
 ---
 
@@ -383,7 +382,7 @@ take the results after it is done.* The job's fields do exactly that. Everything
 - The host's own forms keep their thread. On Windows and Linux ours gets another one. On macOS they share
   the main thread and the host's loop: Cocoa has one loop for all windows of a program.
 - `Script.Stop()` is seen at the next round of a loop, not inside a native wait. An idle
-  window waits in one, so `Stop` has to wake it. See [F4](#7-what-express-needs-first).
+  window waits in one, so a second thread wakes it. See [F4](#7-what-express-needs-first).
 
 ---
 
@@ -545,29 +544,39 @@ a chat program needs too, belong to the RTL.
 | Calls through a table of functions, as in COM | tried on Linux, with a table made in Express |
 | An exception in a C callback | raised after the C function returns |
 
+### Done in step 0
+
+| | What | How |
+|---|---|---|
+| **F1** | `ThreadSpawn(addr(a.Run), 7)` | The thread holds the closure and what it uses. |
+| **F2** | An event to wait on, with a time limit | `TSignal` in `system/threading.xpr`: `Signal()`, `Reset()` and `Wait(ms)`. `new TSignal(True)` stays set until it is reset. |
+| **F3** | Cycles are collected while another thread waits | A thread that sleeps, joins, waits for a `TSignal`, a lock or a socket is outside of the VM. So is one in a `@native` function marked `@waits`, for the system's own wait such as `MsgWaitForMultipleObjects`. |
+| **F4** | `Script.Stop()` wakes a waiting thread | `TSignal.Wait` and `Sleep` end. It can't end a wait inside native code, see below. |
+| **F5** | UTF-8 to UTF-16 and back | A `UnicodeString` and a `String` can be assigned to each other. In words: `s.ToUTF16()`, `u.ToUTF8()`, and `UTF16ToStr(p, count)` for what native code gives. |
+| **F6** | A lambda owns what it uses | See below. |
+| **F9** | Scripts beside the main thread on macOS | `main` does it. A host calls `RunBesideMainThread` (`xpr.MainThread`), or sets `OnMainThread` if it has a loop of its own. A script asks with `RunOnMainThread(lambda() ...)`. Tried on Linux, **not on a Mac yet**. |
+
+**About F6.** A variable that a lambda uses does not live on the stack, but on the heap, from the moment it is declared.
+The function and all its lambdas share that one variable. Nothing is copied, and it goes when the last one
+that uses it goes. Every call has its own, and so has every round of a loop. Two things can't be owned: a `ref`
+parameter, which is the caller's variable, and `self` in a method of a *record*. A lambda that uses
+one of those must not outlive the call.
+
+**Stopping a window that is idle.** A UI thread waits in the system's code, where `Stop` can't reach it. So the
+toolkit has a thread that waits for a `TSignal`, which `Stop` does end, and that one wakes the window. `Stop` doesn't run
+`finally` blocks.
+
 ### Needed
 
 The crashes and wrong results have scripts that show them, in the project's `forms/repros`.
 
 | | What | Why it matters here | Needed |
 |---|---|---|---|
-| **F1** | `ThreadSpawn(addr(a.Run), 7)` crashes: the closure is freed before the thread uses it. With the closure in a variable first, it works. | The most natural way to start work. | before threads |
-| **F2** | An event to wait on, with a time limit. | `Sync`, jobs, and futures too. Linux can do it by FFI, but it belongs in the RTL. | before threads |
-| **F3** | **Cycles are not collected while another thread is inside a native wait.** 200,000 small cycles peaked at 27 MB alone, and at 396 MB with one thread asleep. A UI thread is always asleep. | Any program with `Start()` would leak its own cycles. The wait of F2 should leave the VM (`XprLeaveVM`) and enter it again after. | before threads |
-| **F4** | `Script.Stop()` wakes a thread that waits in F2. | Otherwise Stop in Simba does nothing while a form is idle. | before use in a host |
-| **F5** | UTF-8 to UTF-16 and back. A literal can't be assigned to a `UnicodeString` now. | Every text call on Windows. | before Windows |
-| **F6** | A lambda that outlives its function reads a dead stack. `self` is lost too. | `Button('x').OnClick(lambda() ...)` is what people will write first, and it crashes. | before step 2 |
 | **F7** | `@self.DoRun` as a short form of `addr(self.DoRun)` | Only nicer to read. | any time |
-| **F9** | On macOS, `main` and a host run the script on a second thread, and the main thread takes work from a queue. | Windows only work from the main thread there. | before step 1 |
 | **F10** | A native callback that takes or returns a record by value. Today that is a compile error. | Cocoa passes rectangles to a view that way. On ARM64 four `Double` parameters do the same for `drawRect:`, but telling an input method where the caret is means *returning* one. | before step 3 |
 | **F8** | Smaller: `addr(rec.Method)` on a record doesn't compile, and `tests/test_boundmethod.xpr` fails on it. A property and a method of the same name crash the compiler. A property with only a setter isn't found. Of two generic extension methods with the same name, the last one is always taken. | Can be avoided. | any time |
 
-**About F6.** Decided: a lambda that is stored or returned owns what it uses. It keeps `self` alive, and
-the variables it captures, as `addr(obj.Method)` already does for its object. A lambda that is only called
-while its function runs can stay as it is, sharing the function's variables. What has to be settled when it is built is how
-a stored lambda and its function share a variable that both still change.
-
-The work on the RTL for Lape is not in the way. The toolkit needs no more from it than F2 and F5, and would
+The work on the RTL for Lape is not in the way. The toolkit needs no more from it, and would
 be a folder of its own next to it.
 
 ---
@@ -579,7 +588,7 @@ macOS are done together from step 1, because a layer made for one system alone g
 
 | | Step | Done when |
 |---|---|---|
-| **0** | F1, F2, F3, F5, F6 and F9 | their scripts pass and are in the tests |
+| **0** (done) | F1 to F6, and F9 | their scripts pass and are in the tests; F9 still has to run on a Mac |
 | **1** | Window, canvas, loop, `Run`/`Start`/`Sync`/`Post`, timers, scale, drawing without a screen | A window redraws at 60 Hz while the main body calculates, and uses no CPU when idle. |
 | **2** | Widget, layout, style with live reload, inspector, `Text`, `Button`, `Check`, `Slider`, both themes | A settings form looks good without any style of its own. |
 | **3** | Text engine, `Input`, `Editor` with highlighter, marks, undo and input methods | A file of 100,000 lines scrolls and types without a hitch. |

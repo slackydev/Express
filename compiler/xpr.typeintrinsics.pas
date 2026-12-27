@@ -1052,8 +1052,11 @@ begin
   else if SelfType is XType_StaticArray then
     ListText()
   else case SelfType.BaseType of
-    xtAnsiString, xtUnicodeString:
+    xtAnsiString:
       Body.List += ReturnStmt(SelfId());
+
+    xtUnicodeString:
+      Body.List += ReturnStmt(MethodCall(SelfId(), 'ToUTF8', []));
 
     xtAnsiChar, xtUnicodeChar:
       Body.List += ReturnStmt(BinOp(op_Add, StringLiteral(''), SelfId()));

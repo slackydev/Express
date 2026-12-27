@@ -104,3 +104,12 @@ import 'tests/test_raise_temps.xpr'
 
 print 'Running test_strappend:'
 import 'tests/test_strappend.xpr'
+
+print 'Running test_lambda_owns:'
+import 'tests/test_lambda_owns.xpr'
+
+print 'Running test_signal:'
+import 'tests/test_signal.xpr'
+
+print 'Running test_utf16:'
+import 'tests/test_utf16.xpr'

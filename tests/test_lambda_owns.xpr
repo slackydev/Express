@@ -1,0 +1,265 @@
+{$assertions on}
+// A lambda owns the variables that it uses: they live as long as it does, and
+// it shares them with the function that made it and with other lambdas.
+
+type TOwnInt  = lambda(Int): Int
+type TOwnProc = lambda()
+type TOwnText = lambda(): String
+
+// uses the stack that a dead function had
+func OwnSmash(n: Int): Int
+  var a, b, c, d, e, f: Int64 = 777
+  if n = 0 then return a + b - c - d + e - f
+  return OwnSmash(n - 1) + 1
+
+// a parameter and a local, shared by two lambdas and the function
+func OwnCounter(start: Int; ref last: TOwnInt): TOwnInt
+  var step := 1
+  Result := lambda(x: Int): Int
+    start += step
+    step += x
+    return start
+  last := lambda(x: Int): Int
+    return start * 100 + step + x
+  step := 2
+  start += 1
+
+func test_own_shared()
+  var peek, peek2: TOwnInt
+  var a := OwnCounter(10, peek)
+  var b := OwnCounter(500, peek2)
+  OwnSmash(20)
+  Assert(a(1) = 13, 'first call')
+  Assert(a(0) = 16, 'second call')
+  Assert(peek(0) = 1603, 'the other lambda sees it')
+  Assert(b(0) = 503, 'each call has its own')
+
+// self is the object, and is kept alive
+type TOwnNode = class
+  var v: Int
+  var pad: array of Int
+  var hook: TOwnInt
+  func Adder(): TOwnInt
+    return lambda(x: Int): Int
+      self.v += x
+      return self.v
+  func Tie()
+    self.hook := lambda(x: Int): Int
+      return self.v + x
+
+func OwnAdder(): TOwnInt
+  var n := new TOwnNode()
+  n.v := 40
+  return n.Adder()
+
+func test_own_self()
+  var f := OwnAdder()
+  OwnSmash(20)
+  Assert(f(1) = 41, 'self')
+  Assert(f(1) = 42, 'self again')
+
+// every round of a loop has its own
+func OwnLoops(): array of TOwnInt
+  for(var i := 0; i < 3; i += 1) do
+    Result.Append(lambda(x: Int): Int
+      return x + i)
+  for(var i := 10; i < 20; i += 1) do
+    if i % 2 = 0 then continue
+    if i > 14 then break
+    Result.Append(lambda(x: Int): Int
+      i += x
+      return i)
+  for var s in ["a", "bb"] do
+    var t := s + "!"
+    Result.Append(lambda(x: Int): Int
+      return x + t.Len() * 10 + s.Len())
+  var n := 0
+  while n < 2 do
+    var m := n * 100
+    n += 1
+    Result.Append(lambda(x: Int): Int
+      m += x
+      return m + n)
+
+func test_own_loops()
+  var got := ""
+  var list := OwnLoops()
+  OwnSmash(20)
+  for var f in list do got += f(1).ToStr() + ' '
+  Assert(got = '1 2 3 12 14 22 33 3 103 ', got)
+  Assert(list[3](1) = 13, 'kept between calls')
+  Assert(list[4](0) = 14, 'and not shared')
+
+// a body that changes the counter of its loop
+func test_own_counter_changed()
+  var seen := 0
+  for(var i := 0; i < 10; i += 1) do
+    var skip := lambda()
+      i += 2
+    skip()
+    seen += i
+  Assert(seen = 2 + 5 + 8 + 11, 'the loop goes on from there')
+
+// Result is one more variable
+func OwnResult(): array of String
+  var add := lambda(s: String)
+    Result.Append(s)
+  add("x")
+  try
+    add("y")
+    return Result
+  finally
+    add("z")
+
+func OwnResultInt(stop: Bool): Int
+  var set := lambda(x: Int)
+    Result := x
+  set(5)
+  if stop then return
+  set(6)
+
+func test_own_result()
+  Assert(OwnResult().Len() = 3, 'an array')
+  Assert(OwnResult()[2] = "z", 'the last')
+  Assert(OwnResultInt(True) = 5, 'left early')
+  Assert(OwnResultInt(False) = 6, 'to the end')
+
+// a lambda in a lambda, and a nested function between
+func OwnNested(): TOwnInt
+  var a := "deep"
+  var m := lambda(): TOwnInt
+    var b := 7
+    return lambda(x: Int): Int
+      b += 1
+      a += "."
+      return a.Len() * 100 + b + x
+  return m()
+
+func OwnThrough(): TOwnInt
+  var q := 5
+  func Bump(by: Int): Int
+    q += by
+    return q
+  Bump(1)
+  return lambda(x: Int): Int
+    return Bump(x)
+
+func OwnFromNested(): TOwnInt
+  var q := 5
+  func Make(): TOwnInt
+    return lambda(x: Int): Int
+      q += x
+      return q
+  Result := Make()
+  q := 50
+
+func test_own_nested()
+  var a := OwnNested()
+  var b := OwnThrough()
+  var c := OwnFromNested()
+  OwnSmash(20)
+  Assert(a(0) = 508, 'the first')
+  Assert(a(0) = 609, 'the second')
+  Assert(b(1) = 7, 'through a function')
+  Assert(b(1) = 8, 'again')
+  Assert(c(1) = 51, 'made in a function')
+
+// types of all kinds
+type TOwnRec = record
+  s: String
+  n: Int
+
+func OwnTypes(): TOwnText
+  var fixed: array[2..4] of Int
+  var rec: TOwnRec
+  var small: Int8 = 5
+  var wide := 1.5
+  var many: array of String = ["p", "q"]
+  var (left, right) := [3, 4]
+  var call: TOwnInt := lambda(x: Int): Int
+    return x * 2
+  fixed[3] := 9
+  rec.s := "rec"
+  return lambda(): String
+    fixed[3] += 1
+    rec.n += 1
+    small += 1
+    many.Append("r")
+    Result := fixed[3].ToStr() + rec.s + rec.n.ToStr() + small.ToStr() + wide.ToStr()
+    Result += many.Len().ToStr() + left.ToStr() + right.ToStr() + call(4).ToStr()
+
+func test_own_types()
+  var f := OwnTypes()
+  OwnSmash(20)
+  var first := f()
+  Assert(first = '10rec161.53348', first)
+  first := f()
+  Assert(first = '11rec271.54348', first)
+
+// an exception's variable
+func OwnError(): TOwnText
+  try
+    raise new Exception("lost")
+  except on E: Exception do
+    return lambda(): String
+      return E.Message + "!"
+
+func test_own_error()
+  var f := OwnError()
+  OwnSmash(20)
+  Assert(f() = "lost!", 'the message')
+
+// It calls itself, and holds itself. An object has a lambda that uses it.
+// The array counts what is left of them.
+func OwnFactorial(data: array of Int): Int
+  var fact: TOwnInt
+  fact := lambda(n: Int): Int
+    if n <= 1 then return data.Len()
+    return n * fact(n - 1)
+  return fact(5)
+
+func OwnTied(data: array of Int)
+  var n := new TOwnNode()
+  n.pad := data
+  n.Tie()
+  Assert(n.hook(1) = 1, 'tied')
+
+func OwnRaises(data: array of Int)
+  var f := lambda()
+    raise new Exception(data.Len().ToStr())
+  try
+    f()
+    Assert(False, 'it raised')
+  except on E: Exception do
+    Assert(E.Message = "1", 'raised in a lambda')
+
+func test_own_freed()
+  var data: array of Int = [1]
+  for(var i := 0; i < 20000; i += 1) do
+    Assert(OwnFactorial(data) = 120, 'factorial')
+    OwnTied(data)
+    OwnRaises(data)
+  Assert(data._refcnt() < 20000, 'most are gone')
+
+test_own_shared()
+test_own_self()
+test_own_loops()
+test_own_counter_changed()
+test_own_result()
+test_own_nested()
+test_own_types()
+test_own_error()
+test_own_freed()
+
+// in a block at the top level
+var ownList: array of TOwnInt
+if True then
+  var inBlock := 5
+  ownList.Append(lambda(x: Int): Int
+    inBlock += x
+    return inBlock)
+OwnSmash(5)
+Assert(ownList[0](1) = 6, 'a variable of a block')
+Assert(ownList[0](1) = 7, 'again')
+
+print 'lambdas own OK'

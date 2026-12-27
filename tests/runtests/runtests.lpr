@@ -12,6 +12,7 @@ uses
   xpr.Express,
   testunitcache,
   testffi,
+  testwaits,
   testselfhost,
   testlape;
 
@@ -59,6 +60,10 @@ begin
 
   WriteLn('---- Native functions and callbacks ----------------------------');
   if RunFFITests() > 0 then
+    ExitCode := 1;
+
+  WriteLn('---- Waits and Stop --------------------------------------------');
+  if RunWaitTests() > 0 then
     ExitCode := 1;
 
   WriteLn('---- Under a host written for Lape -----------------------------');

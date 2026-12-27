@@ -187,6 +187,7 @@ type
     Params: XTypeArray;
     Passing: TPassArgsBy;
     ParamNames: TStringArray;
+    HiddenBoxed: TBoolArray; // parallel to ParamNames: the captured variable is in a box
     ParamDefaults: array of TXprVar;  // parallel to Params; NullVar = required
     ReturnType: XType;
     TypeArgs: XTypeArray;  // of a specialized generic: Size<Int8>() is not Size<Int16>()
@@ -429,7 +430,7 @@ begin
   case Self.BaseType of
     xtBool:        Result := 'Bool';
     xtAnsiChar:    Result := 'Char';
-    xtUnicodeChar: Result := 'WideChar';
+    xtUnicodeChar: Result := 'UnicodeChar';
     xtInt8:        Result := 'Int8';
     xtInt16:       Result := 'Int16';
     xtInt32:       Result := 'Int32';

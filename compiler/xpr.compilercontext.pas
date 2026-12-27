@@ -104,6 +104,7 @@ type
     KnownValue: Boolean;    // an ordinal constant, whose value is ConstValue
     ConstValue: Int64;
     IsBorrowedRef: Boolean; // temp holds a borrowed pointer, does not own the allocation
+    Boxed: Boolean;         // a reference to the Item of a TClosureBox: lambdas share it
 
     constructor Create(AType: XType; AAddr: PtrInt=0; AMemPos: EMemPos=mpLocal);
     function IfRefDeref(ctx: TCompilerContext): TXprVar;
@@ -357,6 +358,12 @@ type
     // The temps of this function that a statement releases at its end (by index
     // in Variables): when it raises, the handler does
     StatementTemps: array of Int32;
+    // names of the routine being compiled that a lambda in it uses: variables
+    // declared by them live in a box on the heap (DeclareVar)
+    LambdaNames: TStringArray;
+    HasLambdas: Boolean; // the source read so far has one
+    // Result, where a lambda uses it: its box, and the caller's place for it
+    ResultBox, ResultSlot: TXprVar;
     FunctionChain: array of Int32;
     FunctionCount: Int32;
     NestedVars: array of Int32;
@@ -779,8 +786,8 @@ type
 
 
 const
-  NullVar:    TXprVar = (VarType:nil; Addr:0; MemPos:mpImm; Reference:False; IsGlobal:False; IsTemporary: False; NestingLevel: 0; NonWriteable:False; KnownValue:False; ConstValue:0; IsBorrowedRef:False);
-  NullResVar: TXprVar = (VarType:nil; Addr:0; MemPos:mpImm; Reference:False; IsGlobal:False; IsTemporary: False; NestingLevel: 0; NonWriteable:False; KnownValue:False; ConstValue:0; IsBorrowedRef:False);
+  NullVar:    TXprVar = (VarType:nil; Addr:0; MemPos:mpImm; Reference:False; IsGlobal:False; IsTemporary: False; NestingLevel: 0; NonWriteable:False; KnownValue:False; ConstValue:0; IsBorrowedRef:False; Boxed:False);
+  NullResVar: TXprVar = (VarType:nil; Addr:0; MemPos:mpImm; Reference:False; IsGlobal:False; IsTemporary: False; NestingLevel: 0; NonWriteable:False; KnownValue:False; ConstValue:0; IsBorrowedRef:False; Boxed:False);
 
   GLOBAL_SCOPE = 0;
 
@@ -6847,6 +6854,7 @@ begin
   Self.ConstValue := 0;
   Self.IsTemporary := False;
   Self.IsBorrowedRef := False;
+  Self.Boxed := False;
 end;
 
 function TXprVar.IfRefDeref(ctx: TCompilerContext): TXprVar;

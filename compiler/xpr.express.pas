@@ -240,6 +240,7 @@ uses
   xpr.Import.System,
   xpr.Utils,
   xpr.Cycles,
+  xpr.Waiting,
   xpr.FFI,
   xpr.Tree;
 
@@ -797,7 +798,7 @@ end;
 
 procedure TExpress.Stop();
 begin
-  FInterpreter.RunCode := VM_SOFT_STOP;
+  StopAndWake(FInterpreter);
   FInterpreter.PauseRequested := False;
 end;
 
@@ -994,7 +995,7 @@ end;
 
 procedure TExpressRunner.Stop();
 begin
-  FInterpreter.RunCode := VM_SOFT_STOP;
+  StopAndWake(FInterpreter);
 end;
 
 procedure TExpressRunner.SetOnRuntimeError(Event: TRuntimeErrorEvent);

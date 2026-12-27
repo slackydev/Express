@@ -1,0 +1,147 @@
+{$assertions on}
+// Threads that wait: TSignal, and what a waiting thread leaves to the others
+import 'system/threading.xpr' as *
+
+type TSigNumber = lambda(Int)
+type TSigWorker = class
+  var n: Int
+  var done: TSignal
+  func Run(x: Int)
+    Sleep(1)
+    self.n := x
+    self.done.Signal()
+
+// The lambda, or the method with its object, is made in the call: only the
+// thread keeps it
+func SigSpawn(done: TSignal; out: TSigWorker): Int64
+  var k := 5
+  var t := "text" + k.ToStr()
+  return ThreadSpawn(lambda()
+    Sleep(5)
+    out.n := k + t.Len()
+    done.Signal())
+
+func SigCall(done: TSignal; f: TSigNumber)
+  Sleep(5)
+  f(3)
+  done.Signal()
+
+func test_sig_spawn()
+  var w := new TSigWorker()
+  w.done := new TSignal()
+  for(var i := 1; i <= 20; i += 1) do
+    ThreadJoin(ThreadSpawn(addr(w.Run), i))
+    Assert(w.done.Wait(5000), 'the thread signals')
+    Assert(w.n = i, 'a method on a thread')
+
+  var h := SigSpawn(w.done, w)
+  Assert(w.done.Wait(5000), 'the lambda signals')
+  Assert(w.n = 10, 'a lambda keeps its variables')
+  ThreadJoin(h)
+
+  var k := 4
+  h := ThreadSpawn(SigCall, w.done, lambda(x: Int)
+    w.n := x * k)
+  Assert(w.done.Wait(5000), 'the function signals')
+  Assert(w.n = 12, 'a lambda as an argument')
+  ThreadJoin(h)
+
+func test_sig_wait()
+  var s := new TSignal()
+  var start := GetTickCount()
+  Assert(not s.Wait(30), 'too long')
+  Assert(GetTickCount() - start >= 29, 'it waited')
+  Assert(not s.Wait(0), 'only a look')
+  s.Signal()
+  s.Signal()
+  Assert(s.Wait(), 'set before')
+  Assert(not s.Wait(0), 'once')
+  s.Signal()
+  s.Reset()
+  Assert(not s.Wait(0), 'reset')
+
+func test_sig_manual()
+  var gate := new TSignal(True)
+  var passed := new TAtomic<Int32>(0)
+  var threads: array of Int64
+  for(var i := 0; i < 5; i += 1) do
+    threads += ThreadSpawn(lambda()
+      gate.Wait()
+      passed.Add(Int32(i) + 1))
+  Sleep(20)
+  Assert(passed.Load() = 0, 'the gate is shut')
+  gate.Signal()
+  for var t in threads do ThreadJoin(t)
+  Assert(passed.Load() = 15, 'all went through')
+  Assert(gate.Wait(0) and gate.Wait(0), 'it stays open')
+  gate.Reset()
+  Assert(not gate.Wait(0), 'until it is reset')
+
+// two threads that take turns: a signal that got lost would hang here
+func test_sig_turns()
+  var ping := new TSignal()
+  var pong := new TSignal()
+  var count := 0
+  var other := ThreadSpawn(lambda()
+    for(var i := 0; i < 2000; i += 1) do
+      ping.Wait()
+      count += 1
+      pong.Signal())
+  for(var i := 0; i < 2000; i += 1) do
+    ping.Signal()
+    Assert(pong.Wait(10000), 'an answer')
+    Assert(count = i + 1, 'in turn')
+  ThreadJoin(other)
+
+// Cycles are collected while the others wait. The array counts what is left.
+type TSigNode = class
+  var other: TSigNode
+  var data: array of Int
+
+func SigCycle(data: array of Int)
+  var a := new TSigNode()
+  a.other := new TSigNode()
+  a.other.other := a
+  a.data := data
+
+func test_sig_cycles()
+  var data: array of Int = [1]
+  var go := new TSignal(True)
+  var lock: TCriticalSection
+  lock := lock.Create()
+  lock.Lock()
+  var threads: array of Int64
+  threads += ThreadSpawn(lambda()
+    go.Wait())
+  threads += ThreadSpawn(lambda()
+    Sleep(100))
+  threads += ThreadSpawn(lambda()
+    lock.Lock()
+    lock.Unlock())
+  Sleep(20)
+  for(var i := 0; i < 20000; i += 1) do SigCycle(data)
+  Assert(data._refcnt() < 10000, 'collected meanwhile')
+  go.Signal()
+  lock.Unlock()
+  for var t in threads do ThreadJoin(t)
+  lock.Destroy()
+
+func test_sig_main_thread()
+  var n := 0
+  RunOnMainThread(lambda()
+    n += 1)
+  Assert(n = 1, 'it ran')
+  try
+    RunOnMainThread(lambda()
+      raise new Exception("from there"))
+    Assert(False, 'it raised')
+  except on E: Exception do
+    Assert(E.Message = "from there", 'its exception')
+
+test_sig_spawn()
+test_sig_wait()
+test_sig_manual()
+test_sig_turns()
+test_sig_cycles()
+test_sig_main_thread()
+print 'signals OK'

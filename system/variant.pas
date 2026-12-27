@@ -169,10 +169,7 @@ operator := (x: string): Variant;
 operator := (const x: UnicodeString): Variant;
 
 // UnicodeString is UTF-16, a String is UTF-8
-operator := (const s: string): UnicodeString;
-operator := (const s: UnicodeString): string;
 operator := (c: WideChar): UnicodeString;
-operator := (c: AnsiChar): UnicodeString;
 operator + (const a: UnicodeString; const b: string): UnicodeString;
 operator + (const a: string; const b: UnicodeString): UnicodeString;
 operator + (const a: UnicodeString; b: WideChar): UnicodeString;
@@ -583,25 +580,10 @@ begin
   if v.VType = varNull then __VarCastError(varNull, Into);
 end;
 
-operator := (const s: string): UnicodeString;
-begin
-  Result := __ToWide(s);
-end;
-
-operator := (const s: UnicodeString): string;
-begin
-  Result := __ToUTF8(s);
-end;
-
 operator := (c: WideChar): UnicodeString;
 begin
   SetLength(Result, 1);
   Result[1] := c;
-end;
-
-operator := (c: AnsiChar): UnicodeString;
-begin
-  Result := __ToWide(string(c));
 end;
 
 operator + (const a: UnicodeString; const b: string): UnicodeString;

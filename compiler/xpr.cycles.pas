@@ -41,6 +41,12 @@ var
 procedure XprEnterVM(Counted: Boolean = False); // Counted: by who started the thread
 procedure XprLeaveVM();
 
+// Around a wait in native code: the thread is outside of the VM until it steps
+// in again, so the others can collect. The references it holds are counted, so
+// they keep what they refer to.
+function XprStepOut(): Int32;
+procedure XprStepIn(Outside: Int32);
+
 implementation
 
 uses xpr.Interpreter;
@@ -73,6 +79,22 @@ begin
   D := @Depth;
   Dec(D^);
   if D^ = 0 then InterlockedDecrement(XprVMThreads);
+end;
+
+function XprStepOut(): Int32;
+var D: PInt32;
+begin
+  D := @Depth;
+  Result := D^;
+  D^ := 0;
+  if Result > 0 then InterlockedDecrement(XprVMThreads);
+end;
+
+procedure XprStepIn(Outside: Int32);
+begin
+  if Outside <= 0 then Exit;
+  XprEnterVM();
+  Depth := Outside;
 end;
 
 function Slot(Obj: Pointer): PSizeInt; inline;

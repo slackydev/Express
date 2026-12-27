@@ -56,6 +56,7 @@ type
     FLooping:   Int32;
     FInFunction:Int32;
     FStopAtIn: Boolean;
+    FInLambda:  Int32; // lambdas around this place whose block a `)` may end
     FLambdaEnd: Int32; // the token after the block of the last lambda
     // In a unit: the column its section words (interface, ...) start at, so
     // a block ends at the next section; -1 elsewhere.
@@ -264,6 +265,7 @@ begin
   FInFunction  := 0;
   FStopAtIn    := False;
   FLambdaEnd   := -1;
+  FInLambda    := 0;
   FSectionIndent := -1;
   FLineInsenstive.Init([False]);
 end;
@@ -615,6 +617,8 @@ var
   initialPos:   Int32;
 begin
   SetLength(Result, 0);
+  // f(lambda() ...): the `)` of the call ends the blocks in the lambda as well
+  if FInLambda > 0 then Include(EndSym, tkRPARENTHESES);
 
   SkipTokens(SEPARATORS);
   if Current.Token = tkUNKNOWN then Exit;
@@ -1909,7 +1913,9 @@ begin
     // We have to control this explicitly, we might be inside a insenstive block
     SetInsesitive(False);
 
+    if isLambda then Inc(FInLambda);
     Body := ParseBlockAsExprList(myIndent, [tkRPARENTHESES]);
+    if isLambda then Dec(FInLambda);
 
     ResetInsesitive();
     if HasBlockBox then Consume(tkRPARENTHESES)
