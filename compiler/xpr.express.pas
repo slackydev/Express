@@ -640,6 +640,7 @@ begin
     Node := XTree_ImportUnit.Create(Import.Path, Import.Alias, Builder.FContext, Importer);
     Node.UsesUnit := Import.UsesUnit;
     Node.IsSystem := Import.IsSystem;
+    Node.ResolvedPath := Import.ResolvedPath;
     CompileAST(XTree_ExprList.Create(Node, Builder.FContext, NoDocPos), False);
 
     Result := WriteUnits(Builder.FContext, Group, Requests);

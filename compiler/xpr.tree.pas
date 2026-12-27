@@ -144,6 +144,7 @@ type
     UsesUnit: Boolean;
     UnitKey: string; // once compiled: see TCompilerContext.ImportUnit
     IsSystem: Boolean; // see TUnitImport
+    ResolvedPath: string; // where it is known already which file it is
     constructor Create(APath, AAlias: string; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
     function ToString(offset: string = ''): string; override;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
@@ -2776,7 +2777,7 @@ begin
   SavedDecl := ctx.SystemDecl;
   if Self.IsSystem then ctx.SystemDecl := True;
   try
-    Self.UnitKey := ctx.ImportUnit(Self.UnitPath, Self.UnitAlias, FDocPos, Self.UsesUnit);
+    Self.UnitKey := ctx.ImportUnit(Self.UnitPath, Self.UnitAlias, FDocPos, Self.UsesUnit, Self.ResolvedPath);
   finally
     ctx.SystemDecl := SavedDecl;
   end;
@@ -17113,6 +17114,7 @@ function XTree_ImportUnit.Copy(): XTree_Node;
 begin
   Result := XTree_ImportUnit.Create(Self.UnitPath, Self.UnitAlias, FContext, FDocPos);
   XTree_ImportUnit(Result).UsesUnit := Self.UsesUnit;
+  XTree_ImportUnit(Result).ResolvedPath := Self.ResolvedPath;
   Result.FSettings   := Self.FSettings;
 end;
 

@@ -201,7 +201,8 @@ Script.Context.LibrarySearchPaths.Add('mylib/');
 Script.Context.ImplicitUnit := 'mylib';
 ```
 
-The program itself does not get it: it has to say `uses mylib` (Express has `uses` too). An
+The program itself does not get it: it has to say `uses mylib` (Express has `uses` too). That is
+the one in the host's folders, also where a file `mylib.xpr` lies beside the program. An
 `import 'mylib.pas'` there would be a second copy of the unit. The unit, all that it imports, and
 Express's own units do not get it either.
 

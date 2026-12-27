@@ -76,7 +76,7 @@ uses
 
 const
   // Raise this when the format, or what the compiler puts in it, changes
-  UNIT_FILE_VERSION = 22;
+  UNIT_FILE_VERSION = 23;
   UNIT_FILE_MAGIC   = 'XPRUNIT';
   EXPORT_FILE_MAGIC = 'XPREXPORT';
   UNIT_FILE_EXT     = '.xpu';
@@ -302,6 +302,7 @@ type
     procedure GetTypes(var R: TByteReader);
     function GetConstant(var R: TByteReader): TConstant;
     procedure Split();
+    function OwnerOf(N: Int64): Int32;
     procedure NameTypes();
     procedure PatchSections();
     procedure GetDeclaredVars(var R: TByteReader);
@@ -1012,13 +1013,20 @@ begin
   begin
     D := @ctx.Declared[i];
     if (D^.UnitID <> UnitID) or (D^.Index >= 0) or IsPassingName(D^.Key) then Continue;
-    if ctx.TypeOfUnit(D^.Key, UnitID) <> D^.Typ then Continue;
+    if D^.Generated then k := D^.Owner else k := UnitID;
+    if ctx.TypeOfUnit(D^.Key, k) <> D^.Typ then Continue;
     // left out: declared again with the generics (GetTemplates)
     if (PascalSource() >= 0) and IsOpen(D^.Typ) then Continue;
     Inc(n);
     Out_.PutStr(D^.Key);
     Out_.PutStr(ctx.Spelled(D^.Key));
-    Out_.PutBool(D^.Generated);
+    // 0, or whose a generated one is: 1 all units', 2 + a number in UnitRefs
+    if not D^.Generated then
+      Out_.Put(0)
+    else if D^.Owner = 0 then
+      Out_.Put(1)
+    else
+      Out_.Put(2 + UnitRef(D^.Owner));
     PutType(Out_, D^.Typ);
   end;
   W.Put(n);
@@ -2080,13 +2088,22 @@ begin
   // Rest is at the types now, and later at the generics
 end;
 
+// Whose a generated type is, see PutDeclared
+function TUnitReader.OwnerOf(N: Int64): Int32;
+begin
+  if N = 1 then Exit(0);
+  Dec(N, 2);
+  if (N < 0) or (N > High(UnitRefs)) then Damaged();
+  Result := UnitRefs[N];
+end;
+
 // The names of the types, once those are there
 procedure TUnitReader.NameTypes();
 var
   i, n: Int32;
   List: TByteReader;
   Key, Spelling: string;
-  Generated: Boolean;
+  Owner: Int64;
   T: XType;
 begin
   n := TypeNames.GetCount();
@@ -2095,13 +2112,13 @@ begin
   begin
     Key       := List.GetStr();
     Spelling  := List.GetStr();
-    Generated := List.GetBool();
+    Owner     := List.Get();
     T         := GetType(List);
-    if Generated then
-      ctx.SetGlobalType(Key, T, 0)
+    if Owner = 0 then
+      ctx.SetGlobalType(Key, T, UnitID)
     else
-      ctx.SetGlobalType(Key, T, UnitID);
-    if ctx.SystemDecl and not Generated then
+      ctx.SetGlobalType(Key, T, OwnerOf(Owner));
+    if ctx.SystemDecl and (Owner = 0) then
       ctx.SystemTypes[BareName(Key)] := T;
     ctx.NoteDeclared(ctx.DeclaredTypes, Key, 0);
     if Spelling <> Key then ctx.NoteSpelling(Spelling);
@@ -2215,7 +2232,7 @@ begin
     begin
       Key := List.GetStr();
       List.GetStr();
-      List.GetBool();
+      List.Get();
       ctx.FileTypes[Key] := GetType(List);
     end;
     Source.GetByte();
@@ -2872,7 +2889,7 @@ var
   Number: Int64;
   At, List: TByteReader;
   Key: string;
-  Generated: Boolean;
+  Owner: Int64;
   Known: XType;
 begin
   At := R.TypeNames;
@@ -2882,7 +2899,7 @@ begin
   begin
     Key := List.GetStr();
     List.GetStr();
-    Generated := List.GetBool();
+    Owner     := List.Get();
     Number    := List.Get();
     k := IndexOf(R.UnitID);
     if Number < 0 then
@@ -2892,9 +2909,9 @@ begin
       k := IndexOf(R.UnitRefs[-1 - Number]);
       Number := List.Get() + 1;
     end;
-    if (not Generated) or (Number <= 0) or (k < 0) then Continue;
+    if (Owner = 0) or (Number <= 0) or (k < 0) then Continue;
     Known := ctx.TypeDecl[0].GetDef(Key, nil);
-    if (Known = nil) or (ctx.TypeUnits.GetDef(Key, 0) <> 0) then Continue;
+    if (Known = nil) or (ctx.TypeUnits.GetDef(Key, 0) <> R.OwnerOf(Owner)) then Continue;
     if Number > Length(Units[k].Types) then
     begin
       SetLength(Units[k].Types, Number);

@@ -951,6 +951,94 @@ begin
   Clear(CacheDir);
 end;
 
+// The host's unit is not a file of that name beside the script
+procedure TestImplicitBeside();
+const
+  MAIN: array[0..2] of string = (
+    'uses toolkit',
+    'import ''part.xpr'' as *',
+    'var Result := Tool() * 10 + Part()');
+begin
+  Write(ExtractRelativePath(Folder, Shipped) + 'toolkit.xpr', ['func Tool(): Int => 4']);
+  Write('toolkit.xpr', ['func Other(): Int => 1']);
+  Write('part.xpr',    ['func Part(): Int => Tool() + 1']);
+  Implicit := 'toolkit';
+  Run('the unit of the host''s, not a file beside the program', MAIN, '45', 2, 2);
+  Implicit := '';
+  Run('and that one when the host has none', ['uses toolkit', 'var Result := Other()'], '1', 1, 1);
+  Clear(Folder);
+  Clear(Shipped);
+  Clear(CacheDir);
+end;
+
+// A unit that is there twice, each with a class of its own: what a generic
+// makes of the one is not taken for the other's
+procedure TestGenericTwice();
+const
+  FIRST: array[0..2] of string = (
+    'uses one',
+    'import ''look.xpr'' as *',
+    'var Result := One() * 100 + new TBook().Twice() * 10 + new TBook().Direct()');
+  LAST: array[0..2] of string = (
+    'import ''look.xpr'' as *',
+    'uses one',
+    'var Result := One() * 100 + new TBook().Twice() * 10 + new TBook().Direct()');
+  SHARED: array[0..3] of string = (
+    'import ''look.xpr'' as *',
+    'import ''fill.xpr'' as *',
+    'import ''fill2.xpr'' as *',
+    'var Result := Take(Fill()) * 10 + Take(Fill2())');
+begin
+  Write('look.xpr', [
+    'import ''system/collections.xpr'' as *',
+    'type',
+    '  TLook = class',
+    '    var n: Int',
+    '  TTab = specialize TDictionary<String, TLook>',
+    '  TBook = class',
+    '    var t: TTab',
+    '    constructor Create()',
+    '      self.t := new TTab()',
+    '    func Get(k: String): Int',
+    '      var known: TLook',
+    '      if self.t.TryGetValue(k, known) then return known.n + 3',
+    '      self.t.Add(k, new TLook())',
+    '      return 1',
+    '    func Twice(): Int => self.Get("a") + self.Get("a")',
+    '    func Direct(): Int',
+    '      var known: TLook',
+    '      var d := new TDictionary<Int, TLook>()',
+    '      d.Add(5, new TLook())',
+    '      if d.TryGetValue(5, known) then return known.n + 6',
+    '      return 0']);
+  Write('one.xpr', [
+    'import ''look.xpr'' as *',
+    'func One(): Int => new TBook().Twice() + new TBook().Direct()']);
+  // one TLook, so all that is made of it is of one type
+  Write('fill.xpr', [
+    'import ''look.xpr'' as *',
+    'type TLooks = specialize TList<TLook>',
+    'func Fill(): TLooks',
+    '  Result := new TLooks()',
+    '  Result.Add(new TLook())']);
+  Write('fill2.xpr', [
+    'import ''look.xpr'' as *',
+    'type TLooks = specialize TList<TLook>',
+    'func Fill2(): TLooks',
+    '  Result := new TLooks()',
+    '  Result.Add(new TLook())',
+    'func Take(l: TLooks): Int => l[0].n + 7']);
+  Run('a unit twice, its generic types apart',  FIRST,  '1046', 5, 5);
+  Run('and read from their files',              FIRST,  '1046', 0, 5);
+  Run('the other way around',                   LAST,   '1046', 3, 5); // (with other settings)
+  Clear(CacheDir);
+  Run('and all compiled that way',                  LAST,   '1046', 5, 5);
+  Run('one type for all who import its class',  SHARED, '77', 4, 4);
+  Run('and read',                               SHARED, '77', 0, 4);
+  Clear(Folder);
+  Clear(CacheDir);
+end;
+
 procedure TestSamePath();
 const
   MAIN: array[0..3] of string = (
@@ -1091,6 +1179,8 @@ begin
     TestSameName();
     TestSamePath();
     TestImplicit();
+    TestImplicitBeside();
+    TestGenericTwice();
     TestDistinct();
     TestNeedsPascal();
     TestImports();

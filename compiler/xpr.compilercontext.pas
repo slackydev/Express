@@ -76,6 +76,8 @@ type
     // Low and High are RangeLo and RangeHi
     SubOf: XType;
     RangeLo, RangeHi: Int64;
+    // the unit that declares it, 0 if not known, -1 if all units see it
+    DeclUnit: Int32;
 
     constructor Create(ABaseType: EExpressBaseType=xtUnknown);
     destructor Destroy; override;
@@ -196,6 +198,7 @@ type
     Typ: XType;
     UnitID: Int32;      // compiled as part of this unit
     Generated: Boolean;
+    Owner: Int32;       // of a generated type, see UnitOfTypeArgs
   end;
 
   // The tokens a generic was parsed from
@@ -356,6 +359,7 @@ type
     FirstOwnVar: Int32;          // Variables from here on are the program's
     FOwnFrom, FOwnTo: XTypeArray; // the own types of the generic record specialized now
     Generating: Int32;           // > 0 while something is generated
+    GeneratingFor: Int32;        // the unit that a type made from a generic belongs to
     // Express's own names, those of `system::`. They are declared by their plain
     // names, where a host's or a script's may hide them, and marked here.
     SystemDecl: Boolean;              // what is declared now is Express's own
@@ -567,6 +571,7 @@ type
     function GetGlobalType(const Key: string): XType;
     function TypeOfUnit(const Key: string; UnitID: Int32): XType;
     function DeclaringUnit(): Int32;
+    function UnitOfTypeArgs(const Args: XTypeArray): Int32;
     procedure NoteSystemVar(Index: Int32);
     function IsSystemVar(Index: Int32): Boolean;
     function IsSystemGlobal(const Name: string): Boolean;
@@ -1491,6 +1496,8 @@ begin
   Declared[DeclaredCount].Typ       := Typ;
   Declared[DeclaredCount].UnitID    := CurrentUnit;
   Declared[DeclaredCount].Generated := Generating > 0;
+  Declared[DeclaredCount].Owner     := 0;
+  if Generating > 0 then Declared[DeclaredCount].Owner := GeneratingFor;
   Inc(DeclaredCount);
 end;
 
@@ -1560,6 +1567,37 @@ begin
     Result := 0
   else
     Result := CurrentUnit;
+end;
+
+// Who may see what a generic makes of Args. TList<Int> is one type for all. Of
+// a class TItem it is one for those that see that TItem: another file can have
+// a TItem of its own, or a second copy of the same unit.
+function TCompilerContext.UnitOfTypeArgs(const Args: XTypeArray): Int32;
+
+  procedure Look(T: XType; Depth: Int32);
+  var i: Int32;
+  begin
+    if (T = nil) or (Depth > 4) then Exit;
+    if T is XType_Class then
+      Result := Max(Result, T.DeclUnit)
+    else if T is XType_Record then
+      for i := 0 to XType_Record(T).FieldTypes.High do
+        Look(XType_Record(T).FieldTypes.Data[i], Depth + 1)
+    else if T is XType_Pointer then
+      Look(XType_Pointer(T).ItemType, Depth + 1)
+    else if (T.BaseType = xtUnknown) and (T.Name <> '') then
+      if GetType(T.Name) <> nil then
+        Look(GetType(T.Name), Depth + 1)
+      else
+        Result := Max(Result, CurrentUnit); // declared further down
+  end;
+
+var i: Int32;
+begin
+  Result := 0;
+  if FirstOwnVar = High(Int32) then Exit;
+  for i := 0 to High(Args) do Look(Args[i], 0);
+  if (Result > 1) and (Result <= PreludeUnits) then Result := 0;
 end;
 
 // Whether the unit being compiled imports this one, directly or through
@@ -1648,6 +1686,8 @@ begin
   end;
   TypeDecl[GLOBAL_SCOPE][Key] := Typ;
   TypeUnits[Key] := Owner;
+  if (Typ <> nil) and (Typ.DeclUnit = 0) then
+    if Owner = 0 then Typ.DeclUnit := -1 else Typ.DeclUnit := Owner;
 end;
 
 function TCompilerContext.TypeOfUnit(const Key: string; UnitID: Int32): XType;
@@ -2106,6 +2146,15 @@ var
   Ext, Name: string;
   i, f: Int32;
 begin
+  // The host's own unit is the one in its folders. A file of that name beside
+  // the script is another.
+  if UsesUnit and (ImplicitUnit <> '') and (XprCase(UnitPath) = XprCase(ImplicitUnit)) and
+     (Self.LibrarySearchPaths.High >= 0) and (ImportingFileDir <> Self.LibrarySearchPaths.Data[0]) then
+  begin
+    Result := FindUnitFile(UnitPath, Self.LibrarySearchPaths.Data[0], True);
+    if Result <> '' then Exit;
+  end;
+
   Self.LibrarySearchPaths.Add(GetCurrentDir);
   Result := ResolveUnitPath(UnitPath, ImportingFileDir, Self.LibrarySearchPaths);
   // `uses Foo` names a unit, not a file: try the source extensions, also
@@ -3606,7 +3655,10 @@ begin
   end;
   if targetScope = GLOBAL_SCOPE then
   begin
-    SetGlobalType(XprCase(Name), Typ, DeclaringUnit());
+    if Generating > 0 then
+      SetGlobalType(XprCase(Name), Typ, GeneratingFor)
+    else
+      SetGlobalType(XprCase(Name), Typ, DeclaringUnit());
     NoteDecl(XprCase(Name), -1, Typ);
   end else
     TypeDecl[targetScope][XprCase(Name)] := Typ;
@@ -7602,7 +7654,7 @@ var
   method:          XTree_Function;
   cached, resolvedDef, templateDef, selfTyp: XType;
   specNode: XTree_Specialize;
-  nested: Int32;
+  nested, SavedFor: Int32;
   typNode: XTree_TypeDecl;
   SavedGenNS: string;
   SavedFrom, SavedTo: XTypeArray;
@@ -7704,6 +7756,8 @@ begin
   SavedTo   := FOwnTo;
   FOwnFrom  := nil;
   FOwnTo    := nil;
+  SavedFor  := GeneratingFor;
+  GeneratingFor := UnitOfTypeArgs(ExplicitParams);
   try
   if clone is XTree_ClassDecl then
   begin
@@ -7898,6 +7952,7 @@ begin
   finally
     FOwnFrom := SavedFrom;
     FOwnTo   := SavedTo;
+    GeneratingFor := SavedFor;
   end;
 
   if Result = nil then
