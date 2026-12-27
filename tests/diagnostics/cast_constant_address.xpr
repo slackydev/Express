@@ -1,0 +1,9 @@
+type TNode = class
+  var n: Int
+
+const MARK := Pointer(-1)
+const NONE := Pointer(0)
+var p: Pointer
+var a: TNode
+print a = TNode(MARK), a = TNode(Pointer(8))
+print a = TNode(NONE), a = TNode(nil), a = TNode(p)
