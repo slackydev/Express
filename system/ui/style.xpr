@@ -986,6 +986,14 @@ table-head  { back: mix(panel, text, 3%); border-bottom: 1 line; color: muted; f
 input.cell  { radius: 0; pad: 0 7; min-height: 20; border: 1 accent; outline: 0 accent; }
 input.wrong { border: 1 danger; }
 
+path-bar     { back: field; border: 1 mix(line, text, 14%); radius: 6; pad: 2; gap: 0; min-height: 32; align: center; }
+button.path  { back: transparent; border: 0; pad: 3 6; min-width: 0; min-height: 24; }
+button.path:hover { back: hover; }
+path-bar input { border: 0; back: transparent; outline: 0 accent; pad: 3 6; min-height: 24; }
+.file-bar    { gap: 4; align: center; }
+file-browser { gap: 8; }
+icon         { color: muted; }
+
 scrollbar-thumb        { width: 6; radius: 3; back: fade(text, 25%); }
 scrollbar-thumb:hover  { back: fade(text, 40%); }
 scrollbar-thumb:active { back: fade(text, 55%); }

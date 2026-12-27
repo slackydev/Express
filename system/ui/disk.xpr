@@ -23,6 +23,8 @@ const SLASH: String := '/'
 func ListFolder(path: String; hidden: Bool = False): array of TFileInfo
 func FolderExists(path: String): Bool
 func JoinPath(folder, name: String): String
+// '/a/b' or 'C:\a', and not 'a/b'
+func IsFullPath(path: String): Bool
 // 'a/b' of 'a/b/c.txt', 'c.txt' and '.txt'
 func FolderOf(path: String): String
 func NameOfFile(path: String): String
@@ -42,6 +44,8 @@ func NaturalOrder(a, b: String): Int
 func IconOfFile(name: String): String
 func MakeFolder(path: String): Bool
 func RenameFile(old, new_: String): Bool
+// A file or an empty folder. It is gone, not in a bin
+func EraseFile(path: String): Bool
 
 // The time in a file that tells if the folder or file is another one now
 func AgeOf(path: String): Int64
@@ -278,3 +282,11 @@ func MakeFolder(path: String): Bool
 
 func RenameFile(old, new_: String): Bool
   return system::__RenameFile(old, new_)
+
+func EraseFile(path: String): Bool
+  if FolderExists(path) then return system::__RemoveDir(path)
+  return system::DeleteFile(path)
+
+func IsFullPath(path: String): Bool
+  if path = '' then return False
+  return IsSlash(path[0]) or ((path.Len() > 2) and (Ord(path[1]) = 58) and IsSlash(path[2]))

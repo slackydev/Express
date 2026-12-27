@@ -326,6 +326,7 @@ type
       return self
 
     // A dialog without a field to fill in has its keyboard on the main button
+    @virtual
     func FirstFocus()
       var now := self.Stage.Focused
       if (self.FButtons.Len() > 0) and ((now = nil) or (now is TButton)) then

@@ -303,6 +303,7 @@ type
     // -- sorting ------------------------------------------------------------------
 
     // The keys are asked for here, then the rows are sorted in the background if there are many
+    @virtual
     func SortBy(col: Int; down: Bool = False)
       self.Change(lambda()
         self.EndEdit_(True)
