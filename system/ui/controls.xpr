@@ -10,6 +10,7 @@
 unit UIControls
 
 interface
+{$hints off}
 import 'system/ui/layout.xpr' as *
 import 'system/ui/icons.xpr' as *
 {$jit max}
@@ -343,6 +344,7 @@ func Divider(): TWidget
 func ShortNumber(x: Double): String
 
 implementation
+{$hints off}
 {$jit max}
 
 func Text(s: String): TText

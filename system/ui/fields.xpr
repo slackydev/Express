@@ -5,6 +5,7 @@
 unit UIFields
 
 interface
+{$hints off}
 import 'system/ui/list.xpr' as *
 import 'system/ui/popup.xpr' as *
 {$jit max}
@@ -598,6 +599,7 @@ func ColorText(color: TColor): String
 func ReadColor(s: String; ref color: TColor): Bool
 
 implementation
+{$hints off}
 {$jit max}
 
 func Select(items: array of String; now: Int = 0): TSelect

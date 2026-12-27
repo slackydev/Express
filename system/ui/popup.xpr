@@ -10,6 +10,7 @@
 unit UIPopup
 
 interface
+{$hints off}
 import 'system/ui/text.xpr' as *
 import 'system/ui/controls.xpr' as *
 {$jit max}
@@ -450,6 +451,7 @@ func TWindow.Toast(text: String; kind: String = ''; ms: Double = 4000)
 func PopupMenu(w: TWidget; items: array of TCommand; x, y: Double): TMenuView
 
 implementation
+{$hints off}
 {$jit max}
 
 func Dialog(title: String; content: TWidget; buttons: array of String): TDialog
@@ -472,7 +474,7 @@ func Prompt(text: String; ref answer: String): Bool
   return True
 
 func StageOf(win: TWindow): TStage
-  if not (win.Inside is TStage) then raise new Exception('The window needs its Content first')
+  if not (win.Inside is TStage) then win.Content(Stack([])) // the menu came first
   return TStage(win.Inside)
 
 func TWindow.Menu(menus: array of TCommand): TWindow

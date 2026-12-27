@@ -10,6 +10,7 @@
 unit UIDocument
 
 interface
+{$hints off}
 import 'system/ui/style.xpr' as *
 {$jit max}
 
@@ -372,6 +373,7 @@ func NextWord(s: String; i: Int): Int
 func PrevWord(s: String; i: Int): Int
 
 implementation
+{$hints off}
 {$jit max}
 
 func PosAt(line, col: Int): TPos

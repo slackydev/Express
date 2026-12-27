@@ -13,6 +13,7 @@
 unit UITable
 
 interface
+{$hints off}
 import 'system/ui/list.xpr' as *
 import 'system/ui/popup.xpr' as *
 import 'system/ui/job.xpr' as *
@@ -574,6 +575,7 @@ type
 func Table(titles: array of String): TTable
 
 implementation
+{$hints off}
 {$jit max}
 
 func Table(titles: array of String): TTable

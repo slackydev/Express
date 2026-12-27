@@ -9,6 +9,7 @@
 unit UITree
 
 interface
+{$hints off}
 import 'system/ui/list.xpr' as *
 import 'system/ui/popup.xpr' as *
 import 'system/ui/job.xpr' as *
@@ -396,6 +397,7 @@ func Tree(roots: array of TNode): TTree
 func FileTree(path: String; mask: String = ''): TFileTree
 
 implementation
+{$hints off}
 {$jit max}
 
 func Node(title: String; icon: String = ''): TNode

@@ -11,6 +11,7 @@
 unit UITabs
 
 interface
+{$hints off}
 import 'system/ui/popup.xpr' as *
 {$jit max}
 
@@ -1068,6 +1069,7 @@ func Split(parts: array of TWidget; sizes: array of Double): TSplit
 func SplitDown(parts: array of TWidget; sizes: array of Double): TSplit
 
 implementation
+{$hints off}
 {$jit max}
 
 func Tabs(): TTabs

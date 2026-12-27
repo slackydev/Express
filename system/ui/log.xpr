@@ -9,6 +9,7 @@
 unit UILog
 
 interface
+{$hints off}
 import 'system/ui/text.xpr' as *
 {$jit max}
 
@@ -111,6 +112,7 @@ type
 func Log(): TLog
 
 implementation
+{$hints off}
 
 func Log(): TLog
   return new TLog()

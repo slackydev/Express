@@ -18,6 +18,7 @@
 unit UIStyle
 
 interface
+{$hints off}
 import 'system/collections.xpr' as *
 import 'system/ui/canvas.xpr' as *
 {$jit max}
@@ -330,6 +331,7 @@ func BaseTheme(): TStyleSource
 func Between(a, b: TLook; parts: array of Double): TLook
 
 implementation
+{$hints off}
 {$jit max}
 
 var _names: array of String = ['']
@@ -986,6 +988,8 @@ table-head  { back: mix(panel, text, 3%); border-bottom: 1 line; color: muted; f
 input.cell  { radius: 0; pad: 0 7; min-height: 20; border: 1 accent; outline: 0 accent; }
 input.wrong { border: 1 danger; }
 
+.toolbar     { pad: 6 8; gap: 6; align: center; back: panel; border-bottom: 1 line; }
+.full        { gap: 0; }
 path-bar     { back: field; border: 1 mix(line, text, 14%); radius: 6; pad: 2; gap: 0; min-height: 32; align: center; }
 button.path  { back: transparent; border: 0; pad: 3 6; min-width: 0; min-height: 24; }
 button.path:hover { back: hover; }

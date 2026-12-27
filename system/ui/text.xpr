@@ -14,6 +14,7 @@
 unit UIText
 
 interface
+{$hints off}
 import 'system/ui/controls.xpr' as *
 import 'system/ui/document.xpr' as *
 {$jit max}
@@ -1188,6 +1189,7 @@ func CountChars(s: String): Int
 const BULLET: String := '•'
 
 implementation
+{$hints off}
 {$jit max}
 
 func Input(text: String = ''): TInput

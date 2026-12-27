@@ -26,6 +26,7 @@
 unit UIWidget
 
 interface
+{$hints off}
 import 'system/ui/window.xpr' as *
 import 'system/ui/style.xpr' as *
 import 'system/ui/command.xpr' as *
@@ -50,6 +51,7 @@ type
     var Focusable: Bool         // gets the keyboard by Tab and by a click
     var TakesText: Bool         // shows that it has the keyboard after a click too
     // for a screen reader, a test, or a program that drives another one
+    var Tag: String            // yours: the toolkit does not look at it
     var Role, Title, State: String
 
     var Through: Bool           // the mouse goes to what is behind it
@@ -823,7 +825,8 @@ type
       for var k in self.Kids do
         if k is TPopup then TPopup(k).PutIn(self.Box.w, self.Box.h)
         elif Pointer(k) != Pointer(self.Bar) then
-          var r := self.Inner
+          // .Style('full') goes up to the edges of the window
+          var r := if(k.HasStyle('full')) TRect([0.0, 0.0, self.Box.w, self.Box.h]) else self.Inner
           k.Place(r.x, r.y + top, r.w, Max(0.0, r.h - top))
 
   TMotion = class
@@ -879,6 +882,12 @@ type
 
     property Window(): TWindow
       return TWindow(self.FWindow)
+
+    // Another content. The menu and the open popups stay
+    func Replace(w: TWidget)
+      for var k in self.Root.Kids[0..self.Root.Kids.Len()] do
+        if not (k is TPopup) and (Pointer(k) != Pointer(self.Root.Bar)) then self.Root.Remove(k)
+      self.Root.Insert(0, w)
 
     func Relayout()
       self.FLayout := True
@@ -1559,6 +1568,7 @@ func BreakLines(w: TWidget; s: String; width: Double): array of String
 func Elide(w: TWidget; s: String; width: Double): String
 
 implementation
+{$hints off}
 {$jit max}
 
 var _commands: array of TCommand
@@ -1651,7 +1661,8 @@ func CheckThemes(now: Double): Double
 
 func TWindow.Content(w: TWidget): TWindow
   self.Sync(lambda()
-    self.Inside := new TStage(self, w))
+    if self.Inside is TStage then TStage(self.Inside).Replace(w)
+    else self.Inside := new TStage(self, w))
   return self
 
 func TWindow.Find(id: String): TWidget

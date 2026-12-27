@@ -16,6 +16,7 @@
 unit UILayout
 
 interface
+{$hints off}
 import 'system/ui/widget.xpr' as *
 {$jit max}
 
@@ -423,6 +424,7 @@ func ShareOut(ref kids: array of TWidget; room: Double): array of Double
 func Squeeze(ref widths, grow: array of Double; room: Double)
 
 implementation
+{$hints off}
 {$jit max}
 
 const RIGID: Double := -1 // instead of a share: the width is given, and stays

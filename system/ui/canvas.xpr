@@ -6,6 +6,7 @@
 unit UICanvas
 
 interface
+{$hints off}
 {$ifdef WINDOWS}
 import 'system/ui/windows.xpr' as *
 {$else}
@@ -305,6 +306,7 @@ func Font(family: String; size: Double; weight: Int = 400; italic: Bool = False)
 func MeasureText(s: String; font: TFont = nil; scale: Double = 1): TTextSize
 
 implementation
+{$hints off}
 var _font: TFont
 
 func DefaultFont(): TFont

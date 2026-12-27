@@ -13,6 +13,7 @@
 unit UIWindow
 
 interface
+{$hints off}
 import 'system/threading.xpr' as *
 import 'system/ui/canvas.xpr' as *
 {$jit max}
@@ -590,6 +591,7 @@ func OnUnhandled(f: TErrorProc)
 func UIRounds(): Int
 
 implementation
+{$hints off}
 
 const FRAME_MS: Double := 1000.0 / 60
 
@@ -692,7 +694,13 @@ func ActiveWindow(): TWindow
   return nil
 
 func LoopUntil(done: TBoolFunc)
-  while Looping() and not done() do LoopOnce()
+  ref _looping
+  while Looping() and not done() do
+    if _looping then
+      LoopOnce()
+    else // no window is open: only the calls of jobs come in
+      Work()
+      Sleep(1)
 
 func OnUnhandled(f: TErrorProc)
   ref _unhandled

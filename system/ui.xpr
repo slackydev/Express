@@ -11,12 +11,29 @@
     ]))
     win.Run()
 
-  The parts: window.xpr has windows, threads and timers, style.xpr the themes,
-  widget.xpr what all controls have in common, layout.xpr where they go, and
-  controls.xpr the basic ones. canvas.xpr also works alone, for drawing without a
-  window. All of it: docs/ui-design.md
+  What there is, by file in system/ui:
+
+    window     windows, threads, timers        widget    what all controls share
+    style      themes                          layout    Row, Column, Grid, Stack, Scroll
+    canvas     drawing, also without a window  controls  Text, Button, Check, Slider, Group
+    text       Input, Memo                     fields    Select, Number, Toggle, Radio, colours
+    editor     Editor for source code          log       Log
+    list       List                            table     Table
+    tree       Tree, FileTree                  tabs      Tabs, Split, Dock
+    popup      menus, dialogs, messages        files     FileBrowser, OpenFile, SaveFile
+    command    Command, SubMenu                icons     Icon
+    job        TJob, Job                       program   TProgram: runs another program
+
+  A program that needs only some of it can import those files. The guide is
+  docs/ui.md, and why it is like this is in docs/ui-design.md
 *)
 unit UI
 
 interface
 import 'system/ui/controls.xpr' as *
+import 'system/ui/fields.xpr' as *
+import 'system/ui/editor.xpr' as *
+import 'system/ui/log.xpr' as *
+import 'system/ui/table.xpr' as *
+import 'system/ui/files.xpr' as *
+import 'system/ui/program.xpr' as *

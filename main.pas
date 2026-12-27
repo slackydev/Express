@@ -56,6 +56,7 @@ end;
 
 var
   ScriptArg: string = '';
+  QuietMode: Boolean = False;
   PascalMode: Boolean = False;
 
 function ScriptFile(const Default: string): string;
@@ -205,6 +206,28 @@ begin
   ReadLn;
 end;
 
+// Only what the script writes, each line as soon as it is written, also into a
+// pipe: for programs that run scripts and show what they say
+procedure RunQuiet();
+var
+  Script: TExpress;
+begin
+  TTextRec(Output).FlushFunc := TTextRec(Output).InOutFunc;
+  Script := TExpress.Create;
+  AddSearchPaths(Script);
+  try
+    Script.CompileFile(ScriptArg);
+    Script.Run();
+  except
+    on E: Exception do
+    begin
+      WriteLn(E.Message);
+      ExitCode := 1;
+    end;
+  end;
+  Script.Free;
+end;
+
 procedure AddSearchPathList(const List: string);
 var Dir: string;
 begin
@@ -231,6 +254,7 @@ begin
   WriteLn('             write the unit given in place of a script to <dir>, as one .xpu');
   WriteLn('             file that programs can import without its source');
   WriteLn('  -p         run as the Pascal test (default script tests/pascal-test.pas)');
+  WriteLn('  -q         only show what the script writes, without waiting for Enter at the end');
   WriteLn('  -h         this text');
   WriteLn('With no script, tests/run_tests.xpr runs.');
 end;
@@ -273,6 +297,8 @@ begin
     end
     else if Arg = '-p' then
       PascalMode := True
+    else if (Arg = '-q') or (Arg = '--quiet') then
+      QuietMode := True
     else if (Arg = '-h') or (Arg = '--help') then
     begin
       Usage();
@@ -343,6 +369,8 @@ procedure Work();
 begin
   if ExportDir <> '' then
     ExportUnit()
+  else if QuietMode and (ScriptArg <> '') then
+    RunQuiet()
   else if PascalMode then
     RunPascalScript()
   else

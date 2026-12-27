@@ -9,6 +9,7 @@
 unit UIFiles
 
 interface
+{$hints off}
 import 'system/ui/table.xpr' as *
 import 'system/ui/tree.xpr' as *
 import 'system/ui/tabs.xpr' as *
@@ -526,6 +527,7 @@ func ChooseFolder(title: String = 'Choose a folder'; start: String = ''): String
 func LastFolder(): String
 
 implementation
+{$hints off}
 {$jit max}
 
 var _last: String

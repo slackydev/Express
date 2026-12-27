@@ -1,0 +1,267 @@
+(*
+  Runs another program, and gets its output line by line.
+
+    var p := Program_('git', ['status'])
+    p.OnLine(lambda(s: String)
+      log.Post(s))
+    p.OnDone(addr(self.Finished)).Start()
+
+  Cancel stops the program. ExitCode is there when it is done.
+*)
+unit UIProgram
+
+interface
+{$hints off}
+import 'system/ui/job.xpr' as *
+{$jit max}
+
+type
+  TProgram = class(TJob)
+    var Path: String
+    var Args: array of String
+    var Folder: String           // where it runs. '' is where this one runs
+    var ExitCode: Int
+    private var FLine: TTextProc
+    private var FRest: String
+    private var FHandle: Pointer // the process on Windows
+    private var FId: Int32
+
+    constructor Create(path: String; args: array of String)
+      self.Path := path
+      self.Args := args
+
+    // Gets a line without its end. It runs in the thread of the job: Log().Post may
+    // be called from there, and PostUI for anything else
+    func OnLine(f: TTextProc): TProgram
+      self.FLine := f
+      return self
+
+    @override
+    func Execute()
+      self.FRest := ''
+      RunProgram(self)
+      if self.FRest != '' then self.Say(self.FRest)
+
+    func Say(s: String)
+      if (s != '') and (Ord(s[s.High()]) = 13) then s := s[0..s.High()]
+      if (self.FLine != nil) and not self.Cancelled then self.FLine(s)
+
+    // (inside) a piece of the output came
+    func Came(s: String)
+      s := self.FRest + s
+      var start := 0
+      for(var i := 0; i < s.Len(); i += 1) do
+        if Ord(s[i]) = 10 then
+          self.Say(s[start..i])
+          start := i + 1
+      self.FRest := s[start..s.Len()]
+
+    property Process(): Pointer
+      return self.FHandle
+    property Process(p: Pointer)
+      self.FHandle := p
+    property Id(): Int32
+      return self.FId
+    property Id(i: Int32)
+      self.FId := i
+
+    @override
+    func Cancel()
+      inherited()
+      EndProgram(self)
+
+func Program_(path: String; args: array of String): TProgram
+
+// The file of the program that runs now: for a script, the host of Express
+func ThisProgram(): String
+
+// (inside)
+func RunProgram(p: TProgram)
+func EndProgram(p: TProgram)
+
+implementation
+{$hints off}
+{$jit max}
+
+func Program_(path: String; args: array of String): TProgram
+  return new TProgram(path, args)
+
+{$ifdef WINDOWS}
+
+@native('kernel32.dll::CreatePipe')
+func _createPipe(ref r, w: Pointer; attr: Pointer; size: UInt32): Int32; winapi
+@native('kernel32.dll::SetHandleInformation')
+func _setHandle(h: Pointer; mask, flags: UInt32): Int32; winapi
+@native('kernel32.dll::CreateProcessW')
+func _createProcess(app, cmd, a, b: Pointer; inherit: Int32; flags: UInt32; env, folder, start, info: Pointer): Int32; winapi
+@native('kernel32.dll::ReadFile')
+func _readFile(h, buf: Pointer; n: UInt32; ref got: UInt32; over: Pointer): Int32; winapi
+@native('kernel32.dll::CloseHandle')
+func _closeHandle(h: Pointer): Int32; winapi
+@native('kernel32.dll::TerminateProcess')
+func _terminate(h: Pointer; code: UInt32): Int32; winapi
+@native('kernel32.dll::WaitForSingleObject')
+func _waitObject(h: Pointer; ms: UInt32): UInt32; winapi
+@native('kernel32.dll::GetExitCodeProcess')
+func _exitCode(h: Pointer; ref code: UInt32): Int32; winapi
+@native('kernel32.dll::GetModuleFileNameW')
+func _moduleFile(h, buf: Pointer; n: UInt32): UInt32; winapi
+
+func ThisProgram(): String
+  var buf: UnicodeString
+  buf.SetLen(1024)
+  var n := Int(_moduleFile(nil, Pointer(addr(buf[0])), 1024))
+  buf.SetLen(n)
+  return String(buf)
+
+type
+  TProcessInfo = record
+    Process, Thread: Pointer
+    Id, ThreadId: UInt32
+  TStartInfo = record
+    Size: UInt32
+    A, B, Title: Pointer
+    X, Y, W, H, CX, CY, Fill, Flags: UInt32
+    Show, Extra: UInt16
+    C, StdIn, StdOut, StdErr: Pointer
+  TSecurity = record
+    Size: UInt32
+    Descriptor: Pointer
+    Inherit: Int32
+
+func Quoted(s: String): String
+  if s = '' then return '""'
+  var plain := True
+  for var c in s do
+    if (Ord(c) = 32) or (Ord(c) = 34) or (Ord(c) = 9) then plain := False
+  if plain then return s
+  Result := '"'
+  var slashes := 0
+  for var c in s do
+    if Ord(c) = 92 then
+      slashes += 1
+    else
+      if Ord(c) = 34 then
+        for(var i := 0; i <= slashes; i += 1) do Result += Chr(92)
+      slashes := 0
+    Result += c
+  for(var i := 0; i < slashes; i += 1) do Result += Chr(92)
+  Result += '"'
+
+func RunProgram(p: TProgram)
+  var r, w: Pointer
+  var sec: TSecurity
+  sec.Size    := SizeOf(TSecurity)
+  sec.Inherit := 1
+  if _createPipe(r, w, addr(sec), 0) = 0 then raise new Exception('No pipe for ' + p.Path)
+  _setHandle(r, 1, 0)
+  var cmd := Quoted(p.Path)
+  for var a in p.Args do cmd += ' ' + Quoted(a)
+  var wide   := UnicodeString(cmd + Chr(0))
+  var folder := UnicodeString(p.Folder + Chr(0))
+  var si: TStartInfo
+  si.Size   := SizeOf(TStartInfo)
+  si.Flags  := 0x101             // STARTF_USESTDHANDLES, STARTF_USESHOWWINDOW
+  si.StdOut := w
+  si.StdErr := w
+  var pi: TProcessInfo
+  var ok := _createProcess(nil, Pointer(addr(wide[0])), nil, nil, 1, 0x08000000, nil,
+                           if(p.Folder != '') Pointer(addr(folder[0])) else nil, addr(si), addr(pi))
+  _closeHandle(w)
+  if ok = 0 then
+    _closeHandle(r)
+    raise new Exception('Can not run ' + p.Path)
+  p.Process := pi.Process
+  if p.Cancelled then _terminate(pi.Process, 1)
+  var buf: String
+  buf.SetLen(4096)
+  var got: UInt32
+  while (_readFile(r, Pointer(addr(buf[0])), 4096, got, nil) != 0) and (got > 0) do p.Came(buf[0..Int(got)])
+  _waitObject(pi.Process, 0xFFFFFFFF)
+  var code: UInt32
+  _exitCode(pi.Process, code)
+  p.ExitCode := Int(code)
+  p.Process  := nil
+  _closeHandle(pi.Process)
+  _closeHandle(pi.Thread)
+  _closeHandle(r)
+
+func EndProgram(p: TProgram)
+  var h := p.Process
+  if h != nil then _terminate(h, 1)
+
+{$else}
+
+{$ifdef DARWIN}
+@native('/usr/lib/libSystem.B.dylib::popen')
+func _popen(cmd, mode: Pointer): Pointer; cdecl
+@native('/usr/lib/libSystem.B.dylib::pclose')
+func _pclose(f: Pointer): Int32; cdecl
+@native('/usr/lib/libSystem.B.dylib::fgets')
+func _fgets(buf: Pointer; n: Int32; f: Pointer): Pointer; cdecl
+@native('/usr/lib/libSystem.B.dylib::kill')
+func _kill(pid, sig: Int32): Int32; cdecl
+@native('/usr/lib/libSystem.B.dylib::strlen')
+func _strlen(p: Pointer): Int; cdecl
+@native('/usr/lib/libSystem.B.dylib::_NSGetExecutablePath')
+func _exePath(buf: Pointer; ref n: UInt32): Int32; cdecl
+{$else}
+@native('libc.so.6::popen')
+func _popen(cmd, mode: Pointer): Pointer; cdecl
+@native('libc.so.6::pclose')
+func _pclose(f: Pointer): Int32; cdecl
+@native('libc.so.6::fgets')
+func _fgets(buf: Pointer; n: Int32; f: Pointer): Pointer; cdecl
+@native('libc.so.6::kill')
+func _kill(pid, sig: Int32): Int32; cdecl
+@native('libc.so.6::strlen')
+func _strlen(p: Pointer): Int; cdecl
+@native('libc.so.6::readlink')
+func _readlink(path, buf: Pointer; n: Int): Int; cdecl
+{$endif}
+
+func ThisProgram(): String
+  Result.SetLen(4096)
+  {$ifdef DARWIN}
+  var n: UInt32 := 4096
+  if _exePath(Pointer(addr(Result[0])), n) != 0 then return ''
+  Result.SetLen(_strlen(Pointer(addr(Result[0]))))
+  {$else}
+  var link := '/proc/self/exe'
+  Result.SetLen(Max(0, _readlink(Pointer(link), Pointer(addr(Result[0])), 4096)))
+  {$endif}
+
+func Quoted(s: String): String
+  Result := Chr(39) + ''
+  for var c in s do
+    if Ord(c) = 39 then Result += Chr(39) + Chr(92) + Chr(39) + Chr(39)
+    else Result += c
+  Result += Chr(39)
+
+// The shell says its number first and then becomes the program, so it can be stopped
+func RunProgram(p: TProgram)
+  var cmd := 'echo $$$$; '
+  if p.Folder != '' then cmd += 'cd ' + Quoted(p.Folder) + ' && '
+  cmd += 'exec ' + Quoted(p.Path)
+  for var a in p.Args do cmd += ' ' + Quoted(a)
+  cmd += ' 2>&1 </dev/null'
+  var mode := 'r' + ''
+  var f := _popen(Pointer(cmd), Pointer(mode))
+  if f = nil then raise new Exception('Can not run ' + p.Path)
+  var buf: String
+  buf.SetLen(4096)
+  while _fgets(Pointer(addr(buf[0])), 4096, f) != nil do
+    var s := buf[0.._strlen(Pointer(addr(buf[0])))]
+    if p.Id = 0 then
+      p.Id := StrToInt(s[0..s.High()], 0)
+      if p.Cancelled then EndProgram(p)
+    else
+      p.Came(s)
+  p.Id := 0
+  var status := Int(_pclose(f))
+  p.ExitCode := if((status and 127) = 0) (status shr 8) and 255 else 128 + (status and 127)
+
+func EndProgram(p: TProgram)
+  if p.Id > 0 then _kill(p.Id, 15)
+
+{$endif}

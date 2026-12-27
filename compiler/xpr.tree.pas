@@ -9194,8 +9194,9 @@ begin
   end;
 
   // obj.Count as an argument: the value of a call, where no overload took
-  // the bound method
-  if not GArgsCallNoArgFuncs then
+  // the bound method (which is what addr() is for)
+  if not GArgsCallNoArgFuncs and
+     not ((Method is XTree_Identifier) and (XprCase(XTree_Identifier(Method).Name) = 'addr')) then
   begin
     GArgsCallNoArgFuncs := True;
     try

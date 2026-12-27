@@ -77,3 +77,13 @@ func SameName(): String
     Result += o.Get() + o.other
 
 if SameName() != 'base1x0base1x1base1x2' then raise new Exception('fields with one name')
+
+// addr() of a method without parameters that has a result
+type TAsk = lambda(): Int
+type TThree = class
+  var ask: TAsk
+  func Three(): Int
+    return 3
+var three := new TThree()
+three.ask := addr(three.Three)
+if three.ask() != 3 then raise new Exception('addr of a function without parameters')

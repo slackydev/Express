@@ -4,6 +4,7 @@
 unit UIDisk
 
 interface
+{$hints off}
 {$jit max}
 
 type
@@ -51,6 +52,7 @@ func EraseFile(path: String): Bool
 func AgeOf(path: String): Int64
 
 implementation
+{$hints off}
 {$jit max}
 
 func IsSlash(c: Char): Bool

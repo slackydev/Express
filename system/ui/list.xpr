@@ -13,6 +13,7 @@
 unit UIList
 
 interface
+{$hints off}
 import 'system/ui/controls.xpr' as *
 import 'system/ui/document.xpr' as *
 {$jit max}
@@ -737,6 +738,7 @@ func Item(icon, text: String; detail: String = ''): TItem
 func Shifted(i, at_, old, new_: Int): Int
 
 implementation
+{$hints off}
 {$jit max}
 
 func List(items: array of String): TTextList

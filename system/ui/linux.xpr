@@ -5,6 +5,7 @@
 unit UINative
 
 interface
+{$hints off}
 import 'system/ui/base.xpr' as *
 
 func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double; style: TWindowStyle): TNativeWindow
@@ -29,6 +30,7 @@ func NativeClipboard(s: String)
 var NativeStep: lambda()
 
 implementation
+{$hints off}
 {$jit max}
 
 type TPollFd = record

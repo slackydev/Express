@@ -7,6 +7,7 @@
 unit UIEditor
 
 interface
+{$hints off}
 import 'system/ui/text.xpr' as *
 import 'system/ui/list.xpr' as *
 {$jit max}
@@ -69,6 +70,7 @@ type
     private var FEditor: Pointer
     private var FAll, FFit: array of TSuggestion
     private var FList: TTextList
+    private var FWord: String
     var Start: TPos               // where the word begins
 
     constructor Create(e: TEditor; all: array of TSuggestion; start: TPos)
@@ -91,10 +93,16 @@ type
     func Filter(word: String): Bool
       var rest: array of TSuggestion
       self.FFit := []
+      self.FWord := word
       var small := Lowercase(word)
       for var s in self.FAll do
         var t := Lowercase(s.Text)
-        if (t.Len() >= small.Len()) and (t[0..small.Len()] = small) then self.FFit.Append(s)
+        if t = small then
+          self.FFit.Append(s) // the word itself is the first one
+          var last := self.FFit.High()
+          self.FFit[last] := self.FFit[0]
+          self.FFit[0] := s
+        elif (t.Len() >= small.Len()) and (t[0..small.Len()] = small) then self.FFit.Append(s)
         elif Follows(t, small) then rest.Append(s)
       self.FFit += rest
       if self.FFit.Len() = 0 then return False
@@ -125,6 +133,10 @@ type
       switch e.Keys of
         case 'Up', 'Down', 'PageUp', 'PageDown': self.FList.KeyInput(e)
         case 'Enter', 'Tab':
+          var i := self.FList.Selected
+          if (e.Key = 'Enter') and (i >= 0) and (self.FFit[i].Text = self.FWord) then
+            self.Shut() // it is all there: a new line
+            return
           e.Handled := True
           self.Accept(self.FList.Selected)
         case 'Left', 'Right', 'Home', 'End': self.Shut()
@@ -159,6 +171,7 @@ type
 
     func Language(l: TLanguage): TEditor
       self.FLanguage := l
+      if l = nil then return self.Highlighter(nil)
       return self.Highlighter(lambda(line: String; state: Int; spans: TSpans): Int
         return l.Highlight(line, state, spans))
 
@@ -762,6 +775,7 @@ func PascalLanguage(): TLanguage
 func LanguageOf(path: String): TLanguage
 
 implementation
+{$hints off}
 {$jit max}
 
 func Editor(text: String = ''): TEditor

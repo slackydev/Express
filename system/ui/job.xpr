@@ -19,6 +19,7 @@
 unit UIJob
 
 interface
+{$hints off}
 import 'system/threading.xpr' as *
 import 'system/ui/widget.xpr' as *
 
@@ -68,6 +69,7 @@ type
       return self
 
     // Has it end early. Neither OnDone nor OnError run then
+    @virtual
     func Cancel()
       AtomicStore(self.FCancelled, 1)
       self.FAgain := False
@@ -145,6 +147,7 @@ func Spawned(job: TJob)
 func Ended(job: TJob)
 
 implementation
+{$hints off}
 
 var _jobs: array of TJob
 

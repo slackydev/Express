@@ -7,6 +7,7 @@
 unit UICommand
 
 interface
+{$hints off}
 import 'system/ui/window.xpr' as *
 
 type
@@ -111,6 +112,7 @@ func CommandsChanged()
 func ShowKeys(keys: String): String
 
 implementation
+{$hints off}
 
 func Command(title, keys: String; run: TUIJob): TCommand
   return new TCommand(title, keys, run)

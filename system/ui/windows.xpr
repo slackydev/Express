@@ -5,6 +5,7 @@
 unit UINative
 
 interface
+{$hints off}
 import 'system/ui/base.xpr' as *
 
 // See linux.xpr: every layer has these
@@ -22,6 +23,7 @@ func NativeClipboard(s: String)
 var NativeStep: lambda()
 
 implementation
+{$hints off}
 import 'system/atomics.xpr' as *
 {$jit max}
 

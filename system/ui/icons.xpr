@@ -11,6 +11,7 @@
 unit UIIcons
 
 interface
+{$hints off}
 import 'system/ui/widget.xpr' as *
 {$jit max}
 
@@ -52,6 +53,7 @@ func DrawIcon(c: TCanvas; name: String; x, y, size: Double; color: TColor)
 func SvgPath(s: String): TPath
 
 implementation
+{$hints off}
 {$jit max}
 
 type

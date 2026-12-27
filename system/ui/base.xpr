@@ -6,6 +6,7 @@
 unit UIBase
 
 interface
+{$hints off}
 
 type
   // $1E1F22: red, green and blue as in a web page. The byte above them is how
@@ -252,6 +253,7 @@ func Opacity(color: TColor): Double
 func Mix(a, b: TColor; part: Double): TColor
 
 implementation
+{$hints off}
 
 func RGB(r, g, b: Int): TColor
   Result := TColor((Min(255, Max(0, r)) shl 16) or (Min(255, Max(0, g)) shl 8) or Min(255, Max(0, b)))
