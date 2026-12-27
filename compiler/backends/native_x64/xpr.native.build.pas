@@ -37,13 +37,15 @@ const
 function FindStub(): string;
 
 // IR is as the linker left it, and is used up. On Windows AppType says if the
-// program has a console. atAuto: it has none if it can open a window.
-procedure BuildExecutable(var IR: TIntermediateCode; const Stub, FileName: string; AppType: EAppType = atAuto);
+// program has a console. atAuto: it has none if it can open a window. Icon is an
+// .ico file or '', and only for Windows: other systems have none in the file.
+procedure BuildExecutable(var IR: TIntermediateCode; const Stub, FileName: string; AppType: EAppType = atAuto; const Icon: string = '');
 
 implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
+  {$IFDEF WINDOWS}Windows,{$ENDIF}
   xpr.Native.CodeGen, xpr.Import.System;
 
 function FindStub(): string;
@@ -78,9 +80,71 @@ const
 begin
   PWord(Exe.Memory + PInt32(Exe.Memory + HEADER_AT)^ + SUBSYSTEM_AT)^ := SUBSYSTEM_GUI;
 end;
+
+// Puts the pictures of an .ico file into the resources of FileName. Windows
+// shows the first group of them, which is number 1.
+procedure SetIcon(const FileName, Icon: string);
+type
+  TIconHeader = packed record
+    Reserved, Kind, Count: UInt16;
+  end;
+  // the same in the file and in a resource. Behind it a file has where the
+  // picture starts (UInt32), and a resource its number (UInt16)
+  TIconEntry = packed record
+    Width, Height, Colors, Reserved: Byte;
+    Planes, Bits: UInt16;
+    Size: UInt32;
+  end;
+  PIconHeader = ^TIconHeader;
+const
+  ENTRY_IN_FILE = 16;
+var
+  Source, Group: TMemoryStream;
+  Entry: TIconEntry;
+  Offset: UInt32;
+  Update: THandle;
+  i: Int32;
+  Done: Boolean;
+begin
+  Source := TMemoryStream.Create();
+  Group  := TMemoryStream.Create();
+  try
+    Source.LoadFromFile(Icon);
+    if (Source.Size < SizeOf(TIconHeader)) or (PIconHeader(Source.Memory)^.Reserved <> 0) or
+       (PIconHeader(Source.Memory)^.Kind <> 1) or (PIconHeader(Source.Memory)^.Count = 0) or
+       (Source.Size < SizeOf(TIconHeader) + ENTRY_IN_FILE * PIconHeader(Source.Memory)^.Count) then
+      raise EBuildError.Create(Icon + ' is not an .ico file');
+
+    Update := BeginUpdateResourceW(PWideChar(UnicodeString(FileName)), False);
+    if Update = 0 then raise EBuildError.Create('Cannot put an icon into ' + FileName);
+    Done := False;
+    try
+      Group.WriteBuffer(Source.Memory^, SizeOf(TIconHeader));
+      for i := 1 to PIconHeader(Source.Memory)^.Count do
+      begin
+        Source.Position := SizeOf(TIconHeader) + ENTRY_IN_FILE * (i - 1);
+        Source.ReadBuffer(Entry, SizeOf(Entry));
+        Offset := Source.ReadDWord();
+        if Int64(Offset) + Entry.Size > Source.Size then
+          raise EBuildError.Create(Icon + ' ends in the middle of a picture');
+        if not UpdateResourceW(Update, PWideChar(RT_ICON), PWideChar(i), 0, Source.Memory + Offset, Entry.Size) then
+          raise EBuildError.Create('Cannot put an icon into ' + FileName);
+        Group.WriteBuffer(Entry, SizeOf(Entry));
+        Group.WriteWord(i);
+      end;
+      Done := UpdateResourceW(Update, PWideChar(RT_GROUP_ICON), PWideChar(1), 0, Group.Memory, Group.Size);
+    finally
+      Done := EndUpdateResourceW(Update, not Done) and Done;
+    end;
+    if not Done then raise EBuildError.Create('Cannot put an icon into ' + FileName);
+  finally
+    Group.Free();
+    Source.Free();
+  end;
+end;
 {$ENDIF}
 
-procedure BuildExecutable(var IR: TIntermediateCode; const Stub, FileName: string; AppType: EAppType);
+procedure BuildExecutable(var IR: TIntermediateCode; const Stub, FileName: string; AppType: EAppType; const Icon: string);
 var
   Image: TProgramImage;
   Output: TMemoryStream;
@@ -91,10 +155,25 @@ begin
   {$ENDIF}
   GenerateImage(IR, {$IFDEF WINDOWS}abiWin64{$ELSE}abiSysV{$ENDIF}, @NativeNameOf, Image);
 
+  // one that runs can not be written to, but it can be replaced
+  if FileExists(FileName) and not SysUtils.DeleteFile(FileName) then
+    raise EBuildError.Create('Cannot replace ' + FileName);
+
   Output := TMemoryStream.Create();
   try
     Output.LoadFromFile(Stub);
     {$IFDEF WINDOWS}
+    if Icon <> '' then
+    begin
+      // Windows does that in a file, and has to before the program is behind it
+      Output.SaveToFile(FileName);
+      try
+        SetIcon(FileName, Icon);
+        Output.LoadFromFile(FileName);
+      finally
+        SysUtils.DeleteFile(FileName);
+      end;
+    end;
     if (AppType = atGUI) or ((AppType = atAuto) and OpensWindows(Image)) then SetNoConsole(Output);
     {$ENDIF}
     Output.Position := Output.Size;
@@ -102,9 +181,6 @@ begin
     Image.Save(Output);
     Output.WriteQWord(Output.Position - Start);
     Output.WriteQWord(IMAGE_MAGIC);
-    // one that runs can not be written to, but it can be replaced
-    if FileExists(FileName) and not DeleteFile(FileName) then
-      raise EBuildError.Create('Cannot replace ' + FileName);
     Output.SaveToFile(FileName);
   finally
     Output.Free();

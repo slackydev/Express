@@ -795,6 +795,8 @@ func GetMessageTime(): Int32; stdcall
 func GetDoubleClickTime(): UInt32; stdcall
 @native('user32.dll::MapVirtualKeyW')
 func MapVirtualKeyW(code, how: UInt32): UInt32; stdcall
+@native('user32.dll::LoadImageW')
+func LoadImageW(instance, name: Pointer; kind: UInt32; w, h: Int32; flags: UInt32): Pointer; stdcall
 @native('user32.dll::LoadCursorW')
 func LoadCursorW(instance, name: Pointer): Pointer; stdcall
 @native('user32.dll::OpenClipboard')
@@ -1752,6 +1754,9 @@ func NativeOpen()
   c.proc     := _proc
   c.instance := _instance
   c.cursor   := LoadCursorW(nil, Pointer(32512))
+  // that of the executable, or nil: Windows has one for those
+  c.icon      := LoadImageW(_instance, Pointer(1), 1, 0, 0, $40)
+  c.smallIcon := LoadImageW(_instance, Pointer(1), 1, 16, 16, 0)
   c.name     := Pointer(_className)
   if RegisterClassExW(addr(c)) = 0 then raise new Exception('Windows did not take the window class')
   _wakeWindow := CreateWindowExW(0, Pointer(_className), nil, 0, 0, 0, 0, 0, Pointer(-3), nil, _instance, nil)
