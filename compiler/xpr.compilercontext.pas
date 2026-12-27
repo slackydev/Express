@@ -327,6 +327,7 @@ type
     FSettingOverride: specialize TArrayList<TCompilerSettings>;
     FReturnPatchList: array of PtrInt;
     AppType: EAppType;           // what the program says that it is
+    AppIcon: string;             // .. and the .ico file of its executable
 
     LibrarySearchPaths: XStringList;
 
@@ -6562,6 +6563,14 @@ begin
         'gui':     if CurrentUnit <= 1 then AppType := atGUI;
       else
         RaiseException('Unknown apptype: it is console or gui', DocPos);
+      end;
+    // the path is from the folder of the program, and may have spaces in it
+    'appicon':
+      begin
+        DirectiveValue := Trim(Copy(Trim(Directive), Length('appicon') + 1, MaxInt)).DeQuotedString(#39).DeQuotedString('"');
+        if DirectiveValue = '' then RaiseException('Expected the path of an .ico file', DocPos);
+        if CurrentUnit <= 1 then
+          AppIcon := ExpandFileName(IncludeTrailingPathDelimiter(ExtractFileDir(ExpandFileName(MainFileName))) + DirectiveValue);
       end;
     'assertions', 'c':
       case DirectiveValue of

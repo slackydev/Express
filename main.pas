@@ -38,6 +38,8 @@ var
   ExportDir: string = '';
   // make this executable of the script instead of running it (--build=<file>)
   BuildFile: string = '';
+  // .. with this icon (--icon=<file.ico>)
+  IconFile: string = '';
 
   MemTracking: record
     Enabled: Boolean;
@@ -191,7 +193,8 @@ begin
     AddSearchPaths(Script);
     Script.CompileFileToIR(ScriptArg);
     IR := Script.IR;
-    BuildExecutable(IR, FindStub(), BuildFile, Script.Context.AppType);
+    if IconFile = '' then IconFile := Script.Context.AppIcon;
+    BuildExecutable(IR, FindStub(), BuildFile, Script.Context.AppType, IconFile);
     WriteLn('Built ', BuildFile);
   except
     on E: Exception do
@@ -293,6 +296,8 @@ begin
   WriteLn('  --build=<file>');
   WriteLn('             make an executable of the script, for the system this runs on.');
   WriteLn('             EXECUTABLE is defined in it');
+  WriteLn('  --icon=<file.ico>');
+  WriteLn('             the icon of that executable, on Windows');
   WriteLn('  -p         run as the Pascal test (default script tests/pascal-test.pas)');
   WriteLn('  -q         only show what the script writes, without waiting for Enter at the end');
   WriteLn('  -h         this text');
@@ -332,6 +337,8 @@ begin
       SetLength(PascalDefines, Length(PascalDefines) + 1);
       PascalDefines[High(PascalDefines)] := 'EXECUTABLE';
     end
+    else if Arg.StartsWith('--icon=') then
+      IconFile := Copy(Arg, Length('--icon=') + 1, MaxInt)
     else if Arg.StartsWith('-Fu') then
       AddSearchPathList(Copy(Arg, 4, MaxInt))
     else if Arg.StartsWith('-u') then

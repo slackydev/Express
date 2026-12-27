@@ -222,6 +222,10 @@ its top gives it one, and `{$apptype gui}` takes it from any other. What such a 
 prints goes to the terminal or the pipe it was started from, and else nowhere. An error
 nobody handles is shown in a message box then.
 
+`{$appicon simba.ico}`, or `--icon=simba.ico` when it is built, gives the executable an
+icon on Windows, which its windows have as well. The path in the script is from the
+folder of the script.
+
 #### Exported units
 
 `main --export=<dir> mylib.xpr`, or `ExportUnit` of `TExpress` in a host, writes

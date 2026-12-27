@@ -12,7 +12,7 @@ implementation
 
 {$IF DEFINED(CPUX86_64) and (DEFINED(LINUX) or DEFINED(WINDOWS))}
 uses
-  SysUtils, Classes, Process, xpr.Utils, xpr.Types, xpr.Intermediate, xpr.Express, xpr.Native.Build;
+  {$IFDEF WINDOWS}Windows,{$ENDIF} SysUtils, Classes, Process, xpr.Utils, xpr.Types, xpr.Intermediate, xpr.Express, xpr.Native.Build;
 
 const
   EXE_FILE    = 'native-test.exe';
@@ -37,7 +37,7 @@ begin
     Script.Context.LibrarySearchPaths.Add('../../');
     Script.CompileFileToIR(FileName);
     IR := Script.IR;
-    BuildExecutable(IR, STUB_DIR + STUB_NAME, EXE_FILE, Script.Context.AppType);
+    BuildExecutable(IR, STUB_DIR + STUB_NAME, EXE_FILE, Script.Context.AppType, Script.Context.AppIcon);
   finally
     Script.Free();
   end;
@@ -108,7 +108,7 @@ begin
     end;
   finally
     Code.Free();
-    DeleteFile(SCRIPT_FILE);
+    SysUtils.DeleteFile(SCRIPT_FILE);
   end;
 end;
 
@@ -131,7 +131,7 @@ begin
   finally
     Exe.Free();
     Code.Free();
-    DeleteFile(SCRIPT_FILE);
+    SysUtils.DeleteFile(SCRIPT_FILE);
   end;
 end;
 
@@ -145,6 +145,44 @@ begin
               not HasConsole('{$apptype gui}' + LineEnding + 'print 1');
   except
     on E: Exception do WriteLn(E.Message);
+  end;
+end;
+
+// An icon goes into the file, and the program still runs
+function HasIcon(): Boolean;
+const
+  ICON_FILE = 'native test.ico';
+  // one picture of 4 bytes, which starts at 22
+  ICON: array[0..25] of Byte = (0,0, 1,0, 1,0, 16,16,0,0, 1,0, 32,0, 4,0,0,0, 22,0,0,0, 1,2,3,4);
+var
+  Code: TStringList;
+  Data: TMemoryStream;
+  Module: THandle;
+  Output: string;
+begin
+  Result := False;
+  Code := TStringList.Create();
+  Data := TMemoryStream.Create();
+  try
+    try
+      Data.WriteBuffer(ICON, SizeOf(ICON));
+      Data.SaveToFile(ICON_FILE);
+      Code.Text := '{$appicon "' + ICON_FILE + '"}' + LineEnding + 'print "it runs"';
+      Code.SaveToFile(SCRIPT_FILE);
+      Build(SCRIPT_FILE);
+      Module := LoadLibraryExW(EXE_FILE, 0, LOAD_LIBRARY_AS_DATAFILE);
+      Result := (FindResourceW(Module, PWideChar(1), PWideChar(RT_GROUP_ICON)) <> 0) and
+                (SizeOfResource(Module, FindResourceW(Module, PWideChar(1), PWideChar(RT_ICON))) = 4);
+      FreeLibrary(Module);
+      Result := (RunFile(EXE_FILE, '', [], Output) = 0) and (Pos('it runs', Output) = 1) and Result;
+    except
+      on E: Exception do WriteLn(E.Message);
+    end;
+  finally
+    Data.Free();
+    Code.Free();
+    SysUtils.DeleteFile(SCRIPT_FILE);
+    SysUtils.DeleteFile(ICON_FILE);
   end;
 end;
 {$ENDIF}
@@ -199,10 +237,11 @@ begin
     Check(UnhandledError(), 'an error nobody handles');
     {$IFDEF WINDOWS}
     Check(RightConsole(), 'a console only for those that want one');
+    Check(HasIcon(), 'an icon');
     {$ENDIF}
   finally
     Files.Free();
-    DeleteFile(EXE_FILE);
+    SysUtils.DeleteFile(EXE_FILE);
   end;
 end;
 {$ELSE}
