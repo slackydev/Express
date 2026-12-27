@@ -22,7 +22,7 @@
     tree       Tree, FileTree                  tabs      Tabs, Split, Dock
     popup      menus, dialogs, messages        files     FileBrowser, OpenFile, SaveFile
     rich       RichText, OpenLink              frame     TitleBar: a window with a frame of your own
-    chart      Chart                               tray      TrayIcon
+    chart      Chart                   tray      TrayIcon
     command    Command, SubMenu                icons     Icon
     image      LoadImage, Picture              world     World, Canvas
     job        TJob, Job                       program   TProgram: runs another program
@@ -43,4 +43,5 @@ import 'system/ui/program.xpr' as *
 import 'system/ui/rich.xpr' as *
 import 'system/ui/frame.xpr' as *
 import 'system/ui/chart.xpr' as *
+import 'system/ui/tray.xpr' as *
 import 'system/ui/world.xpr' as *

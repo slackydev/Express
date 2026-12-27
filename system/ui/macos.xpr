@@ -14,6 +14,7 @@ import 'system/ui/base.xpr' as *
 
 // See linux.xpr: every layer has these
 func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double; style: TWindowStyle): TNativeWindow
+func NewNativeTray(owner: TTrayOwner; tip: String; p: TPixels): TNativeTray
 func NewPixels(w, h: Int): TPixels
 // an image file, and the other way: kind is 'png' or 'jpeg'
 func NativeDecode(bytes: String): TPixels
@@ -650,6 +651,10 @@ type TCocoaWindow = class(TNativeWindow)
     MsgI(_app, Sel('activateIgnoringOtherApps:'), 1)
 
   @override
+  func Hide()
+    MsgP(self.win, Sel('orderOut:'), nil)
+
+  @override
   func SetCursor(name: String)
     ref CURSORS, CURSOR_NAMES
     var pool := PoolPush()
@@ -899,6 +904,78 @@ type TCocoaWindow = class(TNativeWindow)
 
 var _windows: array of TCocoaWindow
 
+// -- the icon in the bar at the top ------------------------------------------------------
+
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgPDD(o, sel, a: Pointer; b, c: Double): Pointer; cdecl
+
+type TCocoaTray = class(TNativeTray)
+  var item, button: Pointer
+  var owner: TTrayOwner
+
+  @override
+  func Shown(): Bool
+    return self.item != nil
+
+  @override
+  func SetImage(p: TPixels)
+    p.Flush()
+    var pool  := PoolPush()
+    var image := CGBitmapContextCreateImage(TQuartzPixels(p).context)
+    var part  := 18.0 / Max(1, Max(p.Width, p.Height)) // points
+    var ns    := MsgPDD(Msg(ClassOf('NSImage'), Sel('alloc')), Sel('initWithCGImage:size:'), image, p.Width * part, p.Height * part)
+    MsgP(self.button, Sel('setImage:'), ns)
+    Msg(ns, Sel('release'))
+    CFRelease(image)
+    PoolPop(pool)
+
+  @override
+  func SetTip(s: String)
+    var pool := PoolPush()
+    MsgP(self.button, Sel('setToolTip:'), NSText(s))
+    PoolPop(pool)
+
+  @override
+  func Close()
+    ref _trays
+    for(var i := _trays.High(); i >= 0; i -= 1) do
+      if Pointer(_trays[i]) = Pointer(self) then _trays.Delete(i)
+    if self.item = nil then return
+    var pool := PoolPush()
+    MsgP(Msg(ClassOf('NSStatusBar'), Sel('systemStatusBar')), Sel('removeStatusItem:'), self.item)
+    Msg(self.item, Sel('release'))
+    PoolPop(pool)
+    self.item  := nil
+    self.owner := nil
+
+var _trays: array of TCocoaTray
+
+func NewNativeTray(owner: TTrayOwner; tip: String; p: TPixels): TNativeTray
+  ref _trays, _waker
+  var pool := PoolPush()
+  var x := new TCocoaTray()
+  x.owner  := owner
+  x.item   := Msg(MsgD(Msg(ClassOf('NSStatusBar'), Sel('systemStatusBar')), Sel('statusItemWithLength:'), -1), Sel('retain'))
+  x.button := Msg(x.item, Sel('button'))
+  MsgP(x.button, Sel('setTarget:'), _waker)
+  MsgP(x.button, Sel('setAction:'), Sel('xprTray:'))
+  MsgI(x.button, Sel('sendActionOn:'), 4 or 16) // when the left or the right button goes up
+  x.SetImage(p)
+  x.SetTip(tip)
+  _trays.Append(x)
+  PoolPop(pool)
+  return x
+
+func OnTray(o, sel, sender: Pointer); cdecl
+  ref _trays, _app
+  var right := GetInt(Msg(_app, Sel('currentEvent')), Sel('type')) = 4
+  var p := GetPoint(ClassOf('NSEvent'), Sel('mouseLocation'))
+  for var t in _trays do
+    if t.button = sender then
+      var s := GetDouble(Msg(ClassOf('NSScreen'), Sel('mainScreen')), Sel('backingScaleFactor'))
+      t.owner.NativeTray(if(right) EButton.Right else EButton.Left, p.x * s, (ScreenHeight() - p.y) * s)
+      return
+
 func WindowOf(view: Pointer): TCocoaWindow
   ref _windows
   for var w in _windows do
@@ -1056,6 +1133,7 @@ func MakeClass()
   AddMethod('windowDidBecomeKey:', addr(OnFocus), 'v@:@')
   AddMethod('windowDidResignKey:', addr(OnBlur), 'v@:@')
   AddMethod('xprTick:', addr(OnTick), 'v@:@')
+  AddMethod('xprTray:', addr(OnTray), 'v@:@')
   AddMethod('xprWake:', addr(OnWake), 'v@:@')
   for var name in ['windowDidMiniaturize:', 'windowDidDeminiaturize:', 'windowDidEnterFullScreen:', 'windowDidExitFullScreen:'] do
     AddMethod(name, addr(OnState), 'v@:@')
@@ -1157,9 +1235,10 @@ func NativeOpen()
   PoolPop(pool)
 
 func NativeClose()
-  ref _windows, _app
+  ref _windows, _app, _trays
   if _app = nil then return
   var pool := PoolPush()
+  while _trays.Len() > 0 do _trays[0].Close()
   while _windows.Len() > 0 do _windows[0].Close()
   NativeEvents() // has the last window leave the screen
   _app := nil

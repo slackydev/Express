@@ -10,6 +10,7 @@ import 'system/ui/base.xpr' as *
 
 // See linux.xpr: every layer has these
 func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double; style: TWindowStyle): TNativeWindow
+func NewNativeTray(owner: TTrayOwner; tip: String; p: TPixels): TNativeTray
 func NewPixels(w, h: Int): TPixels
 // an image file, and the other way: kind is 'png' or 'jpeg'
 func NativeDecode(bytes: String): TPixels
@@ -736,6 +737,8 @@ func CreateWindowExW(exStyle: UInt32; cls, name: Pointer; style: UInt32; x, y, w
 func DestroyWindow(hwnd: Pointer): Int32; stdcall
 @native('user32.dll::DefWindowProcW')
 func DefWindowProcW(hwnd: Pointer; msg: UInt32; wp: PtrUInt; lp: PtrInt): PtrInt; stdcall
+@native('user32.dll::SetForegroundWindow')
+func SetForegroundWindow(hwnd: Pointer): Int32; stdcall
 @native('user32.dll::ShowWindow')
 func ShowWindow(hwnd: Pointer; how: Int32): Int32; stdcall
 @native('user32.dll::SetWindowTextW')
@@ -859,6 +862,7 @@ const WM_NCLBUTTONDOWN := $00A1
 const WM_DROPFILES     := $0233
 const WM_POINTERUPDATE := $0245
 const WM_POINTERDOWN   := $0246
+const WM_TRAY          := $8001
 const WM_WAKE          := $8000
 
 type
@@ -945,6 +949,7 @@ const CURSORS: array of String = ['arrow', 'pointer', 'text', 'cross', 'move', '
 const CURSOR_IDS: array of Int = [32512, 32649, 32513, 32515, 32646, 32514, 32644, 32645, 32642, 32643]
 
 type TWin32Window = class(TNativeWindow)
+  var wasShown: Bool
   var hwnd: Pointer
   var owner: TWindowOwner
   var target: Pointer
@@ -1061,6 +1066,12 @@ type TWin32Window = class(TNativeWindow)
   @override
   func Show()
     ShowWindow(self.hwnd, if(self.Quiet) 4 else 5)
+    if self.wasShown and not self.Quiet then SetForegroundWindow(self.hwnd)
+    self.wasShown := True
+
+  @override
+  func Hide()
+    ShowWindow(self.hwnd, 0)
 
   // how much larger the frame makes it
   func Frame(): TWinRect
@@ -1381,6 +1392,147 @@ type TWin32Window = class(TNativeWindow)
 
 var _windows: array of TWin32Window
 
+// -- the icon beside the clock --------------------------------------------------------
+
+type
+  TNotifyIcon = record
+    size: UInt32
+    hwnd: Pointer
+    id, flags, message: UInt32
+    icon: Pointer
+    tip: array[0..127] of UInt16
+    state, mask: UInt32
+    info: array[0..255] of UInt16
+    timeout: UInt32
+    title: array[0..63] of UInt16
+    infoFlags: UInt32
+    guid: array[0..3] of UInt32
+    balloon: Pointer
+  TIconInfo = record
+    isIcon: Int32
+    x, y: UInt32
+    mask, color: Pointer
+
+@native('shell32.dll::Shell_NotifyIconW')
+func Shell_NotifyIconW(what: UInt32; data: Pointer): Int32; stdcall
+@native('user32.dll::CreateIconIndirect')
+func CreateIconIndirect(info: Pointer): Pointer; stdcall
+@native('user32.dll::DestroyIcon')
+func DestroyIcon(icon: Pointer): Int32; stdcall
+@native('gdi32.dll::CreateBitmap')
+func CreateBitmap(w, h: Int32; planes, bits: UInt32; data: Pointer): Pointer; stdcall
+@native('user32.dll::GetCursorPos')
+func GetCursorPos(p: Pointer): Int32; stdcall
+
+// u has room for n units, with a 0 at the end
+func PutText(s: String; to_: Pointer; n: Int)
+  var u: UnicodeString := s
+  if u.Len() >= n then u.SetLen(n - 1)
+  if u.Len() > 0 then Memmove(Pointer(u), to_, u.Len() * 2)
+
+type TWin32Tray = class(TNativeTray)
+  var data: TNotifyIcon
+  var owner: TTrayOwner
+  var there: Bool
+
+  @override
+  func Shown(): Bool
+    return self.there
+
+  // Windows has the colours of an icon as they are, not multiplied by the alpha
+  func IconOf(p: TPixels): Pointer
+    p.Flush()
+    var bits: array of UInt32
+    bits.SetLen(p.Width * p.Height)
+    var q: ^UInt32 := p.Data
+    for(var i := 0; i < bits.Len(); i += 1) do
+      var c := q^
+      var a := c shr 24
+      if a > 0 then
+        var r := Min(UInt32(255), ((c shr 16) and 255) * 255 div a)
+        var g := Min(UInt32(255), ((c shr 8) and 255) * 255 div a)
+        var b := Min(UInt32(255), (c and 255) * 255 div a)
+        bits[i] := (a shl 24) or (r shl 16) or (g shl 8) or b
+      q := q + 4
+    var none: array of UInt8
+    none.SetLen(((p.Width + 15) div 16) * 2 * p.Height)
+    var info: TIconInfo
+    info.isIcon := 1
+    info.color  := CreateBitmap(Int32(p.Width), Int32(p.Height), 1, 32, addr(bits[0]))
+    info.mask   := CreateBitmap(Int32(p.Width), Int32(p.Height), 1, 1, addr(none[0]))
+    Result := CreateIconIndirect(addr(info))
+    DeleteObject(info.color)
+    DeleteObject(info.mask)
+
+  func Tell(what: UInt32): Bool
+    self.data.size := UInt32(SizeOf(TNotifyIcon))
+    return Shell_NotifyIconW(what, addr(self.data)) != 0
+
+  @override
+  func SetImage(p: TPixels)
+    var old := self.data.icon
+    self.data.icon  := self.IconOf(p)
+    self.data.flags := 7
+    self.Tell(1)
+    if old != nil then DestroyIcon(old)
+
+  @override
+  func SetTip(s: String)
+    PutText(s, addr(self.data.tip[0]), 128)
+    self.data.flags := 7
+    self.Tell(1)
+
+  @override
+  func Message(title, text: String)
+    PutText(title, addr(self.data.title[0]), 64)
+    PutText(text, addr(self.data.info[0]), 256)
+    self.data.flags := 7 or $10
+    self.Tell(1)
+    self.data.flags := 7
+
+  @override
+  func Close()
+    ref _trays
+    for(var i := _trays.High(); i >= 0; i -= 1) do
+      if Pointer(_trays[i]) = Pointer(self) then _trays.Delete(i)
+    if self.owner = nil then return
+    self.owner := nil
+    self.Tell(2)
+    if self.data.icon != nil then DestroyIcon(self.data.icon)
+    self.data.icon := nil
+
+var _trays: array of TWin32Tray
+var _trayId: Int
+
+func NewNativeTray(owner: TTrayOwner; tip: String; p: TPixels): TNativeTray
+  ref _trays, _trayId, _wakeWindow
+  var x := new TWin32Tray()
+  x.owner := owner
+  _trayId += 1
+  x.data.hwnd    := _wakeWindow
+  x.data.id      := UInt32(_trayId)
+  x.data.message := WM_TRAY
+  x.data.flags   := 7 // it has a message, an icon and a tip
+  x.data.icon    := x.IconOf(p)
+  PutText(tip, addr(x.data.tip[0]), 128)
+  x.there := x.Tell(0)
+  _trays.Append(x)
+  return x
+
+func TrayEvent(id, what: Int)
+  ref _trays
+  var button: EButton
+  if what = WM_LBUTTONUP then   button := EButton.Left
+  elif what = WM_RBUTTONUP then button := EButton.Right
+  elif what = WM_MBUTTONUP then button := EButton.Middle
+  else return
+  var p: TWinPoint
+  GetCursorPos(addr(p))
+  for var t in _trays do
+    if Int(t.data.id) = id then
+      t.owner.NativeTray(button, Double(p.x), Double(p.y))
+      return
+
 func Step()
   ref NativeStep
   if NativeStep != nil then NativeStep()
@@ -1390,6 +1542,9 @@ func WindowProc(hwnd: Pointer; msg: UInt32; wp: PtrUInt; lp: PtrInt): PtrInt
   if (msg = WM_WAKE) and (hwnd = _wakeWindow) then
     AtomicStore(_woken, 0)
     if _modal > 0 then Step()
+    return 0
+  if (msg = WM_TRAY) and (hwnd = _wakeWindow) then
+    TrayEvent(Int(wp), Int(lp and $FFFF))
     return 0
   var w: TWin32Window
   for var x in _windows do
@@ -1525,7 +1680,8 @@ func NativeOpen()
   AtomicStore(_woken, 0)
 
 func NativeClose()
-  ref _instance, _wakeWindow, _className, _windows, _setContext, _oldContext
+  ref _instance, _wakeWindow, _className, _windows, _setContext, _oldContext, _trays
+  while _trays.Len() > 0 do _trays[0].Close()
   while _windows.Len() > 0 do _windows[0].Close()
   if _wakeWindow = nil then return
   DestroyWindow(_wakeWindow)

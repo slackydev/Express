@@ -9,6 +9,7 @@ interface
 import 'system/ui/base.xpr' as *
 
 func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double; style: TWindowStyle): TNativeWindow
+func NewNativeTray(owner: TTrayOwner; tip: String; p: TPixels): TNativeTray
 func NewPixels(w, h: Int): TPixels
 // an image file, and the other way: kind is 'png' or 'jpeg'
 func NativeDecode(bytes: String): TPixels
@@ -98,6 +99,8 @@ func XCreatePixmapCursor(d: Pointer; source, mask: Int; fore, back: Pointer; x, 
 // (libcairo needs it too, so it is there)
 @native('libXext.so.6::XShapeCombineRectangles')
 func XShapeCombineRectangles(d: Pointer; w: Int; kind, x, y: Int32; rects: Pointer; count, op, ordering: Int32); cdecl
+@native('libX11.so.6::XWithdrawWindow')
+func XWithdrawWindow(d: Pointer; w: Int; screen: Int32): Int32; cdecl
 @native('libX11.so.6::XDestroyWindow')
 func XDestroyWindow(d: Pointer; w: Int): Int32; cdecl
 @native('libX11.so.6::XSetWindowBackgroundPixmap')
@@ -674,6 +677,7 @@ const CURSOR_SHAPES: array of Int = [68, 60, 152, 34, 52, 150, 108, 116, 14, 12,
 var _cursors: array[0..10] of PtrUInt // made when they are first used, for this display
 
 type TXWindow = class(TNativeWindow)
+  var wasShown: Bool
   var owner: TWindowOwner
   var id: Int
   var surface, back: Pointer  // of the window, and what it shows: painted there first
@@ -724,6 +728,16 @@ type TXWindow = class(TNativeWindow)
   func Show()
     ref _display
     XMapWindow(_display, self.id)
+    if self.wasShown then // it comes back: in front of the others
+      XRaiseWindow(_display, self.id)
+      self.Tell('_NET_ACTIVE_WINDOW', 1, 0, 0, 0)
+    self.wasShown := True
+    XFlush(_display)
+
+  @override
+  func Hide()
+    ref _display
+    XWithdrawWindow(_display, self.id, XDefaultScreen(_display))
     XFlush(_display)
 
   @override
@@ -1227,7 +1241,7 @@ func DragMessage(x: TXWindow; m: PXMessage)
     e.Files := FilesOf(text)
     x.owner.NativeInput(e)
 
-func Handle(event: Pointer)
+func HandleWindow(event: Pointer)
   ref _windows, _deleteWindow, _display
   if PXEvent(event)^.kind = 30 then
     GiveCopied(PXSelRequest(event))
@@ -1272,6 +1286,120 @@ func Handle(event: Pointer)
         XRaiseWindow(_display, x.id)
         XFlush(_display)
 
+// -- the icon beside the clock ------------------------------------------------------
+// By XEmbed: the desktop puts a small window of ours into its bar. KDE, Xfce, Cinnamon,
+// MATE and small panels have it, GNOME only with an extension
+
+@native('libX11.so.6::XSetWindowBackgroundPixmap')
+func XSetWindowBackgroundPixmap(d: Pointer; w, pixmap: Int): Int32; cdecl
+@native('libX11.so.6::XClearWindow')
+func XClearWindow(d: Pointer; w: Int): Int32; cdecl
+
+type TXTray = class(TNativeTray)
+  var id: Int
+  var owner: TTrayOwner
+  var size: Int
+  var pixels: TPixels
+  var docked: Bool
+
+  @override
+  func Shown(): Bool
+    return self.docked
+
+  // asks for its place. Again when a bar comes that was not there
+  func Dock()
+    ref _display
+    var bar := Int(XGetSelectionOwner(_display, PtrUInt(Atom('_NET_SYSTEM_TRAY_S' + XDefaultScreen(_display).ToStr()))))
+    self.docked := bar != 0
+    if bar = 0 then return
+    var info: array[0..1] of Int // XEMBED: its version, and that it is to be seen
+    info[1] := 1
+    XChangeProperty(_display, self.id, Atom('_XEMBED_INFO'), Atom('_XEMBED_INFO'), 32, 0, addr(info[0]), 2)
+    var m: array of Int
+    m.SetLen(32)
+    var p := PXMessage(Pointer(addr(m[0])))
+    p^.kind   := ClientMessage
+    p^.window := bar
+    p^.name   := Atom('_NET_SYSTEM_TRAY_OPCODE')
+    p^.format := 32
+    var data: ^Int := Pointer(addr(p^.first))
+    data := data + 2 * SizeOf(Int) // a time, and 0: take this one
+    data^ := self.id
+    XSendEvent(_display, PtrUInt(bar), 0, 0, addr(m[0]))
+    XFlush(_display)
+
+  func Draw()
+    ref _display
+    XClearWindow(_display, self.id) // what is behind it is that of the bar
+    if self.pixels = nil then return
+    var s := cairo_xlib_surface_create(_display, self.id, XDefaultVisual(_display, XDefaultScreen(_display)), Int32(self.size), Int32(self.size))
+    var c := cairo_create(s)
+    var part := Double(self.size) / Max(self.pixels.Width, self.pixels.Height)
+    cairo_scale(c, part, part)
+    cairo_set_source_surface(c, TCairoPixels(self.pixels).target, 0, 0)
+    cairo_paint(c)
+    cairo_destroy(c)
+    cairo_surface_destroy(s)
+    XFlush(_display)
+
+  @override
+  func SetImage(p: TPixels)
+    self.pixels := p
+    self.Draw()
+
+  @override
+  func SetTip(s: String)
+    ref _display, _netName, _utf8
+    XChangeProperty(_display, self.id, _netName, _utf8, 8, 0, Pointer(s), Int32(s.Len()))
+
+  @override
+  func Close()
+    ref _display, _trays
+    for(var i := _trays.High(); i >= 0; i -= 1) do
+      if Pointer(_trays[i]) = Pointer(self) then _trays.Delete(i)
+    if (self.id != 0) and (_display != nil) then XDestroyWindow(_display, self.id)
+    self.id    := 0
+    self.owner := nil
+
+  func Event(event: Pointer)
+    ref _display
+    var p := PXEvent(event)
+    switch p^.kind of
+      case Expose: self.Draw()
+      case ConfigureNotify:
+        var c := PXConfigure(event)^
+        self.size := Max(8, Min(c.w, c.h))
+        self.Draw()
+      case ButtonRelease:
+        var b := PXInput(event)
+        var button := if(b^.code = 1) EButton.Left else if(b^.code = 3) EButton.Right else EButton.Middle
+        if b^.code <= 3 then self.owner.NativeTray(button, Double(b^.rootX), Double(b^.rootY))
+
+var _trays: array of TXTray
+
+func NewNativeTray(owner: TTrayOwner; tip: String; p: TPixels): TNativeTray
+  ref _display, _trays
+  var x := new TXTray()
+  x.owner := owner
+  x.size  := 22
+  x.id    := XCreateSimpleWindow(_display, XDefaultRootWindow(_display), 0, 0, 22, 22, 0, 0, 0)
+  XSetWindowBackgroundPixmap(_display, x.id, 1) // that of the window around it
+  XSelectInput(_display, x.id, EVENTS)
+  x.pixels := p
+  _trays.Append(x)
+  x.SetTip(tip)
+  x.Dock()
+  return x
+
+func Handle(event: Pointer)
+  ref _trays
+  var p := PXEvent(event)
+  for var t in _trays do
+    if t.id = p^.window then
+      t.Event(event)
+      return
+  HandleWindow(event)
+
 // -- the loop -----------------------------------------------------------------
 
 func NativeOpen()
@@ -1293,8 +1421,9 @@ func NativeOpen()
     _im := XOpenIM(_display, nil, nil, nil)
 
 func NativeClose()
-  ref _display, _im, _windows, _copyWindow
+  ref _display, _im, _windows, _copyWindow, _trays
   if _display = nil then return
+  while _trays.Len() > 0 do _trays[0].Close()
   while _windows.Len() > 0 do _windows[0].Close()
   _copyWindow := 0
   if _im != nil then XCloseIM(_im)

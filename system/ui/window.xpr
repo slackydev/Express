@@ -153,6 +153,18 @@ type
       if IsUIThread() then self.Shut()
       elif self.IsOpen then self.Post(addr(self.Shut))
 
+    // Takes it off the screen without closing it, such as for a program that goes on
+    // beside the clock (see TrayIcon). Show brings it back, in front of the others
+    func Hide()
+      self.Post(lambda()
+        if self.FNative != nil then self.FNative.Hide())
+
+    func Show()
+      self.Post(lambda()
+        if self.FNative = nil then return
+        self.FNative.Show()
+        self.Repaint())
+
     // As the user does it with the button of its frame: OnClose can say no
     func AskToClose()
       self.Post(addr(self.NativeClose))
@@ -570,6 +582,10 @@ func SyncUI(job: TUIJob)
 func PostUI(job: TUIJob)
 // Runs it here, and an exception goes to OnUnhandled
 func GuardUI(job: TUIJob)
+// Runs it as soon as the loop of the windows runs, which can be now
+func OnLoop(job: TUIJob)
+// The loop runs: there is a display to ask for something
+func IsLooping(): Bool
 // May this thread touch what is in the windows? The UI thread, or any if there is none
 func MayTouchUI(): Bool
 // Tells all windows that the theme is another one
@@ -736,6 +752,20 @@ func RemoveWindow(w: TWindow)
   _shut.Append(w)
   for(var i := _windows.High(); i >= 0; i -= 1) do
     if Pointer(_windows[i]) = Pointer(w) then _windows.Delete(i)
+
+var _starters: array of TUIJob // for when it begins
+
+func IsLooping(): Bool
+  ref _looping
+  return _looping
+
+func OnLoop(job: TUIJob)
+  ref _looping, _starters
+  LockUI()
+  var now := _looping
+  if not now then _starters.Append(job)
+  UnlockUI()
+  if now then SyncUI(job)
 
 func NeedLoop()
   ref _looping
@@ -930,13 +960,18 @@ func RunLoop(first: TWindow; started: TCall)
   var open := False
   try
     RunOnMainThread(lambda()
-      ref _thread, _looping, _windows, _frame
+      ref _thread, _looping, _windows, _frame, _starters
       _thread := GetThreadID()
       _frame  := 0
       NativeOpen()
-      _looping   := True
+      LockUI()
+      _looping := True
+      var starters := _starters
+      _starters := []
+      UnlockUI()
       NativeStep := lambda()
         Work()
+      for var f in starters do GuardUI(f)
       first.Open()
       open := True
       if started = nil then

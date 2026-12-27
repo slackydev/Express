@@ -183,6 +183,10 @@ type
     @virtual
     func Show()
       pass
+    // still open, but not on the screen. Show brings it back
+    @virtual
+    func Hide()
+      pass
     @virtual
     func Close()
       pass
@@ -225,6 +229,32 @@ type
     // has the owner paint this area, in pixels, before it returns
     @virtual
     func Paint(x, y, w, h: Double)
+      pass
+
+  // An icon beside the clock
+  TNativeTray = class
+    // False: this desktop has no place for it
+    @virtual
+    func Shown(): Bool
+      return False
+    @virtual
+    func SetImage(p: TPixels)
+      pass
+    @virtual
+    func SetTip(s: String)
+      pass
+    // a message from the program, outside of its windows
+    @virtual
+    func Message(title, text: String)
+      pass
+    @virtual
+    func Close()
+      pass
+
+  TTrayOwner = class
+    // it was clicked. x and y are pixels of the screen
+    @virtual
+    func NativeTray(button: EButton; x, y: Double)
       pass
 
   // Who a native window reports to
