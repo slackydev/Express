@@ -82,6 +82,8 @@ type
     procedure EmitMem(Reg, Base: EReg; Offset: Int32);
 
     procedure Enc(Pre: Byte; W: Boolean; const Opc: array of Byte; Mode, Reg, RM: Byte; Offset: Int64);
+    procedure EncMem(Pre: Byte; W: Boolean; const Opc: array of Byte; Reg, Base: Byte; Offset: Int64);
+    function  EncRip(Pre: Byte; W: Boolean; const Opc: array of Byte; Reg: Byte): PInt32;
     function  RexIndexed(W: Boolean; Reg: Byte; BaseReg, IndexReg: EReg): Byte;
 
     procedure RET;
@@ -436,6 +438,35 @@ begin
   if Mode = 3 then Exit;
   if (RM and 7) = 4 then WriteBytes([$24]);
   if Mode = 2 then WriteBytes(@Offset, 4);
+end;
+
+// [Base + Offset] with the shortest offset that will do
+procedure TJitEmitter.EncMem(Pre: Byte; W: Boolean; const Opc: array of Byte; Reg, Base: Byte; Offset: Int64);
+begin
+  if Offset = 0 then
+    Enc(Pre, W, Opc, 0, Reg, Base, 0)
+  else if (Offset >= -128) and (Offset <= 127) then
+  begin
+    Enc(Pre, W, Opc, 1, Reg, Base, 0);
+    WriteBytes([Byte(Offset)]);
+  end else
+    Enc(Pre, W, Opc, 2, Reg, Base, Offset);
+end;
+
+// [rip + offset]: returns where to put the offset, which counts from right
+// behind itself
+function TJitEmitter.EncRip(Pre: Byte; W: Boolean; const Opc: array of Byte; Reg: Byte): PInt32;
+var rex: Byte;
+begin
+  if Pre <> 0 then WriteBytes([Pre]);
+  rex := $40;
+  if W then rex := rex or $08;
+  if Reg >= 8 then rex := rex or $04;
+  if rex <> $40 then WriteBytes([rex]);
+  WriteBytes(Opc);
+  WriteBytes([((Reg and 7) shl 3) or 5]);
+  Result := PInt32(p);
+  WriteBytes([0, 0, 0, 0]);
 end;
 
 // The REX prefix of an instruction with an operand of EmitIndexed's

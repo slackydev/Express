@@ -205,6 +205,16 @@ its own, and a change in one compiles all of them again.
 A unit that can't be kept in a file is compiled from source each time, and so are
 the units that import it. `UnitCache.Problems` lists them.
 
+#### Executables
+
+`main --build=hello hello.xpr` makes an executable of a script, for 64-bit Linux or
+Windows: the one it runs on. It is native code all through, with no interpreter in
+it, and needs no other file. Compile `compiler/backends/native_x64/xprstub.lpi` once
+before; that is the runtime each executable starts with.
+
+Scripts that start threads, call a library or give a function to one can not be
+built yet: the compiler says so, and where.
+
 #### Exported units
 
 `main --export=<dir> mylib.xpr`, or `ExportUnit` of `TExpress` in a host, writes

@@ -17,6 +17,10 @@ uses
   xpr.MainThread,
   xpr.nativebench,
   xpr.PascalTokenizer,
+  xpr.Intermediate,
+  {$IFDEF CPUX86_64}
+  xpr.Native.Build,
+  {$ENDIF}
   xpr.Bytecode
   {$IFDEF WINDOWS}
   ,Windows  // UTF-8
@@ -32,6 +36,8 @@ var
   UnitCacheDir: string = '';
   // write the unit there instead of running a script (--export=<dir>)
   ExportDir: string = '';
+  // make this executable of the script instead of running it (--build=<file>)
+  BuildFile: string = '';
 
   MemTracking: record
     Enabled: Boolean;
@@ -82,6 +88,7 @@ begin
   Script.Context.LibrarySearchPaths.Add('compiler/backends/vm');
   Script.Context.LibrarySearchPaths.Add('compiler/backends/vm/includes');
   Script.Context.LibrarySearchPaths.Add('compiler/backends/x64');
+  Script.Context.LibrarySearchPaths.Add('compiler/backends/native_x64');
 end;
 
 procedure RunScript(const AFileName: string);
@@ -173,6 +180,35 @@ begin
   Script.Free;
 end;
 
+procedure BuildScript();
+{$IFDEF CPUX86_64}
+var
+  Script: TExpress;
+  IR: TIntermediateCode;
+begin
+  Script := TExpress.Create;
+  try
+    AddSearchPaths(Script);
+    Script.CompileFileToIR(ScriptArg);
+    IR := Script.IR;
+    BuildExecutable(IR, FindStub(), BuildFile);
+    WriteLn('Built ', BuildFile);
+  except
+    on E: Exception do
+    begin
+      WriteLn('Cannot build: ', E.Message);
+      ExitCode := 1;
+    end;
+  end;
+  Script.Free;
+end;
+{$ELSE}
+begin
+  WriteLn('Cannot build: this needs the 64-bit x86 version');
+  ExitCode := 1;
+end;
+{$ENDIF}
+
 procedure RunPascalScript();
 var
   Script: TExpress;
@@ -254,6 +290,9 @@ begin
   WriteLn('  --export=<dir>');
   WriteLn('             write the unit given in place of a script to <dir>, as one .xpu');
   WriteLn('             file that programs can import without its source');
+  WriteLn('  --build=<file>');
+  WriteLn('             make an executable of the script: a console program so far, without');
+  WriteLn('             threads, callbacks and calls of libraries');
   WriteLn('  -p         run as the Pascal test (default script tests/pascal-test.pas)');
   WriteLn('  -q         only show what the script writes, without waiting for Enter at the end');
   WriteLn('  -h         this text');
@@ -287,6 +326,8 @@ begin
       UnitCacheDir := Copy(Arg, Length('--unit-cache=') + 1, MaxInt)
     else if Arg.StartsWith('--export=') then
       ExportDir := Copy(Arg, Length('--export=') + 1, MaxInt)
+    else if Arg.StartsWith('--build=') then
+      BuildFile := Copy(Arg, Length('--build=') + 1, MaxInt)
     else if Arg.StartsWith('-Fu') then
       AddSearchPathList(Copy(Arg, 4, MaxInt))
     else if Arg.StartsWith('-u') then
@@ -370,6 +411,8 @@ procedure Work();
 begin
   if ExportDir <> '' then
     ExportUnit()
+  else if (BuildFile <> '') and (ScriptArg <> '') then
+    BuildScript()
   else if QuietMode and (ScriptArg <> '') then
     RunQuiet()
   else if PascalMode then

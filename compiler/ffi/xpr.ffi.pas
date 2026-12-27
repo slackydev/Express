@@ -54,6 +54,7 @@ uses
   {$IFDEF WINDOWS}Windows,{$ELSE}dynlibs,{$ENDIF}
   xpr.Types,
   xpr.Bytecode,
+  xpr.Objects,
   xpr.Interpreter,
   xpr.Vartypes,
   xpr.libffi,

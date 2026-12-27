@@ -28,10 +28,13 @@ procedure ImportExternalMethods(ctx: TCompilerContext);
 procedure ImportSystemModules(ctx: TCompilerContext);
 procedure ImportPascalCompatModules(ctx: TCompilerContext; const ForUnit: string = '');
 
+// The name of a native routine or variable of this unit, '' if it is not one
+function NativeNameOf(P: Pointer): string;
+
 implementation
 
 uses 
-  xpr.Tree, xpr.Utils, xpr.Errors, xpr.Tokenizer, Math, xpr.Interpreter, xpr.Bytecode,
+  xpr.Tree, xpr.Utils, xpr.Errors, xpr.Tokenizer, Math, xpr.Objects, xpr.Interpreter, xpr.Bytecode,
   xpr.Vartypes,
   xpr.Parser,
   xpr.ffi, xpr.Cycles, xpr.Waiting, xpr.MainThread,
@@ -41,9 +44,109 @@ uses
 const
   SystemDocPos:TDocPos = (Document:'__system__'; Line:0; Column:0);
 
+// What the natives need to know about the program that calls them
+function ProgramClasses(): PVMTList;
+var Interp, BC: Pointer;
+begin
+  Result := nil;
+  XprGetCurrentContext(Interp, BC);
+  if BC <> nil then Result := @PBytecode(BC)^.ClassVMTs;
+end;
+
+procedure WriteProgramText(const Text: string);
+var
+  Current, BC: Pointer;
+  Interp: ^TInterpreter;
+begin
+  XprGetCurrentContext(Current, BC);
+  Interp := Current;
+  Interp^.WriteOutput(Text, False);
+end;
+
 {$I xpr.inc.import.system.inc}
 {$I xpr.inc.import.sort.inc}
 {$I xpr.inc.import.atomic.inc}
+{$I xpr.inc.import.names.inc}
+
+function NativeNameOf(P: Pointer): string;
+var i: Int32;
+begin
+  for i := 0 to High(NATIVES) do
+    if NATIVES[i].Ptr = P then Exit(NATIVES[i].Name);
+  Result := '';
+end;
+
+procedure ImportAtomics(ctx: TCompilerContext);
+var
+  Decls: string;
+  Bindings: array of TNativeBinding;
+
+  // FPC's five for a type
+  procedure AddInterlocked(const Suffix, T: string; IncFunc, DecFunc, ExchangeFunc, AddFunc, CompareFunc: Pointer);
+
+    procedure Add(const Name, Args: string; ArgCount: Int32; Func: Pointer);
+    var
+      Types: XTypeArray;
+      i: Int32;
+    begin
+      Decls := Decls + 'func ' + Name + Suffix + '(ref target: ' + T + Args + '): ' + T + LineEnding;
+      SetLength(Types, ArgCount);
+      for i := 0 to High(Types) do Types[i] := ctx.GetType(T);
+      SetLength(Bindings, Length(Bindings) + 1);
+      Bindings[High(Bindings)] := BindOverload(Name + Suffix, Func, Types);
+    end;
+
+  begin
+    Add('InterlockedIncrement',       '', 1, IncFunc);
+    Add('InterlockedDecrement',       '', 1, DecFunc);
+    Add('InterlockedExchange',        '; source: ' + T, 2, ExchangeFunc);
+    Add('InterlockedExchangeAdd',     '; source: ' + T, 2, AddFunc);
+    Add('InterlockedCompareExchange', '; newValue, comperand: ' + T, 3, CompareFunc);
+  end;
+
+  procedure AddInterlocked32(const T: string);
+  begin
+    AddInterlocked('', T, @_InterlockedIncrement32, @_InterlockedDecrement32, @_InterlockedExchange32,
+      @_InterlockedExchangeAdd32, @_InterlockedCompareExchange32);
+  end;
+
+  procedure AddInterlocked64(const Suffix, T: string);
+  begin
+    AddInterlocked(Suffix, T, @_InterlockedIncrement64, @_InterlockedDecrement64, @_InterlockedExchange64,
+      @_InterlockedExchangeAdd64, @_InterlockedCompareExchange64);
+  end;
+
+begin
+  Decls    := '';
+  Bindings := nil;
+  AddInterlocked32('Int32');
+  AddInterlocked32('UInt32');
+  AddInterlocked64('64', 'Int64');
+  AddInterlocked64('64', 'UInt64');
+  {$IFDEF CPU64}
+  AddInterlocked64('', 'Pointer');
+  {$ELSE}
+  AddInterlocked32('Pointer');
+  {$ENDIF}
+  ctx.ParseNativeDecls(Decls, Bindings);
+
+  ctx.ParseNativeDecls(
+    'func __atomic_load(p, res: Pointer; size: Int)'                         + LineEnding +
+    'func __atomic_exchange(p, value, res: Pointer; size: Int)'              + LineEnding +
+    'func __atomic_cas(p, expected, value: Pointer; size: Int): Bool'        + LineEnding +
+    'func AtomicAdd(ref x: Int32; n: Int32): Int32'                          + LineEnding +
+    'func AtomicAdd(ref x: UInt32; n: UInt32): UInt32'                       + LineEnding +
+    'func AtomicAdd(ref x: Int64; n: Int64): Int64'                          + LineEnding +
+    'func AtomicAdd(ref x: UInt64; n: UInt64): UInt64'                       + LineEnding,
+    [Bind('__atomic_load',     @_AtomicLoad),
+     Bind('__atomic_exchange', @_AtomicExchange),
+     Bind('__atomic_cas',      @_AtomicCAS),
+     BindOverload('AtomicAdd', @_AtomicAdd32, [ctx.GetType('Int32'),  ctx.GetType('Int32')]),
+     BindOverload('AtomicAdd', @_AtomicAdd32, [ctx.GetType('UInt32'), ctx.GetType('UInt32')]),
+     BindOverload('AtomicAdd', @_AtomicAdd64, [ctx.GetType('Int64'),  ctx.GetType('Int64')]),
+     BindOverload('AtomicAdd', @_AtomicAdd64, [ctx.GetType('UInt64'), ctx.GetType('UInt64')])]
+  );
+end;
 
 procedure ImportExternalMethods(ctx: TCompilerContext);
 var
