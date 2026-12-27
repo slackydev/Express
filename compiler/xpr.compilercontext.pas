@@ -6708,11 +6708,13 @@ begin
         // (in Pascal a type has what it declares, not Express's s.Default and s.Pop)
         found := Self.ResolveMethod(Name, [], typ, nil, [], DocPos, nil, False,
                                     FSettings.PascalInts and IsIntrinsicName(Name)) <> NullVar
-      // Pascal: what a with subject has hides the variables around it
-      else if FSettings.PascalInts and (not WithStack.Data[i].Implicit) and (typ is XType_Class) then
+      // Pascal: what a with subject has hides the variables around it, and what
+      // Self has, inherited or not, the variables and routines outside the class
+      else if FSettings.PascalInts and (typ is XType_Class) then
       begin
         M := Self.ResolveMethod(Name, [], typ, nil, [], DocPos);
-        found := (M.VarType is XType_Method) and (XType_Method(M.VarType).AccessStyle = mtRead) and
+        found := (M.VarType is XType_Method) and
+                 (WithStack.Data[i].Implicit or (XType_Method(M.VarType).AccessStyle = mtRead)) and
                  (Length(XType_Method(M.VarType).Params) > 0) and (XType_Method(M.VarType).Params[0] is XType_Class);
       end;
     end;
