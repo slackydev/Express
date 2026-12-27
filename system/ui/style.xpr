@@ -1025,6 +1025,8 @@ tab         { pad: 7 13; color: muted; font: 13 400; wrap: false; back: none; bo
 tab:hover   { back: fade(text, 5%); }
 tab:selected { color: text; back: code; border-top: 2 accent; }
 .panel-tabs { back: panel; }
+pop-button  { width: 26; color: muted; back: mix(bg, panel, 45%); }
+pop-button:hover { color: text; back: fade(text, 10%); }
 .panel-tabs tab { pad: 6 11; font: 12 500; }
 .panel-tabs tab:selected { back: panel; border-top: 2 transparent; }
 drop-mark   { back: fade(accent, 25%); border: 2 accent; radius: 4; }

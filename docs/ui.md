@@ -279,7 +279,10 @@ output.Post('Ready', 'comment')          // from any thread
 ```
 
 The user drags a panel by its tab to another side, onto other tabs, or out of the window, where it becomes a window of
-its own. `Remember` keeps it in a file for the next start. `dock.IsShown('Output') := False` hides a panel.
+its own. The button at the end of the tabs does that too, or `dock.PopOut('Output')`, and in that window it brings the panel
+back to where it was, as closing the window does. `Remember` keeps it all in a file for the next start.
+`dock.IsShown['Output'] := False` hides a panel.
+`Tabs().Detachable()` has the same button for pages: the tab stays, and the page comes back when its window is closed.
 `Split([a, b])` is only the bar between two controls.
 
 ## Files

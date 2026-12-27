@@ -942,6 +942,7 @@ type
     private var FMotions: array of TMotion
     var Popups: array of TPopup          // that are open, the last one is on top
     var Commands: array of TCommand      // of the menus of the window, for their keys
+    var OnFront: TUIJob                  // the user goes on in this window
     var Owner: Pointer                   // the TStage whose popup this window is, not counted
     private var FOuts: array of TWindow  // the popups that are windows of their own
     private var FCommandNumber: Int
@@ -1527,6 +1528,7 @@ type
           self.Changed() // the scale can be another one too
         case EEvent.Blur, EEvent.Focus:
           self.FAway := e.Kind = EEvent.Blur
+          if not self.FAway and (self.OnFront != nil) then GuardUI(self.OnFront)
           if self.FAway then
             self.Release()
             self.HideTip()
