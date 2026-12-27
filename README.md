@@ -191,6 +191,20 @@ In Pascal it is `System.FormatFloat(..)`. A module imported `as system` adds
 names, and takes none away. The compiler's own code uses these names too, so
 what a script declares does not change how `Format`, `Sort` or `+=` work.
 
+#### A unit for every file
+
+A host can have one unit that all source files a program imports see without asking, in either
+language, as if their first line was `uses mylib`:
+
+```pascal
+Script.Context.LibrarySearchPaths.Add('mylib/');
+Script.Context.ImplicitUnit := 'mylib';
+```
+
+The program itself does not get it: it has to say `uses mylib` (Express has `uses` too). An
+`import 'mylib.pas'` there would be a second copy of the unit. The unit, all that it imports, and
+Express's own units do not get it either.
+
 #### Compiled units
 
 `main --unit-cache=<dir> script.xpr`, or `UnitCacheDir` of `TExpress` in a host,

@@ -372,6 +372,9 @@ begin
   ctx.FSettings.LapeMode := False;
   Parser := TPascalParser.Create(Tokenizer, ctx);
   try
+    // (TCompilerContext.ImplicitUnit)
+    if ctx.ImplicitName() <> '' then
+      Insert(ctx.ImplicitName(), Parser.FUsedUnits, Length(Parser.FUsedUnits));
     Result := Parser.ParseProgram();
     Parser.KeepSource(Result, OldSettings);
   finally

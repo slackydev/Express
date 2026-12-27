@@ -17,6 +17,7 @@ uses
 var
   Folder, CacheDir, Shipped: string;
   Failed: Int32;
+  Implicit: string = ''; // the ImplicitUnit of the programs
 
 procedure Write(const FileName: string; const Lines: array of string);
 var
@@ -69,6 +70,7 @@ begin
       end;
       Script.Context.LibrarySearchPaths.Add('../../');
       Script.Context.LibrarySearchPaths.Add(Shipped);
+      Script.Context.ImplicitUnit := Implicit;
       Script.UnitCacheDir := CacheDir;
       Script.Compile(Code, Folder + 'program.xpr', Language);
       Script.Run();
@@ -880,6 +882,75 @@ begin
   DeleteFile(Folder + 'shapes.xpr');
 end;
 
+// A unit of the host's that all imported files use without asking
+procedure TestImplicit();
+const
+  MAIN: array[0..5] of string = (
+    'uses hostlib',
+    'import ''helper.pas'' as *',
+    'import ''helperunit.pas'' as H',
+    'import ''helper2.xpr'' as X',
+    'var a: TPoints := [Pt(1), Pt(5)]',
+    'var Result := Middle(a) * 1000 + H::First(a) * 100 + X::Last(a) * 10 + Started');
+  NAMELESS: array[0..1] of string = (
+    'import ''helper3.xpr'' as *',
+    'var Result := Three()');
+begin
+  Write('hostlib.pas', [
+    'unit hostlib;',
+    'interface',
+    'uses hostpart;', // which does not get the unit that uses it
+    'type TPt = record X: Integer; end; TPoints = array of TPt;',
+    'var Started: Integer;',
+    'function Pt(x: Integer): TPt;',
+    'implementation',
+    'function Pt(x: Integer): TPt; begin Result.X := x * One(); end;',
+    'initialization',
+    '  Started := Started + 1;',
+    'end.']);
+  Write('hostpart.pas', [
+    'unit hostpart;',
+    'interface',
+    'function One: Integer;',
+    'implementation',
+    'function One: Integer; begin Result := 1; end;',
+    'end.']);
+  Write('helper.pas', [
+    'function Middle(p: TPoints): Integer;',
+    'begin',
+    '  Result := (p[0].X + hostlib.Pt(p[1].X).X) div 2;',
+    'end;']);
+  Write('helperunit.pas', [
+    'unit helperunit;',
+    'interface',
+    'uses SysUtils;',
+    'function First(p: TPoints): Integer;',
+    'implementation',
+    'function First(p: TPoints): Integer; begin Result := p[0].X; end;',
+    'end.']);
+  Write('helper2.xpr', [
+    'func Last(p: TPoints): Int => p[p.High()].X']);
+  Write('helper3.xpr', [
+    'func Three(): Int => Pt(3).X']);
+  Implicit := 'hostlib';
+  Run('files that use a unit of the host''s',  MAIN, '3151', 11, 11);
+  Run('and are read from their files',         MAIN, '3151', 0, 11);
+  Run('one that no program names',             NAMELESS, '3', 1, 8);
+  Implicit := '';
+  Run('and without it they do not have it',    NAMELESS,
+      Folder + 'helper3.xpr:1:22: error: Function `Pt` is not defined' + LineEnding +
+      '  1 | func Three(): Int => Pt(3).X' + LineEnding +
+      '    |                      ^~', 0, 0);
+  Implicit := 'nothere';
+  Run('one that is not there',                 NAMELESS,
+      Folder + 'helper3.xpr:1:1: error: Cannot find unit file: `nothere`' + LineEnding +
+      '  1 | func Three(): Int => Pt(3).X' + LineEnding +
+      '    | ^~~~', 0, 0);
+  Implicit := '';
+  Clear(Folder);
+  Clear(CacheDir);
+end;
+
 procedure TestSamePath();
 const
   MAIN: array[0..3] of string = (
@@ -1019,6 +1090,7 @@ begin
     TestSameCode();
     TestSameName();
     TestSamePath();
+    TestImplicit();
     TestDistinct();
     TestNeedsPascal();
     TestImports();
