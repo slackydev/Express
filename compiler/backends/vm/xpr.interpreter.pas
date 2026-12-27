@@ -30,6 +30,7 @@ interface
 uses
   SysUtils,
   xpr.Types,
+  xpr.Objects,
   xpr.Bytecode,
   xpr.Intermediate,
   xpr.BytecodeEmitter,
@@ -57,17 +58,6 @@ const
   VM_SOFT_STOP = 2;   // External termination requested; unwinding memory cleanups only
   VM_PAUSED    = 4;   // Told to wait: see PauseRequested
   VM_HALTED    = 255; // Execution has completely finished, or fatally crashed
-
-type
-  // Raised by a native (Halt) to stop the script: the VM unwinds as for a soft
-  // stop, running finally blocks and cleanups but no except handlers.
-  EXprHalt = class(Exception);
-
-  // Errors the VM raises itself, so they reach the script as the right class
-  EXprInvalidCast    = class(RuntimeError);  // EInvalidCast
-  EXprNilCall        = class(RuntimeError);  // EAccessViolation
-  EXprAbstractCall   = class(RuntimeError);  // EAbstractError
-  EXprStackOverflow  = class(RuntimeError);  // EStackOverflow
 
 type
   TByteArray = array of Byte;
@@ -364,7 +354,6 @@ type
     procedure PushTryFrame(pc: PBytecodeInstruction);
     function EnterCall(pc: PBytecodeInstruction; var BC: TBytecode): PBytecodeInstruction;
     procedure RaiseNotImplemented(pc: PBytecodeInstruction);
-    function IsA(const ClassVMTs: TVMTList; CurrentID, TargetID: Int32): Boolean; inline;
     function ClassIDOf(const ClassVMTs: TVMTList; Obj: Pointer): Int32;
     procedure DynCastOpcode(const ClassVMTs: TVMTList; const pc: PBytecodeInstruction);
     function GetVirtualMethod(const ClassVMTs: TVMTList; SelfPtr: Pointer; MethodIndex: Int32): PtrInt;
@@ -396,7 +385,6 @@ type
     // At a jump back with RunCode not VM_RUNNING: waits out a pause, False if
     // that was all
     function MustStop(): Boolean;
-    function NewObject(var BC: TBytecode; ClassID, Size: SizeInt): Pointer;
     procedure NewClassOpcode(pc: PBytecodeInstruction; var bc: TBytecode);
     procedure TransferArgsFromInterp(var Src: TInterpreter; var BC: TBytecode; ArgCount: Int32; var Held: TThreadHeldArgs);
     function CreateFFICallback(pc: PBytecodeInstruction; Lambda, CallbackType: Pointer): Pointer;
@@ -405,22 +393,9 @@ type
 
 
 
-threadvar
-  // VMTs of the program running on this thread (set by TInterpreter.Run).
-  GActiveVMTs: ^TVMTList;
-  // The exception that this thread is handling, or nil (Pascal's ExceptObject)
-  GHandledException: Pointer;
-
-// Releases the managed fields of a class instance by its runtime class, so a
-// field declared in a subclass is released even when the object is freed
-// through a variable of a parent type.
-procedure XprFinalizeObject(Obj: Pointer);
-procedure XprReleaseManaged(var P: Pointer; BaseType: EExpressBaseType; const Fields: TManagedFields; Index: Int32);
-
-function XprReleaseObject(Obj: Pointer; Done: Boolean): Pointer;
-function XprFreeBody(Obj: Pointer): PtrInt;
-function XprMarkDestroyed(Obj: Pointer): Boolean;
-function XprFinishDestroyed(Obj: Pointer): Pointer;
+// Ends the script that Interp runs, or the one thread if it is a runner of the
+// host, and wakes what waits in it
+procedure StopAndWake(var Interp: TInterpreter);
 
 implementation
 
@@ -428,6 +403,7 @@ uses
   Math,
   xpr.Utils,
   xpr.Cycles,
+  xpr.Waiting,
   xpr.ffi,
   TypInfo
   {$IFNDEF xpr_DisableJIT},
@@ -480,304 +456,6 @@ const
 {$DEFINE JITMASK_CONSTPTR_0 := (ConstPtr + JIT_CONST0)}
 {$DEFINE JITMASK_CONSTPTR_1 := (ConstPtr + JIT_CONST1)}
 
-
-// =============================================================================
-// Internal FPC memory manager hooks
-// We piggyback heavily on FPCs native refcounting for strings and arrays.
-// It saves us writing a lot of garbage collection logic from scratch.
-// =============================================================================
-
-{$IFDEF EXPRESS}
-// Compiled by Express: no FPC runtime to link against. The values are the
-// running Express's own strings and arrays, so its own assignments keep the
-// counts: a string slot is taken over by a local (released when it ends)
-// or copied into one (counted up), then the local is let go raw.
-procedure fpc_dynarray_incr_ref(p: Pointer);
-begin
-  if (p <> nil) and (PSizeInt(p - 2*SizeOf(SizeInt))^ > 0) then
-    Inc(PSizeInt(p - 2*SizeOf(SizeInt))^);
-end;
-
-procedure fpc_dynarray_decr_ref(var p: Pointer; typeinfo: Pointer);
-begin
-  // an array of the script: its items are released by the script's own code
-  if (p <> nil) and (PSizeInt(p - 2*SizeOf(SizeInt))^ > 0) then
-  begin
-    Dec(PSizeInt(p - 2*SizeOf(SizeInt))^);
-    if PSizeInt(p - 2*SizeOf(SizeInt))^ = 0 then
-      FreeMem(p - 2*SizeOf(SizeInt));
-  end;
-  p := nil;
-end;
-
-procedure fpc_ansistr_incr_ref(s: Pointer);
-var h: AnsiString;
-begin
-  h := PAnsiString(@s)^;  // counted up
-  PPointer(@h)^ := nil;   // and let go without counting down
-end;
-
-procedure fpc_ansistr_decr_ref(var s: Pointer);
-var h: AnsiString;
-begin
-  PPointer(@h)^ := s;     // h owns the reference now, released at the end
-  s := nil;
-end;
-
-procedure fpc_unicodestr_incr_ref(s: Pointer);
-var h: UnicodeString;
-begin
-  h := PUnicodeString(@s)^;
-  PPointer(@h)^ := nil;
-end;
-
-procedure fpc_unicodestr_decr_ref(var s: Pointer);
-var h: UnicodeString;
-begin
-  PPointer(@h)^ := s;
-  s := nil;
-end;
-{$ELSE}
-procedure fpc_dynarray_incr_ref(p: Pointer);
-  [external name 'FPC_DYNARRAY_INCR_REF'];
-
-procedure fpc_dynarray_decr_ref(var p: Pointer; typeinfo: Pointer);
-  [external name 'FPC_DYNARRAY_DECR_REF'];
-
-procedure fpc_ansistr_incr_ref(s: Pointer);
-  [external name 'FPC_ANSISTR_INCR_REF'];
-
-procedure fpc_ansistr_decr_ref(var s: Pointer);
-  [external name 'FPC_ANSISTR_DECR_REF'];
-
-procedure fpc_unicodestr_incr_ref(s: Pointer);
-  [external name 'FPC_UNICODESTR_INCR_REF'];
-
-procedure fpc_unicodestr_decr_ref(var s: Pointer);
-  [external name 'FPC_UNICODESTR_DECR_REF'];
-{$ENDIF}
-
-// Copy-on-write for literals only. Slot is the address of an AnsiString
-// variable. A constant string (a literal from the string table, or a Pascal
-// constant) gets its own copy; any other string, shared or not, is written
-// in place as before.
-procedure UniqueLiteralStr(Slot: Pointer); inline;
-var
-  S: Pointer;
-begin
-  S := PPointer(Slot)^;
-  if (S <> nil) and XprStrIsConst(S) then
-    UniqueString(PAnsiString(Slot)^);
-end;
-
-threadvar
-  GDying:     Pointer; // objects to free, linked through their refcount words
-  GReleasing: Boolean;
-
-// a routine of its own: a threadvar takes a call, which Run stays free of
-procedure NoteHandled(Obj: Pointer);
-begin
-  GHandledException := Obj;
-end;
-
-// Queues an object whose last reference is gone. The + 1 keeps its count from
-// being 0, which a cycle collection would take for garbage.
-procedure QueueDying(Obj: Pointer);
-begin
-  PSizeInt(Obj - 2*SizeOf(SizeInt))^ := SizeInt(GDying) + 1;
-  GDying := Obj;
-end;
-
-function NextDying(): Pointer;
-begin
-  Result := GDying;
-  GDying := Pointer(PSizeInt(Result - 2*SizeOf(SizeInt))^ - 1);
-end;
-
-// Frees an object whose last reference is gone, then those it alone kept.
-// One after the other: a long list would overflow the stack if nested.
-// Used where no script can run, so their Free is not called.
-procedure XprDestroyObject(Obj: Pointer);
-var
-  Last: Pointer;
-begin
-  Last := GDying; // a release further out handles these
-  QueueDying(Obj);
-  if GReleasing then Exit;
-  GReleasing := True;
-  try
-    while GDying <> Last do
-    begin
-      Obj := NextDying();
-      XprFinalizeObject(Obj);
-      FreeMem(Obj - 3*SizeOf(SizeInt));
-    end;
-  finally
-    GReleasing := False;
-  end;
-end;
-
-// Frees the objects that wait, up to one whose Free has to run: that is returned
-function ReleaseDying(): Pointer;
-var Obj: Pointer;
-begin
-  Result := nil;
-  while (GDying <> nil) and (Result = nil) do
-  begin
-    Obj := NextDying();
-    if XprFreeBody(Obj) <> -1 then
-    begin
-      PSizeInt(Obj - 2*SizeOf(SizeInt))^ := 1;
-      Result := Obj;
-    end else
-    begin
-      XprFinalizeObject(Obj);
-      FreeMem(Obj - 3*SizeOf(SizeInt));
-    end;
-  end;
-end;
-
-// The same for a script: stops at an object whose class has a Free, and returns
-// it with its count at 1. The script runs that, then calls again with Done set.
-// (No try..finally, it costs too much here: the next call resets GReleasing.)
-function XprReleaseObject(Obj: Pointer; Done: Boolean): Pointer;
-begin
-  Result := nil;
-  if Done then
-  begin
-    if {$IFDEF CPU64}InterlockedDecrement64(PInt64(Obj - 2*SizeOf(SizeInt))^)
-       {$ELSE}InterlockedDecrement(PLongInt(Obj - 2*SizeOf(SizeInt))^){$ENDIF} > 0 then
-      Obj := nil; // its Free stored it somewhere: it lives on
-  end
-  else if XprFreeBody(Obj) <> -1 then
-    Exit(Obj);
-
-  GReleasing := True;
-  if Obj <> nil then
-  begin
-    XprFinalizeObject(Obj);
-    FreeMem(Obj - 3*SizeOf(SizeInt));
-  end;
-  Result := ReleaseDying();
-  GReleasing := False;
-end;
-
-// In the size word of an object whose Destroy has run while references to it
-// were left (Pascal: x.Free). It only waits for those to go.
-const
-  DESTROYED = -2;
-
-// Code location of the Free of an object's runtime class, -1 if it has none
-// that is still to run
-function XprFreeBody(Obj: Pointer): PtrInt;
-begin
-  Result := -1;
-  if (GActiveVMTs <> nil) and (PSizeInt(Obj - SizeOf(SizeInt))^ <> DESTROYED) then
-    Result := GActiveVMTs^.Data[PSizeInt(Obj - 3*SizeOf(SizeInt))^].FreeAddr;
-end;
-
-// Before the Destroy of a Pascal object runs: it runs only once, however many
-// references are left. False for an object that has none to run at once.
-function XprMarkDestroyed(Obj: Pointer): Boolean;
-var
-  VMTIndex: SizeInt;
-  VMT: TVirtualMethodTable;
-begin
-  Result := False;
-  if GActiveVMTs = nil then Exit;
-  VMTIndex := PSizeInt(Obj - 3*SizeOf(SizeInt))^;
-  if (VMTIndex < 0) or (PSizeInt(Obj - SizeOf(SizeInt))^ = DESTROYED) then Exit;
-  VMT := GActiveVMTs^.Data[VMTIndex];
-  if not VMT.DestroyOnFree then Exit;
-  if VMT.Cycles <> nil then TCycleHeap(VMT.Cycles).Remove(Obj);
-  PSizeInt(Obj - SizeOf(SizeInt))^ := DESTROYED;
-  Result := True;
-end;
-
-// After it: gives up what the object refers to, while its own memory stays for
-// the references that are left. Returns an object whose Free has to run first.
-function XprFinishDestroyed(Obj: Pointer): Pointer;
-begin
-  GReleasing := True;
-  XprFinalizeObject(Obj);
-  Result := ReleaseDying();
-  GReleasing := False;
-end;
-
-procedure XprReleaseFields(Base: Pointer; const Fields: TManagedFields; First, Last: Int32); forward;
-
-// Fields[Index] describes P; without one (Index -1) array items are not released.
-procedure XprReleaseManaged(var P: Pointer; BaseType: EExpressBaseType; const Fields: TManagedFields; Index: Int32);
-var
-  k: SizeInt;
-begin
-  if P = nil then Exit;
-  case BaseType of
-    xtAnsiString:    fpc_ansistr_decr_ref(P);
-    xtUnicodeString: fpc_unicodestr_decr_ref(P);
-    xtArray:
-      begin
-        // header is [refcount][high] before the elements, as __array_setlength
-        // builds it; a negative refcount marks a constant
-        if PSizeInt(P - 2*SizeOf(SizeInt))^ > 0 then
-        {$IFDEF CPU64}
-          if InterlockedDecrement64(PInt64(P - 2*SizeOf(SizeInt))^) = 0 then
-        {$ELSE}
-          if InterlockedDecrement(PLongInt(P - 2*SizeOf(SizeInt))^) = 0 then
-        {$ENDIF}
-          begin
-            if (Index >= 0) and (Fields[Index].ItemLast >= Fields[Index].ItemFirst) then
-              for k := 0 to PSizeInt(P - SizeOf(SizeInt))^ do
-                XprReleaseFields(P + k * Fields[Index].ItemSize, Fields, Fields[Index].ItemFirst, Fields[Index].ItemLast);
-            FreeMem(P - 2*SizeOf(SizeInt));
-          end;
-      end;
-    xtClass:
-      begin
-        {$IFDEF CPU64}
-        if InterlockedDecrement64(PInt64(P - 2*SizeOf(SizeInt))^) <= 0 then
-        {$ELSE}
-        if InterlockedDecrement(PLongInt(P - 2*SizeOf(SizeInt))^) <= 0 then
-        {$ENDIF}
-          XprDestroyObject(P);
-      end;
-  end;
-  P := nil;
-end;
-
-procedure XprReleaseFields(Base: Pointer; const Fields: TManagedFields; First, Last: Int32);
-var
-  k: Int32;
-  n: SizeInt;
-  Slot: PPointer;
-begin
-  for k := First to Last do
-  begin
-    if Fields[k].BaseType = xtRecord then // a static array
-    begin
-      for n := 0 to Fields[k].Count - 1 do
-        XprReleaseFields(Base + Fields[k].Offset + n * Fields[k].ItemSize, Fields, Fields[k].ItemFirst, Fields[k].ItemLast);
-      Continue;
-    end;
-    Slot := PPointer(Base + Fields[k].Offset);
-    XprReleaseManaged(Slot^, Fields[k].BaseType, Fields, k);
-  end;
-end;
-
-procedure XprFinalizeObject(Obj: Pointer);
-var
-  VMTIndex: SizeInt;
-  VMT: TVirtualMethodTable;
-begin
-  if (Obj = nil) or (GActiveVMTs = nil) then Exit;
-  VMTIndex := PSizeInt(Obj - 3*SizeOf(SizeInt))^;
-  if (VMTIndex < 0) or (VMTIndex > GActiveVMTs^.High()) then Exit;
-  VMT := GActiveVMTs^.Data[VMTIndex];
-  if VMT = nil then Exit;
-  if (VMT.Cycles <> nil) and (PSizeInt(Obj - SizeOf(SizeInt))^ <> DESTROYED) then
-    TCycleHeap(VMT.Cycles).Remove(Obj);
-  XprReleaseFields(Obj, VMT.ManagedFields, 0, VMT.ManagedCount - 1);
-end;
 
 {$I interpreter.functions.inc}
 
@@ -1164,22 +842,6 @@ end;
 // Dynamic class casting and VMT lookups for method resolution
 // =============================================================================
 
-function TInterpreter.IsA(const ClassVMTs: TVMTList; CurrentID, TargetID: Int32): Boolean;
-var
-  i: Int32;
-begin
-  for i := 0 to High(ClassVMTs.Data[CurrentID].Interfaces) do
-    if ClassVMTs.Data[CurrentID].Interfaces[i] = TargetID then Exit(True);
-
-  // This loop walks up the inheritance chain using the ParentID from the VMT.
-  while CurrentID <> -1 do // -1 indicates no parent (base class)
-  begin
-    if CurrentID = TargetID then Exit(True);
-    CurrentID := ClassVMTs.Data[CurrentID].ParentID;
-  end;
-  Result := False;
-end;
-
 // The class of an object that is not nil. A constant object (xpr.ConstObject)
 // has none, and asking for it is a mistake.
 function TInterpreter.ClassIDOf(const ClassVMTs: TVMTList; Obj: Pointer): Int32;
@@ -1210,7 +872,7 @@ begin
 
   ActualClassID := ClassIDOf(ClassVMTs, SourcePtr);
 
-  if IsA(ClassVMTs, ActualClassID, TargetClassID) then
+  if XprInherits(ClassVMTs, ActualClassID, TargetClassID) then
   begin
     PPointer(DestAddr)^ := SourcePtr;
     IncRef(SourcePtr, xtClass); // produces a new reference
@@ -1557,21 +1219,7 @@ begin
     Exit;
   end;
 
-  if FpcException is EDivByZero then                 Kind := nekDivByZero
-  else if FpcException is EAccessViolation then      Kind := nekAccessViolation
-  else if FpcException is EXprNilCall then           Kind := nekAccessViolation
-  else if FpcException is EInvalidCast then          Kind := nekInvalidCast
-  else if FpcException is EXprInvalidCast then       Kind := nekInvalidCast
-  else if FpcException is EIntOverflow then          Kind := nekIntOverflow
-  else if FpcException is EStackOverflow then        Kind := nekStackOverflow
-  else if FpcException is EXprStackOverflow then     Kind := nekStackOverflow
-  else if FpcException is EOutOfMemory then          Kind := nekOutOfMemory
-  else if FpcException is EConvertError then         Kind := nekConvert
-  else if FpcException is EAbstractError then        Kind := nekAbstract
-  else if FpcException is EXprAbstractCall then      Kind := nekAbstract
-  else if FpcException is ERangeError then           Kind := nekRange
-  else                                               Kind := nekGeneric;
-
+  Kind     := NativeErrorKind(FpcException);
   Template := Self.NativeTemplates[Kind];
   if Template = nil then
     Template := Self.NativeTemplates[nekGeneric];
@@ -1650,24 +1298,12 @@ end;
   is all the built-in templates have.
 *)
 procedure TInterpreter.RaiseFromTemplate(Template: Pointer; const Message: string);
-const
-  HDR = 3 * SizeOf(SizeInt); // [VMT index][refcount][size] precede the fields
-var
-  Obj: Pointer;
-  Size: SizeInt;
 begin
   if Template = nil then Exit;
-
-  Size := PSizeInt(Template - SizeOf(SizeInt))^;
-  Obj  := AllocMem(Size);
-  Move((Template - HDR)^, Obj^, HDR);
-  Inc(Obj, HDR);
-  PSizeInt(Obj - 2*SizeOf(SizeInt))^ := 1; // owned by CurrentException
-  PAnsiString(Obj)^ := Message;
-
+  Template := XprExceptionLike(Template, Message);
   if Self.CurrentException <> nil then
     Self.ReleaseException(Self.CurrentException);
-  Self.CurrentException := Obj;
+  Self.CurrentException := Template; // which owns it
 end;
 
 function TInterpreter.GetCurrentExceptionString(): string;
@@ -2050,36 +1686,9 @@ begin
   Result := RunCode <> VM_RUNNING;
 end;
 
-// Size is with the header, which is before the address this returns
-function TInterpreter.NewObject(var BC: TBytecode; ClassID, Size: SizeInt): Pointer;
-var left: Pointer;
-begin
-  left := AllocMem(Size);
-
-  // VMT index
-  SizeInt(Pointer(left)^) := ClassID;
-  Inc(left, SizeOf(SizeInt));
-
-  // Refcount: starts at 1. The result slot returned to the caller
-  // is the initial owner. ManageMemory will IncRef for named var
-  // assignment; statement-boundary cleanup will Collect the temp
-  // if the result is never assigned. Either path is correct with rc=1.
-  SizeInt(Pointer(left)^) := 1;
-  Inc(left, SizeOf(SizeInt));
-
-  // Object size
-  SizeInt(Pointer(left)^) := Size;
-  Inc(left, SizeOf(SizeInt));
-
-  if BC.ClassVMTs.Data[ClassID].Cycles <> nil then
-    TCycleHeap(BC.ClassVMTs.Data[ClassID].Cycles).Add(left);
-
-  Result := left;
-end;
-
 procedure TInterpreter.NewClassOpcode(pc: PBytecodeInstruction; var bc: TBytecode);
 begin
-  PPointer(MEMBASE_0)^ := NewObject(bc, pc^.Args[1].Data.i32, pc^.Args[2].Data.i32);
+  PPointer(MEMBASE_0)^ := XprNewObject(bc.ClassVMTs.Data[pc^.Args[1].Data.i32]);
 end;
 
 
@@ -2148,6 +1757,33 @@ begin
     Self.ProgramCounter := SavedPC;
     Self.IsThread       := SavedIsThread;
   end;
+end;
+
+type PRunner = ^TInterpreter;
+
+function CurrentRunner(): Pointer;
+var BC: Pointer;
+begin
+  XprGetCurrentContext(Result, BC);
+end;
+
+function RunnerMustStop(Runner: Pointer): Boolean;
+begin
+  with PRunner(Runner)^ do
+    Result := StopRequested or ((Root <> nil) and PRunner(Root)^.StopRequested);
+end;
+
+function StopRunner(Runner: Pointer; Again: Boolean): Boolean;
+begin
+  Result := Again or not PRunner(Runner)^.SoftStopPending;
+  if Result then PRunner(Runner)^.RunCode := VM_SOFT_STOP;
+end;
+
+procedure StopAndWake(var Interp: TInterpreter);
+begin
+  Interp.StopRequested := True;
+  Interp.RunCode       := VM_SOFT_STOP;
+  WakeStopped();
 end;
 
 procedure TInterpreter.RunSafe(var BC: TBytecode; ResetExceptions:Boolean=True);
@@ -2574,7 +2210,7 @@ begin
       begin
         Obj := PPointer(MEMBASE_1)^;
         PBoolean(MEMBASE_0)^ := (Obj <> nil) and
-          Self.IsA(BC.ClassVMTs, Self.ClassIDOf(BC.ClassVMTs, Obj), pc^.Args[2].Data.i32);
+          XprInherits(BC.ClassVMTs, Self.ClassIDOf(BC.ClassVMTs, Obj), pc^.Args[2].Data.i32);
       end;
 
     bcINCLOCK: Self.IncRef(PPointer(MEMBASE_0)^, pc^.Args[0].BaseType);
@@ -3527,7 +3163,7 @@ begin
           if left = nil then
             PBoolean(MEMBASE_0)^ := False
           else
-            PBoolean(MEMBASE_0)^ := Self.IsA(
+            PBoolean(MEMBASE_0)^ := XprInherits(
               BC.ClassVMTs,
               Self.ClassIDOf(BC.ClassVMTs, left),
               pc^.Args[2].Data.i32
@@ -3723,8 +3359,11 @@ begin
   {$ENDIF}
 end;
 
-{$IFDEF xpr_JitFaultMap}
 initialization
+  StopHooks.Current  := @CurrentRunner;
+  StopHooks.MustStop := @RunnerMustStop;
+  StopHooks.Stop     := @StopRunner;
+{$IFDEF xpr_JitFaultMap}
   InitCriticalSection(JitFaultLock);
 {$ENDIF}
 

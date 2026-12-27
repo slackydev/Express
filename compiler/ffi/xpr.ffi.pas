@@ -54,6 +54,7 @@ uses
   {$IFDEF WINDOWS}Windows,{$ELSE}dynlibs,{$ENDIF}
   xpr.Types,
   xpr.Bytecode,
+  xpr.Objects,
   xpr.Interpreter,
   xpr.Vartypes,
   xpr.libffi,
@@ -121,6 +122,9 @@ type
     RetSize:         Int32;   // 0: none, or it goes to the address in slot 0
     RetFloat:        Boolean;
     Args:            array[0..MAX_NATIVE_SLOTS - 1] of TNativeArg;
+    // where it came from, for a program that has to find it again. Sym is ''
+    // for a call through a pointer.
+    Lib, Sym:        PAnsiChar;
   end;
   PXprNativeImport = ^TXprNativeImport;
 
@@ -188,6 +192,7 @@ type
     RetType:   EExpressBaseType;
     ArgSizes:  array[0..63] of Int32;
     ArgTypes:  array[0..63] of EExpressBaseType;
+    ArgIsRef:  array[0..63] of Boolean;
     ABI:       TFFIABI;
     Shared:    Boolean;  // the one callback of a function, see XprSharedCallback
   end;

@@ -49,7 +49,7 @@ procedure XprStepIn(Outside: Int32);
 
 implementation
 
-uses xpr.Interpreter;
+uses xpr.Objects;
 
 const
   MIN_LIMIT = 4096;

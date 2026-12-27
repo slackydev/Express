@@ -11,7 +11,7 @@ unit xpr.Waiting;
 
 interface
 
-uses SysUtils, xpr.Types, xpr.Interpreter;
+uses SysUtils, xpr.Types;
 
 type
   // The fields of a TSignal
@@ -32,20 +32,32 @@ procedure SignalReset(Signal: PSignalState);
 // Signal = nil only waits for the time. Milliseconds < 0: with no limit.
 function SignalWait(Signal: PSignalState; Milliseconds: Int64): Int32;
 
-// Ends the script that Interp runs, or the one thread if it is a runner of the
-// host, and wakes what waits in it
-procedure StopAndWake(var Interp: TInterpreter);
+type
+  // For a host that can stop the program while it runs. A runner is what runs
+  // the code of one thread, to the VM an interpreter.
+  TStopHooks = record
+    Current:  function(): Pointer;                                // of this thread
+    MustStop: function(Runner: Pointer): Boolean;
+    // From here on it stops. False when it is doing that already and only
+    // cleans up, unless Again
+    Stop:     function(Runner: Pointer; Again: Boolean): Boolean;
+  end;
+
+var
+  StopHooks: TStopHooks = (Current: nil; MustStop: nil; Stop: nil); // nil: it can not
+
+// Wakes the threads that must stop, once MustStop says so of their runners
+procedure WakeStopped();
 
 implementation
 
-uses xpr.Cycles, xpr.FFI;
+uses xpr.Cycles;
 
 type
   PWaiter = ^TWaiter;
-  PInterpreter = ^TInterpreter;
   TWaiter = record
     Signal: PSignalState;
-    Interp: PInterpreter;
+    Runner: Pointer;
     Fired:  Boolean;
     {$IFNDEF EXPRESS}
     Wake:   PRTLEvent;
@@ -94,10 +106,9 @@ begin
   LeaveCriticalSection(Lock);
 end;
 
-function MustStop(Interp: PInterpreter): Boolean;
+function MustStop(Runner: Pointer): Boolean;
 begin
-  Result := (Interp <> nil) and
-            (Interp^.StopRequested or ((Interp^.Root <> nil) and PInterpreter(Interp^.Root)^.StopRequested));
+  Result := (Runner <> nil) and StopHooks.MustStop(Runner);
 end;
 
 procedure AddWaiter(W: PWaiter);
@@ -121,12 +132,11 @@ var
   W: TWaiter;
   Left, Deadline: Int64;
   Outside: Int32;
-  BC: Pointer;
   Over: Boolean;
 begin
   W := Default(TWaiter);
   W.Signal := Signal;
-  XprGetCurrentContext(Pointer(W.Interp), BC);
+  if Assigned(StopHooks.Current) then W.Runner := StopHooks.Current();
   Deadline := 0;
   if Milliseconds >= 0 then
   begin
@@ -141,16 +151,13 @@ begin
     LeaveCriticalSection(Lock);
     Exit(WAIT_DONE);
   end;
-  if MustStop(W.Interp) or (Milliseconds = 0) then
+  if MustStop(W.Runner) or (Milliseconds = 0) then
   begin
     LeaveCriticalSection(Lock);
     Result := WAIT_TIMEOUT;
     // (code that cleans up after a stop does not wait, and is not stopped again)
-    if MustStop(W.Interp) and not W.Interp^.SoftStopPending then
-    begin
-      W.Interp^.RunCode := VM_SOFT_STOP;
+    if MustStop(W.Runner) and StopHooks.Stop(W.Runner, False) then
       Result := WAIT_STOPPED;
-    end;
     Exit;
   end;
   {$IFNDEF EXPRESS}
@@ -180,9 +187,9 @@ begin
     Over := True;
     if W.Fired then
       Result := WAIT_DONE
-    else if MustStop(W.Interp) then
+    else if MustStop(W.Runner) then
     begin
-      W.Interp^.RunCode := VM_SOFT_STOP;
+      StopHooks.Stop(W.Runner, True);
       Result := WAIT_STOPPED;
     end
     else if (Milliseconds >= 0) and (Int64(GetTickCount64()) >= Deadline) then
@@ -198,16 +205,14 @@ begin
   {$ENDIF}
 end;
 
-procedure StopAndWake(var Interp: TInterpreter);
+procedure WakeStopped();
 var W: PWaiter;
 begin
   EnterCriticalSection(Lock);
-  Interp.StopRequested := True;
-  Interp.RunCode := VM_SOFT_STOP;
   W := Waiters;
   while W <> nil do
   begin
-    if MustStop(W^.Interp) then WakeUp(W);
+    if MustStop(W^.Runner) then WakeUp(W);
     W := W^.Next;
   end;
   LeaveCriticalSection(Lock);

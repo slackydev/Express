@@ -76,6 +76,11 @@ jobs:
           lazbuild ${{ matrix.config.lazbuild-args }} runtests.lpi
           lazbuild ${{ matrix.config.lazbuild-args }} plugin/testplugin.lpi
 
+      # What is in front of the program in an executable that Express makes
+      - name: Build the runtime of executables
+        if: runner.arch == 'X64' && !matrix.config.lazbuild-args
+        run: lazbuild compiler/backends/native_x64/xprstub.lpi
+
       - name: Copy libffi
         if: matrix.config.libffi
         run: cp ${{ matrix.config.libffi }} tests/runtests/libffi-8.dll

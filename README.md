@@ -205,6 +205,18 @@ its own, and a change in one compiles all of them again.
 A unit that can't be kept in a file is compiled from source each time, and so are
 the units that import it. `UnitCache.Problems` lists them.
 
+#### Executables
+
+`main --build=hello hello.xpr` makes an executable of a script, for 64-bit Linux or
+Windows: the one it runs on. It is native code all through, with no interpreter in
+it, and needs no other file. Compile `compiler/backends/native_x64/xprstub.lpi` once
+before; that is the runtime each executable starts with.
+
+It can do what the script can in the VM: threads, libraries, callbacks and windows.
+`main --build=simba examples/simba.xpr` makes a small IDE. It can not compile Express
+itself, so that one runs scripts with the `main` beside it. `{$ifdef EXECUTABLE}` is for
+such differences. Routines and types that a host adds to the VM are not in it.
+
 #### Exported units
 
 `main --export=<dir> mylib.xpr`, or `ExportUnit` of `TExpress` in a host, writes

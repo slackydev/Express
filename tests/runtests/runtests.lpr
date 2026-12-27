@@ -17,6 +17,7 @@ uses
   testwaits,
   testui,
   testselfhost,
+  testnative,
   testlape;
 
 // The bytecode of the test that failed: of the file, not one of the system
@@ -79,6 +80,13 @@ begin
   FormatSettings.DecimalSeparator := '.';
   FormatSettings.ThousandSeparator := ',';
 
+  // for testnative, which compares with what this writes
+  if ParamCount = 1 then
+  begin
+    RunScript(ParamStr(1));
+    Exit;
+  end;
+
   RunScript('../run_tests.xpr');
   // by itself: it is compiled differently in a program with the JIT off somewhere
   RunScript('../test_jit_whole.xpr');
@@ -88,6 +96,10 @@ begin
 
   WriteLn('---- Native functions and callbacks ----------------------------');
   if RunFFITests() > 0 then
+    ExitCode := 1;
+
+  WriteLn('---- Executables ----------------------------------------------');
+  if RunNativeTests() > 0 then
     ExitCode := 1;
 
   WriteLn('---- Waits and Stop --------------------------------------------');

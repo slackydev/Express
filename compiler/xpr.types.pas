@@ -302,6 +302,7 @@ type
   end;
 
   TVMTList = specialize TArrayList<TVirtualMethodTable>;
+  PVMTList = ^TVMTList;
 
   // Who may use a field: anyone, the declaring type and its descendants, or
   // the declaring type alone. A field declared in Pascal is also visible to

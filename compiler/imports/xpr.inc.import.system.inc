@@ -2,6 +2,11 @@
 {                          NATIVE FPC IMPLEMENTATIONS                          }
 { ============================================================================ }
 // File: xpr.inc.import.system.inc
+//
+// These run in every program, also in one that was compiled to an executable
+// (backends/native_x64). So nothing here may use the compiler or the VM. The
+// unit that includes this has what depends on how the program is run:
+// ProgramClasses and WriteProgramText.
 
 procedure _AtomicIncRef(const Params: PParamArray); cdecl;
 var p: PSizeInt;
@@ -173,21 +178,22 @@ end;
 // before the fields holds the index of its class table, which carries the name.
 procedure _ClassNameOf(const Params: PParamArray; const Result: Pointer); cdecl;
 var
-  Obj, Interp, BC: Pointer;
+  Obj: Pointer;
+  Classes: PVMTList;
   ID: SizeInt;
 begin
   Obj := PPointer(Params^[0])^;
-  XprGetCurrentContext(Interp, BC);
-  if (Obj = nil) or (BC = nil) then
+  Classes := ProgramClasses();
+  if (Obj = nil) or (Classes = nil) then
   begin
     PAnsiString(Result)^ := '';
     Exit;
   end;
   ID := PSizeInt(Obj - 3*SizeOf(SizeInt))^;
-  if (ID < 0) or (ID > PBytecode(BC)^.ClassVMTs.High) then
+  if (ID < 0) or (ID > Classes^.High) then
     PAnsiString(Result)^ := ''
   else
-    PAnsiString(Result)^ := PBytecode(BC)^.ClassVMTs.Data[ID].Name;
+    PAnsiString(Result)^ := Classes^.Data[ID].Name;
 end;
 
 // -----------------------------------
@@ -196,13 +202,12 @@ end;
 
 // The table of a class, nil when Ref holds none
 function ClassTable(Ref: Pointer): TVirtualMethodTable;
-var
-  Interp, BC: Pointer;
+var Classes: PVMTList;
 begin
-  Result := nil;
-  XprGetCurrentContext(Interp, BC);
-  if (BC <> nil) and (PtrInt(Ref) > 0) and (PtrInt(Ref) <= PBytecode(BC)^.ClassVMTs.Size) then
-    Result := PBytecode(BC)^.ClassVMTs.Data[PtrInt(Ref) - 1];
+  Result  := nil;
+  Classes := ProgramClasses();
+  if (Classes <> nil) and (PtrInt(Ref) > 0) and (PtrInt(Ref) <= Classes^.Size) then
+    Result := Classes^.Data[PtrInt(Ref) - 1];
 end;
 
 function RefOfObject(Obj: Pointer): Pointer;
@@ -277,17 +282,12 @@ begin
 end;
 
 procedure _ClassNew(const Params: PParamArray; const Result: Pointer); cdecl;
-type
-  PInterpreter = ^TInterpreter;
-var
-  Table: TVirtualMethodTable;
-  Interp, BC: Pointer;
+var Table: TVirtualMethodTable;
 begin
   Table := ClassTable(PPointer(Params^[0])^);
   if Table = nil then
     raise RuntimeError.Create('Cannot create an object: the class reference is nil');
-  XprGetCurrentContext(Interp, BC);
-  PPointer(Result)^ := PInterpreter(Interp)^.NewObject(PBytecode(BC)^, Table.SelfID, Table.ObjectSize);
+  PPointer(Result)^ := XprNewObject(Table);
 end;
 
 // does it, or an ancestor, give its fields values where they are declared?
@@ -683,13 +683,8 @@ end;
 
 // Text output without a line break, for Write-style statements (XTree_Write)
 procedure _WriteNoLn(const Params: PParamArray; const Result: Pointer); cdecl;
-var
-  Interp: ^TInterpreter;
-  Current, BC: Pointer;
 begin
-  XprGetCurrentContext(Current, BC);
-  Interp := Current;
-  Interp^.WriteOutput(PAnsiString(Params^[0])^, False);
+  WriteProgramText(PAnsiString(Params^[0])^);
 end;
 
 // Ordinal string comparison: <0, 0, >0

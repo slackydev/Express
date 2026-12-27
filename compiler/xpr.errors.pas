@@ -38,6 +38,16 @@ type
   OutOfRangeError = class(ExpressError);
   UnknownError    = class(ExpressError);
 
+  // Raised by a native (Halt) to stop the script: it unwinds as for a soft
+  // stop, running finally blocks and cleanups but no except handlers.
+  EXprHalt = class(Exception);
+
+  // Errors the runtime raises itself, so they reach the script as the right class
+  EXprInvalidCast    = class(RuntimeError);  // EInvalidCast
+  EXprNilCall        = class(RuntimeError);  // EAccessViolation
+  EXprAbstractCall   = class(RuntimeError);  // EAbstractError
+  EXprStackOverflow  = class(RuntimeError);  // EStackOverflow
+
   EExceptionType = (eGeneralError, eUnknownError, eSyntaxError, eRuntimeError);
 
   // Hints and warnings: compiling goes on. A host can take them through
@@ -91,6 +101,9 @@ procedure RaiseException(Msg:string; DocPos: TDocPos);
 procedure RaiseExceptionFmt(Msg:string; Args: array of const; DocPos: TDocPos);
 procedure RaiseException(Typ:EExceptionType; Msg:string; DocPos: TDocPos);
 procedure RaiseExceptionFmt(Typ:EExceptionType; Msg:string; Args: array of const; DocPos: TDocPos);
+
+// The script class that stands for an error of the runtime or of a native
+function NativeErrorKind(E: Exception): ENativeErrorKind;
 
 implementation
 
@@ -352,6 +365,24 @@ begin
     eSyntaxError:  _RaiseException(SyntaxError.Create( AtPos(DocPos) + Format(Msg, Args), DocPos));
     eUnknownError: _RaiseException(UnknownError.Create(AtPos(DocPos) + Format(Msg, Args), DocPos));
   end;
+end;
+
+function NativeErrorKind(E: Exception): ENativeErrorKind;
+begin
+  if E is EDivByZero then Result := nekDivByZero
+  else if E is EAccessViolation then Result := nekAccessViolation
+  else if E is EXprNilCall then Result := nekAccessViolation
+  else if E is EInvalidCast then Result := nekInvalidCast
+  else if E is EXprInvalidCast then Result := nekInvalidCast
+  else if E is EIntOverflow then Result := nekIntOverflow
+  else if E is EStackOverflow then Result := nekStackOverflow
+  else if E is EXprStackOverflow then Result := nekStackOverflow
+  else if E is EOutOfMemory then Result := nekOutOfMemory
+  else if E is EConvertError then Result := nekConvert
+  else if E is EAbstractError then Result := nekAbstract
+  else if E is EXprAbstractCall then Result := nekAbstract
+  else if E is ERangeError then Result := nekRange
+  else Result := nekGeneric;
 end;
 
 end.

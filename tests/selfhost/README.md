@@ -17,7 +17,8 @@ Strings: `compiler/header.inc` turns `{$zerobasedstrings off}` on, so `s[1]` is
 the first character for Express as for FPC (FPC ignores the switch there, it is
 its default).
 
-Status: 35 of 35 units compile, each through a program that uses it (so
+Status: 41 of 42 units compile (not `xpr.native.runtime`, which is only for the
+executables that Express makes and reads the registers of a signal), each through a program that uses it (so
 xpr.express pulls in the whole compiler), and the compiled compiler runs:
 
     RUN=1 ./cprobe tests/selfhost/hello.pas    # TExpress compiles and runs `print 1 + 2`: 3
@@ -30,7 +31,7 @@ folder and `PascalIncludePaths`), then compile the program:
 
     Script := TExpress.Create();
     for Dir in ['compiler', 'compiler/imports', 'compiler/backends/vm', 'compiler/backends/vm/includes',
-                'compiler/backends/x64',
+                'compiler/backends/x64', 'compiler/backends/native_x64',
                 'compiler/ffi', 'compiler/extra'] do
       Script.Context.LibrarySearchPaths.Add(ExpandFileName(Dir));
     Script.CompileFile('tests/selfhost/hello.pas');

@@ -27,6 +27,7 @@ uses
   xpr.CompilerContext,
   xpr.Vartypes,
   xpr.BytecodeEmitter,
+  xpr.Objects,
   xpr.Interpreter,
   xpr.Intermediate,
   xpr.Bytecode,
@@ -148,6 +149,12 @@ type
 
     procedure Compile(const ACode: string; const ASourceName: string = '__main__'; ALanguage: EExpressLanguage = xlExpress);
     procedure CompileFile(const AFileName: string);
+
+    // Only as far as what the backends start from: IR has it then. For a backend
+    // other than the VM (backends/native_x64); there is nothing to Run.
+    procedure CompileToIR(const ACode: string; const ASourceName: string = '__main__'; ALanguage: EExpressLanguage = xlExpress);
+    procedure CompileFileToIR(const AFileName: string);
+
     function ExportUnit(const FileName, Dir: string): string;
     function CompileTime: Double;
     procedure Run(FromPosition: PtrUInt = 0);
@@ -240,7 +247,6 @@ uses
   xpr.Import.System,
   xpr.Utils,
   xpr.Cycles,
-  xpr.Waiting,
   xpr.FFI,
   xpr.Tree;
 
@@ -646,7 +652,7 @@ begin
   T := FContext.GetType(AClass);
   if not FIsCompiled or not (T is XType_Class) then
     raise EExpressError.CreateFmt('The program has no class `%s`', [AClass]);
-  Result := FInterpreter.NewObject(FEmitter.Bytecode, XType_Class(T).ClassID, XType_Class(T).GetInstanceSize());
+  Result := XprNewObject(FEmitter.Bytecode.ClassVMTs.Data[XType_Class(T).ClassID]);
 end;
 
 // By the extension
@@ -704,19 +710,15 @@ begin
   SaveExported(Result, Source, Parts);
 end;
 
-procedure TExpress.Compile(const ACode: string; const ASourceName: string; ALanguage: EExpressLanguage);
+procedure TExpress.CompileToIR(const ACode: string; const ASourceName: string; ALanguage: EExpressLanguage);
 var
   tokens: TTokenizer;
-  t, ast_t, emit_t: Double;
-  StartHeapUsed: SizeInt;
-  err: EExpressError;
+  t, ast_t: Double;
 begin
   FLanguage := ALanguage;
   StartContext(ACode, ASourceName, ALanguage);
   FUnitCache.Reset();
   FUnitCache.HostKey := IntToStr(Ord(ALanguage)) + '|' + FBinder.Signature();
-
-  StartHeapUsed := GetFPCHeapStatus().CurrHeapUsed;
 
   t := MarkTime();
 
@@ -745,7 +747,20 @@ begin
   ast_t := MarkTime();
   FIntermediate := CompileAST(FTree, False);
   FASTCompileTimeMs := MarkTime() - ast_t;
+end;
 
+procedure TExpress.CompileFileToIR(const AFileName: string);
+begin
+  CompileToIR(LoadFileContents(AFileName), AFileName, LanguageOf(AFileName));
+end;
+
+procedure TExpress.Compile(const ACode: string; const ASourceName: string; ALanguage: EExpressLanguage);
+var
+  emit_t: Double;
+  StartHeapUsed: SizeInt;
+begin
+  StartHeapUsed := GetFPCHeapStatus().CurrHeapUsed;
+  CompileToIR(ACode, ASourceName, ALanguage);
 
   emit_t := MarkTime();
   FEmitter := TBytecodeEmitter.New(FIntermediate);

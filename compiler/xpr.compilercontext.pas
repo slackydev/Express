@@ -1483,7 +1483,18 @@ end;
 
 procedure TCompilerContext.NoteNativeImport(Import: Pointer; const Lib, Sym: string; Typ: XType);
 var n: Int32;
+
+  // freed with the import
+  function Keep(const Text: string): PAnsiChar;
+  begin
+    Result := AllocMem(Length(Text) + 1);
+    if Text <> '' then Move(Text[1], Result^, Length(Text));
+    Intermediate.AddNativeImport(Result);
+  end;
+
 begin
+  PXprNativeImport(Import)^.Lib := Keep(Lib);
+  PXprNativeImport(Import)^.Sym := Keep(Sym);
   if not RecordUnits then Exit;
   n := Length(NativeCalls);
   SetLength(NativeCalls, n + 1);
@@ -4659,7 +4670,8 @@ begin
   for i := 0 to Info^.ArgCount - 1 do
   begin
     // a ref parameter comes as the address of the variable
-    if Method.Passing[First + i] = pbRef then
+    Info^.ArgIsRef[i] := Method.Passing[First + i] = pbRef;
+    if Info^.ArgIsRef[i] then
       Info^.ArgTypes[i] := xtPointer
     else
       Info^.ArgTypes[i] := Method.Params[First + i].BaseType;
