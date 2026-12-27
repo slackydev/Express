@@ -9,7 +9,7 @@ interface
 import 'system/ui/base.xpr' as *
 
 // See linux.xpr: every layer has these
-func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double): TNativeWindow
+func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double; style: TWindowStyle): TNativeWindow
 func NewPixels(w, h: Int): TPixels
 // an image file, and the other way: kind is 'png' or 'jpeg'
 func NativeDecode(bytes: String): TPixels
@@ -144,9 +144,44 @@ func RectF(x, y, w, h: Double): TRectF
 
 // -- text -----------------------------------------------------------------------
 
+type TFontsProc = func(Pointer, Pointer, Int32): Int32; stdcall
+
+func HasFamily(name: String): Bool
+  ref _dwrite
+  var fonts: Pointer
+  var get := TFontsProc(Method(_dwrite, 3))
+  if get(_dwrite, addr(fonts), 0) < 0 then return False
+  var u: UnicodeString := name + Chr(0)
+  var index, there: UInt32
+  var find := TFuncPPP(Method(fonts, 5))
+  Result := (find(fonts, Pointer(u), addr(index), addr(there)) >= 0) and (there != 0)
+  Release(fonts)
+
+var _asked, _given: array of String
+
+// The names that a web page has for them, and one that is there if it is not
+func FamilyFor(name: String): String
+  ref _asked, _given
+  if name = '' then return 'Segoe UI'
+  for(var i := 0; i < _asked.Len(); i += 1) do
+    if _asked[i] = name then return _given[i]
+  var list: array of String
+  switch Lowercase(name) of
+    case 'monospace':  list := ['Consolas', 'Cascadia Mono', 'Courier New', 'DejaVu Sans Mono']
+    case 'serif':      list := ['Georgia', 'Times New Roman', 'DejaVu Serif']
+    case 'sans-serif': list := ['Segoe UI']
+    else               list := [name]
+  Result := 'Segoe UI'
+  for var family in list do
+    if HasFamily(family) then
+      Result := family
+      break
+  _asked.Append(name)
+  _given.Append(Result)
+
 func TextFormat(font: TFont; scale: Double): Pointer
   ref _dwrite
-  var family: UnicodeString := if(font.Family = '') 'Segoe UI' else font.Family
+  var family: UnicodeString := FamilyFor(font.Family)
   var locale: UnicodeString := ''
   var create := TCreateFormat(Method(_dwrite, 15))
   Check(create(_dwrite, Pointer(family), nil, UInt32(font.Weight), if(font.Italic) UInt32(2) else UInt32(0), 5,
@@ -193,8 +228,8 @@ type
   TOption      = func(Pointer, Pointer, UInt32): Int32; stdcall
 
 func GuidOf(s: String): TGuid16
-  var w := UnicodeString('{' + s + '}' + Chr(0))
-  Check(CLSIDFromString(Pointer(addr(w[0])), addr(Result)), 'CLSIDFromString')
+  var w: UnicodeString := '{' + s + '}' + Chr(0)
+  Check(CLSIDFromString(Pointer(w), addr(Result)), 'CLSIDFromString')
 
 const WIC_PBGRA := '6fddc324-4e03-4bfe-b185-3d77768dc910'
 
@@ -520,6 +555,11 @@ func GdiFlush(): Int32; stdcall
 @native('gdi32.dll::GetDeviceCaps')
 func GetDeviceCaps(dc: Pointer; what: Int32): Int32; stdcall
 
+// the whole of an image, as it is
+func PutPixels(s: TDirect2D; data: Pointer; w, h: Int)
+  var none: array of Double
+  s.Draw(data, w, h, w * 4, 0, 0, w, h, False, none)
+
 type TImageSurface = class(TDirect2D)
   var dc: Pointer
   var data: Pointer        // the pixels, once there are some
@@ -542,7 +582,7 @@ type TImageSurface = class(TDirect2D)
     // what is in the image is not in the target yet
     var clear := TProcP(Method(self.rt, RT_CLEAR))
     clear(self.rt, nil)
-    if self.data != nil then self.Draw(self.data, self.w, self.h, 0, 0, self.w, self.h, False)
+    if self.data != nil then PutPixels(self, self.data, self.w, self.h)
     if self.cw > 0 then self.Clip(self.x, self.y, self.cw, self.ch)
 
   @override
@@ -637,6 +677,50 @@ type
     hwnd: Pointer
     hover: UInt32
   PWinRect = ^TWinRect
+  TMonitor = record
+    size: UInt32
+    all, work: TWinRect
+    flags: UInt32
+  PMinMax = ^TMinMax
+  TMinMax = record
+    reserved, maxSize, maxPos, minTrack, maxTrack: TWinPoint
+  // of a pen, with its place, its buttons and how hard it presses
+  TPointerInfo = array[0..159] of UInt8
+
+@native('user32.dll::ClientToScreen')
+func ClientToScreen(hwnd, p: Pointer): Int32; stdcall
+@native('user32.dll::GetWindowRect')
+func GetWindowRect(hwnd, r: Pointer): Int32; stdcall
+@native('user32.dll::IsZoomed')
+func IsZoomed(hwnd: Pointer): Int32; stdcall
+@native('user32.dll::IsIconic')
+func IsIconic(hwnd: Pointer): Int32; stdcall
+@native('user32.dll::MonitorFromWindow')
+func MonitorFromWindow(hwnd: Pointer; how: UInt32): Pointer; stdcall
+@native('user32.dll::GetMonitorInfoW')
+func GetMonitorInfoW(monitor, info: Pointer): Int32; stdcall
+@native('user32.dll::SetWindowLongW')
+func SetWindowLongW(hwnd: Pointer; index: Int32; value: UInt32): UInt32; stdcall
+@native('user32.dll::GetWindowPlacement')
+func GetWindowPlacement(hwnd, p: Pointer): Int32; stdcall
+@native('user32.dll::SetWindowPlacement')
+func SetWindowPlacement(hwnd, p: Pointer): Int32; stdcall
+@native('user32.dll::UpdateLayeredWindow')
+func UpdateLayeredWindow(hwnd, screen, pos, size, dc, from: Pointer; key: UInt32; blend: Pointer; flags: UInt32): Int32; stdcall
+@native('user32.dll::SetLayeredWindowAttributes')
+func SetLayeredWindowAttributes(hwnd: Pointer; key: UInt32; alpha: UInt8; flags: UInt32): Int32; stdcall
+@native('user32.dll::GetMessageExtraInfo')
+func GetMessageExtraInfo(): PtrInt; stdcall
+@native('kernel32.dll::LoadLibraryW')
+func LoadLibraryW(name: Pointer): Pointer; stdcall
+@native('shell32.dll::DragAcceptFiles')
+func DragAcceptFiles(hwnd: Pointer; yes: Int32); stdcall
+@native('shell32.dll::DragQueryFileW')
+func DragQueryFileW(drop: Pointer; index: UInt32; name: Pointer; size: UInt32): UInt32; stdcall
+@native('shell32.dll::DragQueryPoint')
+func DragQueryPoint(drop, p: Pointer): Int32; stdcall
+@native('shell32.dll::DragFinish')
+func DragFinish(drop: Pointer); stdcall
 
 @native('kernel32.dll::GetModuleHandleW')
 func GetModuleHandleW(name: Pointer): Pointer; stdcall
@@ -766,12 +850,23 @@ const WM_ENTERSIZEMOVE := $0231
 const WM_EXITSIZEMOVE  := $0232
 const WM_MOUSELEAVE    := $02A3
 const WM_DPICHANGED    := $02E0
+const WM_MOVE          := $0003
+const WM_MOUSEACTIVATE := $0021
+const WM_NCCALCSIZE    := $0083
+const WM_NCHITTEST     := $0084
+const WM_NCACTIVATE    := $0086
+const WM_NCLBUTTONDOWN := $00A1
+const WM_DROPFILES     := $0233
+const WM_POINTERUPDATE := $0245
+const WM_POINTERDOWN   := $0246
 const WM_WAKE          := $8000
 
 type
   TSetContext = func(Pointer): Pointer; stdcall
   TGetDpi     = func(Pointer): UInt32; stdcall
   TAdjust     = func(Pointer, UInt32, Int32, UInt32, UInt32): Int32; stdcall
+  TExtend     = func(Pointer, Pointer): Int32; stdcall
+  TPenInfo    = func(UInt32, Pointer): Int32; stdcall
 
 var _instance, _wakeWindow, _proc: Pointer
 var _className: UnicodeString
@@ -781,6 +876,8 @@ var _oldContext: Pointer
 var _setContext: TSetContext
 var _getDpi: TGetDpi
 var _adjust: TAdjust
+var _extend: TExtend
+var _penInfo: TPenInfo
 
 func Down(vk: Int): Bool
   return GetKeyState(Int32(vk)) < 0
@@ -840,11 +937,12 @@ func KeyName(vk: Int): String
     var u: UnicodeString
     u.SetLen(1)
     u[0] := UnicodeChar(c)
-    return Lowercase(String(u))
+    var s: String := u
+    return Lowercase(s)
   return 'Key' + vk.ToStr()
 
-const CURSORS: array of String = ['arrow', 'pointer', 'text', 'cross', 'move', 'wait', 'resize-x', 'resize-y']
-const CURSOR_IDS: array of Int = [32512, 32649, 32513, 32515, 32646, 32514, 32644, 32645]
+const CURSORS: array of String = ['arrow', 'pointer', 'text', 'cross', 'move', 'wait', 'resize-x', 'resize-y', 'resize-nw', 'resize-ne']
+const CURSOR_IDS: array of Int = [32512, 32649, 32513, 32515, 32646, 32514, 32644, 32645, 32642, 32643]
 
 type TWin32Window = class(TNativeWindow)
   var hwnd: Pointer
@@ -859,6 +957,14 @@ type TWin32Window = class(TNativeWindow)
   var painting: Bool
   var typed: Bool                 // the key that is down is text, unless it was handled
   var half: UInt32                // the first of two units of one character
+  var style: TWindowStyle
+  var flags, exFlags: UInt32      // the styles that Windows knows
+  var pixels: TPixels             // what is in it, if one can see through it
+  var now: EWindowState
+  var full: Bool
+  var before: array[0..10] of Int32 // its place, while it fills the screen
+  var pressure: Double
+  var answer: PtrInt
 
   func Dpi(): Double
     ref _getDpi
@@ -893,6 +999,9 @@ type TWin32Window = class(TNativeWindow)
   @override
   func Paint(x, y, w, h: Double)
     if self.hwnd = nil then return
+    if self.style.SeeThrough then
+      self.PaintThrough(x, y, w, h)
+      return
     if self.target = nil then // a new one is empty
       self.MakeTarget()
       x := 0
@@ -914,9 +1023,149 @@ type TWin32Window = class(TNativeWindow)
       self.DropTarget()
       if self.owner != nil then self.owner.NativeResize()
 
+  // A window that one can see through is an image that Windows mixes with the screen
+  func PaintThrough(x, y, w, h: Double)
+    if (self.pixels = nil) or (self.pixels.Width != self.Width) or (self.pixels.Height != self.Height) then
+      self.pixels := NewPixels(self.Width, self.Height)
+      x := 0
+      y := 0
+      w := self.Width
+      h := self.Height
+    var left  := Max(0, Trunc(x))
+    var top   := Max(0, Trunc(y))
+    var right := Min(self.Width, Ceil(x + w))
+    var under := Min(self.Height, Ceil(y + h))
+    if (right <= left) or (under <= top) then return
+    var p := self.pixels
+    p.Flush()
+    for(var row := top; row < under; row += 1) do
+      var q: ^UInt32 := p.Data + (row * self.Width + left) * 4
+      for(var i := left; i < right; i += 1) do
+        q^ := 0
+        q := q + 4
+    p.Surface.Clip(left, top, right - left, under - top)
+    self.painting := True
+    self.owner.NativePaint(p.Surface, left, top, right - left, under - top)
+    self.painting := False
+    if self.hwnd = nil then return
+    p.Flush()
+    var size, from: TWinPoint
+    size.x := Int32(self.Width)
+    size.y := Int32(self.Height)
+    var blend: UInt32 := $01FF0000 // all of it, with the alpha of each pixel
+    UpdateLayeredWindow(self.hwnd, nil, nil, addr(size), (p as TDibPixels).dc, addr(from), 0, addr(blend), 2)
+
+  property Quiet(): Bool // it never takes the keyboard
+    return (self.style.Kind = EWindowKind.Popup) or (self.style.Kind = EWindowKind.Overlay)
+
   @override
   func Show()
-    ShowWindow(self.hwnd, 5)
+    ShowWindow(self.hwnd, if(self.Quiet) 4 else 5)
+
+  // how much larger the frame makes it
+  func Frame(): TWinRect
+    ref _adjust
+    if self.style.OwnFrame then return
+    if _adjust != nil then _adjust(addr(Result), self.flags, 0, self.exFlags, UInt32(Round(self.Scale * 96)))
+    else                   AdjustWindowRectEx(addr(Result), self.flags, 0, self.exFlags)
+
+  @override
+  func Spot(): TPoint
+    var p: TWinPoint
+    ClientToScreen(self.hwnd, addr(p))
+    return [Double(p.x), Double(p.y)]
+
+  @override
+  func MoveTo(x, y: Double)
+    var f := self.Frame()
+    SetWindowPos(self.hwnd, nil, Int32(Round(x)) + f.l, Int32(Round(y)) + f.t, 0, 0, $15)
+
+  @override
+  func Resize(w, h: Double)
+    var f := self.Frame()
+    SetWindowPos(self.hwnd, nil, 0, 0, Int32(Max(1, Round(w))) + f.r - f.l, Int32(Max(1, Round(h))) + f.b - f.t, $16)
+    self.Measure()
+
+  func Monitor(): TMonitor
+    Result.size := UInt32(SizeOf(TMonitor))
+    GetMonitorInfoW(MonitorFromWindow(self.hwnd, 2), addr(Result))
+
+  @override
+  func Desk(): TRect
+    var r := self.Monitor().work
+    return [Double(r.l), Double(r.t), Double(r.r - r.l), Double(r.b - r.t)]
+
+  @override
+  func State(): EWindowState
+    if self.full then return EWindowState.FullScreen
+    if IsIconic(self.hwnd) != 0 then return EWindowState.Minimized
+    if IsZoomed(self.hwnd) != 0 then return EWindowState.Maximized
+    return EWindowState.Normal
+
+  @override
+  func SetState(s: EWindowState)
+    if self.full and (s != EWindowState.FullScreen) then
+      self.full := False
+      SetWindowLongW(self.hwnd, -16, self.flags or $10000000)
+      SetWindowPlacement(self.hwnd, addr(self.before[0]))
+      SetWindowPos(self.hwnd, nil, 0, 0, 0, 0, $27)
+    switch s of
+      case EWindowState.Normal:    ShowWindow(self.hwnd, 9)
+      case EWindowState.Maximized: ShowWindow(self.hwnd, 3)
+      case EWindowState.Minimized: ShowWindow(self.hwnd, 6)
+      case EWindowState.FullScreen:
+        if self.full then return
+        self.before[0] := 44
+        GetWindowPlacement(self.hwnd, addr(self.before[0]))
+        self.full := True
+        SetWindowLongW(self.hwnd, -16, $90000000)
+        var r := self.Monitor().all
+        SetWindowPos(self.hwnd, nil, r.l, r.t, r.r - r.l, r.b - r.t, $24)
+    self.Measure()
+    self.CheckState()
+
+  func CheckState()
+    var s := self.State()
+    if s = self.now then return
+    self.now := s
+    if self.owner != nil then self.owner.NativeState()
+
+  // As if the mouse had gone down on the frame. (posted: Windows runs a loop until it is up)
+  @override
+  func StartDrag(edge: String)
+    var where_ := 2
+    var names := ['w', 'e', 'n', 'nw', 'ne', 's', 'sw', 'se']
+    for(var i := 0; i < 8; i += 1) do
+      if names[i] = edge then where_ := 10 + i
+    self.held := 0
+    ReleaseCapture()
+    PostMessageW(self.hwnd, UInt32(WM_NCLBUTTONDOWN), PtrUInt(where_), 0)
+
+  func Dropped(drop: Pointer)
+    var p: TWinPoint
+    DragQueryPoint(drop, addr(p))
+    var e := InputEvent(EEvent.Drop, Int(p.x), Int(p.y))
+    var count := DragQueryFileW(drop, $FFFFFFFF, nil, 0)
+    for(var i := 0; i < Int(count); i += 1) do
+      var n := DragQueryFileW(drop, UInt32(i), nil, 0)
+      var u: UnicodeString
+      u.SetLen(Int(n) + 1)
+      DragQueryFileW(drop, UInt32(i), Pointer(u), n + 1)
+      u.SetLen(Int(n))
+      var name: String := u // (a cast would take the units as they are)
+      e.Files.Append(name)
+    DragFinish(drop)
+    self.owner.NativeInput(e)
+
+  // How hard the pen presses. The messages of the mouse that Windows makes of it follow
+  func Pen(id: UInt32)
+    ref _penInfo
+    if _penInfo = nil then return
+    var info: array[0..59] of UInt32
+    if _penInfo(id, addr(info[0])) = 0 then return
+    // POINTER_PEN_INFO: a POINTER_INFO, then flags, mask, pressure
+    var at_ := if(SizeOf(Pointer) = 8) 96 else 88
+    self.pressure := Double(info[at_ div 4 + 2]) / 1024
 
   @override
   func SetTitle(s: String)
@@ -938,7 +1187,8 @@ type TWin32Window = class(TNativeWindow)
   @override
   func SetCursor(name: String)
     ref CURSORS, CURSOR_IDS
-    for(var i := 0; i < 8; i += 1) do
+    if name = 'none' then self.cursor := nil
+    for(var i := 0; i < CURSORS.Len(); i += 1) do
       if CURSORS[i] = name then self.cursor := LoadCursorW(nil, Pointer(CURSOR_IDS[i]))
     if self.tracked then WinSetCursor(self.cursor) // the mouse is in it
 
@@ -951,7 +1201,9 @@ type TWin32Window = class(TNativeWindow)
     self.owner := nil
     for(var i := _windows.High(); i >= 0; i -= 1) do
       if Pointer(_windows[i]) = Pointer(self) then _windows.Delete(i)
-    if not self.painting then self.DropTarget()
+    if not self.painting then
+      self.DropTarget()
+      self.pixels := nil
     DestroyWindow(h)
 
   func Measure()
@@ -969,7 +1221,11 @@ type TWin32Window = class(TNativeWindow)
 
   func Mouse(kind: EEvent; button: EButton; lp: PtrInt)
     var e := InputEvent(kind, LowWord(lp), HighWord(lp))
-    e.Button := button
+    e.Button   := button
+    e.Pressure := 1
+    if (GetMessageExtraInfo() and $FFFFFF00) = $FF515700 then
+      e.IsPen := True
+      if self.pressure > 0 then e.Pressure := self.pressure
     if kind = EEvent.MouseMove then
       if not self.tracked then
         var t: TTrack
@@ -1064,8 +1320,27 @@ type TWin32Window = class(TNativeWindow)
           self.Paint(r.l, r.t, r.r - r.l, r.b - r.t)
       case WM_ERASEBKGND: pass
       case WM_CLOSE: self.owner.NativeClose()
+      case WM_MOUSEACTIVATE:
+        if not self.Quiet then return False
+        self.answer := 3 // no, but it gets the click
+      case WM_NCHITTEST:
+        if not self.style.ClicksPass then return False
+        self.answer := -1
+      case WM_NCCALCSIZE: // the frame is there, for moving and snapping it, and has no size
+        if (not self.style.OwnFrame) or (wp = 0) or self.full then return False
+        if IsZoomed(self.hwnd) != 0 then // it would go over the edges of the screen, and over the taskbar
+          var r: PWinRect := Pointer(lp)
+          r^ := self.Monitor().work
+      case WM_NCACTIVATE: // paints the frame
+        if not self.style.OwnFrame then return False
+        self.answer := 1
+      case WM_DROPFILES: self.Dropped(Pointer(wp))
+      case WM_POINTERUPDATE, WM_POINTERDOWN:
+        self.Pen(UInt32(wp and $FFFF))
+        return False
       case WM_SIZE:
         self.Measure()
+        self.CheckState()
         if _modal > 0 then Step()
       case WM_DPICHANGED:
         self.Scale := Double(wp and $FFFF) / 96
@@ -1120,8 +1395,8 @@ func WindowProc(hwnd: Pointer; msg: UInt32; wp: PtrUInt; lp: PtrInt): PtrInt
   for var x in _windows do
     if x.hwnd = hwnd then w := x
   if w != nil then
-    if w.Handle(msg, wp, lp) then
-      return if(msg = WM_ERASEBKGND) 1 else 0
+    w.answer := if(msg = WM_ERASEBKGND) 1 else 0
+    if w.Handle(msg, wp, lp) then return w.answer
   return DefWindowProcW(hwnd, msg, wp, lp)
 
 // -- clipboard ------------------------------------------------------------------
@@ -1154,32 +1429,62 @@ func NativeClipboard(): String
     var q := p
     while (n < most) and (q^ != 0) do
       n += 1
-      q := q + 1
+      q := q + 2
     u.SetLen(n)
     if n > 0 then Memmove(p, Pointer(u), n * 2)
     GlobalUnlock(data)
     Result := u
   CloseClipboard()
 
-func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double): TNativeWindow
-  ref _instance, _className, _windows, _adjust
+func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double; style: TWindowStyle): TNativeWindow
+  ref _instance, _className, _windows, _extend
   var x := new TWin32Window()
-  x.typed := True
+  x.typed    := True
+  x.style    := style
+  x.pressure := 1
+  x.flags    := WS_OVERLAPPEDWINDOW
+  var free := x.Quiet
+  if free then
+    x.flags   := $80000000             // a popup, without a frame
+    x.exFlags := $08000088             // never active, no button in the taskbar, on top
+    style.OwnFrame := False
+  elif style.Kind = EWindowKind.Tool then
+    x.flags   := $00C80000 or $40000   // a title, a way to close it, and edges
+    x.exFlags := $80
+  if style.Fixed and not free then x.flags := x.flags and $FFFAFFFF // no edges to drag, not to be maximized
+  if style.OnTop then x.exFlags := x.exFlags or 8
+  if style.SeeThrough and not free then
+    x.flags := $80000000
+  if style.SeeThrough or style.ClicksPass then x.exFlags := x.exFlags or $80000
+  if style.ClicksPass then x.exFlags := x.exFlags or $20
   var u: UnicodeString := title + Chr(0)
-  x.hwnd := CreateWindowExW(0, Pointer(_className), Pointer(u), WS_OVERLAPPEDWINDOW, Int32($80000000), Int32($80000000), 100, 100, nil, nil, _instance, nil)
-  if x.hwnd = nil then raise new Exception('Windows did not give a window')
+  var above: Pointer
+  if style.Owner != nil then above := TWin32Window(style.Owner).hwnd
+  var px: Int32 := -2147483648
+  var py: Int32 := -2147483648
+  if free or style.Placed then
+    px := Int32(Round(style.X))
+    py := Int32(Round(style.Y))
+  _windows.Append(x)
+  // (x has no hwnd yet: what it is told now goes to Windows)
+  x.hwnd := CreateWindowExW(x.exFlags, Pointer(_className), Pointer(u), x.flags, px, py, 100, 100, above, nil, _instance, nil)
+  if x.hwnd = nil then
+    _windows.Pop()
+    raise new Exception('Windows did not give a window')
   // Now it is known which screen it is on
-  var dpi := x.Dpi()
-  x.Scale := dpi / 96
-  var r: TWinRect
-  r.r := Int32(Max(1, Round(w * x.Scale)))
-  r.b := Int32(Max(1, Round(h * x.Scale)))
-  if _adjust != nil then _adjust(addr(r), WS_OVERLAPPEDWINDOW, 0, 0, UInt32(Round(dpi)))
-  else                   AdjustWindowRectEx(addr(r), WS_OVERLAPPEDWINDOW, 0, 0)
-  SetWindowPos(x.hwnd, nil, 0, 0, r.r - r.l, r.b - r.t, $16)
+  x.Scale := x.Dpi() / 96
+  if style.OwnFrame then
+    if _extend != nil then // the shadow of a window stays
+      var margins: array[0..3] of Int32
+      margins[2] := 1
+      _extend(x.hwnd, addr(margins))
+    SetWindowPos(x.hwnd, nil, 0, 0, 0, 0, $37)
+  if style.ClicksPass and not style.SeeThrough then SetLayeredWindowAttributes(x.hwnd, 0, 255, 2)
+  x.Resize(w * x.Scale, h * x.Scale)
+  if style.Placed or free then x.MoveTo(style.X, style.Y)
   x.Measure()
   x.owner := owner
-  _windows.Append(x)
+  if not style.ClicksPass then DragAcceptFiles(x.hwnd, 1)
   return x
 
 // -- the loop -------------------------------------------------------------------
@@ -1190,11 +1495,15 @@ func User32(name: String): Pointer
 
 func NativeOpen()
   ref _instance, _wakeWindow, _proc, _className, _woken, _modal
-  ref _oldContext, _setContext, _getDpi, _adjust
+  ref _oldContext, _setContext, _getDpi, _adjust, _extend, _penInfo
   // These came with Windows 10
   _setContext := TSetContext(User32('SetThreadDpiAwarenessContext'))
   _getDpi     := TGetDpi(User32('GetDpiForWindow'))
   _adjust     := TAdjust(User32('AdjustWindowRectExForDpi'))
+  _penInfo    := TPenInfo(User32('GetPointerPenInfo')) // and this with Windows 8
+  var dwm: UnicodeString := 'dwmapi.dll' + Chr(0)
+  var lib := LoadLibraryW(Pointer(dwm))
+  if lib != nil then _extend := TExtend(GetProcAddress(lib, Pointer('DwmExtendFrameIntoClientArea')))
   if _setContext != nil then _oldContext := _setContext(Pointer(-4)) // each screen its own
   _instance := GetModuleHandleW(nil)
   _modal    := 0

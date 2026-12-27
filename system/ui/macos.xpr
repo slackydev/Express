@@ -245,7 +245,12 @@ func TextStyle(font: TFont; scale: Double): Pointer
     else weight := 0.62
     f := Msg(MsgDD(ClassOf('NSFont'), Sel('systemFontOfSize:weight:'), size, weight), Sel('retain'))
   else
-    f := CTFontCreateWithName(NSText(font.Family), size, nil)
+    var family := font.Family
+    switch Lowercase(family) of // the names that a web page has for them
+      case 'monospace':  family := 'Menlo'
+      case 'serif':      family := 'Times New Roman'
+      case 'sans-serif': family := 'Helvetica Neue'
+    f := CTFontCreateWithName(NSText(family), size, nil)
   var traits: UInt32 := 0
   if font.Italic then traits := 1
   if (font.Family != '') and (font.Weight >= 600) then traits := traits or 2

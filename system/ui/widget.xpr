@@ -894,7 +894,7 @@ type
           else TPopup(k).PutOut(self.Box.w, self.Box.h)
         elif Pointer(k) != Pointer(self.Bar) then
           // .Style('full') goes up to the edges of the window
-          var r := if(k.HasStyle('full') or (self.Window.Style.Kind >= EWindowKind.Popup)) TRect([0.0, 0.0, self.Box.w, self.Box.h]) else self.Inner
+          var r := if(k.HasStyle('full') or (self.Window.Style.Kind = EWindowKind.Popup) or (self.Window.Style.Kind = EWindowKind.Overlay)) TRect([0.0, 0.0, self.Box.w, self.Box.h]) else self.Inner
           k.Place(r.x, r.y + top, r.w, Max(0.0, r.h - top))
 
   TMotion = class

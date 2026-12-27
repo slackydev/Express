@@ -103,6 +103,7 @@ type
 
     // (inside) the thread
     func Work()
+      self.OwnThread := GetThreadID()
       try
         self.Execute()
       except on e: Exception do
@@ -124,6 +125,8 @@ type
         self.FFailed()
       else
         raise self.Error
+
+    var OwnThread: UInt64 // as the system numbers it
 
     property Thread(): Int64
       return self.FThread
@@ -165,7 +168,8 @@ func Ended(job: TJob)
   ref _jobs
   for(var i := _jobs.High(); i >= 0; i -= 1) do
     if Pointer(_jobs[i]) = Pointer(job) then _jobs.Delete(i)
-  ThreadJoin(job.Thread)
+  // without a window all this runs in the thread of the job itself
+  if job.OwnThread != GetThreadID() then ThreadJoin(job.Thread)
 
 finalization
   // no thread may stay behind when the script goes

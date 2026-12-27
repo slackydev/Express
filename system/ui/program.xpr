@@ -112,7 +112,7 @@ func ThisProgram(): String
   buf.SetLen(1024)
   var n := Int(_moduleFile(nil, Pointer(addr(buf[0])), 1024))
   buf.SetLen(n)
-  return String(buf)
+  Result := buf // (a cast would take the units as they are)
 
 type
   TProcessInfo = record
@@ -157,19 +157,20 @@ func RunProgram(p: TProgram)
   _setHandle(r, 1, 0)
   var cmd := Quoted(p.Path)
   for var a in p.Args do cmd += ' ' + Quoted(a)
-  var wide   := UnicodeString(cmd + Chr(0))
-  var folder := UnicodeString(p.Folder + Chr(0))
+  var wide: UnicodeString := cmd + Chr(0)
+  var folder: UnicodeString := p.Folder + Chr(0)
   var si: TStartInfo
   si.Size   := SizeOf(TStartInfo)
-  si.Flags  := 0x101             // STARTF_USESTDHANDLES, STARTF_USESHOWWINDOW
+  si.Flags  := $101             // STARTF_USESTDHANDLES, STARTF_USESHOWWINDOW
   si.StdOut := w
   si.StdErr := w
   var pi: TProcessInfo
-  var ok := _createProcess(nil, Pointer(addr(wide[0])), nil, nil, 1, 0x08000000, nil,
+  var ok := _createProcess(nil, Pointer(addr(wide[0])), nil, nil, 1, $08000000, nil,
                            if(p.Folder != '') Pointer(addr(folder[0])) else nil, addr(si), addr(pi))
   _closeHandle(w)
   if ok = 0 then
     _closeHandle(r)
+    p.ExitCode := 127 // as a shell says it
     raise new Exception('Can not run ' + p.Path)
   p.Process := pi.Process
   if p.Cancelled then _terminate(pi.Process, 1)
@@ -177,7 +178,7 @@ func RunProgram(p: TProgram)
   buf.SetLen(4096)
   var got: UInt32
   while (_readFile(r, Pointer(addr(buf[0])), 4096, got, nil) != 0) and (got > 0) do p.Came(buf[0..Int(got)])
-  _waitObject(pi.Process, 0xFFFFFFFF)
+  _waitObject(pi.Process, $FFFFFFFF)
   var code: UInt32
   _exitCode(pi.Process, code)
   p.ExitCode := Int(code)
