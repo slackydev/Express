@@ -1,0 +1,85 @@
+// A window beside a script that calculates: the main body counts primes, and the
+// window shows how far it is, 60 times a second. Type something, or click.
+import 'system/ui.xpr' as *
+
+const INK: UInt32    := $E8EAED
+const MUTED: UInt32  := $9AA0A6
+const ACCENT: UInt32 := $4C8DFF
+
+type TDemo = class
+  var win: TWindow
+  var limit, at_, found: Int      // the main body writes these
+  var text: String
+  var mouse: TPoint
+  var down, paused, stop: Bool
+  var angle: Double
+
+  constructor Create(limit: Int)
+    self.limit := limit
+    self.win := Window('Express', 560, 320)
+    self.win.Background := $1E1F22
+    self.win.OnPaint(addr(self.Paint))
+    self.win.OnInput(addr(self.Input))
+    self.win.Every(1000 / 60, addr(self.Turn))
+
+  func Turn()
+    self.angle += 0.03
+    self.win.Repaint()
+
+  func OverButton(): Bool
+    return (Abs(self.mouse.x - 92) < 64) and (Abs(self.mouse.y - 262) < 18)
+
+  func Input(e: TInputEvent)
+    switch e.Kind of
+      case EEvent.MouseMove: self.mouse := e.Pos
+      case EEvent.MouseDown:
+        self.mouse := e.Pos
+        self.down := self.OverButton()
+      case EEvent.MouseUp:
+        if self.down and self.OverButton() then self.paused := not self.paused
+        self.down := False
+      case EEvent.Text: self.text += e.Text
+      case EEvent.KeyDown:
+        if e.Keys = 'Backspace' then self.text := ''
+        if e.Keys = 'Escape' then self.win.Close()
+
+  func Paint(c: TCanvas)
+    c.Shadow(28, 32, 504, 200, 10, 16, Fade($000000, 0.5))
+    c.RoundRect(28, 28, 504, 200, 10, $2B2D31, $3A3D43)
+    c.Text(52, 48, 'Counting primes', INK, Font(20, 700))
+    c.Text(52, 78, self.found.ToStr() + ' found below ' + self.at_.ToStr(), MUTED)
+
+    var done := Double(self.at_) / self.limit
+    c.RoundRect(52, 112, 320, 10, 5, $1E1F22)
+    if done > 0.03 then c.RoundRect(52, 112, 320 * done, 10, 5, ACCENT)
+    c.Text(52, 136, Round(done * 100).ToStr() + ' %', MUTED)
+    c.Text(52, 180, if(self.text = '') 'Type something' else self.text, if(self.text = '') MUTED else INK, Font(16))
+
+    for(var i := 0; i < 8; i += 1) do
+      var a := self.angle + i * 0.785
+      c.Circle(456 + 38 * Cos(a), 128 + 38 * Sin(a), 5 + i, Fade(ACCENT, (i + 1.0) / 8))
+
+    var color := ACCENT
+    if self.OverButton() then color := Mix(ACCENT, if(self.down) TColor($000000) else TColor($FFFFFF), 0.15)
+    c.RoundRect(28, 244, 128, 36, 6, color)
+    var name := if(self.paused) 'Go on' else 'Pause'
+    c.Text(92 - c.TextSize(name, Font(14, 600)).w / 2, 253, name, $FFFFFF, Font(14, 600))
+
+  // the main body
+  func Count()
+    for(var n := 2; n < self.limit; n += 1) do
+      while self.paused and self.win.IsOpen do Sleep(10)
+      if not self.win.IsOpen then return
+      var prime := True
+      for(var d := 2; d * d <= n; d += 1) do
+        if n % d = 0 then
+          prime := False
+          break
+      if prime then self.found += 1
+      self.at_ := n + 1
+
+var demo := new TDemo(8000000)
+demo.win.Start()
+demo.Count()
+print demo.found, 'primes'
+demo.win.Wait()

@@ -59,6 +59,8 @@ func HeavyWork(n: Int)
 - Operator overloading `operator := (x: Int; y:TMyClass)`
 - Familiar generics `func Swap<T>(ref x,y: T)`
 - Foreign function interface (FFI)
+- Windows and drawing on Windows, Linux and macOS: `system/ui.xpr`, the beginning of a [toolkit](docs/ui-design.md)
+- `{$ifdef WINDOWS}`, `{$ifndef ..}`, `{$else}` and `{$endif}`, with FPC's names for the platforms
 - Simple embedding API for FPC host applications
 - And much more that you are used to from Pascal.
 
@@ -452,6 +454,22 @@ ThreadJoin(t)
 One `Signal` lets one `Wait` through. `new TSignal(True)` lets all through until `Reset()`.
 `RunOnMainThread(lambda() ...)` has the main thread of the program do something, which macOS
 wants for everything with windows.
+
+### Windows
+
+```pascal
+import 'system/ui.xpr' as *
+
+var win := Window('Hello', 400, 300)
+win.OnPaint(lambda(c: TCanvas)
+  c.RoundRect(20, 20, 160, 60, 8, $4C8DFF)
+  c.Text(40, 40, 'Hello', $FFFFFF, Font(16, 700)))
+win.Run()     // until it is closed. win.Start() lets the script go on beside it
+```
+
+A longer one is `examples/window.xpr`, and how it is made up is in [docs/ui-design.md](docs/ui-design.md). It needs
+nothing on Windows and macOS (ARM64), and X11, cairo and Pango on Linux. The part for macOS has not
+run on a Mac yet.
 
 ---
 
