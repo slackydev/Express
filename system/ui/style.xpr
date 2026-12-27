@@ -867,6 +867,8 @@ $$accent: #4C8DFF;  $$danger: #FF6B66;  $$shade: #00000060;
 $$selection: #2F4F86;  $$caret: #E3E5E8;  $$code: #1E1F22;  $$code-line: #FFFFFF08;
 $$code-keyword: #CF8EF4;  $$code-string: #98C379;  $$code-number: #E5A56B;  $$code-comment: #747B85;
 $$code-type: #56C8D8;  $$code-function: #6FB1FF;  $$code-directive: #D7BA7D;  $$hit: #7A5C1E;  $$hover: #FFFFFF0C;
+$$chart-1: #338CED;  $$chart-2: #E76624;  $$chart-3: #00A888;  $$chart-4: #D28E05;
+$$chart-5: #E24D8B;  $$chart-6: #0AAC23;  $$chart-7: #9887EF;  $$chart-8: #EB6263;  $$chart-line: #FFFFFF14;
 ')
 
 func LightTheme(): TStyleSource
@@ -877,6 +879,8 @@ $$accent: #2F6FEB;  $$danger: #D1242F;  $$shade: #1F232818;
 $$selection: #B9D3FF;  $$caret: #1F2328;  $$code: #FFFFFF;  $$code-line: #1F23280A;
 $$code-keyword: #8431C5;  $$code-string: #1A7F37;  $$code-number: #B35900;  $$code-comment: #7A828C;
 $$code-type: #0B7285;  $$code-function: #1D5FD0;  $$code-directive: #8A6100;  $$hit: #FFE08A;  $$hover: #1F23280C;
+$$chart-1: #257DE0;  $$chart-2: #F47230;  $$chart-3: #00B894;  $$chart-4: #F2A600;
+$$chart-5: #EE7FAC;  $$chart-6: #008A17;  $$chart-7: #6A4CE2;  $$chart-8: #EC4647;  $$chart-line: #1F232814;
 ')
 
 // What all themes have in common. The colours are variables, so a theme can be
@@ -1000,6 +1004,9 @@ tab:selected { color: text; back: code; border-top: 2 accent; }
 .panel-tabs tab { pad: 6 11; font: 12 500; }
 .panel-tabs tab:selected { back: panel; border-top: 2 transparent; }
 drop-mark   { back: fade(accent, 25%); border: 2 accent; radius: 4; }
+
+chart       { min-height: 20; }
+chart-text  { font: 11; color: muted; }
 
 title-bar   { height: 38; pad: 0 0 0 14; gap: 8; align: center; back: mix(bg, panel, 60%); border-bottom: 1 line; }
 title-text  { font: 13 600; color: mix(text, muted, 30%); wrap: false; }
