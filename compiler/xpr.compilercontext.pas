@@ -101,7 +101,7 @@ type
     IsTemporary: Boolean;   // Difference is that temp vars are **unmanaged**
     NestingLevel: Int32;  // scope = nonlocal
     NonWriteable: Boolean;  // constant
-    KnownValue: Boolean;    // an ordinal constant, whose value is ConstValue
+    KnownValue: Boolean;    // an ordinal or pointer constant, whose value is ConstValue
     ConstValue: Int64;
     IsBorrowedRef: Boolean; // temp holds a borrowed pointer, does not own the allocation
     Boxed: Boolean;         // a reference to the Item of a TClosureBox: lambdas share it
@@ -1837,7 +1837,7 @@ var
 begin
   V := 0;
   X := GetVar(Name, NoDocPos);
-  if X.KnownValue then
+  if X.KnownValue and (X.VarType.BaseType <> xtPointer) then
   begin
     V := X.ConstValue;
     Exit(True);
