@@ -365,6 +365,7 @@ type
     function EnterCall(pc: PBytecodeInstruction; var BC: TBytecode): PBytecodeInstruction;
     procedure RaiseNotImplemented(pc: PBytecodeInstruction);
     function IsA(const ClassVMTs: TVMTList; CurrentID, TargetID: Int32): Boolean; inline;
+    function ClassIDOf(const ClassVMTs: TVMTList; Obj: Pointer): Int32;
     procedure DynCastOpcode(const ClassVMTs: TVMTList; const pc: PBytecodeInstruction);
     function GetVirtualMethod(const ClassVMTs: TVMTList; SelfPtr: Pointer; MethodIndex: Int32): PtrInt;
 
@@ -418,6 +419,8 @@ procedure XprReleaseManaged(var P: Pointer; BaseType: EExpressBaseType; const Fi
 
 function XprReleaseObject(Obj: Pointer; Done: Boolean): Pointer;
 function XprFreeBody(Obj: Pointer): PtrInt;
+function XprMarkDestroyed(Obj: Pointer): Boolean;
+function XprFinishDestroyed(Obj: Pointer): Pointer;
 
 implementation
 
@@ -614,6 +617,26 @@ begin
   end;
 end;
 
+// Frees the objects that wait, up to one whose Free has to run: that is returned
+function ReleaseDying(): Pointer;
+var Obj: Pointer;
+begin
+  Result := nil;
+  while (GDying <> nil) and (Result = nil) do
+  begin
+    Obj := NextDying();
+    if XprFreeBody(Obj) <> -1 then
+    begin
+      PSizeInt(Obj - 2*SizeOf(SizeInt))^ := 1;
+      Result := Obj;
+    end else
+    begin
+      XprFinalizeObject(Obj);
+      FreeMem(Obj - 3*SizeOf(SizeInt));
+    end;
+  end;
+end;
+
 // The same for a script: stops at an object whose class has a Free, and returns
 // it with its count at 1. The script runs that, then calls again with Done set.
 // (No try..finally, it costs too much here: the next call resets GReleasing.)
@@ -635,28 +658,50 @@ begin
     XprFinalizeObject(Obj);
     FreeMem(Obj - 3*SizeOf(SizeInt));
   end;
-  while (GDying <> nil) and (Result = nil) do
-  begin
-    Obj := NextDying();
-    if XprFreeBody(Obj) <> -1 then
-    begin
-      PSizeInt(Obj - 2*SizeOf(SizeInt))^ := 1;
-      Result := Obj;
-    end else
-    begin
-      XprFinalizeObject(Obj);
-      FreeMem(Obj - 3*SizeOf(SizeInt));
-    end;
-  end;
+  Result := ReleaseDying();
   GReleasing := False;
 end;
 
+// In the size word of an object whose Destroy has run while references to it
+// were left (Pascal: x.Free). It only waits for those to go.
+const
+  DESTROYED = -2;
+
 // Code location of the Free of an object's runtime class, -1 if it has none
+// that is still to run
 function XprFreeBody(Obj: Pointer): PtrInt;
 begin
   Result := -1;
-  if GActiveVMTs <> nil then
+  if (GActiveVMTs <> nil) and (PSizeInt(Obj - SizeOf(SizeInt))^ <> DESTROYED) then
     Result := GActiveVMTs^.Data[PSizeInt(Obj - 3*SizeOf(SizeInt))^].FreeAddr;
+end;
+
+// Before the Destroy of a Pascal object runs: it runs only once, however many
+// references are left. False for an object that has none to run at once.
+function XprMarkDestroyed(Obj: Pointer): Boolean;
+var
+  VMTIndex: SizeInt;
+  VMT: TVirtualMethodTable;
+begin
+  Result := False;
+  if GActiveVMTs = nil then Exit;
+  VMTIndex := PSizeInt(Obj - 3*SizeOf(SizeInt))^;
+  if (VMTIndex < 0) or (PSizeInt(Obj - SizeOf(SizeInt))^ = DESTROYED) then Exit;
+  VMT := GActiveVMTs^.Data[VMTIndex];
+  if not VMT.DestroyOnFree then Exit;
+  if VMT.Cycles <> nil then TCycleHeap(VMT.Cycles).Remove(Obj);
+  PSizeInt(Obj - SizeOf(SizeInt))^ := DESTROYED;
+  Result := True;
+end;
+
+// After it: gives up what the object refers to, while its own memory stays for
+// the references that are left. Returns an object whose Free has to run first.
+function XprFinishDestroyed(Obj: Pointer): Pointer;
+begin
+  GReleasing := True;
+  XprFinalizeObject(Obj);
+  Result := ReleaseDying();
+  GReleasing := False;
 end;
 
 procedure XprReleaseFields(Base: Pointer; const Fields: TManagedFields; First, Last: Int32); forward;
@@ -729,7 +774,8 @@ begin
   if (VMTIndex < 0) or (VMTIndex > GActiveVMTs^.High()) then Exit;
   VMT := GActiveVMTs^.Data[VMTIndex];
   if VMT = nil then Exit;
-  if VMT.Cycles <> nil then TCycleHeap(VMT.Cycles).Remove(Obj);
+  if (VMT.Cycles <> nil) and (PSizeInt(Obj - SizeOf(SizeInt))^ <> DESTROYED) then
+    TCycleHeap(VMT.Cycles).Remove(Obj);
   XprReleaseFields(Obj, VMT.ManagedFields, 0, VMT.ManagedCount - 1);
 end;
 
@@ -1134,11 +1180,22 @@ begin
   Result := False;
 end;
 
+// The class of an object that is not nil. A constant object (xpr.ConstObject)
+// has none, and asking for it is a mistake.
+function TInterpreter.ClassIDOf(const ClassVMTs: TVMTList; Obj: Pointer): Int32;
+var VMTIndex: SizeInt;
+begin
+  VMTIndex := PSizeInt(Obj - 3*SizeOf(SizeInt))^;
+  if VMTIndex < 0 then
+    raise EXprInvalidCast.Create('Invalid class cast: a constant address is an object of no class');
+  Result := ClassVMTs.Data[VMTIndex].SelfID;
+end;
+
 procedure TInterpreter.DynCastOpcode(const ClassVMTs: TVMTList; const pc: PBytecodeInstruction);
 var
   DestAddr: PtrInt;
   SourcePtr: Pointer;
-  ActualClassID, TargetClassID, VMTIndex: Integer;
+  ActualClassID, TargetClassID: Integer;
 begin
   // Args from Instruction^: [DestVar], [SourceVar], [TargetClassID]
   DestAddr      := PtrInt(MEMBASE_0);
@@ -1151,8 +1208,7 @@ begin
     Exit;
   end;
 
-  VMTIndex      := PPtrInt(Pointer(SourcePtr) - SizeOf(Pointer) * 3)^;
-  ActualClassID := ClassVMTs.Data[VMTIndex].SelfID;
+  ActualClassID := ClassIDOf(ClassVMTs, SourcePtr);
 
   if IsA(ClassVMTs, ActualClassID, TargetClassID) then
   begin
@@ -2518,7 +2574,7 @@ begin
       begin
         Obj := PPointer(MEMBASE_1)^;
         PBoolean(MEMBASE_0)^ := (Obj <> nil) and
-          Self.IsA(BC.ClassVMTs, BC.ClassVMTs.Data[PPtrInt(Obj - SizeOf(Pointer) * 3)^].SelfID, pc^.Args[2].Data.i32);
+          Self.IsA(BC.ClassVMTs, Self.ClassIDOf(BC.ClassVMTs, Obj), pc^.Args[2].Data.i32);
       end;
 
     bcINCLOCK: Self.IncRef(PPointer(MEMBASE_0)^, pc^.Args[0].BaseType);
@@ -3473,7 +3529,7 @@ begin
           else
             PBoolean(MEMBASE_0)^ := Self.IsA(
               BC.ClassVMTs,
-              BC.ClassVMTs.Data[PPtrInt(Pointer(left) - SizeOf(Pointer) * 3)^].SelfID,
+              Self.ClassIDOf(BC.ClassVMTs, left),
               pc^.Args[2].Data.i32
             );
         end;

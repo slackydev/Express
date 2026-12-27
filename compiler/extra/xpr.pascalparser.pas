@@ -3128,6 +3128,19 @@ var
   FieldDecl: XTree_VarDecl;
   Intfs: TStringArray;
   GUID: string;
+  Marked: Int32;
+
+  // the methods read since the last call are in the section that is open
+  procedure MarkMethods();
+  begin
+    while Marked < Length(Methods) do
+    begin
+      if Methods[Marked] is XTree_Function then
+        XTree_Function(Methods[Marked]).Visibility := CurVis;
+      Inc(Marked);
+    end;
+  end;
+
 begin
   Doc := DocPos;
   CurVis := fvPublic;
@@ -3215,10 +3228,12 @@ begin
   SetLength(Fields, 0);
   SetLength(TypeDecls, 0);
   SetLength(Methods, 0);
+  Marked := 0;
 
   // -- class body ------------------------------------------------------------
   while not (Current.Token in [tkKW_END, tkUNKNOWN]) do
   begin
+    MarkMethods();
     // Visibility sections (private / public / protected / published / strict)
     if IsVisibility then begin ParseVisibilitySection(CurVis, CurStrict); Continue; end;
 
@@ -3374,6 +3389,7 @@ begin
     Next(); // fallback: skip unknown
   end;
 
+  MarkMethods();
   if Current.Token = tkKW_END then Next(); // consume 'end'
 
   // PASS Methods INSTEAD OF nil!

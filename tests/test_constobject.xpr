@@ -1,0 +1,79 @@
+{$assertions on}
+// A constant address used as an object, TNode(Pointer(-1)): it can be stored,
+// passed and compared, and is never freed (compiler/xpr.constobject.pas). It has
+// nothing in it: to use it as an object is an error.
+
+type TCoNode = class
+  var next: TCoNode
+  var n: Int
+  constructor Create(a: Int)
+    self.n := a
+  @virtual
+  func Hi(): Int
+    return 1
+
+type TCoSub = class(TCoNode)
+  var s: String
+  @override
+  func Hi(): Int
+    return 2
+
+const CO_MARK := Pointer(-1)
+
+func CoSame(x: TCoNode): Bool
+  return x = CO_MARK
+
+func CoIdentity()
+  var a: TCoNode := CO_MARK
+  var b: TCoNode := Pointer(-1)
+  assert(a = b, 'constant object')
+  assert(a = TCoNode(Pointer(-1)), 'constant object')
+  assert(a != nil, 'constant object')
+  assert(a != TCoNode(Pointer(7)), 'constant object')
+  assert(TCoNode(Pointer(0)) = nil, 'constant object')
+  assert(CoSame(a), 'constant object')
+  assert(CoSame(CO_MARK), 'constant object')
+  assert(not CoSame(new TCoNode(1)), 'constant object')
+  // through an integer and back
+  var i := PtrInt(a)
+  var c := TCoNode(i)
+  assert(c = CO_MARK, 'constant object')
+
+func CoStored()
+  var head := new TCoNode(3)
+  var list: array of TCoNode
+  for(var i := 0; i < 30000; i += 1) do // cycles too: the collector meets it
+    var t := new TCoNode(i)
+    t.next := new TCoNode(2)
+    t.next.next := t
+    head.next := t
+    head.next := CO_MARK
+    if i % 100 = 0 then list += TCoNode(CO_MARK)
+  assert(head.next = CO_MARK, 'constant object')
+  assert(list.Len() = 300, 'constant object')
+  for(var i := 0; i < list.Len(); i += 1) do
+    assert(list[i] = CO_MARK, 'constant object')
+
+func CoRaises(what: Int): Bool
+  var a: TCoNode := CO_MARK
+  Result := False
+  try
+    if what = 0 then print a.n
+    if what = 1 then a.n := 5
+    if what = 2 then a.next := new TCoNode(1)
+    if what = 3 then print a.Hi()
+    if what = 4 then print a is TCoSub
+    if what = 5 then print a as TCoSub
+    if what = 6 then print TCoSub(CO_MARK).s
+  except on E: Exception do
+    Result := True
+
+func CoMisuse()
+  for(var i := 0; i <= 6; i += 1) do
+    assert(CoRaises(i), 'constant object: misuse ' + i.ToStr())
+
+CoIdentity()
+CoStored()
+CoMisuse()
+CoStored()
+print 'constant objects OK'

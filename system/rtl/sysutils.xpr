@@ -2517,7 +2517,9 @@ func ExceptionErrorMessage(e: Exception): String
   Result := 'Exception class: ' + e.ClassName() + LineEnding + 'Message: ' + e.Message
 
 func FreeAndNil<T>(ref obj: T)
+  var held := obj
   obj := nil
+  system::__object_destroy(Pointer(held)) // of a Pascal object: Destroy runs now
 
 func GetLocaleFormatSettings(locale: Int32; ref fs: TFormatSettings)
   fs := DefaultFormatSettings
