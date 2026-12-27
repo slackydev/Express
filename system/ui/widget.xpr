@@ -61,6 +61,7 @@ type
     var BackArt: TBackArt      // see BackImage
     var Tag: String            // yours: the toolkit does not look at it
     var Role, Title, State: String
+    var SpokenId: Int          // for Describe: 0 until somebody asked
 
     var Through: Bool           // the mouse goes to what is behind it
     var Command: TCommand       // what a button or a menu item was made from
@@ -167,6 +168,18 @@ type
 
     property TipText(s: String)
       self.FTip := s
+
+    // What a screen reader is told, more than Role, Title and State. Read-only fields of
+    // it that are not known here: the id, the place, and if it has the keyboard
+    @virtual
+    func Describe(s: TSpoken)
+      s.Name  := self.Title
+      s.Value := self.State
+
+    // The part of it that the keyboard is at: a row of a list
+    @virtual
+    func SpokenPart(): TWidget
+      return self
 
     // Runs when it is gone for good
     func WhenGone(job: TUIJob)
@@ -1104,6 +1117,98 @@ type
         self.SetHover(if(removed or w.Parent = nil) nil else w.Parent)
         self.FLayout := True // and what is there now is found after it
 
+    // -- for screen readers -------------------------------------------------------
+
+    func SpokenOf(w: TWidget): TSpoken
+      ref _spokenId
+      if w.SpokenId = 0 then
+        _spokenId += 1
+        w.SpokenId := _spokenId
+      var s := new TSpoken()
+      s.Id        := w.SpokenId
+      s.Role      := w.Role
+      s.Caret     := -1
+      s.Focusable := w.Focusable
+      s.Off       := w.Has(EState.Off)
+      s.Selects   := w.Role in ['row', 'tab', 'menu-item']
+      s.Selected  := w.Has(EState.Selected)
+      s.Checks    := w.Role in ['check', 'switch', 'radio']
+      s.Checked   := w.Has(EState.Checked)
+      w.Describe(s)
+      if s.Checks then s.Value := ''
+      if (s.Name = '') and (w.Role = 'row') then s.Name := TextIn(w)
+      if s.Name = '' then s.Name := LabelOf(w)
+      if w.TipText != s.Name then s.Hint := w.TipText
+      if s.Name = '' then s.Name := w.TipText
+      var o    := w.Origin
+      var win  := w.Stage.Window
+      var from := win.Place
+      s.Box := [(from.x + o.x) * win.Scale, (from.y + o.y) * win.Scale, w.Width * w.Magnified * win.Scale, w.Height * w.Magnified * win.Scale]
+      return s
+
+    func CollectSpoken(w: TWidget; ref list: array of TWidget)
+      if not w.Visible then return
+      if w.Role in SPOKEN then
+        list.Append(w)
+        if not (w.Role in SPOKEN_INSIDE) then return
+      for var k in w.Kids do self.CollectSpoken(k, list)
+
+    func SpokenWidgets(): array of TWidget
+      if self.Root = nil then return []
+      var modal: TWidget
+      for var p in self.Popups do
+        if p.Modal then modal := p
+      self.CollectSpoken(if(modal != nil) modal else self.Root, Result)
+      for var p in self.Popups do // those in windows of their own
+        if p.Out != nil then self.CollectSpoken(p, Result)
+
+    // The control or the row that the keyboard is at
+    func SpokenWidget(): TWidget
+      var w := self.FFocus
+      for var p in self.Popups do
+        if Pointer(p.SpokenPart()) != Pointer(p) then w := p
+      if (w = nil) or (w.Stage = nil) then return nil
+      Result := w.SpokenPart()
+      if (Result = nil) or (Result.Stage = nil) then Result := w
+
+    @override
+    func SpokenNow(): TSpoken
+      if self.FAway then return nil
+      var w := self.SpokenWidget()
+      if w = nil then return nil
+      Result := self.SpokenOf(w)
+      Result.Focused := True
+
+    @override
+    func Spoken(): array of TSpoken
+      var now := Pointer(self.SpokenWidget())
+      for var w in self.SpokenWidgets() do
+        var s := self.SpokenOf(w)
+        s.Focused := Pointer(w) = now
+        Result.Append(s)
+
+    @override
+    func PressSpoken(id: Int; focusOnly: Bool)
+      for var w in self.SpokenWidgets() do
+        if w.SpokenId = id then
+          if w.Focusable then self.Focus(w, True)
+          if focusOnly or w.Has(EState.Off) then return
+          var stage := w.Stage
+          if w.Role in ['row', 'menu-item', 'tab'] then // they look at where the mouse is
+            var o := w.Origin
+            var part := w.Magnified
+            for var kind in [EEvent.MouseMove, EEvent.MouseDown, EEvent.MouseUp] do
+              if stage.Root = nil then return
+              var e := new TInputEvent()
+              e.Kind   := kind
+              e.Clicks := 1
+              e.Button := if(kind = EEvent.MouseMove) EButton.None else EButton.Left
+              e.Pos    := [o.x + w.Width * part / 2, o.y + w.Height * part / 2]
+              stage.Input(e)
+          else
+            stage.Click(w, 1)
+          return
+
     // -- popups -------------------------------------------------------------------
 
     // The one that the user works with, and not a popup of it
@@ -1748,9 +1853,38 @@ func BreakLines(w: TWidget; s: String; width: Double): array of String
 // As much of it as fits, with … at the end if that is not all
 func Elide(w: TWidget; s: String; width: Double): String
 
+// Inside of these a screen reader finds more controls. The others are read as one
+const SPOKEN: array of String := ['button', 'check', 'switch', 'radio', 'slider', 'input', 'editor', 'log', 'select', 'list', 'row', 'tree', 'table', 'tab',
+  'menu-item', 'menu-title', 'dialog', 'text', 'rich-text', 'image', 'progress', 'chart', 'color-field']
+const SPOKEN_INSIDE: array of String := ['list', 'tree', 'table', 'dialog']
+func TextIn(w: TWidget): String
+func LabelOf(w: TWidget): String
+
 implementation
 {$hints off}
 {$jit max}
+
+var _spokenId: Int
+
+// All that is written in it
+func TextIn(w: TWidget): String
+  Result := w.Title
+  for var k in w.Kids do
+    if k.Visible then
+      var s := TextIn(k)
+      if (s != '') and (s != Result) then Result += (if(Result != '') ', ' else '') + s
+
+// The text before it in the row, the column or the grid
+func LabelOf(w: TWidget): String
+  while w.Parent != nil do
+    var last: TWidget
+    for var k in w.Parent.Kids do
+      if Pointer(k) = Pointer(w) then break
+      last := k
+    if last != nil then return if(last.Role = 'text') last.Title else ''
+    if w.Parent.Kids.Len() > 6 then return ''
+    w := w.Parent
+  return ''
 
 var _commands: array of TCommand
 

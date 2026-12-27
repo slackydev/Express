@@ -98,7 +98,7 @@ type
       inherited(kind)
       self.Focusable := True
       self.TakesText := True
-      self.Role      := 'text'
+      self.Role      := 'editor'
       self.TabSize   := 2
       self.FSpans    := new TSpans()
       self.FLink     := new TViewLink()
@@ -136,6 +136,25 @@ type
       self.Ask(lambda()
         s := self.FDoc.Text)
       return s
+
+    // Of a long text a screen reader gets the line with the caret
+    @override
+    func Describe(s: TSpoken)
+      inherited(s)
+      var at_ := self.Caret
+      s.Secret   := self.Password
+      s.ReadOnly := self.ReadOnly
+      s.Lines    := not self.Single
+      if self.FDoc.Count > 200 then
+        s.Value := self.FDoc.Lines[at_.line]
+        s.Caret := at_.col
+      else
+        s.Value := self.FDoc.Text
+        s.Caret := at_.col
+        for(var i := 0; i < at_.line; i += 1) do s.Caret += self.FDoc.Lines[i].Len() + 1
+      if self.Password then
+        s.Value := Bullets(s.Value)
+        s.Caret := s.Value.Len()
 
     // Another text, for which there is nothing to undo
     property Text(s: String)

@@ -89,6 +89,10 @@ type
         if self.FList.Has(EState.Active) then pass)
       self.Add(self.FList)
 
+    @override
+    func SpokenPart(): TWidget
+      return self.FList.SpokenPart()
+
     // Picks out what fits to this word. False if nothing does
     func Filter(word: String): Bool
       var rest: array of TSuggestion

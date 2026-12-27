@@ -222,6 +222,14 @@ type
     @virtual
     func Desk(): TRect
       return [0.0, 0.0, 1e6, 1e6]
+    // a screen reader is there. As long as it is not, nobody asks what it would say
+    @virtual
+    func Listens(): Bool
+      return False
+    // the keyboard is at another control, or it says something else now
+    @virtual
+    func Speaks(s: TSpoken; moved: Bool)
+      pass
     // where the user types, in pixels: the window of an input method goes there
     @virtual
     func TextAt(x, y, h: Double)
@@ -257,8 +265,29 @@ type
     func NativeTray(button: EButton; x, y: Double)
       pass
 
+  // What a screen reader is told of a control. The role is one of button, check, switch,
+  // radio, slider, input, editor, select, list, row, tree, table, tab, menu-item, menu,
+  // dialog, text, image, progress, chart
+  TSpoken = class
+    var Id: Int            // the same as long as the control exists
+    var Role: String
+    var Name, Value, Hint: String
+    var Box: TRect         // on the screen, in pixels
+    var Focusable, Focused, Off, Checks, Checked, Selects, Selected, ReadOnly, Lines, Secret: Bool
+    var Caret: Int         // of a text, in bytes of the value. -1: there is none
+    var HasNumber: Bool
+    var Number, Least, Most: Double
+
   // Who a native window reports to
   TWindowOwner = class
+    // all that a screen reader can read, in order
+    @virtual
+    func NativeSpoken(): array of TSpoken
+      return []
+    // the user has the screen reader press it, or go there
+    @virtual
+    func NativePress(id: Int; focusOnly: Bool)
+      pass
     @virtual
     func NativePaint(s: TSurface; x, y, w, h: Double)
       pass

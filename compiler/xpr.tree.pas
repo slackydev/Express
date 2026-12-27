@@ -5750,7 +5750,7 @@ end;
 
 function XTree_IfExpr.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var
-  boolVar, thenResult, elseResult: TXprVar;
+  boolVar: TXprVar;
   elseJump, endJump: PtrInt;
   finalType: XType;
   ResultStub: XTree_VarStub;
@@ -5773,14 +5773,14 @@ begin
 
   elseJump := Self.Emit(GetInstr(icJZ, [boolVar.IfRefDeref(ctx), NullVar]), Condition.FDocPos);
 
-  // Then branch - forward through assign for full refcount/type handling
+  // Each branch is an assignment as in the source, which has the refcounts, the conversions,
+  // and the copy of a whole record that is behind a reference
   hwmBranch := ctx.TempHighWater();
-  thenResult := ThenExpr.Compile(NullResVar, Flags);
   ResultStub := XTree_VarStub.Create(Result, ctx, ThenExpr.FDocPos);
   ResultStub.VarDecl.IsTemporary := False;
 
   with XTree_Assign.Create(op_Asgn, ResultStub,
-       XTree_VarStub.Create(thenResult, ctx, ThenExpr.FDocPos), ctx, ThenExpr.FDocPos) do
+       ThenExpr, ctx, ThenExpr.FDocPos) do
   try
     FSettings := ctx.CurrentSetting(Self.FSettings);
     Compile(NullResVar, Flags);
@@ -5795,11 +5795,10 @@ begin
 
   // Else branch
   hwmBranch := ctx.TempHighWater();
-  elseResult := ElseExpr.Compile(NullResVar, Flags);
   ResultStub := XTree_VarStub.Create(Result, ctx, ElseExpr.FDocPos);
   ResultStub.VarDecl.IsTemporary := False;
   with XTree_Assign.Create(op_Asgn, ResultStub,
-       XTree_VarStub.Create(elseResult, ctx, ElseExpr.FDocPos), ctx, ElseExpr.FDocPos) do
+       ElseExpr, ctx, ElseExpr.FDocPos) do
   try
     FSettings := ctx.CurrentSetting(Self.FSettings);
     Compile(NullResVar, Flags);

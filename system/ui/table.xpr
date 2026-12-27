@@ -115,6 +115,12 @@ type
       inherited('table-row')
 
     @override
+    func Describe(s: TSpoken)
+      var t := TTable(self.Parent.Parent)
+      var line := t.Order(self.Index)
+      for(var i := 0; i < t.Columns.Len(); i += 1) do s.Name += (if(i > 0) ', ' else '') + t.CellOf(line, i)
+
+    @override
     func Measure(maxWidth: Double): TPoint
       return [maxWidth, self.LineHeight]
 

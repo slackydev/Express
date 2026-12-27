@@ -123,6 +123,10 @@ type
       self.Relayout()
 
     // The text without the marks
+    @override
+    func Describe(s: TSpoken)
+      s.Name := self.Plain
+
     property Plain(): String
       if self.FFor < 0 then self.Lay(1e6)
       return self.FPlain

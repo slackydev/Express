@@ -83,6 +83,16 @@ type
     @virtual
     func Changed()
       pass
+    // for screen readers: see TSpoken in base.xpr
+    @virtual
+    func Spoken(): array of TSpoken
+      return []
+    @virtual
+    func SpokenNow(): TSpoken
+      return nil
+    @virtual
+    func PressSpoken(id: Int; focusOnly: Bool)
+      pass
     @virtual
     func Close()
       pass
@@ -91,6 +101,7 @@ type
     private var FContent: TContent
     private var FOwnBack: Bool   // Background was set
     private var FCursor: String
+    private var FSaid: TSpoken
     private var FNative: TNativeWindow
     private var FTitle: String
     private var FWidth, FHeight, FScale: Double
@@ -512,6 +523,25 @@ type
       self.FDirty := False
       UnlockUI()
       if (r > l) and (b > t) then n.Paint(l, t, r - l, b - t)
+      if n.Listens() and (self.FContent != nil) then self.Speak(n)
+
+    // Tells the screen reader what is new where the keyboard is
+    func Speak(n: TNativeWindow)
+      var now := self.FContent.SpokenNow()
+      var was := self.FSaid
+      self.FSaid := now
+      if now = nil then return
+      var moved := (was = nil) or (was.Id != now.Id)
+      if moved or (was.Name != now.Name) or (was.Value != now.Value) or (was.Checked != now.Checked) or (was.Caret != now.Caret) then n.Speaks(now, moved)
+
+    @override
+    func NativeSpoken(): array of TSpoken
+      if self.FContent = nil then return []
+      return self.FContent.Spoken()
+
+    @override
+    func NativePress(id: Int; focusOnly: Bool)
+      if self.FContent != nil then self.FContent.PressSpoken(id, focusOnly)
 
     func PaintOn(c: TCanvas)
       var back := self.Background

@@ -144,6 +144,10 @@ type
       self.List := list
 
     @override
+    func SpokenPart(): TWidget
+      return self.List.SpokenPart()
+
+    @override
     func Input(e: TInputEvent)
       if e.Kind = EEvent.MouseUp then
         e.Handled := True
@@ -340,7 +344,7 @@ type
       inherited([])
       self.SetKind('radio-group')
       self.Focusable := True
-      self.Role := 'radio'
+      self.Role := 'radio-group'
       for(var i := 0; i < items.Len(); i += 1) do self.AddOne(items[i], i)
       self.FNow := -1
       self.Selected := now
@@ -349,6 +353,8 @@ type
       var mark := new TWidget('radio-dot')
       var line := Row([mark, Text(s)])
       line.SetKind('radio')
+      line.Role  := 'radio'
+      line.Title := s
       line.OnClick(lambda()
         self.Pick(i))
       self.FMarks.Append(mark)
@@ -365,7 +371,13 @@ type
       self.Change(lambda()
         self.FNow  := i
         self.State := i.ToStr()
-        for(var k := 0; k < self.FMarks.Len(); k += 1) do self.FMarks[k].SetState(EState.Checked, k = i))
+        for(var k := 0; k < self.FMarks.Len(); k += 1) do
+          self.FMarks[k].SetState(EState.Checked, k = i)
+          self.FMarks[k].Parent.SetState(EState.Checked, k = i))
+
+    @override
+    func SpokenPart(): TWidget
+      return if(self.FNow >= 0) self.FMarks[self.FNow].Parent else self
 
     func Pick(i: Int)
       if (i < 0) or (i >= self.FMarks.Len()) or (i = self.FNow) then return

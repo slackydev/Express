@@ -90,6 +90,7 @@ type
 
     constructor Create(roots: array of TNode)
       inherited('tree')
+      self.Role := 'tree'
       self.SetRowHeight(26, False)
       self.Nodes := roots
 

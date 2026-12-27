@@ -27,6 +27,7 @@ type
 
     constructor Create(s: String; kind: String = 'text')
       inherited(kind)
+      self.Role  := 'text'
       self.FText := s
       self.Title := s
       self.Fill  := True
@@ -272,6 +273,14 @@ type
       if self.Kids.Len() > 0 then self.Arrange()
       self.Repaint()
       if tell and (self.FChange != nil) then self.FChange(x)
+
+    @override
+    func Describe(s: TSpoken)
+      inherited(s)
+      s.HasNumber := True
+      s.Number    := self.FValue
+      s.Least     := self.FMin
+      s.Most      := self.FMax
 
     @override
     func Measure(maxWidth: Double): TPoint

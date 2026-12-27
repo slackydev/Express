@@ -113,6 +113,10 @@ type
       self.Role    := 'row'
       self.Add(content)
 
+    @override
+    func Describe(s: TSpoken)
+      self.Content.Describe(s)
+
   // The engine. A class of it says how many rows there are and makes them
   TRows = class(TScroller)
     var Heights: THeights
@@ -417,6 +421,12 @@ type
       for var r in self.FLive do
         if (y >= r.Box.y) and (y < r.Box.y + r.Box.h) then return r.Index
       return -1
+
+    @override
+    func SpokenPart(): TWidget
+      for var r in self.FLive do
+        if r.Index = self.Current then return r
+      return self
 
     // The rows that are in view now
     property InView(): array of TRowBox

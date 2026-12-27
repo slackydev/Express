@@ -92,6 +92,10 @@ type
         self.Rows[i].SetState(EState.Selected, True)
         self.Rows[i].Reveal()
 
+    @override
+    func SpokenPart(): TWidget
+      return if(self.Now >= 0) self.Rows[self.Now] else self
+
     func Step(from, by: Int)
       var i := from
       for(var n := 0; n < self.Rows.Len(); n += 1) do
@@ -288,6 +292,7 @@ type
     constructor Create(title: String; content: TWidget; buttons: array of String)
       inherited([])
       self.SetKind('dialog')
+      self.Role    := 'dialog'
       self.Title   := title
       self.Caption := title
       if title != '' then self.Add(Text(title).Style('dialog-title'))

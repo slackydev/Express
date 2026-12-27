@@ -7,6 +7,7 @@ unit UINative
 interface
 {$hints off}
 import 'system/ui/base.xpr' as *
+import 'system/ui/atspi.xpr' as *
 
 func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double; style: TWindowStyle): TNativeWindow
 func NewNativeTray(owner: TTrayOwner; tip: String; p: TPixels): TNativeTray
@@ -678,6 +679,7 @@ var _cursors: array[0..10] of PtrUInt // made when they are first used, for this
 
 type TXWindow = class(TNativeWindow)
   var wasShown: Bool
+  var speak: TSpeakWindow     // nil for what a screen reader does not see
   var owner: TWindowOwner
   var id: Int
   var surface, back: Pointer  // of the window, and what it shows: painted there first
@@ -735,6 +737,21 @@ type TXWindow = class(TNativeWindow)
     XFlush(_display)
 
   @override
+  func Listens(): Bool
+    return (self.speak != nil) and SpeakListens()
+
+  @override
+  func Speaks(s: TSpoken; moved: Bool)
+    if self.speak = nil then return
+    self.speak.Spot := self.Around()
+    SpeakActive(self.speak, True)
+    SpeakNews(self.speak, s, moved)
+
+  func Around(): TRect
+    var p := self.Spot()
+    return [p.x, p.y, Double(self.Width), Double(self.Height)]
+
+  @override
   func Hide()
     ref _display
     XWithdrawWindow(_display, self.id, XDefaultScreen(_display))
@@ -743,6 +760,7 @@ type TXWindow = class(TNativeWindow)
   @override
   func SetTitle(s: String)
     ref _display, _netName, _utf8
+    if self.speak != nil then self.speak.Title := s
     XStoreName(_display, self.id, Pointer(s))
     XChangeProperty(_display, self.id, _netName, _utf8, 8, 0, Pointer(s), Int32(s.Len()))
     XFlush(_display)
@@ -883,6 +901,8 @@ type TXWindow = class(TNativeWindow)
     if self.id = 0 then return
     for(var i := _windows.High(); i >= 0; i -= 1) do
       if Pointer(_windows[i]) = Pointer(self) then _windows.Delete(i)
+    if self.speak != nil then SpeakRemove(self.speak)
+    self.speak := nil
     if self.ic != nil then XDestroyIC(self.ic)
     if self.back != nil then cairo_surface_destroy(self.back)
     cairo_surface_destroy(self.surface)
@@ -1048,6 +1068,7 @@ func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double; style: TW
   if _im != nil then
     x.ic := XCreateIC(_im, Pointer('inputStyle'), $0408, Pointer('clientWindow'), x.id, nil)
   _windows.Append(x)
+  if (style.Kind = EWindowKind.Normal) or (style.Kind = EWindowKind.Tool) then x.speak := SpeakAdd(owner, title)
   x.SetTitle(title)
   return x
 
@@ -1260,6 +1281,9 @@ func HandleWindow(event: Pointer)
       if x.ic != nil then
         if p^.kind = FocusIn then XSetICFocus(x.ic)
         else                      XUnsetICFocus(x.ic)
+      if x.speak != nil then
+        x.speak.Spot := x.Around()
+        SpeakActive(x.speak, p^.kind = FocusIn)
       x.down := 0
       var e := new TInputEvent()
       e.Kind := if(p^.kind = FocusIn) EEvent.Focus else EEvent.Blur
@@ -1270,6 +1294,7 @@ func HandleWindow(event: Pointer)
         x.ShowBack(a.x, a.y, a.w, a.h)
     case ConfigureNotify:
       var c := PXConfigure(event)^
+      if x.speak != nil then x.speak.Spot := x.Around()
       if (c.w != x.Width) or (c.h != x.Height) then
         x.Width  := c.w
         x.Height := c.h
@@ -1419,6 +1444,7 @@ func NativeOpen()
   if _im = nil then // the input method that XMODIFIERS names is not there
     XSetLocaleModifiers(Pointer('@im=none'))
     _im := XOpenIM(_display, nil, nil, nil)
+  SpeakOpen()
 
 func NativeClose()
   ref _display, _im, _windows, _copyWindow, _trays
@@ -1428,11 +1454,13 @@ func NativeClose()
   _copyWindow := 0
   if _im != nil then XCloseIM(_im)
   _im := nil
+  SpeakClose()
   XCloseDisplay(_display)
   _display := nil
 
 func NativeEvents()
   ref _display
+  SpeakStep()
   var event: array of Int
   event.SetLen(32)
   while (_display != nil) and (XPending(_display) > 0) do
@@ -1441,13 +1469,20 @@ func NativeEvents()
 
 func NativeWait(milliseconds: Int)
   ref _display, _wake
-  var fds: array[0..1] of TPollFd
+  var fds: array[0..3] of TPollFd
   fds[0].fd     := XConnectionNumber(_display)
   fds[0].events := 1
   fds[1].fd     := _wake
   fds[1].events := 1
   if XPending(_display) = 0 then
-    c_poll(addr(fds[0]), 2, Int32(milliseconds))
+    var n := 2
+    for(var i := 0; i < 2; i += 1) do
+      var file := SpeakFile(i)
+      if file < 0 then continue
+      fds[n].fd     := file
+      fds[n].events := 1
+      n += 1
+    c_poll(addr(fds[0]), n, Int32(milliseconds))
   var n: Int64
   c_read(_wake, addr(n), 8)
 
