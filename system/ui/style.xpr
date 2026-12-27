@@ -826,7 +826,7 @@ $$control: #3A3D44;  $$line: #3F4249;  $$field: #1A1B1E;
 $$accent: #4C8DFF;  $$danger: #FF6B66;  $$shade: #00000060;
 $$selection: #2F4F86;  $$caret: #E3E5E8;  $$code: #1E1F22;  $$code-line: #FFFFFF08;
 $$code-keyword: #CF8EF4;  $$code-string: #98C379;  $$code-number: #E5A56B;  $$code-comment: #747B85;
-$$code-type: #56C8D8;  $$code-function: #6FB1FF;  $$code-directive: #D7BA7D;  $$hit: #7A5C1E;
+$$code-type: #56C8D8;  $$code-function: #6FB1FF;  $$code-directive: #D7BA7D;  $$hit: #7A5C1E;  $$hover: #FFFFFF0C;
 ')
 
 func LightTheme(): TStyleSource
@@ -836,7 +836,7 @@ $$control: #FFFFFF;  $$line: #D3D7DD;  $$field: #FFFFFF;
 $$accent: #2F6FEB;  $$danger: #D1242F;  $$shade: #1F232818;
 $$selection: #B9D3FF;  $$caret: #1F2328;  $$code: #FFFFFF;  $$code-line: #1F23280A;
 $$code-keyword: #8431C5;  $$code-string: #1A7F37;  $$code-number: #B35900;  $$code-comment: #7A828C;
-$$code-type: #0B7285;  $$code-function: #1D5FD0;  $$code-directive: #8A6100;  $$hit: #FFE08A;
+$$code-type: #0B7285;  $$code-function: #1D5FD0;  $$code-directive: #8A6100;  $$hit: #FFE08A;  $$hover: #1F23280C;
 ')
 
 // What all themes have in common. The colours are variables, so a theme can be
@@ -959,6 +959,32 @@ completion list { back: none; border: 0 line; }
 .warning    { color: #D9A13B; }
 .done       { color: #4FB477; }
 .info       { color: accent; }
+
+select      { back: control; border: 1 mix(control, text, 14%); radius: 6; pad: 6 10; min-height: 30; min-width: 90; wrap: false; transition: back 100ms; }
+select:hover { back: mix(control, text, 8%); }
+select:focus, toggle:focus, radio-group:focus, color-field:focus { outline: 2 accent; }
+number-button { radius: 4; color: muted; }
+number-button:hover { back: fade(text, 10%); color: text; }
+toggle      { gap: 10; radius: 10; min-height: 22; }
+toggle-track { width: 36; height: 20; radius: 10; back: mix(line, text, 25%); transition: back 120ms; }
+toggle-track:checked { back: accent; }
+toggle-knob { width: 14; height: 14; radius: 7; back: white; transition: move 120ms; shadow: 1 2 fade(black, 30%); }
+toggle-knob:checked { move: 16 0; }
+radio-group { gap: 4; radius: 6; }
+radio       { gap: 9; align: center; min-height: 24; }
+radio-dot   { width: 18; height: 18; radius: 9; back: field; border: 1 mix(line, text, 30%); transition: 100ms; }
+radio:hover radio-dot { border: 1 accent; }
+radio-dot:checked { border: 5.5 accent; back: white; }
+progress    { height: 6; radius: 3; back: mix(line, text, 10%); color: accent; }
+color-picker { pad: 8; }
+color-field { pad: 4; radius: 6; border: 1 mix(control, text, 14%); }
+
+table       { pad: 0; }
+table row-box { pad: 0; radius: 0; }
+table-row   { wrap: false; }
+table-head  { back: mix(panel, text, 3%); border-bottom: 1 line; color: muted; font: 12 600; wrap: false; }
+input.cell  { radius: 0; pad: 0 7; min-height: 20; border: 1 accent; outline: 0 accent; }
+input.wrong { border: 1 danger; }
 
 scrollbar-thumb        { width: 6; radius: 3; back: fade(text, 25%); }
 scrollbar-thumb:hover  { back: fade(text, 40%); }

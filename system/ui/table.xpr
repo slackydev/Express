@@ -1,0 +1,579 @@
+(*
+  A table asks for a cell when it is seen, so a million rows cost nothing.
+
+    var t := Table(['Name', 'Size'])
+    t.Cells(files.Len(), lambda(row, col: Int): String
+      return if(col = 0) files[row].Name else files[row].Size.ToStr())
+    t.Column(1).Width := 80
+    t.Sortable()
+
+  A click on a title sorts, the edge of a title changes the width. With OnEdit the
+  cells can be changed, and Ctrl+C and Ctrl+V take what a spreadsheet takes.
+*)
+unit UITable
+
+interface
+import 'system/ui/list.xpr' as *
+import 'system/ui/popup.xpr' as *
+import 'system/ui/job.xpr' as *
+import 'system/ui/disk.xpr' as *
+{$jit max}
+
+type
+  TCellText  = lambda(Int, Int): String
+  TCellValue = lambda(Int, Int): Double
+  TCellEdit  = lambda(Int, Int, String): Bool
+
+  TTableColumn = class
+    var Title: String
+    var Width: Double
+    var Numbers: Bool        // at the right, and sorted by their value
+    var Grows: Bool          // gets the room that is left
+    var Fixed: Bool          // can't be edited
+
+  // The titles
+  TTableHead = class(TWidget)
+    private var FDrag: Int
+    private var FFrom, FWidth: Double
+    private var FOver: Int
+
+    constructor Create()
+      inherited('table-head')
+      self.FDrag := -1
+      self.FOver := -1
+
+    // the column whose right edge is here, or -1
+    func EdgeAt(x: Double): Int
+      var t := TTable(self.Parent)
+      var at_ := -t.ScrollX
+      for(var i := 0; i < t.Columns.Len(); i += 1) do
+        at_ += t.WidthOf(i)
+        if Abs(x - at_) < 5 then return i
+      return -1
+
+    @override
+    func Paint(c: TCanvas)
+      var t := TTable(self.Parent)
+      var look := self.Shown
+      var x := -t.ScrollX
+      for(var i := 0; i < t.Columns.Len(); i += 1) do
+        var col := t.Columns[i]
+        var w := t.WidthOf(i)
+        if i = self.FOver then c.Rect(x, 0, w, self.Height, self.Color('hover'))
+        var room := w - 16 - (if(t.SortedBy = i) 14 else 0)
+        var s := Elide(self, col.Title, room)
+        var tx := if(col.Numbers) x + w - 8 - self.TextSize(s).w else x + 8
+        if (t.SortedBy = i) and col.Numbers then tx -= 14
+        c.Text(tx, Floor((self.Height - self.LineHeight) / 2), s, look.Color, look.Font)
+        if t.SortedBy = i then
+          DrawIcon(c, if(t.SortedDown) 'down' else 'up', if(col.Numbers) x + w - 19 else tx + self.TextSize(s).w + 4, (self.Height - 10) / 2, 10, look.Color)
+        x += w
+        c.Rect(x - 1, 5, 1, self.Height - 10, self.Color('line'))
+
+    @override
+    func Input(e: TInputEvent)
+      var t := TTable(self.Parent)
+      switch e.Kind of
+        case EEvent.MouseMove:
+          if self.FDrag >= 0 then
+            t.Columns[self.FDrag].Width := Max(24.0, self.FWidth + e.Pos.x - self.FFrom)
+            t.Columns[self.FDrag].Grows := False
+            t.LaySoon()
+            e.Handled := True
+          else
+            var edge := self.EdgeAt(e.Pos.x)
+            self.SetCss(if(edge >= 0) 'cursor: resize-x' else '')
+            var over := if(edge >= 0) -1 else t.ColumnAt(e.Pos.x)
+            if over != self.FOver then
+              self.FOver := over
+              self.Repaint()
+        case EEvent.MouseLeave:
+          self.FOver := -1
+          self.Repaint()
+        case EEvent.MouseDown:
+          if e.Button != EButton.Left then return
+          e.Handled := True
+          var edge := self.EdgeAt(e.Pos.x)
+          if edge >= 0 then
+            if e.Clicks = 2 then
+              t.FitColumn(edge)
+              return
+            self.FDrag  := edge
+            self.FFrom  := e.Pos.x
+            self.FWidth := t.WidthOf(edge)
+          elif t.CanSort then
+            var i := t.ColumnAt(e.Pos.x)
+            if i >= 0 then t.SortBy(i, (t.SortedBy = i) and not t.SortedDown)
+        case EEvent.MouseUp:
+          self.FDrag := -1
+
+  TTableRow = class(TWidget)
+    var Index: Int
+
+    constructor Create()
+      inherited('table-row')
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      return [maxWidth, self.LineHeight]
+
+    @override
+    func Paint(c: TCanvas)
+      var t := TTable(self.Parent.Parent)
+      var look := self.Shown
+      var line := t.Order(self.Index)
+      var x := 0.0
+      var y := Floor((self.Height - self.LineHeight) / 2)
+      var left := t.ScrollX
+      var right := left + t.View.w
+      for(var i := 0; i < t.Columns.Len(); i += 1) do
+        var w := t.WidthOf(i)
+        if (x + w > left) and (x < right) then
+          var col := t.Columns[i]
+          var s := t.CellOf(line, i)
+          var tx := x + 8
+          var room := w - 16
+          var color := look.Color
+          var name := t.StyleOf(line, i)
+          if name != '' then color := NameLook(self, NameId(name)).Color
+          if i = 0 then
+            var icon := t.IconOf(line)
+            if icon != '' then
+              DrawIcon(c, icon, tx, (self.Height - 16) / 2, 16, color)
+              tx += 23
+              room -= 23
+          if s != '' then
+            var size := self.TextSize(s).w
+            if size > room then
+              s := Elide(self, s, room)
+              size := self.TextSize(s).w
+            if col.Numbers then tx := x + w - 8 - size
+            c.Text(tx, y, s, color, look.Font)
+          if t.ByCells and (self.Index = t.Current) and (i = t.CurrentColumn) then
+            c.RoundRect(x + 1, 1, w - 2, self.Height - 2, 3, NO_COLOR, self.Color('accent'), 2)
+        x += w
+
+  // Sorts numbers of rows by a key each, in a thread of its own
+  TSortJob = class(TJob)
+    var Rows: array of Int
+    var Values: array of Double
+    var Texts: array of String
+    var Down: Bool
+
+    @override
+    func Execute()
+      var n := self.Rows.Len()
+      var a := self.Rows
+      var b: array of Int
+      b.SetLen(n)
+      var texts := self.Texts.Len() > 0
+      var width := 1
+      while width < n do
+        var i := 0
+        while i < n do
+          if self.Cancelled then return
+          var mid := Min(n, i + width)
+          var stop := Min(n, i + 2 * width)
+          var l := i
+          var r := mid
+          for(var k := i; k < stop; k += 1) do
+            var left := l < mid
+            if left and (r < stop) then
+              if texts then
+                var o := NaturalOrder(self.Texts[a[l]], self.Texts[a[r]])
+                left := if(self.Down) o >= 0 else o <= 0
+              elif self.Down then
+                left := self.Values[a[l]] >= self.Values[a[r]]
+              else
+                left := self.Values[a[l]] <= self.Values[a[r]]
+            if left then
+              b[k] := a[l]
+              l += 1
+            else
+              b[k] := a[r]
+              r += 1
+          i += 2 * width
+        var t := a
+        a := b
+        b := t
+        width := width * 2
+        self.Progress(Double(width) / n)
+      self.Rows := a
+
+  TTable = class(TRows)
+    var Columns: array of TTableColumn
+    var ByCells: Bool                    // there is a current cell, and not only a row
+    var CurrentColumn: Int
+    var CanSort: Bool
+    var SortedBy: Int                    // a column, or -1
+    var SortedDown: Bool
+    private var FHead: TTableHead
+    private var FCells: TCellText
+    private var FValues: TCellValue
+    private var FIcons: TRowText
+    private var FStyles: TCellText
+    private var FEdit: TCellEdit
+    private var FOrder: array of Int     // the row of the data for each row that is seen. Empty: as they are
+    private var FSort: TSortJob
+    private var FField: TInput           // while a cell is edited
+    private var FFieldRow, FFieldColumn: Int
+
+    constructor Create(titles: array of String)
+      inherited('table')
+      self.FHead := new TTableHead()
+      self.Header := 28
+      self.BarX   := True
+      self.Role   := 'table'
+      self.SortedBy := -1
+      self.SetRowHeight(26, False)
+      for(var i := 0; i < titles.Len(); i += 1) do
+        var c := new TTableColumn()
+        c.Title := titles[i]
+        c.Width := 120
+        c.Grows := i = 0
+        self.Columns.Append(c)
+      self.Add(self.FHead)
+
+    func Column(i: Int): TTableColumn
+      return self.Columns[i]
+
+    // So many rows, and the text of each cell
+    func Cells(count: Int; f: TCellText): TTable
+      self.FCells := f
+      self.SetRows(count)
+      return self
+
+    // The data is another one, or has so many rows now
+    func SetRows(count: Int)
+      self.Change(lambda()
+        self.EndEdit_(False)
+        self.FOrder := []
+        self.SetCount(count)
+        if self.SortedBy >= 0 then self.SortBy(self.SortedBy, self.SortedDown))
+
+    // The number behind the text of a cell: columns with Numbers are sorted by it
+    func Values(f: TCellValue): TTable
+      self.FValues := f
+      return self
+
+    func Icons(f: TRowText): TTable
+      self.FIcons := f
+      return self
+
+    // A name of the theme for a cell, or ''
+    func CellStyles(f: TCellText): TTable
+      self.FStyles := f
+      return self
+
+    // A click on a title sorts
+    func Sortable(): TTable
+      self.CanSort := True
+      return self
+
+    // The user changed a cell: row and column of the data, and the text. False says
+    // that this can't be, and the field stays open
+    func OnEdit(f: TCellEdit): TTable
+      self.FEdit   := f
+      self.ByCells := True
+      return self
+
+    func CellOf(row, col: Int): String
+      return if(self.FCells != nil) self.FCells(row, col) else ''
+    func IconOf(row: Int): String
+      return if(self.FIcons != nil) self.FIcons(row) else ''
+    func StyleOf(row, col: Int): String
+      return if(self.FStyles != nil) self.FStyles(row, col) else ''
+
+    // The row of the data that is shown in this row
+    func Order(i: Int): Int
+      return if(i < self.FOrder.Len()) self.FOrder[i] else i
+
+    // The row of the data that is selected, or -1
+    property Line(): Int
+      return if(self.Selected >= 0) self.Order(self.Selected) else -1
+
+    property Lines(): array of Int
+      for var i in self.Selection.Items() do Result.Append(self.Order(i))
+
+    // Some cells are not what they were
+    func Update()
+      self.Change(lambda()
+        self.Repaint())
+
+    // -- sorting ------------------------------------------------------------------
+
+    // The keys are asked for here, then the rows are sorted in the background if there are many
+    func SortBy(col: Int; down: Bool = False)
+      self.Change(lambda()
+        self.EndEdit_(True)
+        if self.FSort != nil then self.FSort.Cancel()
+        self.SortedBy   := col
+        self.SortedDown := down
+        self.FHead.Repaint()
+        if col < 0 then
+          self.TakeOrder([])
+          return
+        var job := new TSortJob()
+        var n := self.Count
+        job.Down := down
+        job.Rows.SetLen(n)
+        for(var i := 0; i < n; i += 1) do job.Rows[i] := i
+        if self.Columns[col].Numbers then
+          job.Values.SetLen(n)
+          for(var i := 0; i < n; i += 1) do
+            job.Values[i] := if(self.FValues != nil) self.FValues(i, col) else StrToFloat(self.CellOf(i, col), 0)
+        else
+          job.Texts.SetLen(n)
+          for(var i := 0; i < n; i += 1) do job.Texts[i] := self.CellOf(i, col)
+        if n < 20000 then
+          job.Execute()
+          self.TakeOrder(job.Rows)
+        else
+          self.FSort := job
+          job.ForControl(self).OnDone(lambda()
+            self.FSort := nil
+            if job.Rows.Len() = self.Count then self.TakeOrder(job.Rows)).Start())
+
+    func TakeOrder(order: array of Int)
+      var line := self.Line
+      self.FOrder := order
+      if line >= 0 then
+        for(var i := 0; i < self.Count; i += 1) do
+          if self.Order(i) = line then
+            self.Select(i)
+            break
+      self.Repaint()
+
+    property IsSorting(): Bool
+      return self.FSort != nil
+
+    // -- layout -------------------------------------------------------------------
+
+    func WidthOf(i: Int): Double
+      var c := self.Columns[i]
+      if not c.Grows then return c.Width
+      var left := self.View.w
+      var many := 0
+      for var k in self.Columns do
+        if k.Grows then many += 1
+        else            left -= k.Width
+      return Max(c.Width, Floor(left / many))
+
+    @override
+    func RowWidth(): Double
+      for(var i := 0; i < self.Columns.Len(); i += 1) do Result += self.WidthOf(i)
+      Result := Max(Result, self.View.w)
+
+    func ColumnAt(x: Double): Int
+      var at_ := -self.ScrollX
+      for(var i := 0; i < self.Columns.Len(); i += 1) do
+        at_ += self.WidthOf(i)
+        if x < at_ then return i
+      return -1
+
+    func LeftOf(col: Int): Double
+      for(var i := 0; i < col; i += 1) do Result += self.WidthOf(i)
+
+    // As wide as what is seen of it
+    func FitColumn(i: Int)
+      var w := self.FHead.TextSize(self.Columns[i].Title).w + 14
+      for var r in self.InView do w := Max(w, self.TextSize(self.CellOf(self.Order(r.Index), i)).w)
+      self.Columns[i].Width := Ceil(w) + 18 + (if((i = 0) and (self.FIcons != nil)) 23 else 0)
+      self.Columns[i].Grows := False
+      self.LaySoon()
+
+    @override
+    func Arrange()
+      var r := self.Inner
+      inherited()
+      self.FHead.Place(r.x, r.y, r.w, self.Header)
+      self.HeadUp()
+      if self.FField != nil then
+        var row := self.Live(self.FFieldRow)
+        if row = nil then self.EndEdit_(True)
+        else self.FField.Place(row.Box.x + self.LeftOf(self.FFieldColumn), row.Box.y, self.WidthOf(self.FFieldColumn), row.Box.h)
+
+    // It is painted above the rows
+    func HeadUp()
+      var last := self.Kids.High()
+      if Pointer(self.Kids[last]) = Pointer(self.FHead) then return
+      for(var i := 0; i < last; i += 1) do
+        if Pointer(self.Kids[i]) = Pointer(self.FHead) then
+          self.Kids.Delete(i)
+          self.Kids.Append(self.FHead)
+          return
+
+    @override
+    func Moved()
+      inherited()
+      if self.Stage != nil then self.Arrange()
+
+    @override
+    func RowFor(i: Int; spare: TWidget): TWidget
+      var r := if(spare != nil) TTableRow(spare) else new TTableRow()
+      r.Index := i
+      return r
+
+    @override
+    func RowText(i: Int): String
+      return self.CellOf(self.Order(i), 0)
+
+    // -- cells ------------------------------------------------------------------------
+
+    func ShowCell()
+      var x := self.LeftOf(self.CurrentColumn)
+      self.ShowRow(self.Current)
+      self.Show(x, self.ScrollY, self.WidthOf(self.CurrentColumn), 0)
+      self.Repaint()
+
+    // Opens the field in the current cell, with this in it or what is there
+    func Edit(text: String = ''; own: Bool = False)
+      if (self.FEdit = nil) or (self.Current < 0) or self.Columns[self.CurrentColumn].Fixed then return
+      self.EndEdit_(True)
+      self.ShowCell()
+      self.FFieldRow    := self.Current
+      self.FFieldColumn := self.CurrentColumn
+      var f := Input(if(own) text else self.CellOf(self.Order(self.Current), self.CurrentColumn))
+      f.SetStyle('cell', True)
+      self.FField := f
+      self.Add(f)
+      self.Stage.Prepare()
+      f.Focus()
+      if own then f.Select([0, text.Len()], [0, text.Len()])
+      else        f.SelectAll()
+
+    // False if what was typed can't be
+    func EndEdit_(keep: Bool): Bool
+      var f := self.FField
+      if f = nil then return True
+      var row := self.Order(self.FFieldRow)
+      var text := f.Text
+      if keep and (text != self.CellOf(row, self.FFieldColumn)) then
+        if not self.FEdit(row, self.FFieldColumn, text) then
+          f.SetStyle('wrong', True)
+          return False
+      self.FField := nil
+      var had := f.Focused
+      self.Remove(f)
+      if had then self.Focus()
+      self.Repaint()
+      return True
+
+    @override
+    func ChildBlur()
+      if (self.FField != nil) and not self.FField.Focused then
+        if not self.EndEdit_(True) then self.EndEdit_(False)
+
+    @override
+    func PickRow(i: Int; add, range: Bool)
+      if self.ByCells then
+        var col := self.ColumnAt(self.Mouse.x - self.View.x)
+        if self.Has(EState.Active) or self.Has(EState.Hover) then
+          if col >= 0 then self.CurrentColumn := col
+      inherited(i, add, range)
+
+    @override
+    func Input(e: TInputEvent)
+      if self.FField != nil then
+        if e.Kind = EEvent.KeyDown then
+          switch e.Keys of
+            case 'Escape':
+              self.EndEdit_(False)
+              e.Handled := True
+            case 'Enter', 'Tab', 'Shift+Tab':
+              e.Handled := True
+              if not self.EndEdit_(True) then return
+              if e.Key = 'Enter' then self.Step(1, 0)
+              else self.Step(0, if(e.Shift) -1 else 1)
+        return
+      if self.ByCells and (e.Kind = EEvent.MouseDown) and (e.Button = EButton.Left) and (e.Pos.y >= self.View.y) then
+        var col := self.ColumnAt(e.Pos.x - self.View.x)
+        if col >= 0 then self.CurrentColumn := col
+        var row := self.RowAt(e.Pos.y)
+        if (e.Clicks = 2) and (row >= 0) and (self.FEdit != nil) then
+          self.Select(row)
+          self.CurrentColumn := Max(0, col)
+          self.Edit()
+          e.Handled := True
+          return
+        self.Repaint()
+      if self.ByCells and (self.FEdit != nil) and (e.Kind = EEvent.Text) and (self.Current >= 0) then
+        self.Edit(e.Text, True)
+        e.Handled := True
+        return
+      inherited(e)
+
+    func Step(down, right: Int)
+      self.CurrentColumn := Max(0, Min(self.Columns.High(), self.CurrentColumn + right))
+      if down != 0 then self.Select(Max(0, Min(self.Count - 1, self.Current + down)), True)
+      self.ShowCell()
+
+    @override
+    func KeyInput(e: TInputEvent)
+      if e.Shortcut = 'Ctrl+C' then
+        Clipboard(self.CopyText())
+        e.Handled := True
+        return
+      if self.ByCells and (self.Current >= 0) then
+        e.Handled := True
+        switch e.Shortcut of
+          case 'Left':  self.Step(0, -1)
+          case 'Right': self.Step(0, 1)
+          case 'F2':    self.Edit()
+          case 'Enter':
+            if self.FEdit != nil then self.Edit()
+            else inherited(e)
+          case 'Delete':
+            if (self.FEdit != nil) and not self.Columns[self.CurrentColumn].Fixed then self.FEdit(self.Order(self.Current), self.CurrentColumn, '')
+            self.Repaint()
+          case 'Ctrl+V': self.PasteText(Clipboard())
+          else
+            e.Handled := False
+            inherited(e)
+        return
+      inherited(e)
+
+    // The rows that are selected, or the one cell: tabs between columns
+    func CopyText(): String
+      if self.ByCells and (self.Selection.Count = 1) then return self.CellOf(self.Order(self.Current), self.CurrentColumn)
+      var parts: array of String
+      for var row in self.Lines do
+        var s := ''
+        for(var i := 0; i < self.Columns.Len(); i += 1) do
+          if i > 0 then s += Chr(9)
+          s += self.CellOf(row, i)
+        parts.Append(s)
+      return JoinLines(parts, Chr(10) + '')
+
+    // From the current cell on, to the right and down
+    func PasteText(s: String)
+      if (self.FEdit = nil) or (s = '') then return
+      var lines := SplitLines(s)
+      if (lines.Len() > 1) and (lines[lines.High()] = '') then lines.Pop()
+      for(var i := 0; (i < lines.Len()) and (self.Current + i < self.Count); i += 1) do
+        var col := self.CurrentColumn
+        var start := 0
+        for(var k := 0; k <= lines[i].Len(); k += 1) do
+          if (k < lines[i].Len()) and (Ord(lines[i][k]) != 9) then continue
+          if (col < self.Columns.Len()) and not self.Columns[col].Fixed then
+            self.FEdit(self.Order(self.Current + i), col, lines[i][start..k])
+          col += 1
+          start := k + 1
+      self.Repaint()
+
+    @override
+    func Forget()
+      inherited()
+      self.FCells  := nil
+      self.FValues := nil
+      self.FIcons  := nil
+      self.FStyles := nil
+      self.FEdit   := nil
+
+func Table(titles: array of String): TTable
+
+implementation
+{$jit max}
+
+func Table(titles: array of String): TTable
+  return new TTable(titles)

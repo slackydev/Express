@@ -325,11 +325,6 @@ type
     func RowWidth(): Double
       return self.View.w
 
-    // Where the rows start: a table has its header above them
-    @virtual
-    func Top(): Double
-      return 0
-
     @override
     func Arrange()
       self.LayRows()
@@ -382,6 +377,7 @@ type
       self.FFirst  := first
       self.FFirstY := firstY
       self.ExtentX := w
+      self.ScrollX := Max(0.0, Min(self.ScrollX, w - v.w))
       self.ExtentY := self.Heights.Total
       self.ScrollY := Max(0.0, self.Heights.Top(first) - firstY)
       self.FLastY  := self.ScrollY
@@ -417,6 +413,7 @@ type
 
     // The row at this place in the control, or -1
     func RowAt(y: Double): Int
+      if y < self.View.y then return -1
       for var r in self.FLive do
         if (y >= r.Box.y) and (y < r.Box.y + r.Box.h) then return r.Index
       return -1
@@ -434,6 +431,7 @@ type
 
     // -- input ----------------------------------------------------------------------------
 
+    @virtual
     func PickRow(i: Int; add, range: Bool)
       if i < 0 then return
       if not self.Multiple then
@@ -480,6 +478,7 @@ type
         return
       inherited(e)
 
+    @virtual
     func KeyInput(e: TInputEvent)
       if (self.Count = 0) or not self.Picks then return
       var last := self.Count - 1

@@ -109,6 +109,11 @@ type
     func Input(e: TInputEvent)
       pass
 
+    // One of the controls in it had the keyboard, and has not any more
+    @virtual
+    func ChildBlur()
+      pass
+
     // It is gone for good. A class that keeps handlers lets go of them here
     @virtual
     func Forget()
@@ -1131,6 +1136,10 @@ type
         if old != nil then
           old.SetState(EState.Focus, False)
           self.Tell(old, EEvent.Blur)
+          if old.Parent != nil then
+            var up := old.Parent
+            GuardUI(lambda()
+              up.ChildBlur())
         // (a handler of the old one can have moved it on already)
         if (w != nil) and self.HasFocus(w) then self.Tell(w, EEvent.Focus)
       if (w != nil) and self.HasFocus(w) then
