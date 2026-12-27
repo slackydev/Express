@@ -1,41 +1,88 @@
-// A settings form without any style of its own. F12 shows which rule of the
-// theme gave a control its look
+// A settings form without any style of its own. What is changed is seen at once. F12
+// shows which rule of the theme gave a control its look
 import 'system/ui.xpr' as *
 
-var win := Window('Settings', 620, 560)
-var status := Text('Nothing has changed.').Style('muted')
+type
+  TSettings = class
+    var win: TWindow
+    var status, folder: TText
+    var sample: TEditor
+    var dark, numbers, byItself: Bool
+    var size, height: Double          // of the text in units, and of a line in percent
 
-func Number(least, most, value: Double; after: String): TWidget
-  var shown := Text(ShortNumber(value) + after).Css('width: 60; align: end')
-  return Row([
-    Slider(least, most, value).Step(1).OnChange(lambda(x: Double)
-      shown.Text  := ShortNumber(x) + after
-      status.Text := 'Moved to ' + ShortNumber(x) + after),
-    shown])
+    constructor Create()
+      self.dark    := True
+      self.numbers := True
+      self.size    := 13
+      self.height  := 125
+      self.status  := Text('Nothing has changed.').Style('muted')
+      self.folder  := Text(HomeFolder()).Style('hint')
+      self.sample  := Editor('func Sum(a, b: Int): Int' + Chr(10) + '  return a + b   // as it will look')
+      self.sample.Language(ExpressLanguage()).Gutter('numbers').Locked()
 
-win.Content(Column([
-  Text('Settings').Style('title'),
-  Group('Appearance', [
-    Check('Dark theme', True).OnChange(lambda(yes: Bool)
-      UseTheme(if(yes) 'dark' else 'light')),
-    Check('Show line numbers', True),
-    Check('Animate changes').Disabled(),
-    Grid(2, [
-      Text('Font size'),  Number(8, 32, 13, ' px'),
-      Text('Line height'), Number(100, 200, 125, '%')
-    ])
-  ]),
-  Group('Files', [
-    Text('Changes are saved a moment after you stop typing. The copy from before is kept next to the file.').Style('hint'),
-    Row([Check('Save by itself', True), Spacer(), Button('Choose a folder')])
-  ]),
-  Spacer(),
-  Row([
-    status, Spacer(),
-    Button('Cancel').OnClick(addr(win.Close)),
-    Button('Save').Style('primary').Named('save').OnClick(lambda()
-      status.Text := 'Saved.')
-  ])
-]))
+      self.win := Window('Settings', 620, 660)
+      self.win.Content(Scroll(Column([
+        Text('Settings').Style('title'),
+        Group('Appearance', [
+          Check('Dark theme', True).OnChange(lambda(yes: Bool)
+            self.dark := yes
+            self.Changed()),
+          Check('Show line numbers', True).OnChange(lambda(yes: Bool)
+            self.numbers := yes
+            self.Changed()),
+          Grid(2, [
+            Text('Font size'), self.Slide(9, 20, 13, ' px', lambda(x: Double)
+              self.size := x),
+            Text('Line height'), self.Slide(100, 200, 125, '%', lambda(x: Double)
+              self.height := x)
+          ]),
+          self.sample.Css('height: 90')
+        ]),
+        Group('Files', [
+          Text('The settings are written to settings.txt in this folder.').Style('hint'),
+          Row([self.folder.Grow(), Button('Choose a folder').OnClick(addr(self.ChooseIt))]),
+          Check('Save by itself').OnChange(lambda(yes: Bool)
+            self.byItself := yes
+            self.Changed())
+        ]),
+        Row([
+          self.status, Spacer(),
+          Button('Close').OnClick(addr(self.win.Close)),
+          Button('Save').Style('primary').Named('save').OnClick(addr(self.Save))
+        ])
+      ])))
 
-win.Run()
+    // A slider with its number at the right
+    func Slide(least, most, value: Double; after: String; moved: TNumberProc): TWidget
+      var shown := Text(ShortNumber(value) + after).Css('min-width: 48; align: end')
+      return Row([
+        Slider(least, most, value).Step(1).OnChange(lambda(x: Double)
+          shown.Text := ShortNumber(x) + after
+          moved(x)
+          self.Changed()),
+        shown])
+
+    func Changed()
+      UseTheme(if(self.dark) 'dark' else 'light')
+      TextScale(self.size / 13)
+      AddTheme('lines', 'window, editor { line-height: ' + (self.height / 100).ToStr() + '; }')
+      self.sample.Gutter(if(self.numbers) 'numbers' else '')
+      if self.byItself then self.Save()
+      else                  self.status.Text := 'Not saved yet.'
+
+    func ChooseIt()
+      var path := ChooseFolder('Where to keep the settings', self.folder.Text)
+      if path = '' then return
+      self.folder.Text := path
+      self.Changed()
+
+    func Save()
+      WriteFile(JoinPath(self.folder.Text, 'settings.txt'),
+        'dark=' + (if(self.dark) 'yes' else 'no') + Chr(10) +
+        'numbers=' + (if(self.numbers) 'yes' else 'no') + Chr(10) +
+        'size=' + ShortNumber(self.size) + Chr(10) +
+        'height=' + ShortNumber(self.height) + Chr(10))
+      self.status.Text := 'Saved.'
+
+var settings := new TSettings()
+settings.win.Run()

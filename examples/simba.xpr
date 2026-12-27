@@ -14,6 +14,7 @@ type
     var status: TText
     var program_: TProgram
     var run, stop, save, dark: TCommand
+    var zoom: Double               // how much larger the text of all editors is
 
     constructor Create(folder: String)
       self.run  := Command('Run',  'F9',     addr(self.DoRun)).Icon('play')
@@ -80,6 +81,12 @@ type
       ed.OnChange(lambda()
         tab.Changed := ed.Document.Modified
         ed.Unmark('error'))
+      ed.Zoom := self.zoom
+      ed.OnZoom(lambda()
+        self.zoom := ed.Zoom
+        for(var i := 0; i < self.tabs.Count; i += 1) do
+          var other := self.tabs.Tabs[i].Content as TEditor
+          if other.Zoom != self.zoom then other.Zoom := self.zoom)
       ed.Focus()
       return ed
 

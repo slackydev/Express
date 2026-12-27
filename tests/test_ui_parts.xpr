@@ -13,8 +13,151 @@ func pt_check(ok: Bool; what: String)
     pt_failed += 1
     print 'FAILED:', what
 
+type TNumbers = specialize TList<Int>
+
 const NL: String := Chr(10) + ''
 var pt_dir := ''
+
+// -- the mouse everywhere ----------------------------------------------------------
+
+func pt_all(w: TWidget; ref list: array of TWidget)
+  list.Append(w)
+  for var k in w.Kids do pt_all(k, list)
+
+// Many things are only painted when the mouse is over them. A mistake there, such as a
+// colour that no theme has, is an error in Render
+func pt_sweep(theme: String)
+  UseTheme(theme)
+  var win := Window('Everything', 900, 700)
+  var pages := Tabs().Closable().Movable()
+  pages.Page('one.xpr', Editor('func a()' + NL + '  print 1' + NL + '  print 2').Language(ExpressLanguage()).Gutter('numbers folds signs')).Changed := True
+  pages.Page('two.xpr', Memo('text'))
+  var table := Table(['Name', 'Size'])
+  table.Cells(5, lambda(row, col: Int): String
+    return row.ToStr())
+  table.Sortable()
+  var log := Log()
+  log.Post('No such file', 'error')
+  var off := Command('Off', '', addr(win.Close)).Disabled()
+  win.Menu([SubMenu('File', [Command('New', 'Ctrl+N', addr(win.Close)), Separator(), off])])
+  win.Content(Dock()
+    .Left('Tree', Tree([Node('Fruit', [Node('Apple')]), Node('Bread')]), 150)
+    .Right('Fields', Scroll(Column([
+      Button('Button'), Button('Primary').Style('primary'), Button('Danger').Style('danger'), Button('Plain').Style('plain'),
+      IconButton('save', 'Save'), Button(off), Check('Check', True), Toggle('Toggle', True), Radio(['a', 'b']),
+      Slider(0, 10, 5), Number(0, 10, 5), Select(['a', 'b']), Input().Hint('Hint'), Progress(0.4), ColorField($4C8DFF),
+      RichText('**bold** `code` [link](x)'), Divider()])), 220)
+    .Center(Column([
+      pages.Grow(), table.Grow(), List(['one', 'two', 'three']).Grow(),
+      Row([Chart(['a', 'b']).Bars('Runs', [1.0, 2]).Grow(), World().Grow()]).Css('height: 120; align: stretch')]))
+    .Bottom('Log', log, 90))
+  var errors: array of String
+  OnUnhandled(lambda(e: Exception)
+    if errors.Len() < 5 then errors.Append(e.Message))
+  try
+    win.Render(1)
+    var all: array of TWidget
+    pt_all(TStage(win.Inside).Root, all)
+    for var w in all do
+      var p := w.Origin
+      for var x in [3.0, w.Width / 2, w.Width - 16] do // the cross of a tab is at its end
+        if (w.Parent = nil) or not w.Visible then continue
+        win.MouseTo(p.x + x, p.y + w.Height / 2)
+        win.Render(0.1)
+    // the menu
+    win.MouseTo(20, 14)
+    win.Press()
+    win.Release()
+    for(var y := 2; y < 140; y += 5) do
+      win.MouseTo(40, y)
+      win.Advance(20)
+      win.Render(0.1)
+  except on e: Exception do
+    errors.Append(e.Message)
+  OnUnhandled(nil)
+  pt_check(errors.Len() = 0, 'the mouse over everything, ' + theme + ' ' + JoinLines(errors, ', '))
+  UseTheme('dark')
+
+// -- the size of the text -----------------------------------------------------------
+
+func pt_zoom()
+  var text := ''
+  for(var i := 0; i < 200; i += 1) do text += 'func a' + i.ToStr() + '()' + NL + '  print 1' + NL + '  print 2' + NL
+  var win := Window('Zoom', 500, 400)
+  var told := 0
+  var ed := Editor(text).Language(ExpressLanguage()).Gutter('numbers folds')
+  ed.OnZoom(lambda()
+    told += 1)
+  var log := Log()
+  win.Content(Column([ed.Grow(), log.Css('height: 80')]))
+  win.Render(1)
+  var size := ed.Look.Size
+  var line := ed.LineHeight
+  ed.Fold(30)
+  ed.ScrollTo(0, 100 * line)
+  win.Render(1)
+  win.MouseTo(200, 150)
+  var before := ed.PlaceAt(200, 140).line
+  win.Wheel(3, True)
+  win.Render(1)
+  pt_check((ed.Look.Size = size + 3) and (ed.LineHeight > line) and (ed.Zoom = 3) and (told = 1), 'Ctrl and the wheel make the text larger')
+  pt_check(Abs(ed.PlaceAt(200, 140).line - before) <= 1, 'the line under the mouse stays there')
+  pt_check(ed.IsFolded(30) and not ed.IsFolded(33), 'what was folded stays folded')
+  win.Click(ed)
+  win.Key('Ctrl+-')
+  pt_check(ed.Zoom = 2, 'Ctrl and -')
+  win.Key('Ctrl++')
+  win.Key('Ctrl+=')
+  win.Key('Ctrl+Shift++')
+  pt_check(ed.Zoom = 5, 'Ctrl and +, with and without Shift')
+  win.Wheel(-100, True)
+  pt_check(ed.Look.Size = 6, 'there is a smallest size')
+  win.Key('Ctrl+0')
+  win.Render(1)
+  pt_check((ed.Zoom = 0) and (ed.LineHeight = line) and (ed.Text = text), 'Ctrl+0 is the size of the theme')
+  UseTheme('light')
+  ed.Zoom := 4
+  win.Render(1)
+  UseTheme('dark')
+  win.Render(1)
+  pt_check((ed.Look.Size = size + 4) and (log.Look.Size < size + 4), 'another theme keeps it, and it is for this one alone')
+  TextScale(1.5)
+  win.Render(1)
+  pt_check((ed.Look.Size = size * 1.5 + 4) and (TextScale() = 1.5), 'all text larger')
+  TextScale(1)
+  win.Render(1)
+  pt_check(ed.Look.Size = size + 4, 'and back')
+  win.MouseTo(log)
+  win.Wheel(1, True)
+  pt_check(log.Zoom = 1, 'a log has it as well')
+
+// -- a pen -------------------------------------------------------------------------
+
+func pt_trail()
+  var win := Window('Pen', 400, 300)
+  var points: array of Double
+  var from: array of Double
+  var view := Canvas(new TImage(400, 300)).OnDraw(lambda(p: TPenPoint)
+    if p.Kind = EPen.Move then
+      points.Append(Round(p.X))
+      from.Append(Round(p.FromX)))
+  win.Content(view)
+  win.Render(1)
+  view.Zoom := 1
+  var zero := view.FromWorld(0, 0)
+  var o := view.Origin
+  win.MouseTo(o.x + zero.x + 110, o.y + zero.y + 90)
+  win.Press()
+  var e := new TInputEvent()
+  e.Kind := EEvent.MouseMove
+  var a: TPoint := [o.x + zero.x + 120, o.y + zero.y + 95]
+  var b: TPoint := [o.x + zero.x + 130, o.y + zero.y + 95]
+  e.Trail := [a, b]
+  e.Pos   := [o.x + zero.x + 140, o.y + zero.y + 90]
+  win.Send(e)
+  pt_check((points.Len() = 3) and (points[0] = 120) and (points[1] = 130) and (points[2] = 140) and (from[0] = 110) and (from[2] = 130),
+    'a pen gets the places between two moves of the mouse')
+  win.Release()
 
 // -- layout ------------------------------------------------------------------------
 
@@ -157,6 +300,27 @@ func pt_menus()
   pt_check(ran[ran.High()..ran.Len()] = 'd', 'behind a dialog nothing runs')
   win.Key('Enter')
   pt_check(answer = 'Yes', 'Enter is the last button of a dialog')
+  for var caption in ['Yes', 'No'] do
+    answer := ''
+    d := Dialog('Sure?', Text('It is gone then'), ['No', 'Yes'])
+    d.Open(win)
+    win.Render(1)
+    win.Click(d.ButtonOf(caption))
+    pt_check(d.IsOver and (d.Answer = caption), 'a click on a button of a dialog: ' + caption)
+  var chosen := FileDialog(EFileDialog.Folder, 'Folder', '', HomeFolder())
+  chosen.Open(win)
+  win.Render(1)
+  win.Click(chosen.Find('accept'))
+  pt_check(chosen.IsOver and (chosen.Answer = HomeFolder()), 'and of the one for folders')
+  var clicks := 0
+  var rows := Window('Rows', 300, 200)
+  var buttons := new TNumbers([1, 2, 3], lambda(n: Int): TWidget
+    return Row([Text('row'), Button('Go ' + n.ToStr()).Named('go' + n.ToStr()).OnClick(lambda()
+      clicks += n)]))
+  rows.Content(buttons)
+  rows.Render(1)
+  rows.Click(rows.Find('go2'))
+  pt_check(clicks = 2, 'a button in a row of a list')
   d := Dialog('Sure?', Text('It is gone then'), ['No', 'Yes']).OnDone(lambda(s: String)
     answer := s)
   d.Open(win)
@@ -452,6 +616,10 @@ func pt_spoken()
 
 pt_dir := 'pt_folder'
 MakeFolder(pt_dir)
+pt_sweep('dark')
+pt_sweep('light')
+pt_trail()
+pt_zoom()
 pt_heights()
 pt_text()
 pt_editor()

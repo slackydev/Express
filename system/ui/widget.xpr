@@ -1605,6 +1605,8 @@ type
           if (focus != nil) or not inPopup then self.Focus(focus, False) // a menu leaves it where it is
           var by := self.Offer(target, e)
           if self.Root = nil then return // it closed the window
+          // a button in a dialog or in a row of a list: these take the press as well, and it is still a click on the button
+          if (by != nil) and (press != nil) and (Pointer(by) != Pointer(press)) and by.Holds(press) and not press.Has(EState.Off) then by := nil
           if (e.Button = EButton.Right) and (target.Stage != nil) then
             var held := by != nil
             if self.OpenMenu(target, e.Pos.x, e.Pos.y) then
@@ -1825,7 +1827,7 @@ func TWindow.MouseTo(x, y: Double)
 func TWindow.MouseTo(w: TWidget)
 func TWindow.Press(button: EButton = EButton.Left)
 func TWindow.Release(button: EButton = EButton.Left)
-func TWindow.Wheel(delta: Double)
+func TWindow.Wheel(delta: Double; ctrl: Bool = False)
 func TWindow.Click(w: TWidget)
 // .. and the keyboard: 'Tab', 'Ctrl+S'
 func TWindow.Key(keys: String)
@@ -1840,6 +1842,9 @@ func UseTheme(name: String)
 func LoadTheme(path: String; live: Bool = False)
 // The same from a string
 func AddTheme(name, text: String)
+// All text of the program larger or smaller: 1.2 is a fifth larger
+func TextScale(scale: Double)
+func TextScale(): Double
 func CurrentTheme(): TTheme
 func ThemeNumber(): Int
 // (inside) reads those that are live again, every 300 ms
@@ -1933,13 +1938,16 @@ var _palette: TStyleSource
 var _files: array of TThemeFile
 var _theme: TTheme
 var _number: Int
+var _textScale: Double = 1
 var _checked: Double
 
 func Rebuild(palette: TStyleSource; files: array of TThemeFile)
-  ref _palette, _files, _theme, _number
+  ref _palette, _files, _theme, _number, _textScale
   var sources := [BaseTheme(), palette]
   for var f in files do sources.Append(new TStyleSource(f.path, f.text))
-  _theme   := new TTheme(sources) // with a mistake it raises here, and all is as before
+  var theme := new TTheme(sources) // with a mistake it raises here, and all is as before
+  theme.TextScale := _textScale
+  _theme   := theme
   _palette := palette
   _files   := files
   _number  += 1
@@ -1983,6 +1991,18 @@ func AddTheme(name, text: String)
   f.text := text
   AddSource(f)
 
+func TextScale(): Double
+  ref _textScale
+  return _textScale
+
+func TextScale(scale: Double)
+  SyncUI(lambda()
+    ref _textScale, _palette, _files
+    scale := Max(0.5, Min(4.0, scale))
+    if scale = _textScale then return
+    _textScale := scale
+    Rebuild(_palette, _files))
+
 func CheckThemes(now: Double): Double
   ref _files, _checked, _palette
   var live := False
@@ -2015,7 +2035,7 @@ func TWindow.Find(id: String): TWidget
 
 var _mouse: TPoint // of Press, Release and Wheel
 
-func MouseEvent(win: TWindow; kind: EEvent; button: EButton; delta: Double)
+func MouseEvent(win: TWindow; kind: EEvent; button: EButton; delta: Double; ctrl: Bool = False)
   ref _mouse
   var e := new TInputEvent()
   e.Kind   := kind
@@ -2023,6 +2043,7 @@ func MouseEvent(win: TWindow; kind: EEvent; button: EButton; delta: Double)
   e.Button := button
   e.Clicks := if(button = EButton.None) 0 else 1
   e.Delta  := delta
+  e.Ctrl   := ctrl
   win.Send(e)
 
 func TWindow.MouseTo(x, y: Double)
@@ -2045,8 +2066,8 @@ func TWindow.Press(button: EButton = EButton.Left)
 func TWindow.Release(button: EButton = EButton.Left)
   MouseEvent(self, EEvent.MouseUp, button, 0)
 
-func TWindow.Wheel(delta: Double)
-  MouseEvent(self, EEvent.Wheel, EButton.None, delta)
+func TWindow.Wheel(delta: Double; ctrl: Bool = False)
+  MouseEvent(self, EEvent.Wheel, EButton.None, delta, ctrl)
 
 func TWindow.Click(w: TWidget)
   self.MouseTo(w)

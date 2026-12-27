@@ -132,6 +132,8 @@ win.Content(Row([
 `LoadTheme('my.css', True)` reads a file, and reads it again each time you save it. A mistake is told with the line,
 and the look from before stays. A theme of a few lines that set `$bg`, `$text` and `$accent` recolours everything.
 
+`TextScale(1.2)` makes all text of the program a fifth larger, and the rows of lists with it. `examples/settings.xpr` has sliders for that.
+
 ## Controls
 
 | | |
@@ -195,7 +197,7 @@ type
     func Execute()              // in a thread of its own
       for(var i := 0; (i < 1000000) and not self.Cancelled; i += 1) do
         self.Total += i
-        if i % 10000 = 0 then self.Progress(i / 1000000)
+        if i % 10000 = 0 then self.Progress(Double(i) / 1000000)
 
 var win := Window('Job', 300, 120)
 var bar := Progress()
@@ -315,6 +317,8 @@ looks are in the theme: `.keyword { color: accent; bold: true; }`, and any name 
 `OnComplete(f)` offers what your program knows: it gets the line up to the caret and returns `Suggest(text, icon, detail)`s.
 `GutterPart(width, f)` draws in a part of the margin of your own, and `OnGutter(f)` is a click there, as for breakpoints.
 Alt and click sets more carets, Ctrl+D the next one at the same word.
+Ctrl with the wheel, or with + and -, changes the size of the text, and Ctrl+0 takes it back. `ed.Zoom := 2` does it from the program,
+and `OnZoom(f)` tells, for more editors that go together. A `Log` can do it as well.
 
 The text itself is `ed.Document`. Two editors can show the same one: `second.Document := first.Document`.
 
@@ -347,6 +351,7 @@ win.Content(Row([
   pixels. Call `img.Touched(x, y, w, h)` after writing there.
 - `Canvas(img).OnDraw(f)` shows an image to work on, with zoom, and tells where the pen is on it, how hard it is
   pressed, and which button. Tell it `Touched` on the image after painting. An image of 50 megapixels is no problem.
+  For a quick brush repaint only what changed: `view.Changed_(x, y, w, h)` does that for a part of the image, as `examples/paint.xpr` shows.
 - `World()` has no end: for maps and for nodes with lines between them.
 
 ![examples/paint.xpr](pictures/paint.png)

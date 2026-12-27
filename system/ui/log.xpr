@@ -27,6 +27,7 @@ type
       inherited('log')
       self.ReadOnly := True
       self.BarX     := True
+      self.Zooms    := True
       self.FMost    := 100000
       self.FFollows := True
       self.Role     := 'log'

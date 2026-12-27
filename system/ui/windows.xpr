@@ -699,6 +699,16 @@ func IsZoomed(hwnd: Pointer): Int32; stdcall
 func IsIconic(hwnd: Pointer): Int32; stdcall
 @native('user32.dll::MonitorFromWindow')
 func MonitorFromWindow(hwnd: Pointer; how: UInt32): Pointer; stdcall
+type
+  TMovePoint = record
+    x, y: Int32
+    time: UInt32
+    extra: PtrUInt
+
+@native('user32.dll::GetMouseMovePointsEx')
+func GetMouseMovePointsEx(size: UInt32; from, list: Pointer; count: Int32; resolution: UInt32): Int32; stdcall
+@native('user32.dll::EnumDisplaySettingsW')
+func EnumDisplaySettingsW(name: Pointer; index: UInt32; mode: Pointer): Int32; stdcall
 @native('user32.dll::GetMonitorInfoW')
 func GetMonitorInfoW(monitor, info: Pointer): Int32; stdcall
 @native('user32.dll::SetWindowLongW')
@@ -956,6 +966,7 @@ type TWin32Window = class(TNativeWindow)
   var hwnd: Pointer
   var owner: TWindowOwner
   var target: Pointer
+  var trailed: TMovePoint     // where the last move ended
   var cursor: Pointer
   var surface: TDirect2D
   var tracked: Bool               // WM_MOUSELEAVE will come
@@ -1108,6 +1119,49 @@ type TWin32Window = class(TNativeWindow)
     SetWindowPos(self.hwnd, nil, 0, 0, Int32(Max(1, Round(w))) + f.r - f.l, Int32(Max(1, Round(h))) + f.b - f.t, $16)
     self.Measure()
 
+  @override
+  func Rate(): Double
+    var info: array[0..25] of UInt32 // MONITORINFOEXW: the name is at 40
+    info[0] := 104
+    if GetMonitorInfoW(MonitorFromWindow(self.hwnd, 2), addr(info[0])) = 0 then return 60
+    var mode: array[0..54] of UInt32 // DEVMODEW: its size is at 68, the rate at 184
+    mode[17] := 220
+    if EnumDisplaySettingsW(addr(info[10]), $FFFFFFFF, addr(mode[0])) = 0 then return 60
+    return if(mode[46] > 1) Double(mode[46]) else 60.0
+
+  // Windows tells of a move when it is asked, and only where the mouse is then. It
+  // knows the places between, too
+  func Trail(x, y: Int): array of TPoint
+    var p: TWinPoint
+    p.x := Int32(x)
+    p.y := Int32(y)
+    ClientToScreen(self.hwnd, addr(p))
+    var here: TMovePoint
+    here.x    := p.x and $FFFF
+    here.y    := p.y and $FFFF
+    here.time := UInt32(GetMessageTime())
+    var list: array[0..63] of TMovePoint // the newest first
+    var n := GetMouseMovePointsEx(UInt32(SizeOf(TMovePoint)), addr(here), addr(list[0]), 64, 1)
+    if n <= 0 then
+      here.time := 0 // any time
+      n := GetMouseMovePointsEx(UInt32(SizeOf(TMovePoint)), addr(here), addr(list[0]), 64, 1)
+    var last := self.trailed
+    self.trailed := here
+    if n > 0 then self.trailed.time := list[0].time
+    if (n <= 0) or (last.time = 0) then return
+    var count := 0
+    while count < n do
+      var q := list[count]
+      if ((q.time = last.time) and ((q.x and $FFFF) = last.x) and ((q.y and $FFFF) = last.y)) or (Int32(q.time - last.time) < 0) then break
+      count += 1
+    var zero: TWinPoint
+    ClientToScreen(self.hwnd, addr(zero))
+    for(var i := count - 1; i > 0; i -= 1) do // 0 is where it is now
+      var at_: TPoint
+      at_.x := LowWord(list[i].x) - zero.x
+      at_.y := LowWord(list[i].y) - zero.y
+      Result.Append(at_)
+
   func Monitor(): TMonitor
     Result.size := UInt32(SizeOf(TMonitor))
     GetMonitorInfoW(MonitorFromWindow(self.hwnd, 2), addr(Result))
@@ -1258,8 +1312,11 @@ type TWin32Window = class(TNativeWindow)
         t.flags := 2
         t.hwnd  := self.hwnd
         self.tracked := TrackMouseEvent(addr(t)) != 0
+      if (self.held != 0) and not e.IsPen then e.Trail := self.Trail(LowWord(lp), HighWord(lp))
     elif kind = EEvent.MouseDown then
       if self.held = 0 then SetCapture(self.hwnd)
+      self.trailed.time := 0
+      self.Trail(LowWord(lp), HighWord(lp))
       self.held := self.held or (1 shl Ord(button))
       var time := Int(GetMessageTime())
       if ((button = self.lastButton) and (time - self.lastTime <= Int(GetDoubleClickTime())) and

@@ -75,6 +75,8 @@ type
     var undo, redo: TCommand
     var path: String
     var left: Double              // of the way to the next dab
+    var last, middle: TPoint      // of the stroke: the point before, and how far it is painted
+    var ringAt: TRect             // where the ring around the mouse was
 
     constructor Create()
       self.undo := Command('Undo', 'Ctrl+Z', addr(self.DoUndo)).Icon('undo').Disabled()
@@ -120,9 +122,8 @@ type
     // -- painting -----------------------------------------------------------------
 
     func Draw(p: TPenPoint)
-      if p.Kind = EPen.Hover then
-        self.view.Repaint()
-        return
+      self.MoveRing()
+      if p.Kind = EPen.Hover then return
       var img := self.view.Image
       if self.tool.Selected = 2 then
         if p.Kind != EPen.Up then
@@ -130,37 +131,58 @@ type
           if c != NO_COLOR then self.color.Value := c
         return
       if p.Kind = EPen.Down then
-        self.now := new TStep()
-        self.left := 0
+        self.now    := new TStep()
+        self.left   := 0
+        self.last   := [p.X, p.Y]
+        self.middle := self.last
+        self.Curve(self.last, self.last, p.Pressure)
+      // From the middle of one step of the mouse to the middle of the next one, with
+      // the point between as what bends it: a quick stroke has no corners
+      if p.Kind = EPen.Move then
+        self.Curve(self.last, [(self.last.x + p.X) / 2, (self.last.y + p.Y) / 2], p.Pressure)
+        self.last := [p.X, p.Y]
       if p.Kind = EPen.Up then
+        self.Curve(self.last, self.last, p.Pressure)
         self.undos.Append(self.now)
         if self.undos.Len() > 100 then self.undos.Delete(0)
         self.redos := []
         self.now   := nil
         self.ShowUndo()
-        return
-      // a dab every so often on the way from the last point
-      var radius := Max(0.5, self.size.Value / 2 * p.Pressure)
-      var dx := p.X - p.FromX
-      var dy := p.Y - p.FromY
+
+    // Paints from where the stroke is to b, bent by c
+    func Curve(c, b: TPoint; pressure: Double)
+      var a      := self.middle
+      var radius := Max(0.5, self.size.Value / 2 * pressure)
+      var x0 := Min(a.x, Min(b.x, c.x)) - radius - 1
+      var y0 := Min(a.y, Min(b.y, c.y)) - radius - 1
+      var w  := Max(a.x, Max(b.x, c.x)) + radius + 1 - x0
+      var h  := Max(a.y, Max(b.y, c.y)) + radius + 1 - y0
+      self.Keep(x0, y0, w, h)
+      var parts := Max(1, Min(32, Ceil((Abs(c.x - a.x) + Abs(c.y - a.y) + Abs(b.x - c.x) + Abs(b.y - c.y)) / 6)))
+      var from := a
+      for(var i := 1; i <= parts; i += 1) do
+        var t := Double(i) / parts
+        var u := 1 - t
+        var till: TPoint := [u * u * a.x + 2 * u * t * c.x + t * t * b.x, u * u * a.y + 2 * u * t * c.y + t * t * b.y]
+        self.Line(from, till, radius)
+        from := till
+      self.middle := b
+      self.view.Changed_(x0, y0, w, h)
+
+    // A dab every so often on the way
+    func Line(a, b: TPoint; radius: Double)
+      var dx := b.x - a.x
+      var dy := b.y - a.y
       var way  := Sqrt(dx * dx + dy * dy)
       var step := Max(0.5, radius / 4)
-      var x0 := Min(p.X, p.FromX) - radius - 1
-      var y0 := Min(p.Y, p.FromY) - radius - 1
-      var w := Abs(dx) + 2 * radius + 2
-      var h := Abs(dy) + 2 * radius + 2
-      self.Keep(x0, y0, w, h)
       var spot := self.left
       // (dabs lie on each other, so each has less of the colour)
-      var a := if(self.alpha.Value >= 1) 1.0 else 1 - Power(1 - self.alpha.Value, 0.25)
-      MakeBrush(radius, 1 - self.soft.Value, a)
+      MakeBrush(radius, 1 - self.soft.Value, if(self.alpha.Value >= 1) 1.0 else 1 - Power(1 - self.alpha.Value, 0.25))
       while spot <= way do
         var part := if(way > 0) spot / way else 0.0
-        Dab(img, Floor(p.FromX + dx * part), Floor(p.FromY + dy * part), self.color.Value, self.tool.Selected = 1)
+        Dab(self.view.Image, Floor(a.x + dx * part), Floor(a.y + dy * part), self.color.Value, self.tool.Selected = 1)
         spot += step
       self.left := spot - way
-      self.view.Changed_(x0, y0, w, h)
-      self.view.Repaint()
 
     // Keeps the tiles that are about to change, once for each stroke
     func Keep(x, y, w, h: Double)
@@ -204,6 +226,15 @@ type
     func ShowUndo()
       self.undo.Enabled := self.undos.Len() > 0
       self.redo.Enabled := self.redos.Len() > 0
+
+    // Only the ring where it was and where it is now are painted again, not all of the
+    // image: that is what makes the brush quick
+    func MoveRing()
+      var r := self.size.Value / 2 * self.view.Zoom + 2
+      var m := self.view.Mouse
+      self.view.Repaint(self.ringAt.x, self.ringAt.y, self.ringAt.w, self.ringAt.h)
+      self.ringAt := [m.x - r, m.y - r, 2 * r, 2 * r]
+      self.view.Repaint(self.ringAt.x, self.ringAt.y, self.ringAt.w, self.ringAt.h)
 
     // The size of the brush, around the mouse
     func Ring(c: TCanvas)

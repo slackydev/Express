@@ -67,6 +67,9 @@ type
     var FDirtyAt, FDirtyTo: Int   // the first line to do again, and up to where at least
     private var FIdle: TTimer
     var Heights: THeights
+    var Zooms: Bool               // Ctrl with the wheel or with + and - changes the size of the text
+    private var FZoomed: TUIJob
+    private var FZoomPart: Double
     private var FLayouts: array of TLineLayout // by line, mod 512
     private var FVersion: Int             // of all layouts: font, width, theme
     var FMono: Double             // the width of a letter if all have the same, or 0
@@ -467,7 +470,65 @@ type
       self.FWidest  := 0
       var i := self.TextSize('iiiiiiiiii').w
       self.FMono := if((Abs(i - self.TextSize('MMMMMMMMMM').w) < 0.01) and not self.Password) i / 10 else 0.0
-      if self.Heights.Count > 0 then self.Heights.Reset(self.FDoc.Count, self.LineHeight)
+      if self.Heights.Count > 0 then
+        var folded: array of Int
+        for(var i := 0; i < self.Heights.Count; i += 1) do
+          if self.Heights.Heights[i] = 0 then folded.Append(i)
+        self.Heights.Reset(self.FDoc.Count, self.LineHeight)
+        for var i in folded do self.Heights.Heights[i] := 0
+
+    // -- the size of the text ---------------------------------------------------
+
+    // How much larger the text is than in the theme, in units: 3, or -2
+    property Zoom(): Double
+      var x: Double
+      self.Ask(lambda()
+        x := self.FLarger)
+      return x
+
+    property Zoom(larger: Double)
+      self.Change(lambda()
+        self.ZoomAt(larger, 0))
+
+    // y is a place in the text that stays where it is
+    func ZoomAt(larger, y: Double)
+      if self.Stage = nil then
+        self.FLarger := larger
+        self.Unlook()
+        return
+      var plain := self.Look.Size - self.FLarger
+      larger := Max(6 - plain, Min(72 - plain, larger))
+      if larger = self.FLarger then return
+      var line := self.Heights.Row(self.ScrollY + y)
+      var part := (self.ScrollY + y - self.Heights.Top(line)) / Max(1.0, self.Heights.Heights[line])
+      self.FLarger := larger
+      self.Restyle(False)
+      self.CheckFont()
+      self.UpdateMargin()
+      self.SetExtent()
+      self.ScrollTo(self.ScrollX, self.Heights.Top(line) + part * self.Heights.Heights[line] - y)
+      if self.FZoomed != nil then self.FZoomed()
+
+    func SetZoomed(f: TUIJob)
+      self.Change(lambda()
+        self.FZoomed := f)
+
+    func ZoomInput(e: TInputEvent)
+      if not self.Zooms then return
+      if (e.Kind = EEvent.Wheel) and (e.Ctrl or e.Meta) then
+        e.Handled := True
+        self.FZoomPart += e.Delta // a touchpad gives small parts
+        var steps := Trunc(self.FZoomPart)
+        self.FZoomPart -= steps
+        if steps != 0 then self.ZoomAt(self.FLarger + steps, e.Pos.y - self.View.y)
+      elif e.Kind = EEvent.KeyDown then
+        var middle := self.View.h / 2
+        e.Handled := True
+        switch e.Shortcut of // + is with Shift on some keyboards, and not on others
+          case 'Ctrl++', 'Ctrl+=', 'Ctrl+Shift++', 'Ctrl+Shift+=': self.ZoomAt(self.FLarger + 1, middle)
+          case 'Ctrl+-': self.ZoomAt(self.FLarger - 1, middle)
+          case 'Ctrl+0': self.ZoomAt(0, middle)
+          else e.Handled := False
 
     // Runs the highlighter up to this line, if that is not too far
     func StateAt(line: Int): Int
@@ -892,6 +953,8 @@ type
 
     @override
     func Input(e: TInputEvent)
+      self.ZoomInput(e)
+      if e.Handled then return
       switch e.Kind of
         case EEvent.MouseDown:
           if (e.Button = EButton.Left) and (e.Pos.x >= self.View.x - 2) then self.Press(e)

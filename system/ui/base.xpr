@@ -44,6 +44,7 @@ type
     var Pressure: Double  // of a pen: 0 to 1. With a mouse it is 1
     var IsPen: Bool
     var Files: array of String // of Drop: what was dropped here from another program
+    var Trail: array of TPoint // of MouseMove with a button held: where it was since the last one, in the window
     var Handled: Bool
 
     // 'Ctrl+Shift+S'
@@ -183,6 +184,10 @@ type
     @virtual
     func Show()
       pass
+    // so many pictures the screen shows in a second
+    @virtual
+    func Rate(): Double
+      return 60
     // still open, but not on the screen. Show brings it back
     @virtual
     func Hide()
