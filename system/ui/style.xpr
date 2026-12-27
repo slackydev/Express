@@ -1028,6 +1028,9 @@ input.wrong { border: 1 danger; }
 
 .toolbar     { pad: 6 8; gap: 6; align: center; back: panel; border-bottom: 1 line; }
 .full        { gap: 0; }
+world        { back: field; border: 1 mix(line, text, 14%); radius: 6; }
+canvas       { back: field; border: 1 mix(line, text, 14%); radius: 6; cursor: cross; }
+.node        { back: panel; border: 1 mix(line, text, 14%); radius: 8; pad: 10; gap: 8; shadow: 3 10 #00000055; }
 path-bar     { back: field; border: 1 mix(line, text, 14%); radius: 6; pad: 2; gap: 0; min-height: 32; align: center; }
 button.path  { back: transparent; border: 0; pad: 3 6; min-width: 0; min-height: 24; }
 button.path:hover { back: hover; }

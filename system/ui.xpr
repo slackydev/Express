@@ -22,6 +22,7 @@
     tree       Tree, FileTree                  tabs      Tabs, Split, Dock
     popup      menus, dialogs, messages        files     FileBrowser, OpenFile, SaveFile
     command    Command, SubMenu                icons     Icon
+    image      LoadImage, Picture              world     World, Canvas
     job        TJob, Job                       program   TProgram: runs another program
 
   A program that needs only some of it can import those files. The guide is
@@ -37,3 +38,4 @@ import 'system/ui/log.xpr' as *
 import 'system/ui/table.xpr' as *
 import 'system/ui/files.xpr' as *
 import 'system/ui/program.xpr' as *
+import 'system/ui/world.xpr' as *

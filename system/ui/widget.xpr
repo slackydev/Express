@@ -43,6 +43,7 @@ type
     var Kids: array of TWidget  // to be read. Add, Insert and Remove change it
     var Box: TRect              // its place in the control around it
     var Shift: TPoint           // how far what is in it is moved, for scrolling
+    var KidScale: Double        // what is in it is drawn so much larger, for zooming
     var Mouse: TPoint           // where the mouse is, seen from the top left of this
     var GrowBy: Double          // its share of the room that is left. See Grow
     var Fill: Bool              // a column makes it as wide as itself
@@ -83,6 +84,7 @@ type
         if (kind.Len() > 1) and (kind[0] in ['t']) then kind := kind[1..kind.Len()]
       self.FKindId := NameId(kind)
       self.Role := kind
+      self.KidScale := 1
       self.Unmeasure()
 
     // How large it wants to be if it can be this wide, without padding and border
@@ -189,7 +191,7 @@ type
 
     func Place(x, y, w, h: Double)
       self.Box := [x, y, w, h]
-      if self.Kids.Len() > 0 then self.Arrange()
+      self.Arrange()
 
     // The room inside of padding and border
     property Inner(): TRect
@@ -210,9 +212,23 @@ type
       Result := [self.Box.x, self.Box.y]
       var up := self.Parent
       while up != nil do
-        Result.x += up.Box.x + up.Shift.x
-        Result.y += up.Box.y + up.Shift.y
+        Result.x := Result.x * up.KidScale + up.Box.x + up.Shift.x
+        Result.y := Result.y * up.KidScale + up.Box.y + up.Shift.y
         up := up.Parent
+
+    // So much larger than its Box it is in the window
+    property Magnified(): Double
+      Result := 1
+      var up := self.Parent
+      while up != nil do
+        Result *= up.KidScale
+        up := up.Parent
+
+    // A place in the window as one in this control
+    func FromWindow(x, y: Double): TPoint
+      var o := self.Origin
+      var s := self.Magnified
+      return [(x - o.x) / s, (y - o.y) / s]
 
     // -- the look -------------------------------------------------------------
 
@@ -384,7 +400,8 @@ type
       var look := self.Shown
       var reach := Max(look.Outline + 3, Abs(look.ShadowY) + look.ShadowBlur) + Abs(look.MoveX) + Abs(look.MoveY) + 1
       var p := self.Origin
-      stage.Window.Repaint(p.x + x - reach, p.y + y - reach, w + 2 * reach, h + 2 * reach)
+      var s := self.Magnified
+      stage.Window.Repaint(p.x + (x - reach) * s, p.y + (y - reach) * s, (w + 2 * reach) * s, (h + 2 * reach) * s)
 
     // Its size may be another one now, so all of the window is laid out again
     func Relayout()
@@ -538,7 +555,7 @@ type
       if inside or not self.Clips then
         for(var i := self.Kids.High(); i >= 0; i -= 1) do
           var k := self.Kids[i]
-          Result := k.Under(x - self.Shift.x - k.Box.x, y - self.Shift.y - k.Box.y)
+          Result := k.Under((x - self.Shift.x) / self.KidScale - k.Box.x, (y - self.Shift.y) / self.KidScale - k.Box.y)
           if Result != nil then return
       if inside then return self
       return nil
@@ -632,8 +649,10 @@ type
         r.x += w.Box.x
         r.y += w.Box.y
         up.Uncover(r)
-        r.x += up.Shift.x
-        r.y += up.Shift.y
+        r.x := r.x * up.KidScale + up.Shift.x
+        r.y := r.y * up.KidScale + up.Shift.y
+        r.w *= up.KidScale
+        r.h *= up.KidScale
         w  := up
         up := up.Parent
 
@@ -679,6 +698,7 @@ type
         if self.Clips then
           c.Clip(look.Edge[3], look.Edge[0], w - look.Edge[1] - look.Edge[3], h - look.Edge[0] - look.Edge[2])
         c.Translate(self.Shift.x, self.Shift.y)
+        if self.KidScale != 1 then c.Scale(self.KidScale)
         for var k in self.Kids do k.PaintAll(c)
       c.Restore()
 
@@ -1113,8 +1133,8 @@ type
       var text := ''
       if (self.FHeld = nil) and self.FInside then
         for var w in self.FHover do
-          var o := w.Origin
-          text := w.TipAt(self.FAt.x - o.x, self.FAt.y - o.y)
+          var p := w.FromWindow(self.FAt.x, self.FAt.y)
+          text := w.TipAt(p.x, p.y)
           if text != '' then break
       if text = self.FTipText then return
       self.FTipText := text
@@ -1198,9 +1218,7 @@ type
         if w.FStage = nil then break // a handler removed it
         var up := w.Parent
         if not w.Has(EState.Off) then
-          var origin := w.Origin
-          e.Pos.x := pos.x - origin.x
-          e.Pos.y := pos.y - origin.y
+          e.Pos := w.FromWindow(pos.x, pos.y)
           if e.Kind <= EEvent.Wheel then w.Mouse := e.Pos
           GuardUI(lambda()
             w.Input(e)
@@ -1312,8 +1330,8 @@ type
     func OpenMenu(w: TWidget; x, y: Double): Bool
       while w != nil do
         if not w.Has(EState.Off) then
-          var o := w.Origin
-          var items := w.MenuAt(x - o.x, y - o.y)
+          var p := w.FromWindow(x, y)
+          var items := w.MenuAt(p.x, p.y)
           if items.Len() > 0 then
             var open := OpenMenuAt // (called directly it gets other parameters: a bug of Express)
             open(w, items, x, y)
@@ -1431,7 +1449,8 @@ type
           if target != nil then
             var o := target.Origin
             var p := target.MenuPlace()
-            e.Handled := self.OpenMenu(target, o.x + p.x, o.y + p.y)
+            var s := target.Magnified
+            e.Handled := self.OpenMenu(target, o.x + p.x * s, o.y + p.y * s)
         case 'F12':
           self.Inspecting := not self.Inspecting
           self.Window.Repaint()
@@ -1728,8 +1747,8 @@ func TWindow.MouseTo(w: TWidget)
   self.Sync(lambda()
     self.Inside.Prepare()
     p := w.Origin
-    p.x += w.Width / 2
-    p.y += w.Height / 2)
+    p.x += w.Width / 2 * w.Magnified
+    p.y += w.Height / 2 * w.Magnified)
   self.MouseTo(p.x, p.y)
 
 func TWindow.Press(button: EButton = EButton.Left)

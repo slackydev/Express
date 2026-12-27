@@ -1,0 +1,465 @@
+(*
+  Places that are larger than the window. The wheel zooms where the mouse is, and
+  the middle button or Space with the left one moves them.
+
+    World is without end: for maps and node graphs.
+
+      var w := World().OnPaint(lambda(c: TCanvas)
+        c.Line(0, 0, 500, 200, $FFFFFF))
+      w.Put(Button('A node'), 100, 50)
+
+    Canvas shows an image to work on, and tells where the pen is on it.
+
+      var view := Canvas(img).OnDraw(lambda(p: TPenPoint)
+        ..)
+*)
+unit UIWorld
+
+interface
+{$hints off}
+import 'system/ui/image.xpr' as *
+import 'system/ui/controls.xpr' as *
+{$jit max}
+
+type
+  TPaintIn = lambda(TCanvas)
+
+  // What moves and zooms. Zoom and Middle say what is seen
+  TPlane = class(TWidget)
+    var Least, Most: Double        // of the zoom
+    private var FZoom, FX, FY: Double
+    private var FPans, FSpace: Bool
+    private var FFrom: TPoint
+    private var FPaint, FAbove: TPaintIn
+    private var FSeen: TUIJob
+
+    @override
+    constructor Create(kind: String = '')
+      inherited(kind)
+      self.FZoom := 1
+      self.Least := 0.02
+      self.Most  := 64
+      self.Clips := True
+      self.Fill  := True
+      self.Wide  := True
+      self.Focusable := True
+
+    property Zoom(): Double
+      return self.FZoom
+
+    property Zoom(z: Double)
+      self.ZoomAt(z, self.Box.w / 2, self.Box.h / 2)
+
+    // The place in the control stays where it is
+    func ZoomAt(z, x, y: Double)
+      self.Change(lambda()
+        z := Max(self.Least, Min(self.Most, z))
+        var p := self.ToWorld(x, y)
+        self.FZoom := z
+        self.FX := x - p.x * z
+        self.FY := y - p.y * z
+        self.Turned())
+
+    // Moves what is seen, by so much of the window
+    func Pan(dx, dy: Double)
+      self.Change(lambda()
+        self.FX += dx
+        self.FY += dy
+        self.Turned())
+
+    // Has this place in the middle
+    func Center(x, y: Double)
+      self.Change(lambda()
+        self.FX := self.Box.w / 2 - x * self.FZoom
+        self.FY := self.Box.h / 2 - y * self.FZoom
+        self.Turned())
+
+    // Zooms so that all of this is seen
+    func ShowArea(x, y, w, h: Double; margin: Double = 20)
+      self.Change(lambda()
+        if self.Stage != nil then self.Stage.Prepare()
+        self.Fit_(x, y, w, h, margin))
+
+    func Fit_(x, y, w, h, margin: Double)
+      if (w <= 0) or (h <= 0) or (self.Box.w <= 0) then return
+      self.FZoom := Max(self.Least, Min(self.Most, Min((self.Box.w - 2 * margin) / w, (self.Box.h - 2 * margin) / h)))
+      self.FX := self.Box.w / 2 - (x + w / 2) * self.FZoom
+      self.FY := self.Box.h / 2 - (y + h / 2) * self.FZoom
+      self.Turned()
+
+    // From a place in the control to one in the world, and back
+    func ToWorld(x, y: Double): TPoint
+      return [(x - self.FX) / self.FZoom, (y - self.FY) / self.FZoom]
+
+    func FromWorld(x, y: Double): TPoint
+      return [x * self.FZoom + self.FX, y * self.FZoom + self.FY]
+
+    // What is seen of the world
+    property Seen(): TRect
+      var p := self.ToWorld(0, 0)
+      return [p.x, p.y, self.Box.w / self.FZoom, self.Box.h / self.FZoom]
+
+    @virtual
+    func Turned()
+      self.Shift    := [self.FX, self.FY]
+      self.KidScale := self.FZoom
+      self.Repaint()
+      if self.FSeen != nil then self.FSeen()
+
+    func SetPaint(f: TPaintIn)
+      self.FPaint := f
+      self.Repaint()
+    func SetAbove(f: TPaintIn)
+      self.FAbove := f
+      self.Repaint()
+    func SetSeen(f: TUIJob)
+      self.FSeen := f
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      return [Min(320.0, maxWidth), 200]
+
+    @override
+    func Arrange()
+      for var k in self.Kids do
+        var size := k.Wants(1e9)
+        k.Place(k.Box.x, k.Box.y, size.x, size.y)
+
+    @virtual
+    func PaintGround(c: TCanvas)
+      pass
+
+    @override
+    func Paint(c: TCanvas)
+      var e := self.Shown.Edge
+      c.Save()
+      c.Clip(e[3], e[0], self.Box.w - e[1] - e[3], self.Box.h - e[0] - e[2])
+      c.Save()
+      c.Translate(self.FX, self.FY)
+      c.Scale(self.FZoom)
+      self.PaintGround(c)
+      if self.FPaint != nil then self.FPaint(c)
+      c.Restore()
+      if self.FAbove != nil then self.FAbove(c)
+      c.Restore()
+
+    property IsPanning(): Bool
+      return self.FPans
+
+    // The wheel and the hand. True if e was for them
+    func Navigate(e: TInputEvent): Bool
+      switch e.Kind of
+        case EEvent.Wheel:
+          if e.Shift then self.Pan(e.Delta * 60, 0)
+          elif e.Delta != 0 then self.ZoomAt(self.FZoom * Power(1.2, e.Delta), e.Pos.x, e.Pos.y)
+          e.Handled := True
+          return True
+        case EEvent.MouseDown:
+          if (e.Button = EButton.Middle) or ((e.Button = EButton.Left) and self.FSpace) then
+            self.FPans := True
+            self.FFrom := e.Pos
+            e.Handled  := True
+            return True
+        case EEvent.MouseMove:
+          if self.FPans then
+            self.Pan(e.Pos.x - self.FFrom.x, e.Pos.y - self.FFrom.y)
+            self.FFrom := e.Pos
+            e.Handled  := True
+            return True
+        case EEvent.MouseUp:
+          if self.FPans then
+            self.FPans := False
+            e.Handled  := True
+            return True
+        case EEvent.KeyDown:
+          e.Handled := True
+          switch e.Shortcut of
+            case 'Space':
+              self.FSpace := True
+              self.SetCss('cursor: move')
+            case 'Ctrl+=', 'Ctrl++', '+', '=': self.Zoom := self.FZoom * 1.25
+            case 'Ctrl+-', '-': self.Zoom := self.FZoom / 1.25
+            case 'Ctrl+0', '0': self.ShowAll()
+            case 'Ctrl+1', '1': self.Zoom := 1
+            case 'Left':  self.Pan(40, 0)
+            case 'Right': self.Pan(-40, 0)
+            case 'Up':    self.Pan(0, 40)
+            case 'Down':  self.Pan(0, -40)
+            else e.Handled := False
+          return e.Handled
+        case EEvent.KeyUp:
+          if e.Key = 'Space' then
+            self.FSpace := False
+            self.SetCss('')
+            return True
+        case EEvent.Blur:
+          self.FSpace := False
+          self.FPans  := False
+      return False
+
+    @virtual
+    func ShowAll()
+      if self.Kids.Len() = 0 then
+        self.Zoom := 1
+        return
+      var l := 1e9
+      var t := 1e9
+      var r := -1e9
+      var b := -1e9
+      for var k in self.Kids do
+        l := Min(l, k.Box.x)
+        t := Min(t, k.Box.y)
+        r := Max(r, k.Box.x + k.Box.w)
+        b := Max(b, k.Box.y + k.Box.h)
+      self.ShowArea(l, t, r - l, b - t)
+
+    @override
+    func Input(e: TInputEvent)
+      self.Navigate(e)
+
+    @override
+    func Forget()
+      inherited()
+      self.FPaint := nil
+      self.FAbove := nil
+      self.FSeen  := nil
+
+  TWorld = class(TPlane)
+    var Lines: Double              // the distance of the lines behind it, 0 for none
+    private var FDrag: TWidget
+    private var FDragFrom, FDragBox: TPoint
+    private var FMove: TUIJob
+
+    constructor Create()
+      inherited('world')
+      self.Lines := 24
+      self.Least := 0.05
+      self.Most  := 8
+
+    // Puts a control at a place, or moves it there. A drag at a part of it that
+    // takes no clicks moves it if movable
+    func Put(w: TWidget; x, y: Double; movable: Bool = True): TWidget
+      self.Change(lambda()
+        w.Box.x := x
+        w.Box.y := y
+        if w.Parent = nil then
+          self.Add(w)
+        else
+          self.Relayout()
+        w.SetStyle('fixed', not movable))
+      return w
+
+    // A node was moved
+    func OnMove(f: TUIJob): TWorld
+      self.FMove := f
+      return self
+
+    @override
+    func PaintGround(c: TCanvas)
+      if self.Lines <= 0 then return
+      var step := self.Lines
+      while step * self.Zoom < 12 do step := step * 5
+      var s := self.Seen
+      var color := Fade(self.Shown.Color, 0.06)
+      var strong := Fade(self.Shown.Color, 0.13)
+      var width := 1 / self.Zoom
+      for(var i := Floor(s.x / step); i * step < s.x + s.w; i += 1) do
+        c.Rect(i * step, s.y, width, s.h, if(i % 5 = 0) strong else color)
+      for(var i := Floor(s.y / step); i * step < s.y + s.h; i += 1) do
+        c.Rect(s.x, i * step, s.w, width, if(i % 5 = 0) strong else color)
+
+    // The control in the world that this place belongs to
+    func NodeAt(x, y: Double): TWidget
+      var p := self.ToWorld(x, y)
+      for(var i := self.Kids.High(); i >= 0; i -= 1) do
+        var b := self.Kids[i].Box
+        if (p.x >= b.x) and (p.y >= b.y) and (p.x < b.x + b.w) and (p.y < b.y + b.h) then return self.Kids[i]
+      return nil
+
+    @override
+    func Input(e: TInputEvent)
+      if self.Navigate(e) then return
+      if (e.Kind = EEvent.MouseDown) and (e.Button = EButton.Left) then
+        var n := self.NodeAt(e.Pos.x, e.Pos.y)
+        self.Focus()
+        if (n = nil) or n.HasStyle('fixed') then return
+        self.FDrag := n
+        self.FDragFrom := self.ToWorld(e.Pos.x, e.Pos.y)
+        self.FDragBox  := [n.Box.x, n.Box.y]
+        // it comes to the front
+        var i := 0
+        while Pointer(self.Kids[i]) != Pointer(n) do i += 1
+        self.Kids.Delete(i)
+        self.Kids.Append(n)
+        e.Handled := True
+      elif (e.Kind = EEvent.MouseMove) and (self.FDrag != nil) then
+        var p := self.ToWorld(e.Pos.x, e.Pos.y)
+        self.FDrag.Box.x := self.FDragBox.x + p.x - self.FDragFrom.x
+        self.FDrag.Box.y := self.FDragBox.y + p.y - self.FDragFrom.y
+        self.Repaint()
+        if self.FMove != nil then self.FMove()
+      elif e.Kind = EEvent.MouseUp then
+        self.FDrag := nil
+
+    @override
+    func Forget()
+      inherited()
+      self.FMove := nil
+
+  EPen = enum(Down, Move, Up, Hover)
+
+  // Where the mouse or the pen is on an image
+  TPenPoint = class
+    var Kind: EPen
+    var X, Y: Double               // in pixels of the image
+    var FromX, FromY: Double       // where it was before
+    var Pressure: Double           // 0 to 1. A mouse has 1
+    var Button: EButton
+    var Shift, Ctrl, Alt: Bool
+
+  TPenProc = lambda(TPenPoint)
+
+  TImageView = class(TPlane)
+    private var FImage: TImage
+    private var FDraw: TPenProc
+    private var FDown, FFitted: Bool
+    private var FLast: TPoint
+    private var FButton: EButton
+    var Checks: Bool               // squares where one can see through the image
+
+    constructor Create(img: TImage)
+      inherited('canvas')
+      self.FImage := img
+      self.Checks := True
+
+    property Image(): TImage
+      return self.FImage
+
+    property Image(img: TImage)
+      self.Change(lambda()
+        self.FImage  := img
+        self.FFitted := False
+        self.Relayout()
+        self.Repaint())
+
+    // The pen went down, moved with the button held, came up, or moves above it
+    func OnDraw(f: TPenProc): TImageView
+      self.FDraw := f
+      return self
+
+    // This part of the image is another one now
+    func Changed_(x, y, w, h: Double)
+      self.FImage.Touched(x, y, w, h)
+      var p := self.FromWorld(x, y)
+      self.Repaint(p.x - 2, p.y - 2, w * self.Zoom + 4, h * self.Zoom + 4)
+
+    @override
+    func ShowAll()
+      if self.FImage != nil then self.ShowArea(0, 0, self.FImage.Width, self.FImage.Height)
+
+    @override
+    func Arrange()
+      inherited()
+      if (not self.FFitted) and (self.FImage != nil) and (self.Box.w > 0) then
+        self.FFitted := True
+        self.Fit_(0, 0, self.FImage.Width, self.FImage.Height, 20)
+
+    @override
+    func PaintGround(c: TCanvas)
+      if self.FImage = nil then return
+      var w := self.FImage.Width
+      var h := self.FImage.Height
+      if self.Checks then
+        ref _checks
+        if _checks = nil then
+          _checks := new TImage(16, 16)
+          for(var i := 0; i < 256; i += 1) do
+            _checks.Pixels[i % 16, i div 16] := if((i % 16 < 8) = (i div 16 < 8)) $8A8D93 else $6E7178
+        // the squares stay as large in the window
+        var s := self.Seen
+        var l := Max(0.0, s.x)
+        var t := Max(0.0, s.y)
+        var r := Min(Double(w), s.x + s.w)
+        var b := Min(Double(h), s.y + s.h)
+        if (r > l) and (b > t) then
+          c.Save()
+          c.Clip(l, t, r - l, b - t)
+          var z := self.Zoom
+          c.Scale(1 / z)
+          DrawFit(c, _checks, l * z, t * z, (r - l) * z, (b - t) * z, 'tile')
+          c.Restore()
+      c.Draw(self.FImage, 0, 0, w, h, self.Zoom < 3)
+
+    func Tell_(kind: EPen; e: TInputEvent)
+      var p := self.ToWorld(e.Pos.x, e.Pos.y)
+      if self.FDraw != nil then
+        var pen := new TPenPoint()
+        pen.Kind := kind
+        pen.X := p.x
+        pen.Y := p.y
+        pen.FromX := if(kind = EPen.Down) p.x else self.FLast.x
+        pen.FromY := if(kind = EPen.Down) p.y else self.FLast.y
+        pen.Pressure := if(e.IsPen) e.Pressure else 1.0
+        pen.Button := self.FButton
+        pen.Shift := e.Shift
+        pen.Ctrl  := e.Ctrl
+        pen.Alt   := e.Alt
+        self.FDraw(pen)
+      self.FLast := p
+
+    @override
+    func Input(e: TInputEvent)
+      if self.Navigate(e) or (self.FImage = nil) then return
+      switch e.Kind of
+        case EEvent.MouseDown:
+          if e.Button = EButton.Middle then return
+          self.Focus()
+          self.FDown   := True
+          self.FButton := e.Button
+          e.Handled := True
+          self.Tell_(EPen.Down, e)
+        case EEvent.MouseMove:
+          self.Tell_(if(self.FDown) EPen.Move else EPen.Hover, e)
+        case EEvent.MouseUp:
+          if not self.FDown then return
+          self.FDown := False
+          self.Tell_(EPen.Up, e)
+
+    @override
+    func Forget()
+      inherited()
+      self.FDraw := nil
+
+func World(): TWorld
+func Canvas(img: TImage = nil): TImageView
+
+// Paints in the units of the world
+func T.OnPaint<T>(f: TPaintIn): T
+// Paints above it, in the units of the window: a crosshair, a scale
+func T.OnPaintAbove<T>(f: TPaintIn): T
+// Another part is seen, or the zoom is another one
+func T.OnView<T>(f: TUIJob): T
+
+implementation
+{$hints off}
+{$jit max}
+
+var _checks: TImage
+
+func World(): TWorld
+  return new TWorld()
+
+func Canvas(img: TImage = nil): TImageView
+  return new TImageView(img)
+
+func T.OnPaint<T>(f: TPaintIn): T
+  TPlane(self).SetPaint(f)
+  return self
+
+func T.OnPaintAbove<T>(f: TPaintIn): T
+  TPlane(self).SetAbove(f)
+  return self
+
+func T.OnView<T>(f: TUIJob): T
+  TPlane(self).SetSeen(f)
+  return self
