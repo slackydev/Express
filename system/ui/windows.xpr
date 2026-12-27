@@ -388,6 +388,7 @@ func GetDeviceCaps(dc: Pointer; what: Int32): Int32; stdcall
 
 type TImageSurface = class(TDirect2D)
   var dc: Pointer
+  var data: Pointer        // the pixels, once there are some
   var w, h: Int
   var x, y, cw, ch: Double // the clip
   var drawing: Bool
@@ -404,6 +405,10 @@ type TImageSurface = class(TDirect2D)
     var start := TProc0(Method(self.rt, RT_BEGIN))
     start(self.rt)
     self.TextMode(True)
+    // what is in the image is not in the target yet
+    var clear := TProcP(Method(self.rt, RT_CLEAR))
+    clear(self.rt, nil)
+    if self.data != nil then self.Draw(self.data, self.w, self.h, 0, 0, self.w, self.h, False)
     if self.cw > 0 then self.Clip(self.x, self.y, self.cw, self.ch)
 
   @override
@@ -451,6 +456,7 @@ type TDibPixels = class(TPixels)
   @override
   func Flush()
     var s := self.Surface as TImageSurface
+    s.data := self.Data // the caller may write there
     if not s.drawing then return
     if s.layers.Len() > 0 then raise new Exception('The image is still drawn to, in a layer')
     Check(s.Finish(), 'Drawing')
@@ -685,6 +691,7 @@ type TWin32Window = class(TNativeWindow)
   var held: Int                   // the buttons that are down
   var clicks, lastX, lastY, lastTime: Int
   var lastButton: EButton
+  var painting: Bool
   var typed: Bool                 // the key that is down is text, unless it was handled
   var half: UInt32                // the first of two units of one character
 
@@ -732,10 +739,13 @@ type TWin32Window = class(TNativeWindow)
     var start := TProc0(Method(rt, RT_BEGIN))
     start(rt)
     s.Clip(x, y, w, h)
+    self.painting := True
     self.owner.NativePaint(s, x, y, w, h)
-    if self.target = nil then return // closed while it was painted
+    self.painting := False
     var r := s.Finish()
-    if r < 0 then // the graphics card is another one, or was reset
+    if self.hwnd = nil then // closed while it was painted
+      self.DropTarget()
+    elif r < 0 then // the graphics card is another one, or was reset
       self.DropTarget()
       if self.owner != nil then self.owner.NativeResize()
 
@@ -757,8 +767,7 @@ type TWin32Window = class(TNativeWindow)
     self.owner := nil
     for(var i := _windows.High(); i >= 0; i -= 1) do
       if Pointer(_windows[i]) = Pointer(self) then _windows.Delete(i)
-    if (self.surface != nil) and (self.surface.layers.Len() = 0) then self.surface.Finish()
-    self.DropTarget()
+    if not self.painting then self.DropTarget()
     DestroyWindow(h)
 
   func Measure()

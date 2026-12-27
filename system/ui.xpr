@@ -103,10 +103,12 @@ type
 
     // Shows the window and returns. It is closed when the script ends
     func Start()
-      if (not IsUIThread()) and EnterUI(nil) then
-        StartLoop(self)
+      if IsUIThread() then
+        self.Open()
       else
-        self.Sync(addr(self.Open))
+        var call := NewCall(addr(self.Open))
+        if EnterUI(call) then StartLoop(self)
+        else                  WaitFor(call)
 
     // Until the window is closed
     func Wait()
@@ -229,8 +231,9 @@ type
       self.FNative := NewNativeWindow(self, self.FTitle, self.FWidth, self.FHeight)
       AddWindow(self)
       self.NativeResize()
-      self.FNative.Paint(0, 0, self.FNative.Width, self.FNative.Height)
-      self.FNative.Show()
+      var n := self.FNative // (a handler may close it at once)
+      if n != nil then n.Paint(0, 0, n.Width, n.Height)
+      if self.FNative != nil then n.Show()
 
     func Shut()
       if self.FNative = nil then return
@@ -281,14 +284,15 @@ type
       return self.FDirty and (self.FNative != nil) and (not self.FPainting)
 
     func PaintNow()
+      var n := self.FNative
       LockUI()
       var l := Max(0.0, self.FLeft)
       var t := Max(0.0, self.FTop)
-      var r := Min(Double(self.FNative.Width), self.FRight)
-      var b := Min(Double(self.FNative.Height), self.FBottom)
+      var r := Min(Double(n.Width), self.FRight)
+      var b := Min(Double(n.Height), self.FBottom)
       self.FDirty := False
       UnlockUI()
-      if (r > l) and (b > t) then self.FNative.Paint(l, t, r - l, b - t)
+      if (r > l) and (b > t) then n.Paint(l, t, r - l, b - t)
 
     func PaintOn(c: TCanvas)
       if (self.FBackground shr 24) < 255 then c.Rect(0, 0, self.FWidth + 1, self.FHeight + 1, self.FBackground)
@@ -336,6 +340,9 @@ func IsUIThread(): Bool
 // they are written to the output. The program goes on
 func OnUnhandled(f: TErrorProc)
 
+// How often the UI thread woke up so far. It stands still when nothing happens
+func UIRounds(): Int
+
 implementation
 
 const FRAME_MS: Double := 1000.0 / 60
@@ -359,6 +366,7 @@ var _quit: Bool
 
 var _spawned: Int64         // the thread that Start made
 var _never: TSignal         // for noticing that the host stops the script
+var _loopOver: TSignal      // ends the thread that watches for it
 var _unhandled: TErrorProc
 
 func LockUI()
@@ -481,18 +489,22 @@ func RunHere(job: TUIJob)
   finally
     while not ReleaseUI() do RunCalls()
 
+func NewCall(job: TUIJob): TCall
+  Result := new TCall()
+  Result.job  := job
+  Result.done := new TSignal()
+
+func WaitFor(call: TCall)
+  call.done.Wait()
+  if call.error != nil then raise call.error
+
 func SyncUI(job: TUIJob)
   if IsUIThread() then
     job()
     return
-  var call := new TCall()
-  call.job  := job
-  call.done := new TSignal()
-  if EnterUI(call) then
-    RunHere(job)
-  else
-    call.done.Wait()
-    if call.error != nil then raise call.error
+  var call := NewCall(job)
+  if EnterUI(call) then RunHere(job)
+  else                  WaitFor(call)
 
 func PostUI(job: TUIJob)
   ref _calls
@@ -540,7 +552,15 @@ func Looping(): Bool
   ref _quit
   return not _quit
 
+var _rounds: Int
+
+func UIRounds(): Int
+  ref _rounds
+  return _rounds
+
 func LoopOnce()
+  ref _rounds
+  _rounds += 1
   NativeEvents()
   var ms := Work()
   if ms != 0 then NativeWait(ms)
@@ -548,8 +568,8 @@ func LoopOnce()
 // The host's Stop does not reach into NativeWait: this thread notices it, and
 // has the loop end by itself. (No code with a loop here: that would be stopped)
 func WatchForStop()
-  ref _never, _quit
-  if __signal_wait(Pointer(_never), -1) < 0 then
+  ref _loopOver, _quit
+  if __signal_wait(Pointer(_loopOver), -1) < 0 then
     _quit := True
     NativeWake()
 
@@ -570,6 +590,9 @@ func MayEnd(): Bool
 // that one, or with the last one if Start made it. started tells Start that the
 // window is there
 func RunLoop(first: TWindow; started: TCall)
+  ref _loopOver
+  _loopOver.Reset()
+  var watch := ThreadSpawn(WatchForStop)
   var error: Exception
   var open := False
   try
@@ -605,6 +628,9 @@ func RunLoop(first: TWindow; started: TCall)
     NativeClose()
     while not ReleaseUI() do RunCalls())
 
+  _loopOver.Signal()
+  ThreadJoin(watch)
+
   if error = nil then return
   if (started = nil) or open then raise error
   started.error := error
@@ -612,26 +638,34 @@ func RunLoop(first: TWindow; started: TCall)
 
 func StartLoop(first: TWindow)
   ref _spawned
-  var started := new TCall()
-  started.done := new TSignal()
+  var started := NewCall(nil)
+  if _spawned != 0 then ThreadJoin(_spawned) // the last loop is over, or almost
   _spawned := ThreadSpawn(lambda()
     RunLoop(first, started))
-  started.done.Wait()
-  if started.error != nil then raise started.error
+  WaitFor(started)
 
+// The script ends. No thread may stay behind: its code goes with the script
 func EndUI()
-  ref _thread, _spawned, _quit
-  if (_spawned = 0) or (_thread = 0) or IsUIThread() then return
+  ref _thread, _spawned, _quit, _looping, _windows, _loopOver
+  if IsUIThread() then // Halt in a handler
+    if _looping then
+      _quit := True
+      while _windows.Len() > 0 do _windows[0].Shut()
+      NativeClose()
+      _loopOver.Signal()
+    return
+  if _spawned = 0 then return
   _quit := True
   NativeWake()
-  // A handler that takes long is not waited for: the thread ends with the program
+  // A handler that takes longer is not waited for
   var limit := MarkTime() + 2000
   while (_thread != 0) and (MarkTime() < limit) do Sleep(1)
+  if _thread = 0 then ThreadJoin(_spawned)
 
 initialization
   _lock  := _lock.Create()
   _never := new TSignal()
-  ThreadSpawn(WatchForStop)
+  _loopOver := new TSignal()
 
 finalization
   EndUI()

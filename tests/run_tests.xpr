@@ -113,3 +113,6 @@ import 'tests/test_signal.xpr'
 
 print 'Running test_utf16:'
 import 'tests/test_utf16.xpr'
+
+print 'Running test_ifdef:'
+import 'tests/test_ifdef.xpr'

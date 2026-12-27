@@ -103,3 +103,42 @@ for var i := 0; i < 4; i += 1 do
     rt_boom(rt_item('p'), True)
   except pass
 rt_check(rt_live = 0, 'in the program itself')
+
+// An exception that is kept in an object, and raised again from there
+type TRtError = class(Exception)
+  func Free()
+    ref rt_live
+    rt_live -= 1
+
+type TRtKeeper = class
+  var error: Exception
+
+func rt_keep(again, inside: Bool): TRtKeeper
+  ref rt_live
+  Result := new TRtKeeper()
+  try
+    rt_live += 1
+    raise new TRtError('kept')
+  except on e: Exception do
+    Result.error := e
+    if inside then raise Result.error
+    if again then raise
+  raise Result.error
+
+func rt_kept(again, inside: Bool): String
+  try
+    try
+      rt_keep(again, inside)
+    finally
+      pass
+  except on e: Exception do
+    Result := e.Message
+
+for var i := 0; i < 3; i += 1 do
+  rt_check(rt_kept(False, False) = 'kept', 'a field is raised')
+  rt_check(rt_kept(False, True) = 'kept', 'a field, in the handler')
+  rt_check(rt_kept(True, False) = 'kept', 'the exception itself, in the handler')
+try // the last one stays until the next
+  raise new Exception('another')
+except pass
+rt_check(rt_live = 0, 'and each of them is freed')

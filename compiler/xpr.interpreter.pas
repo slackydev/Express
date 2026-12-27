@@ -1463,6 +1463,7 @@ begin
   until (Self.RunCode <> VM_SOFT_STOP) or
         (BC.Code.Data[PtrUInt(TryFrame.ReturnAddress)].Code <> bcGET_EXCEPTION) or
         (Self.HaltRequested and (TryFrame.FunctionHeaderPC = 1));
+  if Self.RunCode = VM_SOFT_STOP then Self.SoftStopPending := True;
 
   if (TryFrame.CallTop >= -1) and (TryFrame.CallTop < CallStack.Top) then
   begin
@@ -1964,9 +1965,12 @@ begin
   {$ENDIF}
 end;
 
+// A stop that came just before is kept: the next jump back sees it. Only the
+// cleanups after one (SoftStopPending) run as usual.
 procedure TInterpreter.SetRunning();
 begin
   RunCode := VM_RUNNING;
+  if StopRequested and not SoftStopPending then RunCode := VM_SOFT_STOP;
   if PauseRequested then SwapRunCode(RunCode, VM_RUNNING, VM_PAUSED);
 end;
 
@@ -2184,6 +2188,7 @@ var
         end;
         TryFrame := TryStack.Pop();
       end;
+      Self.SoftStopPending := True;
     end;
 
     // Drop the frames of calls that had no try frame of their own (nothing
@@ -2769,11 +2774,9 @@ begin
   // Set up the PC and start blasting
   pc := @BC.Code.Data[ProgramCounter];
 
-  // reset as VM_RUNNING from whatever state was, but remember a soft stop:
-  // RunSafe re-enters here to run cleanup frames, and the stop must resume
-  // once they are done (see bcRET_RAISE).
-  if Self.RunCode = VM_SOFT_STOP then
-    Self.SoftStopPending := True;
+  // from whatever state it was. After a soft stop RunSafe re-enters here to run
+  // cleanup frames, and has set SoftStopPending: the stop resumes once they are
+  // done (see bcRET_RAISE).
   Self.SetRunning();
 
   WHILE_CASE_ENTER:
