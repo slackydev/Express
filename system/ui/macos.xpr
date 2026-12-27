@@ -808,6 +808,15 @@ type TCocoaWindow = class(TNativeWindow)
     PoolPop(pool)
 
   @override
+  func Rate(): Double
+    var pool   := PoolPush()
+    var screen := Msg(self.win, Sel('screen'))
+    Result := 60
+    if (screen != nil) and (GetBoolP(screen, Sel('respondsToSelector:'), Sel('maximumFramesPerSecond')) != 0) then // macOS 12
+      Result := Max(60, GetInt(screen, Sel('maximumFramesPerSecond')))
+    PoolPop(pool)
+
+  @override
   func Desk(): TRect
     var pool   := PoolPush()
     var screen := Msg(self.win, Sel('screen'))
@@ -1331,6 +1340,7 @@ func NativeOpen()
   var pool := PoolPush()
   MakeClass()
   _app := Msg(ClassOf('NSApplication'), Sel('sharedApplication'))
+  MsgI(ClassOf('NSEvent'), Sel('setMouseCoalescingEnabled:'), 0) // every place of the mouse, for a brush
   if GetBool(_app, Sel('isRunning')) = 0 then // otherwise it is the host's
     MsgI(_app, Sel('setActivationPolicy:'), 0)
     Msg(_app, Sel('finishLaunching'))

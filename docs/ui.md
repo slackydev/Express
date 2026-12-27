@@ -351,6 +351,7 @@ win.Content(Row([
   pixels. Call `img.Touched(x, y, w, h)` after writing there.
 - `Canvas(img).OnDraw(f)` shows an image to work on, with zoom, and tells where the pen is on it, how hard it is
   pressed, and which button. Tell it `Touched` on the image after painting. An image of 50 megapixels is no problem.
+  For a quick brush repaint only what changed: `view.Changed_(x, y, w, h)` does that for a part of the image, as `examples/paint.xpr` shows.
 - `World()` has no end: for maps and for nodes with lines between them.
 
 ![examples/paint.xpr](pictures/paint.png)

@@ -253,6 +253,23 @@ func uw_run()
   w.Run()
   uw_check(late < 300, 'LoopUntil goes on at once')
 
+  // Run ends with its window, also if nothing of the system comes after that
+  var q := Window('Quiet', 200, 100)
+  var ended := 0.0
+  q.After(100, lambda()
+    q.Close()
+    Sleep(50)
+    NativeEvents() // what closing it left
+    ended := MarkTime())
+  var waker := ThreadSpawn(lambda() // so that a loop that waits for ever fails, and does not hang
+    Sleep(1000)
+    PostUI(lambda()
+      pass))
+  q.Run()
+  var after := MarkTime() - ended
+  ThreadJoin(waker)
+  uw_check(after < 400, 'Run is over at once when a handler closes the window')
+
   // closed in the middle of its own paint
   var c := Window('Closes itself', 200, 100)
   c.OnPaint(lambda(g: TCanvas)

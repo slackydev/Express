@@ -155,7 +155,8 @@ type
     // Until the window is closed
     func Wait()
       if IsUIThread() then
-        while self.IsOpen and Looping() do LoopOnce()
+        LoopWhile(lambda(): Bool
+          return self.IsOpen)
         if self.IsOpen then self.Shut() // the script ends
       elif self.IsOpen then
         self.FClosed.Wait()
@@ -560,6 +561,7 @@ type
     func NativeInput(e: TInputEvent)
       e.Pos.x := e.Pos.x / self.FScale
       e.Pos.y := e.Pos.y / self.FScale
+      for(var i := 0; i < e.Trail.Len(); i += 1) do e.Trail[i] := [e.Trail[i].x / self.FScale, e.Trail[i].y / self.FScale]
       self.Deliver(e)
 
     func Deliver(e: TInputEvent)
@@ -643,7 +645,6 @@ func UIRounds(): Int
 implementation
 {$hints off}
 
-const FRAME_MS: Double := 1000.0 / 60
 
 type
   TCall = class
@@ -662,6 +663,8 @@ var _windows: array of TWindow
 var _shut: array of TWindow // closed in this round. They stay until it is over: one may be in a handler of its own
 var _depth: Int             // a handler can have the loop go on, for a dialog
 var _frame: Double          // when the last frame was due
+var _frameMs: Double = 1000.0 / 60 // from one to the next: as the screen does
+var _rateAt: Double         // when it was looked up
 var _quit: Bool
 
 var _spawned: Int64         // the thread that Start made
@@ -909,7 +912,7 @@ func PostUI(job: TUIJob)
 // All but the events of the system. Returns the milliseconds until there is
 // something to do, and -1 if it is not known
 func Work(): Int
-  ref _windows, _frame, _calls, _next
+  ref _windows, _frame, _frameMs, _rateAt, _calls, _next
   RunCalls()
   var now := MarkTime()
   var due := 1e18
@@ -921,15 +924,21 @@ func Work(): Int
   now := MarkTime()
   var paint := False
   for var w in windows do paint := paint or w.NeedsPaint
-  if paint and (now >= _frame + FRAME_MS - 0.2) then
+  if paint and (now >= _rateAt) then // a window can be on another screen now
+    _rateAt := now + 2000
+    var rate := 30.0
+    for var w in windows do
+      if w.Native != nil then rate := Max(rate, w.Native.Rate())
+    _frameMs := 1000 / Min(rate, 240.0)
+  if paint and (now >= _frame + _frameMs - 0.2) then
     // On time the frames keep their grid. After a pause a new one starts
-    _frame := if(now < _frame + 2 * FRAME_MS) _frame + FRAME_MS else now
+    _frame := if(now < _frame + 2 * _frameMs) _frame + _frameMs else now
     for var w in windows do
       if w.NeedsPaint then w.PaintNow()
     paint := False
     for var w in _windows do paint := paint or w.NeedsPaint
     now := MarkTime()
-  if paint then due := Min(due, _frame + FRAME_MS)
+  if paint then due := Min(due, _frame + _frameMs)
 
   if (_next < _calls.Len()) then return 0
   if due > now + 1e9 then return -1
@@ -958,9 +967,12 @@ func LoopWork(): Int
   finally
     _depth -= 1
 
-func LoopOnce()
-  var ms := LoopWork()
-  if ms != 0 then NativeWait(ms)
+// Asks again before it waits: what was done can be what it goes on for, and then
+// there may be nothing left that ends the wait
+func LoopWhile(going: TBoolFunc)
+  while going() and Looping() do
+    var ms := LoopWork()
+    if (ms != 0) and going() then NativeWait(ms)
 
 // The host's Stop does not reach into NativeWait: this thread notices it, and
 // has the loop end by itself. (No code with a loop here: that would be stopped)
@@ -994,9 +1006,10 @@ func RunLoop(first: TWindow; started: TCall)
   var open := False
   try
     RunOnMainThread(lambda()
-      ref _thread, _looping, _windows, _frame, _starters
+      ref _thread, _looping, _windows, _frame, _rateAt, _starters
       _thread := GetThreadID()
       _frame  := 0
+      _rateAt := 0
       NativeOpen()
       LockUI()
       _looping := True
@@ -1009,12 +1022,14 @@ func RunLoop(first: TWindow; started: TCall)
       first.Open()
       open := True
       if started = nil then
-        while first.IsOpen and Looping() do LoopOnce()
+        LoopWhile(lambda(): Bool
+          return first.IsOpen)
       else
         started.done.Signal()
         while Looping() do
-          LoopOnce()
-          if (_windows.Len() = 0) and MayEnd() then break)
+          var ms := LoopWork()
+          if (_windows.Len() = 0) and MayEnd() then break
+          if ms != 0 then NativeWait(ms))
   except on e: Exception do
     error := e
 

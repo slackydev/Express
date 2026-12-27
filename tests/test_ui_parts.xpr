@@ -131,6 +131,34 @@ func pt_zoom()
   win.Wheel(1, True)
   pt_check(log.Zoom = 1, 'a log has it as well')
 
+// -- a pen -------------------------------------------------------------------------
+
+func pt_trail()
+  var win := Window('Pen', 400, 300)
+  var points: array of Double
+  var from: array of Double
+  var view := Canvas(new TImage(400, 300)).OnDraw(lambda(p: TPenPoint)
+    if p.Kind = EPen.Move then
+      points.Append(Round(p.X))
+      from.Append(Round(p.FromX)))
+  win.Content(view)
+  win.Render(1)
+  view.Zoom := 1
+  var zero := view.FromWorld(0, 0)
+  var o := view.Origin
+  win.MouseTo(o.x + zero.x + 110, o.y + zero.y + 90)
+  win.Press()
+  var e := new TInputEvent()
+  e.Kind := EEvent.MouseMove
+  var a: TPoint := [o.x + zero.x + 120, o.y + zero.y + 95]
+  var b: TPoint := [o.x + zero.x + 130, o.y + zero.y + 95]
+  e.Trail := [a, b]
+  e.Pos   := [o.x + zero.x + 140, o.y + zero.y + 90]
+  win.Send(e)
+  pt_check((points.Len() = 3) and (points[0] = 120) and (points[1] = 130) and (points[2] = 140) and (from[0] = 110) and (from[2] = 130),
+    'a pen gets the places between two moves of the mouse')
+  win.Release()
+
 // -- layout ------------------------------------------------------------------------
 
 func pt_heights()
@@ -590,6 +618,7 @@ pt_dir := 'pt_folder'
 MakeFolder(pt_dir)
 pt_sweep('dark')
 pt_sweep('light')
+pt_trail()
 pt_zoom()
 pt_heights()
 pt_text()

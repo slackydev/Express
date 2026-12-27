@@ -396,7 +396,10 @@ type
       c.Draw(self.FImage, 0, 0, w, h, self.Zoom < 3)
 
     func Tell_(kind: EPen; e: TInputEvent)
-      var p := self.ToWorld(e.Pos.x, e.Pos.y)
+      self.TellAt(kind, e, e.Pos)
+
+    func TellAt(kind: EPen; e: TInputEvent; at_: TPoint)
+      var p := self.ToWorld(at_.x, at_.y)
       if self.FDraw != nil then
         var pen := new TPenPoint()
         pen.Kind := kind
@@ -424,7 +427,10 @@ type
           e.Handled := True
           self.Tell_(EPen.Down, e)
         case EEvent.MouseMove:
+          if self.FDown then
+            for var q in e.Trail do self.TellAt(EPen.Move, e, self.FromWindow(q.x, q.y))
           self.Tell_(if(self.FDown) EPen.Move else EPen.Hover, e)
+        case EEvent.MouseLeave: self.Repaint() // what is painted around the mouse goes
         case EEvent.MouseUp:
           if not self.FDown then return
           self.FDown := False
