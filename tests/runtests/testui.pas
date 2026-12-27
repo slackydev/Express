@@ -165,6 +165,7 @@ begin
     Exit;
   end;
   RunFile('test_ui_canvas.xpr');
+  RunFile('test_ui_widget.xpr');
   {$IFDEF LINUX}
   if GetEnvironmentVariable('DISPLAY') = '' then
   begin

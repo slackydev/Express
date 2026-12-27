@@ -1,0 +1,1360 @@
+(*
+  Controls: the tree of them, where each one goes, and who gets the mouse and
+  the keyboard. The ready ones are in controls.xpr.
+
+  One of your own is a class that overrides at most four methods:
+
+    type TDot = class(TWidget)
+      @override
+      func Measure(maxWidth: Double): TPoint     // how large it wants to be
+        return [40.0, 40.0]
+
+      @override
+      func Paint(c: TCanvas)                     // 0, 0 is its top left corner
+        c.Circle(20, 20, 16, self.Color('accent'))
+
+      @override
+      func Input(e: TInputEvent)                 // e.Pos is in the control
+        if e.Kind = EEvent.MouseDown then e.Handled := True
+
+  and Arrange, which gives the controls in it their places. In a theme this one is
+  `dot`: the name of the class. Background, border and padding come from the theme.
+
+  A control belongs to the UI thread as soon as it is in a window. Its properties
+  can be set from any thread. What changes the tree goes into win.Sync.
+*)
+unit UIWidget
+
+interface
+import 'system/ui/window.xpr' as *
+import 'system/ui/style.xpr' as *
+{$jit max}
+
+type
+  TMotionProc = lambda(Double)
+  TBoolProc   = lambda(Bool)
+  TNumberProc = lambda(Double)
+  TTextProc   = lambda(String)
+
+  TWidget = class(TStyled)
+    // -- for a class of your own ----------------------------------------------
+    var Kids: array of TWidget  // to be read. Add, Insert and Remove change it
+    var Box: TRect              // its place in the control around it
+    var Shift: TPoint           // how far what is in it is moved, for scrolling
+    var Mouse: TPoint           // where the mouse is, seen from the top left of this
+    var GrowBy: Double          // its share of the room that is left. See Grow
+    var Fill: Bool              // a column makes it as wide as itself
+    var Wide: Bool              // a row or grid gives it the width that is left
+    var Clips: Bool             // nothing in it is drawn outside of it
+    var Focusable: Bool         // gets the keyboard by Tab and by a click
+    var TakesText: Bool         // shows that it has the keyboard after a click too
+    // for a screen reader, a test, or a program that drives another one
+    var Role, Title, State: String
+
+    private var FId: String
+    var FStage: Pointer // the TStage it is in, not counted
+    private var FLook: TLook    // as the theme says
+    private var FShown: TLook   // as it is drawn: on the way there in a transition
+    private var FFrom: TLook
+    private var FStart: Double
+    private var FMoving: Bool
+    private var FHidden, FOff: Bool
+    private var FCss: String
+    private var FCssFrom: Int   // the theme that FOwn was read with
+    private var FClick: TUIJob
+    var FTimers: array of TTimer
+    private var FWidths: array[0..1] of Double // for these Measure has been asked
+    private var FSizes: array[0..1] of TPoint
+    private var FNext: Int
+
+    // The kind is its name in a theme. Without one it is the name of the class
+    constructor Create(kind: String = '')
+      if kind = '' then
+        kind := Lowercase(self.ClassName())
+        if (kind.Len() > 1) and (kind[0] in ['t']) then kind := kind[1..kind.Len()]
+      self.FKindId := NameId(kind)
+      self.Role := kind
+      self.Unmeasure()
+
+    // How large it wants to be if it can be this wide, without padding and border
+    @virtual
+    func Measure(maxWidth: Double): TPoint
+      Result := [0.0, 0.0]
+      for var k in self.Kids do
+        if k.Visible then
+          var size := k.Wants(maxWidth)
+          Result.x := Max(Result.x, size.x)
+          Result.y := Max(Result.y, size.y)
+
+    // Gives the controls in it their places, with Place. Inner is the room for them
+    @virtual
+    func Arrange()
+      var r := self.Inner
+      for var k in self.Kids do k.Place(r.x, r.y, r.w, r.h)
+
+    // On top of its background, and below the controls in it
+    @virtual
+    func Paint(c: TCanvas)
+      pass
+
+    // What the user does with it. With e.Handled the controls around it don't get it.
+    // Click comes from the mouse, Enter and Space
+    @virtual
+    func Input(e: TInputEvent)
+      pass
+
+    // It is gone for good. A class that keeps handlers lets go of them here
+    @virtual
+    func Forget()
+      pass
+
+    @virtual
+    func TakesWidth(): Bool
+      return self.Wide
+
+    property Greedy(): Bool
+      return self.TakesWidth()
+
+    // -- size and place -------------------------------------------------------
+
+    // With padding and border: what Measure said, and what the theme says of it
+    func Wants(maxWidth: Double): TPoint
+      for(var i := 0; i < 2; i += 1) do
+        if self.FWidths[i] = maxWidth then return self.FSizes[i]
+      var look := self.Look
+      var fw := look.PadLeft + look.PadRight + look.Edge[1] + look.Edge[3]
+      var fh := look.PadTop + look.PadBottom + look.Edge[0] + look.Edge[2]
+      var room := Min(maxWidth, look.MaxWidth)
+      if look.Width >= 0 then room := look.Width
+      Result := self.Measure(Max(0.0, room - fw))
+      Result.x := if(look.Width >= 0) look.Width else Result.x + fw
+      Result.y := if(look.Height >= 0) look.Height else Result.y + fh
+      Result.x := Max(look.MinWidth, Min(look.MaxWidth, Result.x))
+      Result.y := Max(look.MinHeight, Min(look.MaxHeight, Result.y))
+      self.FWidths[self.FNext] := maxWidth
+      self.FSizes[self.FNext]  := Result
+      self.FNext := 1 - self.FNext
+
+    func Place(x, y, w, h: Double)
+      self.Box := [x, y, w, h]
+      if self.Kids.Len() > 0 then self.Arrange()
+
+    // The room inside of padding and border
+    property Inner(): TRect
+      var look := self.Look
+      Result.x := look.PadLeft + look.Edge[3]
+      Result.y := look.PadTop + look.Edge[0]
+      Result.w := Max(0.0, self.Box.w - Result.x - look.PadRight - look.Edge[1])
+      Result.h := Max(0.0, self.Box.h - Result.y - look.PadBottom - look.Edge[2])
+
+    property Width(): Double
+      return self.Box.w
+
+    property Height(): Double
+      return self.Box.h
+
+    // Its top left corner in the window
+    property Origin(): TPoint
+      Result := [self.Box.x, self.Box.y]
+      var up := self.Parent
+      while up != nil do
+        Result.x += up.Box.x + up.Shift.x
+        Result.y += up.Box.y + up.Shift.y
+        up := up.Parent
+
+    // -- the look -------------------------------------------------------------
+
+    // What the theme says of it
+    property Look(): TLook
+      if self.FLook = nil then // it is in no window yet
+        var up := self.Parent
+        self.FLook  := CurrentTheme().Look(self, if(up = nil) nil else up.Look, CurrentTheme().Holding(1e6, 1e6))
+        self.FShown := self.FLook
+      return self.FLook
+
+    // What to draw with: the same, or something on the way there
+    property Shown(): TLook
+      if self.FShown = nil then return self.Look
+      return self.FShown
+
+    // A colour of the theme: 'accent', 'fade(text, 50%)'
+    func Color(name: String): TColor
+      return CurrentTheme().Color(name)
+
+    func TextSize(s: String): TTextSize
+      return MeasureText(s, self.Look.Font, self.PixelScale)
+
+    // Pixels per unit on the screen that it is on
+    property PixelScale(): Double
+      if self.FStage = nil then return 1.0
+      return self.Stage.Window.Scale
+
+    // -- text ------------------------------------------------------------------
+
+    property LineHeight(): Double
+      return Ceil(self.Look.Size * self.Look.LineHeight)
+
+    // One line in the font, colour and alignment of the theme, with … if it is too long
+    func PaintLine(c: TCanvas; s: String; x, y, w: Double)
+      if s = '' then return
+      var look := self.Shown
+      var size := c.TextSize(s, look.Font)
+      if size.w > w + 0.5 then
+        s := Elide(self, s, w)
+        size := c.TextSize(s, look.Font)
+      switch look.Align of
+        case EAlign.Center: x += Max(0.0, (w - size.w) / 2)
+        case EAlign.Finish: x += Max(0.0, w - size.w)
+      var top := y + (self.LineHeight - size.h) / 2
+      c.Text(x, top, s, look.Color, look.Font)
+      if look.Underline then c.Line(x, top + size.ascent + 2, x + size.w, top + size.ascent + 2, look.Color, 1)
+      if look.Strike then    c.Line(x, top + size.ascent * 0.68, x + size.w, top + size.ascent * 0.68, look.Color, 1)
+
+    // Is it in this state? 'hover', 'focus', 'active', 'disabled', 'checked', 'selected'
+    func Has(state: EState): Bool
+      return (self.FStates and (1 shl Ord(state))) != 0
+
+    func SetState(state: EState; yes: Bool)
+      var bit := 1 shl Ord(state)
+      if ((self.FStates and bit) != 0) = yes then return
+      self.FStates := if(yes) self.FStates + bit else self.FStates - bit
+      if self.Stage = nil then self.Unlook()
+      else                     self.Restyle(CurrentTheme().MattersInside(self, bit))
+
+    // The names that Style gave it
+    func HasStyle(name: String): Bool
+      return NameId(name) in self.FNameIds
+
+    // Gives it a name of the theme, or takes it away: row.SetStyle('selected', True)
+    func SetStyle(name: String; yes: Bool)
+      self.Change(lambda()
+        var ids: array of Int
+        for var id in self.FNameIds do
+          if id != NameId(name) then ids.Append(id)
+        if yes then ids.Append(NameId(name))
+        self.FNameIds := ids
+        self.Restyle(True))
+
+    func SetCss(s: String)
+      var values := StyleValues(CurrentTheme(), s, 'Css')
+      self.Change(lambda()
+        self.FCss     := s
+        self.FCssFrom := ThemeNumber()
+        self.FOwn     := values
+        self.Restyle(True))
+
+    // Finds its look again, and with deep that of all that is in it
+    func Restyle(deep: Bool)
+      var stage := self.Stage
+      if stage = nil then
+        self.Unlook()
+        return
+      var old := self.FLook
+      if (self.FCss != '') and (self.FCssFrom != ThemeNumber()) then
+        self.FCssFrom := ThemeNumber()
+        GuardUI(lambda()
+          self.FOwn := StyleValues(CurrentTheme(), self.FCss, 'Css'))
+      var up := self.Parent
+      var look := CurrentTheme().Look(self, if(up = nil) nil else up.Look, stage.Holding)
+      if Pointer(look) != Pointer(old) then self.Become(look, stage)
+      if (old = nil) or (old.InheritId != look.InheritId) then deep := True
+      if deep then
+        for var k in self.Kids do k.Restyle(True)
+
+    // (inside) takes on this look, slowly if it has a transition
+    func Become(look: TLook; stage: TStage)
+      var old := self.FLook
+      self.FLook := look
+      if old = nil then
+        self.FShown := look
+        self.Relayout()
+        return
+      self.Repaint() // where a larger shadow was
+      if (look.Transition != nil) and stage.WasShown and old.SameRoom(look) then
+        self.FFrom  := self.FShown
+        self.FStart := UITime()
+        self.Blend(self.FStart)
+        if not self.FMoving then stage.AddMoving(self)
+        self.FMoving := True
+      else
+        self.FShown  := look
+      if old.SameRoom(look) then self.Repaint()
+      else                       self.Relayout()
+
+    // (inside) one frame of a transition. False when it is over
+    func Blend(now: Double): Bool
+      var t := self.FLook.Transition
+      if (t = nil) or (self.FFrom = nil) then
+        self.FShown  := self.FLook
+        self.FMoving := False
+        return False
+      var parts: array of Double
+      for(var i := 0; i < PROPS; i += 1) do parts.Append(1.0)
+      for(var i := 0; i < t.Props.Len(); i += 1) do
+        var part := if(t.Nums[i] <= 0) 1.0 else Min(1.0, (now - self.FStart) / t.Nums[i])
+        if part < 1 then Result := True
+        part := part * (2 - part) // it slows down at the end
+        if t.Props[i] >= 0 then
+          parts[t.Props[i]] := part
+        else
+          for(var k := 0; k < PROPS; k += 1) do parts[k] := part
+      if Result then
+        self.FShown  := Between(self.FFrom, self.FLook, parts)
+      else
+        self.FShown  := self.FLook
+        self.FFrom   := nil
+        self.FMoving := False
+      self.Repaint()
+
+    // (inside) it is out of the window, or its place in the tree is another one
+    func Unlook()
+      self.FLook   := nil
+      self.FShown  := nil
+      self.FFrom   := nil
+      self.Unmeasure()
+      for var k in self.Kids do k.Unlook()
+
+    // -- what has to be done again ----------------------------------------------
+
+    // Has it painted again with the next frame. A hundred calls are one paint
+    func Repaint()
+      self.Repaint(0, 0, self.Box.w, self.Box.h)
+
+    // Only this part of it
+    func Repaint(x, y, w, h: Double)
+      if self.FStage = nil then return
+      if not IsUIThread() then
+        if not MayTouchUI() then
+          PostUI(lambda()
+            self.Repaint(x, y, w, h))
+          return
+      var stage := self.Stage
+      var look := self.Shown
+      var reach := Max(look.Outline + 3, Abs(look.ShadowY) + look.ShadowBlur) + Abs(look.MoveX) + Abs(look.MoveY) + 1
+      var p := self.Origin
+      stage.Window.Repaint(p.x + x - reach, p.y + y - reach, w + 2 * reach, h + 2 * reach)
+
+    // Its size may be another one now, so all of the window is laid out again
+    func Relayout()
+      self.Unmeasure()
+      var up := self.Parent
+      while up != nil do
+        up.Unmeasure()
+        up := up.Parent
+      var stage := self.Stage
+      if stage != nil then stage.Relayout()
+
+    func Unmeasure()
+      self.FWidths[0] := -1
+      self.FWidths[1] := -1
+
+    func UnmeasureAll()
+      self.Unmeasure()
+      for var k in self.Kids do k.UnmeasureAll()
+
+    // -- the tree -------------------------------------------------------------
+
+    property Parent(): TWidget
+      if self.FUp = nil then return nil
+      return TWidget(self.FUp)
+
+    property Stage(): TStage
+      if self.FStage = nil then return nil
+      return TStage(self.FStage)
+
+    property Window(): TWindow
+      if self.FStage = nil then return nil
+      return self.Stage.Window
+
+    // For messages: `button 'Save'`
+    func Describe(): String
+      Result := NameOf(self.FKindId)
+      if self.FId != '' then      Result += ' ' + self.FId
+      elif self.Title != '' then  Result += " '" + self.Title + "'"
+
+    func MustTouch(what: String)
+      if (self.FStage != nil) and not MayTouchUI() then
+        raise new Exception(what + ' of ' + self.Describe() + ' is only for the UI thread: put it in win.Sync')
+
+    func Add(w: TWidget)
+      self.Insert(self.Kids.Len(), w)
+
+    // It is taken out of where it is now
+    func Insert(index: Int; w: TWidget)
+      self.MustTouch('Insert')
+      var up := self
+      while up != nil do
+        if Pointer(up) = Pointer(w) then raise new Exception(w.Describe() + ' can not be in itself')
+        up := up.Parent
+      if w.Parent != nil then w.Parent.Remove(w)
+      index := Max(0, Min(self.Kids.Len(), index))
+      self.Kids.Append(w)
+      for(var i := self.Kids.High(); i > index; i -= 1) do self.Kids[i] := self.Kids[i - 1]
+      self.Kids[index] := w
+      w.FUp := Pointer(self)
+      w.Unlook()
+      if self.FStage != nil then w.Attach(self.Stage)
+      self.Relayout()
+
+    // If it is not put somewhere else before the event is over, it is gone for
+    // good: its timers stop, and its handlers are forgotten
+    func Remove(w: TWidget)
+      self.MustTouch('Remove')
+      for(var i := 0; i < self.Kids.Len(); i += 1) do
+        if Pointer(self.Kids[i]) = Pointer(w) then
+          var stage := self.Stage
+          self.Kids.Delete(i)
+          w.FUp := nil
+          if stage != nil then
+            stage.Leave(w)
+            w.Detach()
+          self.Relayout()
+          return
+
+    func Clear()
+      while self.Kids.Len() > 0 do self.Remove(self.Kids[self.Kids.High()])
+
+    func Attach(stage: TStage)
+      self.FStage := Pointer(stage)
+      if self.FTimers.Len() > 0 then stage.AddTimed(self)
+      self.SetState(EState.Off, self.FOff or ((self.Parent != nil) and self.Parent.Has(EState.Off)))
+      self.Restyle(False)
+      for var k in self.Kids do k.Attach(stage)
+
+    func Detach()
+      self.FStage  := nil
+      self.FMoving := False
+      self.FStates := self.FStates and ((1 shl Ord(EState.Off)) or (1 shl Ord(EState.Checked)) or (1 shl Ord(EState.Selected)))
+      self.FLook   := nil
+      self.FShown  := nil
+      self.FFrom   := nil
+      for var k in self.Kids do k.Detach()
+
+    // (inside) it is gone: nothing may be kept alive by it
+    func Dismantle()
+      for var t in self.FTimers do t.Stop()
+      self.FTimers.SetLen(0)
+      self.FClick := nil
+      self.Forget()
+      for var k in self.Kids do k.Dismantle()
+
+    @virtual
+    func Free()
+      for var k in self.Kids do
+        if k.FUp = Pointer(self) then k.FUp := nil
+
+    // The first one in it, or itself, that Named gave this name. nil if there is none
+    func Find(id: String): TWidget
+      if self.FId = id then return self
+      for var k in self.Kids do
+        Result := k.Find(id)
+        if Result != nil then return
+
+    // Is w this one, or somewhere in it?
+    func Holds(w: TWidget): Bool
+      while w != nil do
+        if Pointer(w) = Pointer(self) then return True
+        w := w.Parent
+      return False
+
+    // The deepest one at this place, which is seen from the top left of this
+    func Under(x, y: Double): TWidget
+      if self.FHidden then return nil
+      var inside := (x >= 0) and (y >= 0) and (x < self.Box.w) and (y < self.Box.h)
+      if inside or not self.Clips then
+        for(var i := self.Kids.High(); i >= 0; i -= 1) do
+          var k := self.Kids[i]
+          Result := k.Under(x - self.Shift.x - k.Box.x, y - self.Shift.y - k.Box.y)
+          if Result != nil then return
+      if inside then return self
+      return nil
+
+    // -- what a program sets ----------------------------------------------------
+
+    // Runs job right here, or on the UI thread if that has the control. For the
+    // properties of a class of your own
+    func Change(job: TUIJob)
+      if (self.FStage = nil) or MayTouchUI() then job()
+      else                                        PostUI(job)
+
+    // The same for reading: it waits for the answer
+    func Ask(job: TUIJob)
+      if (self.FStage = nil) or MayTouchUI() then job()
+      else                                        SyncUI(job)
+
+    property Visible(): Bool
+      return not self.FHidden
+
+    property Visible(yes: Bool)
+      self.Change(lambda()
+        if self.FHidden = yes then
+          self.FHidden := not yes
+          if (self.Stage != nil) and not yes then self.Stage.Leave(self, False)
+          self.Relayout())
+
+    // (inside) while the window is laid out: nothing has to be laid out for it again
+    func SetVisible(yes: Bool)
+      self.FHidden := not yes
+      self.Repaint()
+
+    // (inside) another kind for the theme
+    func SetKind(kind: String)
+      self.FKindId := NameId(kind)
+      self.Restyle(True)
+
+    // Without it the control is grey, and does nothing. So is all that is in it
+    property Enabled(): Bool
+      return not self.FOff
+
+    property Enabled(yes: Bool)
+      self.Change(lambda()
+        self.FOff := not yes
+        self.Disable((self.Parent != nil) and self.Parent.Has(EState.Off)))
+
+    func Disable(around: Bool)
+      var off := around or self.FOff
+      if off and (self.Stage != nil) then self.Stage.Leave(self, False)
+      self.SetState(EState.Off, off)
+      for var k in self.Kids do k.Disable(off)
+
+    property Id(): String
+      return self.FId
+
+    property Id(s: String)
+      self.FId := s
+
+    // Runs job again and again, or once, for as long as the control is in a window
+    func Every(ms: Double; job: TUIJob): TTimer
+      return self.AddTimer(new TTimer(ms, False, job))
+
+    func After(ms: Double; job: TUIJob): TTimer
+      return self.AddTimer(new TTimer(ms, True, job))
+
+    func AddTimer(t: TTimer): TTimer
+      self.Change(lambda()
+        self.FTimers.Append(t)
+        if self.Stage != nil then self.Stage.AddTimed(self))
+      return t
+
+    // Calls f with 0.0 up to 1.0 once per frame, for this long
+    func Animate(ms: Double; f: TMotionProc)
+      self.Change(lambda()
+        if self.Stage != nil then self.Stage.AddMotion(self, ms, f))
+
+    // Gives it the keyboard
+    func Focus()
+      self.Change(lambda()
+        if self.Stage != nil then self.Stage.Focus(self, False))
+
+    property Focused(): Bool
+      return (self.Stage != nil) and (self.Stage.HasFocus(self))
+
+    // Has a Scroll around it move, so that it can be seen
+    func Reveal()
+      var up := self.Parent
+      var r: TRect := [0.0, 0.0, self.Box.w, self.Box.h]
+      var w := self
+      while up != nil do
+        r.x += w.Box.x
+        r.y += w.Box.y
+        up.Uncover(r)
+        r.x += up.Shift.x
+        r.y += up.Shift.y
+        w  := up
+        up := up.Parent
+
+    // Something in it wants this part to be seen
+    @virtual
+    func Uncover(r: TRect)
+      pass
+
+    func ClickIt()
+      if self.FClick != nil then self.FClick()
+
+    property Clickable(): Bool
+      return self.FClick != nil
+
+    func SetClick(f: TUIJob)
+      self.Change(lambda()
+        self.FClick := f)
+
+    // -- painting (inside) ----------------------------------------------------------
+
+    // 0, 0 of c is the top left of what is around it
+    func PaintAll(c: TCanvas)
+      if self.FHidden then return
+      var look := self.Shown
+      if look.Opacity <= 0 then return
+      var x := self.Box.x + look.MoveX
+      var y := self.Box.y + look.MoveY
+      var w := self.Box.w
+      var h := self.Box.h
+      var reach := Max(look.Outline + 3, Abs(look.ShadowY) + look.ShadowBlur) + 1
+      var seen := c.Sees(x - reach, y - reach, w + 2 * reach, h + 2 * reach)
+      if (not seen) and (self.Clips or (self.Kids.Len() = 0)) then return
+      var depth := c.Depth
+      if look.Opacity < 1 then c.Layer(look.Opacity)
+      else                     c.Save()
+      c.Translate(x, y)
+      if seen then
+        self.PaintBox(c, look)
+        GuardUI(lambda()
+          self.Paint(c))
+        while c.Depth > depth + 1 do c.Restore() // it raised something halfway
+      if self.Kids.Len() > 0 then
+        if self.Clips then
+          c.Clip(look.Edge[3], look.Edge[0], w - look.Edge[1] - look.Edge[3], h - look.Edge[0] - look.Edge[2])
+        c.Translate(self.Shift.x, self.Shift.y)
+        for var k in self.Kids do k.PaintAll(c)
+      c.Restore()
+
+    func PaintBox(c: TCanvas; look: TLook)
+      var w := self.Box.w
+      var h := self.Box.h
+      if Opacity(look.ShadowColor) > 0 then
+        c.Shadow(0, look.ShadowY, w, h, look.Radius, look.ShadowBlur, look.ShadowColor)
+      var even := ((look.Edge[0] = look.Edge[1]) and (look.Edge[1] = look.Edge[2]) and (look.Edge[2] = look.Edge[3]) and
+                   (look.EdgeColor[0] = look.EdgeColor[1]) and (look.EdgeColor[1] = look.EdgeColor[2]) and
+                   (look.EdgeColor[2] = look.EdgeColor[3]))
+      var edge := if(even and (look.Edge[0] > 0)) look.EdgeColor[0] else NO_COLOR
+      if (Opacity(look.Back) > 0) or (Opacity(edge) > 0) then
+        c.RoundRect(0, 0, w, h, look.Radius, look.Back, edge, look.Edge[0])
+      if not even then
+        if look.Edge[0] > 0 then c.Rect(0, 0, w, look.Edge[0], look.EdgeColor[0])
+        if look.Edge[1] > 0 then c.Rect(w - look.Edge[1], 0, look.Edge[1], h, look.EdgeColor[1])
+        if look.Edge[2] > 0 then c.Rect(0, h - look.Edge[2], w, look.Edge[2], look.EdgeColor[2])
+        if look.Edge[3] > 0 then c.Rect(0, 0, look.Edge[3], h, look.EdgeColor[3])
+      if (look.Outline > 0) and (Opacity(look.OutlineColor) > 0) then
+        var o := look.Outline + 1
+        c.RoundRect(-o, -o, w + 2 * o, h + 2 * o, look.Radius + o, NO_COLOR, look.OutlineColor, look.Outline)
+
+  TMotion = class
+    var Widget: TWidget
+    var Start, Ms: Double
+    var Run: TMotionProc
+
+  // The controls of one window
+  TStage = class(TContent)
+    private var FWindow: Pointer         // the TWindow, not counted
+    var Root: TWidget                    // kind `window`, with the content in it
+    var Holding: array of Bool           // which of the @when are so
+    var WasShown: Bool
+    var Inspecting: Bool                 // F12
+    private var FTheme: Int
+    private var FLayout: Bool
+    private var FHover: array of TWidget // the one under the mouse, and those around it
+    private var FAt: TPoint              // the mouse, and whether it is there
+    private var FInside: Bool
+    private var FHeld: TWidget           // gets the mouse until the button is up
+    private var FPress: TWidget          // will be clicked then
+    private var FButton: EButton
+    private var FClicks: Int
+    private var FFocus: TWidget
+    private var FByKeys: Bool            // it came there by Tab
+    private var FAway: Bool              // another window has the keyboard
+    private var FGone: array of TWidget  // removed in this event
+    private var FTimed, FMoving: array of TWidget
+    private var FMotions: array of TMotion
+
+    constructor Create(win: TWindow; content: TWidget)
+      self.FWindow := Pointer(win)
+      self.FTheme  := ThemeNumber()
+      self.Holding := CurrentTheme().Holding(win.Width, win.Height)
+      self.FLayout := True
+      self.Root    := new TWidget('window')
+      self.Root.Add(content)
+      self.Root.Attach(self)
+
+    @virtual
+    func Free()
+      if self.Root != nil then self.Root.Detach()
+
+    property Window(): TWindow
+      return TWindow(self.FWindow)
+
+    func Relayout()
+      self.FLayout := True
+      self.Window.Repaint()
+
+    // -- what the window calls --------------------------------------------------
+
+    @override
+    func Back(): TColor
+      return self.Root.Look.Back
+
+    @override
+    func Changed()
+      if self.Root = nil then return
+      self.Root.UnmeasureAll()
+      self.Relayout()
+
+    @override
+    func Prepare()
+      if self.Root = nil then return
+      var win := self.Window
+      var holding := CurrentTheme().Holding(win.Width, win.Height)
+      var again := self.FTheme != ThemeNumber()
+      for(var i := 0; (i < holding.Len()) and not again; i += 1) do
+        if holding[i] != self.Holding[i] then again := True
+      if again then
+        self.FTheme  := ThemeNumber()
+        self.Holding := holding
+        self.Root.Restyle(True)
+        win.Repaint()
+      for(var tries := 0; self.FLayout and (tries < 3); tries += 1) do
+        self.FLayout := False
+        self.Root.Place(0, 0, win.Width, win.Height)
+        self.Rehover()
+
+    @override
+    func Paint(c: TCanvas)
+      if self.Root = nil then return
+      self.WasShown := True
+      for var k in self.Root.Kids do k.PaintAll(c)
+      if self.Inspecting then PaintInspector(self, c)
+
+    // The one under the mouse, or nil
+    property Hovered(): TWidget
+      if self.FHover.Len() = 0 then return nil
+      return self.FHover[0]
+
+    @override
+    func Tick(now: Double): Double
+      Result := 1e18
+      while self.FGone.Len() > 0 do
+        var w := self.FGone.Pop()
+        if (w.FStage = nil) and (w.FUp = nil) then w.Dismantle()
+      if self.Root = nil then return
+      Result := CheckThemes(now)
+
+      for var w in self.FTimed[0..self.FTimed.Len()] do
+        if Pointer(w.Stage) = Pointer(self) then
+          for var t in w.FTimers[0..w.FTimers.Len()] do
+            var due := t.Tick(now)
+            if not t.Stopped then Result := Min(Result, due)
+        // those that are over leave
+        for(var i := w.FTimers.High(); i >= 0; i -= 1) do
+          if w.FTimers[i].Stopped then w.FTimers.Delete(i)
+      var left: array of TWidget
+      for var w in self.FTimed do
+        if (Pointer(w.Stage) = Pointer(self)) and (w.FTimers.Len() > 0) then left.Append(w)
+      self.FTimed := left
+
+      if self.FMotions.Len() > 0 then
+        var motions := self.FMotions
+        self.FMotions := []
+        for var m in motions do
+          if Pointer(m.Widget.Stage) != Pointer(self) then continue
+          var part := if(m.Ms <= 0) 1.0 else Min(1.0, Max(0.0, (now - m.Start) / m.Ms))
+          GuardUI(lambda()
+            m.Run(part))
+          if part < 1 then self.FMotions.Append(m)
+        if self.FMotions.Len() > 0 then Result := Min(Result, now + 16)
+
+      if self.FMoving.Len() > 0 then
+        var moving := self.FMoving
+        self.FMoving := []
+        for var w in moving do
+          if Pointer(w.Stage) = Pointer(self) then
+            if w.Blend(now) then self.FMoving.Append(w)
+        if self.FMoving.Len() > 0 then Result := Min(Result, now + 16)
+
+    // The window is closed: all is taken apart
+    @override
+    func Close()
+      var root := self.Root
+      if root = nil then return
+      self.Root := nil
+      self.FHover.SetLen(0)
+      self.FHeld  := nil
+      self.FPress := nil
+      self.FFocus := nil
+      self.FTimed.SetLen(0)
+      self.FMoving.SetLen(0)
+      self.FMotions.SetLen(0)
+      root.Detach()
+      root.Dismantle()
+
+    func AddTimed(w: TWidget)
+      for var t in self.FTimed do
+        if Pointer(t) = Pointer(w) then return
+      self.FTimed.Append(w)
+
+    func AddMoving(w: TWidget)
+      self.FMoving.Append(w)
+
+    func AddMotion(w: TWidget; ms: Double; f: TMotionProc)
+      var m := new TMotion()
+      m.Widget := w
+      m.Start  := UITime()
+      m.Ms     := ms
+      m.Run    := f
+      self.FMotions.Append(m)
+
+    // w can't be used any more: it is hidden, disabled, or on its way out
+    func Leave(w: TWidget; removed: Bool = True)
+      if removed then self.FGone.Append(w)
+      if (self.FFocus != nil) and w.Holds(self.FFocus) then self.Focus(nil, False)
+      if (self.FHeld != nil) and w.Holds(self.FHeld) then self.Release()
+      if (self.FPress != nil) and w.Holds(self.FPress) then self.FPress := nil
+      if (self.FHover.Len() > 0) and w.Holds(self.FHover[0]) then
+        self.SetHover(if(removed or w.Parent = nil) nil else w.Parent)
+        self.FLayout := True // and what is there now is found after it
+
+    // -- focus ------------------------------------------------------------------
+
+    func HasFocus(w: TWidget): Bool
+      return Pointer(self.FFocus) = Pointer(w)
+
+    property Focused(): TWidget
+      return self.FFocus
+
+    func Focus(w: TWidget; byKeys: Bool)
+      if w != nil then
+        if not (w.Focusable and self.Usable(w)) then return
+      var old := self.FFocus
+      self.FByKeys := byKeys
+      if Pointer(old) != Pointer(w) then
+        self.FFocus := w
+        if old != nil then
+          old.SetState(EState.Focus, False)
+          self.Tell(old, EEvent.Blur)
+        // (a handler of the old one can have moved it on already)
+        if (w != nil) and self.HasFocus(w) then self.Tell(w, EEvent.Focus)
+      if (w != nil) and self.HasFocus(w) then
+        w.SetState(EState.Focus, (byKeys or w.TakesText) and not self.FAway)
+        if byKeys then
+          self.Prepare()
+          w.Reveal()
+
+    func Usable(w: TWidget): Bool
+      if (Pointer(w.Stage) != Pointer(self)) or w.Has(EState.Off) then return False
+      while w != nil do
+        if not w.Visible then return False
+        w := w.Parent
+      return True
+
+    func Focusables(w: TWidget; ref list: array of TWidget)
+      if (not w.Visible) or w.Has(EState.Off) then return
+      if w.Focusable then list.Append(w)
+      for var k in w.Kids do self.Focusables(k, list)
+
+    func FocusNext(back: Bool)
+      var list: array of TWidget
+      self.Focusables(self.Root, list)
+      if list.Len() = 0 then return
+      var i := if(back) list.High() else 0
+      for(var k := 0; k < list.Len(); k += 1) do
+        if self.HasFocus(list[k]) then i := (k + (if(back) list.High() else 1)) % list.Len()
+      self.Focus(list[i], True)
+
+    // -- input --------------------------------------------------------------------
+
+    func Tell(w: TWidget; kind: EEvent)
+      var e := new TInputEvent()
+      e.Kind := kind
+      GuardUI(lambda()
+        w.Input(e))
+
+    // Offers e to w and then to those around it. Returns who took it
+    func Offer(w: TWidget; e: TInputEvent): TWidget
+      var pos := e.Pos
+      while (w != nil) and not e.Handled do
+        if w.FStage = nil then break // a handler removed it
+        var up := w.Parent
+        if not w.Has(EState.Off) then
+          var origin := w.Origin
+          e.Pos.x := pos.x - origin.x
+          e.Pos.y := pos.y - origin.y
+          if e.Kind <= EEvent.Wheel then w.Mouse := e.Pos
+          GuardUI(lambda()
+            w.Input(e)
+            if (e.Kind = EEvent.Click) and w.Clickable then
+              e.Handled := True
+              w.ClickIt())
+          if e.Handled then Result := w
+        w := up
+      e.Pos := pos
+
+    func SetHover(w: TWidget)
+      var now: array of TWidget
+      while w != nil do
+        now.Append(w)
+        w := w.Parent
+      var before := self.FHover
+      self.FHover := now
+      for var b in before do
+        if not (b in now) then
+          b.SetState(EState.Hover, False)
+          if b.Stage != nil then self.Tell(b, EEvent.MouseLeave)
+      for(var i := now.High(); i >= 0; i -= 1) do
+        now[i].SetState(EState.Hover, not now[i].Has(EState.Off))
+      self.ShowCursor()
+
+    func ShowCursor()
+      var name := 'arrow'
+      for(var i := self.FHover.High(); i >= 0; i -= 1) do
+        if self.FHover[i].Look.Cursor != '' then name := self.FHover[i].Look.Cursor
+      self.Window.Cursor := name
+
+    // Who is under the mouse now?
+    func Rehover()
+      if self.FHeld != nil then return
+      self.SetHover(if(self.FInside) self.Root.Under(self.FAt.x, self.FAt.y) else nil)
+      if self.Inspecting then self.Window.Repaint()
+
+    // The mouse belongs to nobody any more
+    func Release()
+      var held  := self.FHeld
+      var press := self.FPress
+      self.FHeld  := nil
+      self.FPress := nil
+      if press != nil then press.SetState(EState.Active, False)
+      if held != nil then held.SetState(EState.Active, False)
+
+    func Pressable(w: TWidget): TWidget
+      while w != nil do
+        if (w.Focusable or w.Clickable) and not w.Has(EState.Off) then return w
+        w := w.Parent
+      return nil
+
+    func Click(w: TWidget; clicks: Int)
+      var e := new TInputEvent()
+      e.Kind   := EEvent.Click
+      e.Button := EButton.Left
+      e.Clicks := clicks
+      e.Pos    := self.FAt
+      self.Offer(w, e)
+
+    @override
+    func Input(e: TInputEvent)
+      if self.Root = nil then return
+      self.Prepare()
+      switch e.Kind of
+        case EEvent.MouseMove, EEvent.MouseDown, EEvent.MouseUp, EEvent.Wheel:
+          self.FAt     := e.Pos
+          self.FInside := True
+          self.Rehover()
+          self.MouseInput(e)
+          self.Rehover()
+        case EEvent.MouseLeave:
+          self.FInside := False
+          self.Rehover()
+        case EEvent.KeyDown, EEvent.KeyUp, EEvent.Text:
+          self.KeyInput(e)
+        case EEvent.Resize:
+          self.Changed() // the scale can be another one too
+        case EEvent.Blur, EEvent.Focus:
+          self.FAway := e.Kind = EEvent.Blur
+          if self.FAway then self.Release()
+          if self.FFocus != nil then
+            self.FFocus.SetState(EState.Focus, (self.FByKeys or self.FFocus.TakesText) and not self.FAway)
+
+    func MouseInput(e: TInputEvent)
+      var target := if(self.FHeld != nil) self.FHeld else self.Hovered
+      if target = nil then return
+      switch e.Kind of
+        case EEvent.MouseDown:
+          if self.FHeld != nil then // a second button
+            self.Offer(target, e)
+            return
+          if target.Has(EState.Off) then
+            e.Handled := True
+            return
+          var press := self.Pressable(target)
+          var focus := target
+          while (focus != nil) and not focus.Focusable do focus := focus.Parent
+          self.Focus(focus, False)
+          var by := self.Offer(target, e)
+          if self.Root = nil then return // it closed the window
+          if (by = nil) and (press != nil) and (e.Button = EButton.Left) then
+            self.FPress := press
+            e.Handled := True
+            press.SetState(EState.Active, True)
+          self.FHeld   := if(by != nil) by else target
+          self.FButton := e.Button
+          self.FClicks := e.Clicks
+          if self.FHeld.Stage = nil then self.FHeld := nil
+          elif by != nil then           self.FHeld.SetState(EState.Active, True)
+        case EEvent.MouseUp:
+          self.Offer(target, e)
+          if (self.FHeld = nil) or (e.Button != self.FButton) then return
+          var press := self.FPress
+          self.Release()
+          if press != nil then
+            e.Handled := True
+            if press.Holds(self.Root.Under(self.FAt.x, self.FAt.y)) then self.Click(press, self.FClicks)
+        else
+          self.Offer(target, e)
+
+    func KeyInput(e: TInputEvent)
+      if (e.Kind = EEvent.KeyDown) and (e.Key = 'Escape') and (self.FHeld != nil) then
+        self.Offer(self.FHeld, e) // a slider goes back to where it was
+        self.Release()
+        e.Handled := True
+        return
+      var target := if(self.FFocus != nil) self.FFocus else self.Root
+      self.Offer(target, e)
+      if e.Handled or (e.Kind != EEvent.KeyDown) or (self.Root = nil) then return
+      switch e.Keys of
+        case 'Tab', 'Shift+Tab':
+          self.FocusNext(e.Shift)
+          e.Handled := True
+        case 'Enter', 'Space':
+          if (self.FFocus != nil) and not e.Repeated then
+            self.Click(self.FFocus, 1)
+            e.Handled := True
+        case 'F12':
+          self.Inspecting := not self.Inspecting
+          self.Window.Repaint()
+          e.Handled := True
+
+// -- settings that all controls have, in a chain --------------------------------
+// They return the control as what it is, so Button('OK').Style('primary').OnClick(..)
+
+// Names of the theme, with a space between two: 'primary large'
+func T.Style<T>(names: String): T
+  var name := ''
+  for(var i := 0; i <= names.Len(); i += 1) do
+    if (i < names.Len()) and not (names[i] in [' ']) then
+      name += names[i]
+    elif name != '' then
+      self.SetStyle(name, True)
+      name := ''
+  return self
+
+// Style text for this one control: 'pad: 4; color: accent'
+func T.Css<T>(style: String): T
+  self.SetCss(style)
+  return self
+
+// A name to Find it by
+func T.Named<T>(id: String): T
+  self.Id := id
+  return self
+
+// Takes this share of the room that is left in a row or a column
+func T.Grow<T>(share: Double = 1): T
+  self.GrowBy := share
+  if share > 0 then self.Fill := True
+  self.Change(lambda()
+    self.Relayout())
+  return self
+
+func T.Hidden<T>(): T
+  self.Visible := False
+  return self
+
+func T.Disabled<T>(): T
+  self.Enabled := False
+  return self
+
+func T.OnClick<T>(f: TUIJob): T
+  self.SetClick(f)
+  return self
+
+// -- windows --------------------------------------------------------------------
+
+// What is in the window. It gets the whole of it
+func TWindow.Content(w: TWidget): TWindow
+// The control that Named gave this name
+func TWindow.Find(id: String): TWidget
+// Does what the user would do, for tests: with the mouse in the middle of w, ..
+func TWindow.MouseTo(x, y: Double)
+func TWindow.MouseTo(w: TWidget)
+func TWindow.Press(button: EButton = EButton.Left)
+func TWindow.Release(button: EButton = EButton.Left)
+func TWindow.Wheel(delta: Double)
+func TWindow.Click(w: TWidget)
+// .. and the keyboard: 'Tab', 'Ctrl+S'
+func TWindow.Key(keys: String)
+func TWindow.TypeText(s: String)
+
+// -- themes ---------------------------------------------------------------------
+
+// 'dark' or 'light': the ones that are here already
+func UseTheme(name: String)
+// Rules from a file, after those of the theme. With live the file is read again
+// whenever it changes. After a mistake in it the last good one stays
+func LoadTheme(path: String; live: Bool = False)
+// The same from a string
+func AddTheme(name, text: String)
+func CurrentTheme(): TTheme
+func ThemeNumber(): Int
+// (inside) reads those that are live again, every 300 ms
+func CheckThemes(now: Double): Double
+func PaintInspector(stage: TStage; c: TCanvas)
+
+// -- text -------------------------------------------------------------------------
+
+const ENDLESS: Double := 1e8
+
+// The lines of s in the font of w: a new one at each Chr(10), and where it is too wide
+func BreakLines(w: TWidget; s: String; width: Double): array of String
+// As much of it as fits, with … at the end if that is not all
+func Elide(w: TWidget; s: String; width: Double): String
+
+implementation
+{$jit max}
+
+// -- themes ---------------------------------------------------------------------
+
+type TThemeFile = class
+  var path, text: String
+  var live: Bool
+
+var _palette: TStyleSource
+var _files: array of TThemeFile
+var _theme: TTheme
+var _number: Int
+var _checked: Double
+
+func Rebuild(palette: TStyleSource; files: array of TThemeFile)
+  ref _palette, _files, _theme, _number
+  var sources := [BaseTheme(), palette]
+  for var f in files do sources.Append(new TStyleSource(f.path, f.text))
+  _theme   := new TTheme(sources) // with a mistake it raises here, and all is as before
+  _palette := palette
+  _files   := files
+  _number  += 1
+  ThemeChanged()
+
+func CurrentTheme(): TTheme
+  ref _theme
+  return _theme
+
+func ThemeNumber(): Int
+  ref _number
+  return _number
+
+func UseTheme(name: String)
+  if (name != 'dark') and (name != 'light') then
+    raise new Exception('There is no theme ' + name + ', only dark and light. LoadTheme takes a file')
+  SyncUI(lambda()
+    ref _files
+    Rebuild(if(name = 'dark') DarkTheme() else LightTheme(), _files))
+
+func AddSource(f: TThemeFile)
+  SyncUI(lambda()
+    ref _palette, _files
+    var files: array of TThemeFile
+    for var old in _files do
+      if old.path != f.path then files.Append(old)
+    files.Append(f)
+    Rebuild(_palette, files))
+
+func LoadTheme(path: String; live: Bool = False)
+  if not FileExists(path) then raise new Exception('There is no file ' + path)
+  var f := new TThemeFile()
+  f.path := path
+  f.text := ReadFile(path)
+  f.live := live
+  AddSource(f)
+
+func AddTheme(name, text: String)
+  var f := new TThemeFile()
+  f.path := name
+  f.text := text
+  AddSource(f)
+
+func CheckThemes(now: Double): Double
+  ref _files, _checked, _palette
+  var live := False
+  for var f in _files do live := live or f.live
+  if not live then return 1e18
+  if (now < _checked + 300) and (now >= _checked) then return _checked + 300
+  _checked := now
+  for var f in _files do
+    if f.live and FileExists(f.path) then
+      var text := ReadFile(f.path)
+      if (text != f.text) and (text != '') then
+        f.text := text
+        GuardUI(lambda()
+          Rebuild(_palette, _files))
+  return now + 300
+
+// -- windows --------------------------------------------------------------------
+
+func TWindow.Content(w: TWidget): TWindow
+  self.Sync(lambda()
+    self.Inside := new TStage(self, w))
+  return self
+
+func TWindow.Find(id: String): TWidget
+  var found: TWidget
+  self.Sync(lambda()
+    if self.Inside is TStage then found := TStage(self.Inside).Root.Find(id))
+  return found
+
+var _mouse: TPoint // of Press, Release and Wheel
+
+func MouseEvent(win: TWindow; kind: EEvent; button: EButton; delta: Double)
+  ref _mouse
+  var e := new TInputEvent()
+  e.Kind   := kind
+  e.Pos    := _mouse
+  e.Button := button
+  e.Clicks := if(button = EButton.None) 0 else 1
+  e.Delta  := delta
+  win.Send(e)
+
+func TWindow.MouseTo(x, y: Double)
+  ref _mouse
+  _mouse := [x, y]
+  MouseEvent(self, EEvent.MouseMove, EButton.None, 0)
+
+func TWindow.MouseTo(w: TWidget)
+  var p: TPoint
+  self.Sync(lambda()
+    self.Inside.Prepare()
+    p := w.Origin
+    p.x += w.Width / 2
+    p.y += w.Height / 2)
+  self.MouseTo(p.x, p.y)
+
+func TWindow.Press(button: EButton = EButton.Left)
+  MouseEvent(self, EEvent.MouseDown, button, 0)
+
+func TWindow.Release(button: EButton = EButton.Left)
+  MouseEvent(self, EEvent.MouseUp, button, 0)
+
+func TWindow.Wheel(delta: Double)
+  MouseEvent(self, EEvent.Wheel, EButton.None, delta)
+
+func TWindow.Click(w: TWidget)
+  self.MouseTo(w)
+  self.Press()
+  self.Release()
+
+func TWindow.Key(keys: String)
+  var key := ''
+  var e := new TInputEvent()
+  for(var i := 0; i < keys.Len(); i += 1) do
+    if (keys[i] in ['+']) and (key != '') then
+      switch key of
+        case 'Ctrl':  e.Ctrl := True
+        case 'Shift': e.Shift := True
+        case 'Alt':   e.Alt := True
+        case 'Meta':  e.Meta := True
+      key := ''
+    else
+      key += keys[i]
+  e.Key  := if(key.Len() = 1) Lowercase(key) else key
+  e.Kind := EEvent.KeyDown
+  self.Send(e)
+  e.Handled := False
+  e.Kind := EEvent.KeyUp
+  self.Send(e)
+
+func TWindow.TypeText(s: String)
+  var e := new TInputEvent()
+  e.Kind := EEvent.Text
+  e.Text := s
+  self.Send(e)
+
+// -- text ---------------------------------------------------------------------
+
+func IsStart(c: Char): Bool // not in the middle of a character of several bytes
+  return (Ord(c) and $C0) != $80
+
+// How many bytes of s fit
+func Fitting(w: TWidget; s: String; width: Double): Int
+  var low := 0
+  var high := s.Len()
+  while low < high do
+    var middle := (low + high + 1) div 2
+    if w.TextSize(s[0..middle]).w <= width then low := middle
+    else                                        high := middle - 1
+  while (low > 0) and (low < s.Len()) and not IsStart(s[low]) do low -= 1
+  return low
+
+func Elide(w: TWidget; s: String; width: Double): String
+  if w.TextSize(s).w <= width + 0.5 then return s
+  var n := Fitting(w, s, width - w.TextSize('…').w)
+  while (n > 0) and (s[n - 1] in [' ']) do n -= 1
+  return s[0..n] + '…'
+
+func BreakLines(w: TWidget; s: String; width: Double): array of String
+  var start := 0
+  for(var i := 0; i <= s.Len(); i += 1) do
+    if (i < s.Len()) and (Ord(s[i]) != 10) then continue
+    var line := s[start..i]
+    start := i + 1
+    if (not w.Look.Wrap) or (width >= ENDLESS / 2) then
+      Result.Append(line)
+      continue
+    while w.TextSize(line).w > width + 0.5 do
+      var n := Fitting(w, line, width)
+      var at_ := n
+      while (at_ > 0) and not (line[at_] in [' ']) do at_ -= 1
+      if at_ = 0 then // one long word
+        at_ := Max(1, n)
+        while (at_ < line.Len()) and not IsStart(line[at_]) do at_ += 1
+      if at_ >= line.Len() then break
+      var next := at_
+      while (next < line.Len()) and (line[next] in [' ']) do next += 1
+      while (at_ > 0) and (line[at_ - 1] in [' ']) do at_ -= 1
+      Result.Append(line[0..at_])
+      line := line[next..line.Len()]
+    Result.Append(line)
+
+// -- the inspector --------------------------------------------------------------
+
+func PaintInspector(stage: TStage; c: TCanvas)
+  var w := stage.Hovered
+  if w = nil then return
+  ref _theme
+  var look := w.Look
+  var win := stage.Window
+  var p := w.Origin
+  var inner := w.Inner
+  c.Rect(p.x, p.y, w.Width, w.Height, Fade($4C8DFF, 0.18), $4C8DFF, 1)
+  c.Rect(p.x + inner.x, p.y + inner.y, inner.w, inner.h, Fade($3FB950, 0.18))
+
+  var lines, froms: array of String
+  var head := NameOf(w.FKindId)
+  for var id in w.FNameIds do head += '.' + NameOf(id)
+  for var state in [EState.Hover, EState.Focus, EState.Active, EState.Off, EState.Checked, EState.Selected] do
+    if w.Has(state) then head += [':hover', ':focus', ':active', ':disabled', ':checked', ':selected'][Ord(state)]
+  lines.Append(head)
+  froms.Append(Round(w.Width).ToStr() + ' x ' + Round(w.Height).ToStr())
+  for(var i := 0; i < PROPS; i += 1) do
+    var v := look.From[i]
+    if v != nil then
+      lines.Append(PropName(i) + ': ' + v.Written)
+      froms.Append(v.Source)
+  var around := w.Parent
+  while around != nil do
+    for var i in [Ord(EProp.Color), Ord(EProp.Font)] do // these come from outside
+      var v := around.Look.From[i]
+      if (v != nil) and (look.From[i] = nil) then
+        look := look.Copy()
+        look.From[i] := v
+        lines.Append(PropName(i) + ': ' + v.Written)
+        froms.Append(v.Source + ', from ' + NameOf(around.FKindId))
+    around := around.Parent
+
+  var font := new TFont('', 12)
+  var bold := new TFont('', 12, 700)
+  var left := 0.0
+  var right := 0.0
+  for(var i := 0; i < lines.Len(); i += 1) do
+    left  := Max(left, c.TextSize(lines[i], if(i = 0) bold else font).w)
+    right := Max(right, c.TextSize(froms[i], font).w)
+  var width  := left + right + 48
+  var height := Double(lines.Len()) * 18 + 16
+  // below it, or above it if there is no room
+  var x := Max(4.0, Min(p.x, win.Width - width - 4))
+  var y := p.y + w.Height + 6
+  if y + height > win.Height then y := p.y - height - 6
+  if y < 0 then y := Max(4.0, win.Height - height - 4)
+  c.Shadow(x, y + 3, width, height, 8, 10, Fade($000000, 0.4))
+  c.RoundRect(x, y, width, height, 8, _theme.Color('panel'), _theme.Color('line'))
+  for(var i := 0; i < lines.Len(); i += 1) do
+    c.Text(x + 12, y + 8 + 18 * i, lines[i], _theme.Color('text'), if(i = 0) bold else font)
+    c.Text(x + width - 12 - c.TextSize(froms[i], font).w, y + 8 + 18 * i, froms[i], _theme.Color('muted'), font)
+
+initialization
+  _palette := DarkTheme()
+  _theme   := new TTheme([BaseTheme(), _palette])
+  _number  := 1

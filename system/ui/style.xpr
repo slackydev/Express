@@ -1,0 +1,893 @@
+(*
+  Styles: what a theme says about each kind of control.
+
+    $accent: #4C8DFF;
+    button          { back: mix($bg, $text, 10%); radius: 6; transition: back 120ms; }
+    button:hover    { back: mix($bg, $text, 16%); }
+    button.primary  { back: $accent; color: white; }
+    .toolbar        { pad: 6; gap: 6; border-bottom: 1 $line; }
+    .row:hover .tool { opacity: 1; }
+    @when window.width < 700 { .sidebar { width: 48; } }
+
+  Where a colour is expected the name alone will do: back: accent. That is handy
+  in a string of a script, where $accent means the variable of the script.
+
+  The later rule wins, however long its selector is. color, font, bold, italic
+  and line-height pass on to what is inside, and nothing else does.
+*)
+unit UIStyle
+
+interface
+import 'system/collections.xpr' as *
+import 'system/ui/canvas.xpr' as *
+{$jit max}
+
+type
+  // the states of a control, as in button:hover. Off is `disabled` in a theme
+  EState = enum(Hover, Focus, Active, Off, Checked, Selected)
+  EAlign = enum(None, Start, Center, Finish, Stretch)
+  EProp = enum(Width, Height, MinWidth, MaxWidth, MinHeight, MaxHeight, Pad, Gap, Align,
+               Back, Color, Border, BorderTop, BorderRight, BorderBottom, BorderLeft, Radius, Shadow,
+               Outline, Opacity, Font, Bold, Italic, Underline, Strike, LineHeight, Cursor, Move, Transition, Wrap)
+
+type TTextTable = specialize TDictionary<String, String>
+
+const NO_SIZE: Double := -1
+const PROPS: Int := 30
+
+type
+  // A mistake in a theme. The message has the file and the line
+  EStyleError = class(Exception)
+
+  // One property of a rule, with its value worked out
+  TStyleValue = class
+    var Prop: EProp
+    var Nums: array of Double
+    var Paint: TColor
+    var Text: String
+    var Written: String      // the value as it is in the theme
+    var Source: String       // 'dark.style:12'
+    var Props: array of Int  // of a transition: the property, or -1 for all
+
+  // How one control looks. Controls with the same look share it: don't change it
+  TLook = class
+    var Width, Height, MinWidth, MinHeight, MaxWidth, MaxHeight: Double // NO_SIZE: not given
+    var PadTop, PadRight, PadBottom, PadLeft, Gap: Double
+    var Align: EAlign
+    var Back, Color, ShadowColor: TColor
+    var Edge: array[0..3] of Double      // the width of the border: top, right, bottom, left
+    var EdgeColor: array[0..3] of TColor
+    var Outline: Double                  // a line around it that takes no room
+    var OutlineColor: TColor
+    var Radius, ShadowY, ShadowBlur, Opacity, LineHeight, MoveX, MoveY: Double
+    var Family: String
+    var Size: Double
+    var Weight: Int
+    var Italic, Underline, Strike, Wrap: Bool
+    var Cursor: String
+    var Font: TFont
+    var Transition: TStyleValue
+    var From: array of TStyleValue       // by property: what set it, or nil
+    var Id, InheritId: Int
+
+    constructor Create()
+      self.Width      := NO_SIZE
+      self.Height     := NO_SIZE
+      self.MinWidth   := 0
+      self.MinHeight  := 0
+      self.MaxWidth   := 1e9
+      self.MaxHeight  := 1e9
+      self.Back       := NO_COLOR
+      self.ShadowColor := NO_COLOR
+      self.OutlineColor := NO_COLOR
+      self.Opacity    := 1
+      self.LineHeight := 1.25
+      self.Size       := 13
+      self.Weight     := 400
+      self.Wrap       := True
+      self.From.SetLen(PROPS)
+
+    func Copy(): TLook
+      Result := new TLook()
+      Result.CopyFrom(self)
+
+    func CopyFrom(o: TLook)
+      self.Inherit(o)
+      self.Width     := o.Width
+      self.Height    := o.Height
+      self.MinWidth  := o.MinWidth
+      self.MinHeight := o.MinHeight
+      self.MaxWidth  := o.MaxWidth
+      self.MaxHeight := o.MaxHeight
+      self.PadTop    := o.PadTop
+      self.PadRight  := o.PadRight
+      self.PadBottom := o.PadBottom
+      self.PadLeft   := o.PadLeft
+      self.Gap       := o.Gap
+      self.Align     := o.Align
+      self.Back      := o.Back
+      self.Edge      := o.Edge
+      self.EdgeColor := o.EdgeColor
+      self.Radius    := o.Radius
+      self.Outline   := o.Outline
+      self.OutlineColor := o.OutlineColor
+      self.ShadowColor := o.ShadowColor
+      self.ShadowY   := o.ShadowY
+      self.ShadowBlur := o.ShadowBlur
+      self.Opacity   := o.Opacity
+      self.MoveX     := o.MoveX
+      self.MoveY     := o.MoveY
+      self.Underline := o.Underline
+      self.Strike    := o.Strike
+      self.Wrap      := o.Wrap
+      self.Cursor    := o.Cursor
+      self.Font      := o.Font
+      self.Transition := o.Transition
+      self.From      := o.From[0..o.From.Len()]
+      self.Id        := o.Id
+      self.InheritId := o.InheritId
+
+    // what passes on to the controls inside
+    func Inherit(o: TLook)
+      self.Color      := o.Color
+      self.Family     := o.Family
+      self.Size       := o.Size
+      self.Weight     := o.Weight
+      self.Italic     := o.Italic
+      self.LineHeight := o.LineHeight
+
+    // do both take the same room? Then a change is only a matter of painting
+    func SameRoom(o: TLook): Bool
+      if Pointer(o) = Pointer(self) then return True
+      return ((self.Width = o.Width) and (self.Height = o.Height) and (self.MinWidth = o.MinWidth) and
+              (self.MinHeight = o.MinHeight) and (self.MaxWidth = o.MaxWidth) and (self.MaxHeight = o.MaxHeight) and
+              (self.PadTop = o.PadTop) and (self.PadRight = o.PadRight) and (self.PadBottom = o.PadBottom) and
+              (self.PadLeft = o.PadLeft) and (self.Gap = o.Gap) and (self.Align = o.Align) and
+              (self.Edge[0] = o.Edge[0]) and (self.Edge[1] = o.Edge[1]) and (self.Edge[2] = o.Edge[2]) and
+              (self.Edge[3] = o.Edge[3]) and (self.Family = o.Family) and (self.Size = o.Size) and
+              (self.Weight = o.Weight) and (self.Italic = o.Italic) and (self.LineHeight = o.LineHeight) and
+              (self.Wrap = o.Wrap))
+
+    func Apply(v: TStyleValue)
+      var n := v.Nums
+      switch v.Prop of
+        case EProp.Width:      self.Width     := n[0]
+        case EProp.Height:     self.Height    := n[0]
+        case EProp.MinWidth:   self.MinWidth  := Max(0.0, n[0])
+        case EProp.MinHeight:  self.MinHeight := Max(0.0, n[0])
+        case EProp.MaxWidth:   self.MaxWidth  := if(n[0] < 0) 1e9 else n[0]
+        case EProp.MaxHeight:  self.MaxHeight := if(n[0] < 0) 1e9 else n[0]
+        case EProp.Pad:
+          self.PadTop    := n[0]
+          self.PadRight  := n[1]
+          self.PadBottom := n[2]
+          self.PadLeft   := n[3]
+        case EProp.Gap:        self.Gap    := n[0]
+        case EProp.Align:      self.Align  := EAlign(UInt8(Trunc(n[0])))
+        case EProp.Back:       self.Back   := v.Paint
+        case EProp.Color:      self.Color  := v.Paint
+        case EProp.Radius:     self.Radius := n[0]
+        case EProp.Border:
+          for(var i := 0; i < 4; i += 1) do self.SetEdge(i, v)
+        case EProp.BorderTop:    self.SetEdge(0, v)
+        case EProp.BorderRight:  self.SetEdge(1, v)
+        case EProp.BorderBottom: self.SetEdge(2, v)
+        case EProp.BorderLeft:   self.SetEdge(3, v)
+        case EProp.Shadow:
+          self.ShadowY     := n[0]
+          self.ShadowBlur  := n[1]
+          self.ShadowColor := v.Paint
+        case EProp.Outline:
+          self.Outline      := n[0]
+          self.OutlineColor := v.Paint
+        case EProp.Opacity:    self.Opacity := n[0]
+        case EProp.Font:
+          if v.Text != '' then self.Family := if(v.Text = 'system') '' else v.Text
+          if n[0] > 0 then self.Size := n[0]
+          if n[1] > 0 then self.Weight := Trunc(n[1])
+        case EProp.Bold:       self.Weight     := if(n[0] != 0) 700 else 400
+        case EProp.Italic:     self.Italic     := n[0] != 0
+        case EProp.Underline:  self.Underline  := n[0] != 0
+        case EProp.Strike:     self.Strike     := n[0] != 0
+        case EProp.Wrap:       self.Wrap       := n[0] != 0
+        case EProp.LineHeight: self.LineHeight := n[0]
+        case EProp.Cursor:     self.Cursor     := v.Text
+        case EProp.Move:
+          self.MoveX := n[0]
+          self.MoveY := n[1]
+        case EProp.Transition: self.Transition := v
+      self.From[Ord(v.Prop)] := v
+
+    func SetEdge(i: Int; v: TStyleValue)
+      self.Edge[i]      := v.Nums[0]
+      self.EdgeColor[i] := v.Paint
+
+  TLookTable = specialize TDictionary<String, TLook>
+
+  // What a selector is compared with. A control is one
+  // (These fields are for the toolkit: a control has methods for them)
+  TStyled = class
+    var FKindId: Int
+    var FNameIds: array of Int
+    var FStates: Int
+    var FOwn: array of TStyleValue // from Css
+    var FUp: Pointer               // the TStyled around it, not counted
+
+  TSelector = class
+    var Kind: Int                // 0 is any
+    var Names: array of Int
+    var States: Int
+    var Around: TSelector        // the one before it, or nil
+
+    func Matches(s: TStyled): Bool
+      if (self.Kind != 0) and (self.Kind != s.FKindId) then return False
+      if (s.FStates and self.States) != self.States then return False
+      for var n in self.Names do
+        if not (n in s.FNameIds) then return False
+      if self.Around = nil then return True
+      var up := s.FUp
+      while up != nil do
+        if self.Around.Matches(TStyled(up)) then return True
+        up := TStyled(up).FUp
+      return False
+
+  TStyleRule = class
+    var Selector: TSelector
+    var Values: array of TStyleValue
+    var When: Int                // the condition, or -1
+
+  TCondition = record
+    wide: Bool                   // the width of the window, or its height
+    op: Int                      // 0 <, 1 <=, 2 >, 3 >=
+    size: Double
+
+  // The text of a style file
+  TStyleSource = class
+    var Name, Text: String
+    constructor Create(name, text: String)
+      self.Name := name
+      self.Text := text
+
+  // Some sources together: a later one can change the variables of those before
+  TTheme = class
+    var Rules: array of TStyleRule
+    var Conditions: array of TCondition
+    var Vars: TTextTable
+    var VarSources: TTextTable
+    var Arounds: array of TSelector // the outer ones of selectors like `.row:hover button`
+    private var FLooks: TLookTable
+    private var FRoot: TLook
+
+    constructor Create(sources: array of TStyleSource)
+      self.Vars       := new TTextTable()
+      self.VarSources := new TTextTable()
+      self.FLooks     := new TLookTable()
+      self.FRoot      := new TLook()
+      LoadSources(self, sources)
+
+    // Which of the conditions of @when hold in a window of this size
+    func Holding(w, h: Double): array of Bool
+      for var c in self.Conditions do
+        var size := if(c.wide) w else h
+        var holds := False
+        switch c.op of
+          case 0: holds := size < c.size
+          case 1: holds := size <= c.size
+          case 2: holds := size > c.size
+          case 3: holds := size >= c.size
+        Result.Append(holds)
+
+    // Can these states of s matter to what is in it?
+    func MattersInside(s: TStyled; states: Int): Bool
+      for var a in self.Arounds do
+        if ((a.States and states) != 0) and ((a.Kind = 0) or (a.Kind = s.FKindId)) then return True
+      return False
+
+    // around is the look of what it is in, or nil
+    func Look(s: TStyled; around: TLook; holding: array of Bool): TLook
+      if around = nil then around := self.FRoot
+      var key := around.InheritId.ToStr()
+      var found: array of Int
+      for(var i := 0; i < self.Rules.Len(); i += 1) do
+        var r := self.Rules[i]
+        if (r.When >= 0) and not holding[r.When] then continue
+        if r.Selector.Matches(s) then
+          found.Append(i)
+          key += ' ' + i.ToStr()
+      if s.FOwn.Len() = 0 then
+        var known: TLook
+        if self.FLooks.TryGetValue(key, known) then return known
+
+      Result := new TLook()
+      Result.Inherit(around)
+      for var i in found do
+        for var v in self.Rules[i].Values do Result.Apply(v)
+      for var v in s.FOwn do Result.Apply(v)
+      Result.Font      := new TFont(Result.Family, Result.Size, Result.Weight, Result.Italic)
+      Result.Id        := NextLookId()
+      Result.InheritId := around.InheritId
+      if ((Result.Color != around.Color) or (Result.Family != around.Family) or (Result.Size != around.Size) or
+          (Result.Weight != around.Weight) or (Result.Italic != around.Italic) or
+          (Result.LineHeight != around.LineHeight)) then
+        Result.InheritId := Result.Id
+      if s.FOwn.Len() = 0 then self.FLooks.Add(key, Result)
+
+    // a colour as one writes it in a theme: '$accent', 'fade($text, 50%)'
+    func Color(s: String): TColor
+      return ReadColor(self, s, 'Color')
+
+// 'pad: 4; back: #333' for one control
+func StyleValues(theme: TTheme; text, source: String): array of TStyleValue
+func PropName(p: Int): String
+// Every name is a number, the same one wherever it is used
+func NameId(s: String): Int
+func NameOf(id: Int): String
+// the two themes that come with the toolkit
+func DarkTheme(): TStyleSource
+func LightTheme(): TStyleSource
+func BaseTheme(): TStyleSource
+// a look between two: what a transition shows. Only what is painted, not sizes
+func Between(a, b: TLook; parts: array of Double): TLook
+
+implementation
+{$jit max}
+
+var _names: array of String = ['']
+type TIdTable = specialize TDictionary<String, Int>
+var _nameIds: TIdTable
+var _lookId: Int
+
+const PROP_NAMES: array of String = ['width', 'height', 'min-width', 'max-width', 'min-height', 'max-height', 'pad', 'gap', 'align',
+  'back', 'color', 'border', 'border-top', 'border-right', 'border-bottom', 'border-left', 'radius', 'shadow',
+  'outline', 'opacity', 'font', 'bold', 'italic', 'underline', 'strike', 'line-height', 'cursor', 'move', 'transition', 'wrap']
+const STATE_NAMES: array of String = ['hover', 'focus', 'active', 'disabled', 'checked', 'selected']
+
+func NextLookId(): Int
+  ref _lookId
+  _lookId += 1
+  return _lookId
+
+func PropName(p: Int): String
+  ref PROP_NAMES
+  return PROP_NAMES[p]
+
+func NameId(s: String): Int
+  ref _names, _nameIds
+  if s = '' then return 0
+  if _nameIds.TryGetValue(s, Result) then return Result
+  Result := _names.Len()
+  _names.Append(s)
+  _nameIds.Add(s, Result)
+
+func NameOf(id: Int): String
+  ref _names
+  return _names[id]
+
+func IndexIn(list: array of String; s: String): Int
+  for(var i := 0; i < list.Len(); i += 1) do
+    if list[i] = s then return i
+  return -1
+
+// -- reading --------------------------------------------------------------------
+
+func IsWordChar(c: Char): Bool
+  return ((c in ['a'..'z']) or (c in ['A'..'Z']) or (c in ['0'..'9']) or (c in ['-', '_']) or (Ord(c) >= 128))
+
+func IsSpace(c: Char): Bool
+  return (Ord(c) = 32) or (Ord(c) = 9) or (Ord(c) = 10) or (Ord(c) = 13)
+
+func Trimmed(s: String): String
+  var a := 0
+  var b := s.Len()
+  while (a < b) and IsSpace(s[a]) do a += 1
+  while (b > a) and IsSpace(s[b - 1]) do b -= 1
+  return s[a..b]
+
+type TRawValue = record
+  prop, text, source: String
+
+type TRawRule = class
+  var selectors: array of TSelector
+  var values: array of TRawValue
+  var condition: Int
+
+type TReader = class
+  var name, text: String
+  var pos, line: Int
+
+  constructor Create(name, text: String)
+    self.name := name
+    self.text := text
+    self.line := 1
+
+  func Source(): String
+    return self.name + ':' + self.line.ToStr()
+
+  func Fail(what: String)
+    raise new EStyleError(self.Source() + ': ' + what)
+
+  func Peek(): Char
+    return if(self.pos < self.text.Len()) self.text[self.pos] else Chr(0)
+
+  func Step()
+    if self.Peek() = Chr(10) then self.line += 1
+    self.pos += 1
+
+  func AtText(s: String): Bool
+    if self.pos + s.Len() > self.text.Len() then return False
+    for(var i := 0; i < s.Len(); i += 1) do
+      if self.text[self.pos + i] != s[i] then return False
+    return True
+
+  func SkipSpace()
+    while self.pos < self.text.Len() do
+      if IsSpace(self.Peek()) then
+        self.Step()
+      elif self.AtText('//') then
+        while (self.pos < self.text.Len()) and (self.Peek() != Chr(10)) do self.Step()
+      elif self.AtText('/*') then
+        while (self.pos < self.text.Len()) and not self.AtText('*/') do self.Step()
+        if not self.AtText('*/') then self.Fail('a comment has no end')
+        self.Step()
+        self.Step()
+      else
+        return
+
+  func Done(): Bool
+    self.SkipSpace()
+    return self.pos >= self.text.Len()
+
+  func Expect(c: Char)
+    self.SkipSpace()
+    if self.Peek() != c then
+      self.Fail('expected `' + c + '`, and here is ' + (if(self.pos >= self.text.Len()) 'the end' else '`' + self.Peek() + '`'))
+    self.Step()
+
+  func Word(): String
+    var start := self.pos
+    while (self.pos < self.text.Len()) and IsWordChar(self.Peek()) do self.Step()
+    return self.text[start..self.pos]
+
+  // up to one of these, or the end
+  func UpTo(a, b: Char): String
+    var start := self.pos
+    var line  := self.line
+    while (self.pos < self.text.Len()) and (self.Peek() != a) and (self.Peek() != b) do
+      if self.AtText('{') or self.AtText(':') then
+        self.line := line
+        self.Fail('a `;` is missing')
+      if self.AtText('//') then break
+      self.Step()
+    Result := Trimmed(self.text[start..self.pos])
+
+  func Selector(): TSelector
+    Result := new TSelector()
+    var any := False
+    while True do
+      if self.AtText('*') then
+        self.Step()
+      elif self.AtText('.') then
+        self.Step()
+        var w := self.Word()
+        if w = '' then self.Fail('a name is missing after the `.`')
+        Result.Names.Append(NameId(w))
+      elif self.AtText(':') then
+        self.Step()
+        var w := self.Word()
+        var i := IndexIn(STATE_NAMES, w)
+        if i < 0 then self.Fail('there is no state `' + w + '`')
+        Result.States := Result.States or (1 shl i)
+      elif IsWordChar(self.Peek()) and not any then
+        Result.Kind := NameId(self.Word())
+      else
+        if not any then self.Fail('expected a kind of control or a .name, and here is `' + self.Peek() + '`')
+        return
+      any := True
+
+  func Selectors(): array of TSelector
+    while True do
+      self.SkipSpace()
+      var s := self.Selector()
+      self.SkipSpace()
+      if (not self.AtText(',')) and (not self.AtText('{')) then
+        var inner := self.Selector()
+        inner.Around := s
+        s := inner
+        self.SkipSpace()
+      Result.Append(s)
+      if self.AtText('{') then return
+      if not self.AtText(',') then self.Fail('a selector is a control, or one in another: more is not possible')
+      self.Step()
+
+  // prop: value; .. up to the } or the end
+  func Values(): array of TRawValue
+    while (not self.Done()) and (not self.AtText('}')) do
+      var v: TRawValue
+      v.source := self.Source()
+      v.prop   := self.Word()
+      if v.prop = '' then self.Fail('expected a property, and here is `' + self.Peek() + '`')
+      self.Expect(':')
+      self.SkipSpace()
+      v.text := self.UpTo(';', '}')
+      Result.Append(v)
+      self.SkipSpace()
+      if self.AtText(';') then self.Step()
+
+func ReadCondition(r: TReader): TCondition
+  r.SkipSpace()
+  if r.Word() != 'window' then r.Fail('@when knows window.width and window.height')
+  r.Expect('.')
+  var w := r.Word()
+  if (w != 'width') and (w != 'height') then r.Fail('@when knows window.width and window.height')
+  Result.wide := w = 'width'
+  r.SkipSpace()
+  if r.AtText('>') then Result.op := 2
+  elif not r.AtText('<') then r.Fail('expected `<` or `>`')
+  r.Step()
+  if r.AtText('=') then
+    Result.op += 1
+    r.Step()
+  r.SkipSpace()
+  Result.size := StrToFloat(r.Word(), -1)
+  if Result.size < 0 then r.Fail('expected a number')
+
+func ReadRules(r: TReader; theme: TTheme; ref rules: array of TRawRule; condition: Int)
+  while not r.Done() do
+    if r.AtText('}') then
+      if condition >= 0 then return
+      r.Fail('there is nothing to close here')
+    if r.AtText('$') then
+      var source := r.Source()
+      r.Step()
+      var name := r.Word()
+      if condition >= 0 then r.Fail('a variable can not depend on @when')
+      r.Expect(':')
+      r.SkipSpace()
+      theme.Vars.Add(name, r.UpTo(';', '}'))
+      theme.VarSources.Add(name, source)
+      r.Expect(';')
+    elif r.AtText('@') then
+      r.Step()
+      var w := r.Word()
+      if w != 'when' then r.Fail('there is no `@' + w + '`, only `@when`')
+      if condition >= 0 then r.Fail('an @when in another one')
+      theme.Conditions.Append(ReadCondition(r))
+      r.Expect('{')
+      ReadRules(r, theme, rules, theme.Conditions.High())
+      r.Expect('}')
+    else
+      var rule := new TRawRule()
+      rule.condition := condition
+      rule.selectors := r.Selectors()
+      r.Expect('{')
+      rule.values := r.Values()
+      r.Expect('}')
+      rules.Append(rule)
+
+// -- values ---------------------------------------------------------------------
+
+func HexDigit(c: Char): Int
+  if c in ['0'..'9'] then return Ord(c) - 48
+  if c in ['a'..'f'] then return Ord(c) - 87
+  if c in ['A'..'F'] then return Ord(c) - 55
+  return -1
+
+func StyleFail(source, what: String)
+  raise new EStyleError(source + ': ' + what)
+
+// splits at the spaces, or at the commas, that are not in brackets or quotes
+func Parts(s: String; comma: Bool): array of String
+  var depth := 0
+  var quote := False
+  var part  := ''
+  for(var i := 0; i < s.Len(); i += 1) do
+    var c := s[i]
+    if c in ["'"] then quote := not quote
+    if c in ['('] then depth += 1
+    if c in [')'] then depth -= 1
+    if (depth = 0) and (not quote) and (if(comma) (c in [',']) else IsSpace(c)) then
+      if Trimmed(part) != '' then Result.Append(Trimmed(part))
+      part := ''
+    else
+      part += c
+  if Trimmed(part) != '' then Result.Append(Trimmed(part))
+
+// puts in what the variables stand for
+// With names a word that is a variable stands for it too, without the $
+func Expand(theme: TTheme; s, source: String; names: Bool; depth: Int = 0): String
+  if depth > 20 then StyleFail(source, 'a variable that needs itself')
+  var i := 0
+  while i < s.Len() do
+    if names and ((s[i] in ['#']) or IsWordChar(s[i])) then
+      var start := i
+      i += 1
+      while (i < s.Len()) and IsWordChar(s[i]) do i += 1
+      var word := s[start..i]
+      var value: String
+      if theme.Vars.TryGetValue(word, value) then Result += Expand(theme, value, source, True, depth + 1)
+      else                                        Result += word
+    elif not (s[i] in ['$']) then
+      Result += s[i]
+      i += 1
+    else
+      var start := i + 1
+      i += 1
+      while (i < s.Len()) and IsWordChar(s[i]) do i += 1
+      var name := s[start..i]
+      var value: String
+      if not theme.Vars.TryGetValue(name, value) then StyleFail(source, 'there is no variable `$$' + name + '`')
+      Result += Expand(theme, value, source, names, depth + 1)
+
+func IsColorWord(s: String): Bool
+  if s = '' then return False
+  if s[0] in ['#'] then return True
+  for var name in ['none', 'transparent', 'white', 'black', 'mix(', 'fade(', 'lighten(', 'darken('] do
+    if s.Len() >= name.Len() then
+      if (s[0..name.Len()] = name) and ((s.Len() = name.Len()) or (name[name.High()] in ['('])) then return True
+  return False
+
+func ReadShare(s, source: String): Double
+  var n := s
+  var part := 1.0
+  if (n.Len() > 0) and (n[n.High()] in ['%']) then
+    n := n[0..n.High()]
+    part := 0.01
+  Result := StrToFloat(n, -1e9)
+  if Result = -1e9 then StyleFail(source, 'expected a number or a percentage, and here is `' + s + '`')
+  Result *= part
+
+func ReadPlainColor(s, source: String): TColor
+  if s = '' then StyleFail(source, 'a colour is missing')
+  if (s = 'none') or (s = 'transparent') then return NO_COLOR
+  if s = 'white' then return $FFFFFF
+  if s = 'black' then return $000000
+  if s[0] in ['#'] then
+    var d: array of Int
+    for(var i := 1; i < s.Len(); i += 1) do
+      if HexDigit(s[i]) < 0 then StyleFail(source, '`' + s + '` is no colour')
+      d.Append(HexDigit(s[i]))
+    if (d.Len() = 3) or (d.Len() = 4) then
+      Result := RGB(d[0] * 17, d[1] * 17, d[2] * 17)
+      if d.Len() = 4 then Result := Fade(Result, Double(d[3]) / 15)
+      return
+    if (d.Len() = 6) or (d.Len() = 8) then
+      Result := RGB(d[0] * 16 + d[1], d[2] * 16 + d[3], d[4] * 16 + d[5])
+      if d.Len() = 8 then Result := Fade(Result, Double(d[6] * 16 + d[7]) / 255)
+      return
+    StyleFail(source, '`' + s + '` is no colour: it has 3, 4, 6 or 8 digits')
+  var open := 0
+  while (open < s.Len()) and ((not (s[open] in ['(']))) do open += 1
+  if (open = s.Len()) or ((not (s[s.High()] in [')']))) then StyleFail(source, '`' + s + '` is no colour')
+  var f := s[0..open]
+  var a := Parts(s[open + 1..s.High()], True)
+  if a.Len() < 2 then StyleFail(source, '`' + f + '` wants a colour and more')
+  var c := ReadPlainColor(a[0], source)
+  switch f of
+    case 'mix':
+      if a.Len() != 3 then StyleFail(source, 'mix wants two colours, and how much of the second')
+      return Mix(c, ReadPlainColor(a[1], source), ReadShare(a[2], source))
+    case 'fade':    return Fade(c, ReadShare(a[1], source))
+    case 'lighten': return Mix(c, $FFFFFF, ReadShare(a[1], source))
+    case 'darken':  return Mix(c, $000000, ReadShare(a[1], source))
+  StyleFail(source, 'there is no function `' + f + '`')
+
+func ReadColor(theme: TTheme; s, source: String): TColor
+  return ReadPlainColor(Trimmed(Expand(theme, s, source, True)), source)
+
+func ReadNumber(s, source: String): Double
+  var n := s
+  for var tail in ['px', 'ms'] do
+    if n.Len() > 2 then
+      if n[n.Len() - 2..n.Len()] = tail then n := n[0..n.Len() - 2]
+  Result := StrToFloat(n, -1e9)
+  if Result = -1e9 then StyleFail(source, 'expected a number, and here is `' + s + '`')
+
+func ReadValue(theme: TTheme; raw: TRawValue): TStyleValue
+  var source := raw.source
+  var prop := IndexIn(PROP_NAMES, raw.prop)
+  if prop < 0 then StyleFail(source, 'there is no property `' + raw.prop + '`')
+  var v := new TStyleValue()
+  v.Prop   := EProp(UInt8(prop))
+  v.Source := source
+  v.Written := raw.text
+  v.Text   := Expand(theme, raw.text, source, (v.Prop = EProp.Shadow) or (v.Prop = EProp.Outline) or ((prop >= Ord(EProp.Back)) and (prop <= Ord(EProp.BorderLeft))))
+  v.Paint  := NO_COLOR
+  var p := Parts(v.Text, False)
+  if p.Len() = 0 then StyleFail(source, '`' + raw.prop + '` has no value')
+  var most := 1
+
+  switch v.Prop of
+    case EProp.Width, EProp.Height, EProp.MinWidth, EProp.MaxWidth, EProp.MinHeight, EProp.MaxHeight:
+      v.Nums.Append(if((p[0] = 'auto') or (p[0] = 'none')) NO_SIZE else ReadNumber(p[0], source))
+    case EProp.Pad:
+      most := 4
+      for var s in p do v.Nums.Append(ReadNumber(s, source))
+      if p.Len() = 1 then v.Nums.Append(v.Nums[0])
+      if p.Len() < 3 then v.Nums.Append(v.Nums[0])
+      if p.Len() < 4 then v.Nums.Append(v.Nums[1])
+    case EProp.Gap, EProp.Radius, EProp.LineHeight:
+      v.Nums.Append(ReadNumber(p[0], source))
+    case EProp.Opacity:
+      v.Nums.Append(Min(1.0, Max(0.0, ReadShare(p[0], source))))
+    case EProp.Align:
+      var i := IndexIn(['', 'start', 'center', 'end', 'stretch'], p[0])
+      if i < 1 then StyleFail(source, 'align is start, center, end or stretch')
+      v.Nums.Append(Double(i))
+    case EProp.Back, EProp.Color:
+      v.Paint := ReadPlainColor(p[0], source)
+    case EProp.Border, EProp.BorderTop, EProp.BorderRight, EProp.BorderBottom, EProp.BorderLeft, EProp.Outline:
+      most := 2
+      var w := 1.0
+      for var s in p do
+        if IsColorWord(s) then v.Paint := ReadPlainColor(s, source)
+        else                   w := ReadNumber(s, source)
+      v.Nums.Append(if(p[0] = 'none') 0.0 else w)
+    case EProp.Shadow:
+      most := 3
+      for var s in p do
+        if IsColorWord(s) then v.Paint := ReadPlainColor(s, source)
+        else                   v.Nums.Append(ReadNumber(s, source))
+      if v.Nums.Len() = 1 then v.Nums := [0.0, v.Nums[0]]
+      if v.Nums.Len() = 0 then v.Nums := [0.0, 0.0]
+    case EProp.Font:
+      most := 9
+      v.Nums := [0.0, 0.0]
+      v.Text := ''
+      var n := 0
+      for var s in p do
+        if s[0] in ['0'..'9'] then
+          if n > 1 then StyleFail(source, 'a font has a name, a size and a weight')
+          v.Nums[n] := ReadNumber(s, source)
+          n += 1
+        else
+          if s[0] in ["'"] then s := s[1..Max(1, s.High())]
+          v.Text += (if(v.Text = '') '' else ' ') + s
+    case EProp.Bold, EProp.Italic, EProp.Underline, EProp.Strike, EProp.Wrap:
+      if IndexIn(['true', 'false'], p[0]) < 0 then StyleFail(source, '`' + raw.prop + '` is true or false')
+      v.Nums.Append(if(p[0] = 'true') 1.0 else 0.0)
+    case EProp.Cursor:
+      v.Text := p[0]
+      if IndexIn(['arrow', 'pointer', 'text', 'cross', 'move', 'wait', 'resize-x', 'resize-y'], v.Text) < 0 then
+        StyleFail(source, 'there is no cursor `' + v.Text + '`')
+    case EProp.Move:
+      most := 2
+      for var s in p do v.Nums.Append(ReadNumber(s, source))
+      if v.Nums.Len() = 1 then v.Nums.Append(0.0)
+    case EProp.Transition: // back 120ms, opacity 80ms
+      most := 99
+      for var one in Parts(v.Text, True) do
+        var w := Parts(one, False)
+        if (one = 'none') then continue
+        var which := -1
+        if w.Len() = 2 then
+          which := IndexIn(PROP_NAMES, w[0])
+          if IndexIn(['back', 'color', 'border', 'opacity', 'move', 'radius', 'shadow'], w[0]) < 0 then
+            StyleFail(source, '`' + w[0] + '` can not change slowly')
+        v.Props.Append(which)
+        v.Nums.Append(ReadNumber(w[w.High()], source))
+  if p.Len() > most then StyleFail(source, '`' + raw.prop + '` has too many values')
+  return v
+
+func LoadSources(theme: TTheme; sources: array of TStyleSource)
+  var raw: array of TRawRule
+  for var s in sources do
+    ReadRules(new TReader(s.Name, s.Text), theme, raw, -1)
+  for var r in raw do
+    var values: array of TStyleValue
+    for var v in r.values do values.Append(ReadValue(theme, v))
+    for var s in r.selectors do
+      var rule := new TStyleRule()
+      rule.Selector := s
+      rule.Values   := values
+      rule.When     := r.condition
+      theme.Rules.Append(rule)
+      if s.Around != nil then theme.Arounds.Append(s.Around)
+
+func StyleValues(theme: TTheme; text, source: String): array of TStyleValue
+  var r := new TReader(source, text)
+  for var v in r.Values() do Result.Append(ReadValue(theme, v))
+  if not r.Done() then r.Fail('there is nothing to close here')
+
+// from nothing to a colour it is that colour which comes in, and not black
+func Blend(a, b: TColor; p: Double): TColor
+  if Opacity(a) = 0 then return Fade(b, p)
+  if Opacity(b) = 0 then return Fade(a, 1 - p)
+  return Mix(a, b, p)
+
+func Between(a, b: TLook; parts: array of Double): TLook
+  Result := b.Copy()
+  var p := parts[Ord(EProp.Back)]
+  if p < 1 then Result.Back := Blend(a.Back, b.Back, p)
+  p := parts[Ord(EProp.Color)]
+  if p < 1 then Result.Color := Blend(a.Color, b.Color, p)
+  p := parts[Ord(EProp.Border)]
+  if p < 1 then
+    for(var i := 0; i < 4; i += 1) do Result.EdgeColor[i] := Blend(a.EdgeColor[i], b.EdgeColor[i], p)
+  p := parts[Ord(EProp.Opacity)]
+  if p < 1 then Result.Opacity := a.Opacity + (b.Opacity - a.Opacity) * p
+  p := parts[Ord(EProp.Radius)]
+  if p < 1 then Result.Radius := a.Radius + (b.Radius - a.Radius) * p
+  p := parts[Ord(EProp.Move)]
+  if p < 1 then
+    Result.MoveX := a.MoveX + (b.MoveX - a.MoveX) * p
+    Result.MoveY := a.MoveY + (b.MoveY - a.MoveY) * p
+  p := parts[Ord(EProp.Shadow)]
+  if p < 1 then
+    Result.ShadowY     := a.ShadowY + (b.ShadowY - a.ShadowY) * p
+    Result.ShadowBlur  := a.ShadowBlur + (b.ShadowBlur - a.ShadowBlur) * p
+    Result.ShadowColor := Blend(a.ShadowColor, b.ShadowColor, p)
+
+// -- the themes -----------------------------------------------------------------
+
+func DarkTheme(): TStyleSource
+  return new TStyleSource('dark', '
+$$bg: #1E1F22;  $$panel: #2B2D31;  $$text: #E3E5E8;  $$muted: #9BA1A9;
+$$control: #3A3D44;  $$line: #3F4249;  $$field: #1A1B1E;
+$$accent: #4C8DFF;  $$danger: #FF6B66;  $$shade: #00000060;
+')
+
+func LightTheme(): TStyleSource
+  return new TStyleSource('light', '
+$$bg: #F3F4F6;  $$panel: #FFFFFF;  $$text: #1F2328;  $$muted: #646C76;
+$$control: #FFFFFF;  $$line: #D3D7DD;  $$field: #FFFFFF;
+$$accent: #2F6FEB;  $$danger: #D1242F;  $$shade: #1F232818;
+')
+
+// What all themes have in common. The colours are variables, so a theme can be
+// a few lines that set them
+func BaseTheme(): TStyleSource
+  return new TStyleSource('base', '
+window   { back: bg; color: text; font: system 13; pad: 20; gap: 14; }
+
+row      { gap: 8; align: center; }
+column   { gap: 12; align: stretch; }
+grid     { gap: 10; align: center; }
+wrap     { gap: 8; }
+
+.title   { font: 20 700; }
+.heading { font: 14 600; }
+.muted, .hint { color: muted; }
+.hint    { font: 12; }
+.error   { color: danger; }
+
+group        { back: panel; border: 1 line; radius: 10; pad: 16 18; gap: 12; align: stretch; shadow: 1 4 shade; }
+group-title  { font: 14 600; }
+line         { height: 1; back: line; }
+
+button          { pad: 6 14; radius: 6; back: control; border: 1 mix(control, text, 14%); align: center;
+                  min-height: 30; transition: back 100ms, border 100ms; wrap: false; }
+button:hover    { back: mix(control, text, 8%); }
+button:active   { back: mix(control, text, 16%); }
+button.primary  { back: accent; color: white; border: 1 accent; font: 13 600; }
+button.primary:hover  { back: mix(accent, white, 12%); border: 1 mix(accent, white, 12%); }
+button.primary:active { back: mix(accent, black, 12%); border: 1 mix(accent, black, 12%); }
+button.danger   { color: danger; }
+button.plain    { back: none; border: 1 transparent; }
+button.plain:hover  { back: fade(text, 8%); }
+button.plain:active { back: fade(text, 14%); }
+button:focus, check:focus, slider:focus { outline: 2 accent; }
+
+check             { gap: 9; radius: 4; min-height: 22; }
+check-box         { width: 18; height: 18; radius: 5; back: field; border: 1 mix(line, text, 30%); color: white;
+                    transition: 100ms; }
+check:hover check-box { border: 1 accent; }
+check-box:checked { back: accent; border: 1 accent; }
+check:hover check-box:checked { back: mix(accent, white, 12%); }
+
+slider            { min-width: 120; height: 22; radius: 6; }
+slider-track      { height: 4; radius: 2; back: mix(line, text, 15%); }
+slider-fill       { height: 4; radius: 2; back: accent; }
+slider-thumb      { width: 16; height: 16; radius: 8; back: white; border: 1 fade(black, 20%); shadow: 1 3 fade(black, 35%);
+                    transition: 100ms; }
+slider:hover slider-thumb  { shadow: 0 5 fade(accent, 70%); }
+slider:active slider-thumb { shadow: 0 7 accent; }
+
+scrollbar-thumb        { width: 6; radius: 3; back: fade(text, 25%); }
+scrollbar-thumb:hover  { back: fade(text, 40%); }
+scrollbar-thumb:active { back: fade(text, 55%); }
+
+button:disabled, check:disabled, slider:disabled, text:disabled { opacity: 0.45; }
+')
+
+initialization
+  _nameIds := new TIdTable()

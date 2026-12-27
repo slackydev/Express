@@ -5050,6 +5050,7 @@ begin
     if (Waiting.FinalFieldCount = 0) and not Waiting.IsForwardShell then
       ctx.ResolveToFinalType(XType(Waiting));
   end;
+  ctx.CompleteMethods();
 
   // an inner alias of the class itself (TSelfType = TDict<K,V>) could not
   // be resolved before the class existed: now it can
@@ -6502,6 +6503,7 @@ begin
   // this variable will be pushed to a list for late resolution.
   methodVar := TXprVar.Create(method, 0);
   method.IsForward := IsForwardDecl;
+  ctx.NoteMethod(method);
   i := ctx.RegMethod(Name, methodVar, FDocPos);
   if ctx.IsInsideFunction() and (SelfType = nil) and (ctx.Generating = 0) and (ctx.DetachedCompile = 0) then
     ctx.NoteNested(i);
@@ -6685,6 +6687,10 @@ begin
   ctx.PushCurrentMethod(Self.MethodVar.VarType);
   CreationCTX := ctx.GetMiniContext();
   ctx.SetMiniContext(MiniCTX);
+  // a class that was declared after the header of this one is there now
+  for i := 0 to High(ArgTypes) do ctx.ResolveToFinalType(ArgTypes[i]);
+  ctx.ResolveToFinalType(RetType);
+  ctx.ResolveToFinalType(FResType);
   SavedTemps := ctx.StatementTemps;
   ctx.StatementTemps := nil;
   SavedNames := ctx.LambdaNames;
@@ -7160,6 +7166,11 @@ var
           Exit(FallbackArg);
         end;
       end;
+
+      // An ordinary type: that one, and not whatever the first call passed. The
+      // lambda of one call uses other variables than that of the next
+      concrete := ctx.GetType(Template.Name);
+      if (concrete <> nil) and (concrete.BaseType <> xtUnknown) then Exit(concrete);
 
       // Not a type param, not a constraint - could be a generic type name
       // used as a self type placeholder (e.g. xtUnknown('TArray') for

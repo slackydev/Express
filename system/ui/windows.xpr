@@ -565,6 +565,8 @@ func GetDoubleClickTime(): UInt32; stdcall
 func MapVirtualKeyW(code, how: UInt32): UInt32; stdcall
 @native('user32.dll::LoadCursorW')
 func LoadCursorW(instance, name: Pointer): Pointer; stdcall
+@native('user32.dll::SetCursor')
+func WinSetCursor(cursor: Pointer): Pointer; stdcall
 @native('user32.dll::GetDC')
 func GetDC(hwnd: Pointer): Pointer; stdcall
 @native('user32.dll::ReleaseDC')
@@ -588,6 +590,7 @@ const WM_SYSKEYDOWN    := $0104
 const WM_SYSKEYUP      := $0105
 const WM_SYSCOMMAND    := $0112
 const WM_TIMER         := $0113
+const WM_SETCURSOR     := $0020
 const WM_MOUSEMOVE     := $0200
 const WM_LBUTTONDOWN   := $0201
 const WM_LBUTTONUP     := $0202
@@ -682,10 +685,14 @@ func KeyName(vk: Int): String
     return Lowercase(String(u))
   return 'Key' + vk.ToStr()
 
+const CURSORS: array of String = ['arrow', 'pointer', 'text', 'cross', 'move', 'wait', 'resize-x', 'resize-y']
+const CURSOR_IDS: array of Int = [32512, 32649, 32513, 32515, 32646, 32514, 32644, 32645]
+
 type TWin32Window = class(TNativeWindow)
   var hwnd: Pointer
   var owner: TWindowOwner
   var target: Pointer
+  var cursor: Pointer
   var surface: TDirect2D
   var tracked: Bool               // WM_MOUSELEAVE will come
   var held: Int                   // the buttons that are down
@@ -757,6 +764,13 @@ type TWin32Window = class(TNativeWindow)
   func SetTitle(s: String)
     var u: UnicodeString := s + Chr(0)
     SetWindowTextW(self.hwnd, Pointer(u))
+
+  @override
+  func SetCursor(name: String)
+    ref CURSORS, CURSOR_IDS
+    for(var i := 0; i < 8; i += 1) do
+      if CURSORS[i] = name then self.cursor := LoadCursorW(nil, Pointer(CURSOR_IDS[i]))
+    if self.tracked then WinSetCursor(self.cursor) // the mouse is in it
 
   @override
   func Close()
@@ -893,6 +907,9 @@ type TWin32Window = class(TNativeWindow)
       case WM_TIMER: Step()
       case WM_SYSCOMMAND: // Alt alone would stop everything for a menu that is not there
         return ((wp and $FFF0) = $F100) and (lp = 0)
+      case WM_SETCURSOR:
+        if ((lp and $FFFF) != 1) or (self.cursor = nil) then return False // at the frame it is the system's
+        WinSetCursor(self.cursor)
       case WM_MOUSEMOVE: self.Mouse(EEvent.MouseMove, EButton.None, lp)
       case WM_MOUSELEAVE:
         self.tracked := False

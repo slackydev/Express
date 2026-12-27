@@ -69,6 +69,10 @@ type
       self.FNow := last
       self.SetClip()
 
+    // How many Saves wait for their Restore
+    property Depth(): Int
+      return self.FSaved.Len()
+
     // As Save, and what is drawn until Restore is see-through as a whole
     func Layer(opacity: Double)
       self.Save()

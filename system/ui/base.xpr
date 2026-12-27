@@ -18,7 +18,7 @@ type
   TRect = record
     x, y, w, h: Double
 
-  EEvent = enum(MouseMove, MouseDown, MouseUp, MouseLeave, Wheel, KeyDown, KeyUp, Text, Focus, Blur, Resize)
+  EEvent = enum(MouseMove, MouseDown, MouseUp, MouseLeave, Wheel, KeyDown, KeyUp, Text, Focus, Blur, Resize, Click)
   EButton = enum(None, Left, Middle, Right, Back, Forward)
 
 const NO_COLOR: UInt32 := $FF000000
@@ -149,6 +149,10 @@ type
       pass
     @virtual
     func SetTitle(s: String)
+      pass
+    // arrow, pointer, text, cross, move, wait, resize-x, resize-y
+    @virtual
+    func SetCursor(name: String)
       pass
     // has the owner paint this area, in pixels, before it returns
     @virtual

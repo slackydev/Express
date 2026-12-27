@@ -71,6 +71,10 @@ func XPending(d: Pointer): Int32; cdecl
 func XNextEvent(d, event: Pointer): Int32; cdecl
 @native('libX11.so.6::XFilterEvent')
 func XFilterEvent(event: Pointer; w: Int): Int32; cdecl
+@native('libX11.so.6::XCreateFontCursor')
+func XCreateFontCursor(d: Pointer; shape: UInt32): PtrUInt; cdecl
+@native('libX11.so.6::XDefineCursor')
+func XDefineCursor(d: Pointer; w, cursor: PtrUInt): Int32; cdecl
 @native('libX11.so.6::XFlush')
 func XFlush(d: Pointer): Int32; cdecl
 @native('libX11.so.6::XConnectionNumber')
@@ -468,6 +472,10 @@ func DisplayScale(): Double
   var dpi := StrToFloat(digits, 96.0)
   if (dpi >= 48) and (dpi <= 960) then Result := dpi / 96
 
+const CURSORS: array of String = ['arrow', 'pointer', 'text', 'cross', 'move', 'wait', 'resize-x', 'resize-y']
+const CURSOR_SHAPES: array of Int = [68, 60, 152, 34, 52, 150, 108, 116] // of X11/cursorfont.h
+var _cursors: array[0..7] of PtrUInt // made when they are first used, for this display
+
 type TXWindow = class(TNativeWindow)
   var owner: TWindowOwner
   var id: Int
@@ -518,6 +526,15 @@ type TXWindow = class(TNativeWindow)
     XStoreName(_display, self.id, Pointer(s))
     XChangeProperty(_display, self.id, _netName, _utf8, 8, 0, Pointer(s), Int32(s.Len()))
     XFlush(_display)
+
+  @override
+  func SetCursor(name: String)
+    ref _display, _cursors, CURSORS, CURSOR_SHAPES
+    for(var i := 0; i < 8; i += 1) do
+      if CURSORS[i] = name then
+        if _cursors[i] = 0 then _cursors[i] := XCreateFontCursor(_display, UInt32(CURSOR_SHAPES[i]))
+        XDefineCursor(_display, self.id, _cursors[i])
+        XFlush(_display)
 
   @override
   func Close()
@@ -675,9 +692,10 @@ func Handle(event: Pointer)
 // -- the loop -----------------------------------------------------------------
 
 func NativeOpen()
-  ref _display, _im, _wake, _deleteWindow, _utf8, _netName, _scale
+  ref _display, _im, _wake, _deleteWindow, _utf8, _netName, _scale, _cursors
   if _wake < 0 then _wake := eventfd(0, $80800) // not blocking, closed by exec
   _display := XOpenDisplay(nil)
+  for(var i := 0; i < 8; i += 1) do _cursors[i] := 0
   if _display = nil then raise new Exception('There is no display to open a window on')
   _deleteWindow := Atom('WM_DELETE_WINDOW')
   _utf8         := Atom('UTF8_STRING')

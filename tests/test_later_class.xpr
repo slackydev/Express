@@ -1,0 +1,58 @@
+// A method can take, return and use a class that is declared after its own
+type
+  TNode = class
+    var tree: Pointer
+    func Tree(): TTree
+      return TTree(self.tree)
+    @virtual
+    func Join(t: TTree): TTree
+      var own := t
+      self.tree := Pointer(own)
+      own.Take(self)
+      return own
+    func Count(): Int
+      var t: TTree := self.Tree()
+      return t.nodes.Len() + self.Tree().nodes.Len()
+    func All(list: array of TTree): Int
+      for var t in list do Result += t.nodes.Len()
+
+  TLeaf = class(TNode)
+    @override
+    func Join(t: TTree): TTree
+      t.leaves += 1
+      return inherited(t)
+
+  TTree = class
+    var nodes: array of TNode
+    var leaves: Int
+    func Take(n: TNode)
+      self.nodes.Append(n)
+
+var t := new TTree()
+var n: TNode := new TLeaf()
+var first := new TNode()
+first.Join(t)
+var same := n.Join(t)
+if (n.Count() != 4) or (t.leaves != 1) or (Pointer(same) != Pointer(t)) or (n.All([t, t]) != 4) then
+  raise new Exception('a class that comes later')
+print 'test_later_class done'
+
+// Two lambdas that use other variables, given to one generic method
+type TJob = lambda()
+type THasJob = class
+  var job: TJob
+
+func T.Does<T>(f: TJob): T
+  self.job := f
+  return self
+
+func TwoLambdas(): Int
+  var n := 5
+  var h := new THasJob()
+  h.Does(lambda()
+    Result += n)
+  h.job()
+  h.Does(lambda()
+    Result += 1).job()
+
+if TwoLambdas() != 6 then raise new Exception('two lambdas')

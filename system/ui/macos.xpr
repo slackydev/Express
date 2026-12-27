@@ -486,11 +486,16 @@ func KeyName(code: Int): String
     case 57: return 'Caps_Lock'
   return ''
 
+const CURSORS: array of String = ['arrow', 'pointer', 'text', 'cross', 'move', 'wait', 'resize-x', 'resize-y']
+const CURSOR_NAMES: array of String = ['arrowCursor', 'pointingHandCursor', 'IBeamCursor', 'crosshairCursor', 'closedHandCursor',
+  'arrowCursor', 'resizeLeftRightCursor', 'resizeUpDownCursor'] // there is none for waiting
+
 type TCocoaWindow = class(TNativeWindow)
   var win, view: Pointer
   var timer: Pointer
   var owner: TWindowOwner
   var shown: Bool
+  var cursor: Pointer             // lives as long as the program
 
   @override
   func Paint(x, y, w, h: Double)
@@ -522,6 +527,15 @@ type TCocoaWindow = class(TNativeWindow)
     self.shown := True
     MsgP(self.win, Sel('makeKeyAndOrderFront:'), nil)
     MsgI(_app, Sel('activateIgnoringOtherApps:'), 1)
+
+  @override
+  func SetCursor(name: String)
+    ref CURSORS, CURSOR_NAMES
+    var pool := PoolPush()
+    for(var i := 0; i < CURSORS.Len(); i += 1) do
+      if CURSORS[i] = name then self.cursor := Msg(ClassOf('NSCursor'), Sel(CURSOR_NAMES[i]))
+    if self.cursor != nil then Msg(self.cursor, Sel('set'))
+    PoolPop(pool)
 
   @override
   func SetTitle(s: String)
@@ -669,7 +683,10 @@ func OnMouseUp(o, sel, event: Pointer); cdecl
 
 func OnMouseMove(o, sel, event: Pointer); cdecl
   var n := WindowOf(o)
-  if n != nil then n.Mouse(EEvent.MouseMove, event)
+  if n = nil then return
+  n.Mouse(EEvent.MouseMove, event)
+  // AppKit goes back to the arrow by itself now and then
+  if n.cursor != nil then Msg(n.cursor, Sel('set'))
 
 func OnMouseExit(o, sel, event: Pointer); cdecl
   var n := WindowOf(o)

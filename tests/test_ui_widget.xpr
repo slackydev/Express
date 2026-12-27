@@ -1,0 +1,399 @@
+// Controls, layout and themes. Nothing here needs a screen: windows are painted
+// into images, and the mouse, the keyboard and the clock are made up
+import 'system/ui.xpr' as *
+
+var wt_failed := 0
+func wt_check(ok: Bool; what: String)
+  ref wt_failed
+  if ok then
+    print 'passed:', what
+  else
+    wt_failed += 1
+    print 'FAILED:', what
+
+func wt_error(what, needs: String; job: TUIJob)
+  var got := 'no error'
+  try
+    job()
+  except on e: Exception do
+    got := e.Message
+  var found := False
+  for(var i := 0; i + needs.Len() <= got.Len(); i += 1) do
+    if got[i..i + needs.Len()] = needs then found := True
+  if not found then print '  it said:', got
+  wt_check(found, what)
+
+func wt_near(a, b: Double): Bool
+  return Abs(a - b) < 0.01
+
+// -- themes ---------------------------------------------------------------------
+
+func wt_theme(s: String): TTheme
+  return new TTheme([new TStyleSource('t', s)])
+
+func wt_themes()
+  wt_error('a colour that is not there names the line', 't:2: ', lambda()
+    wt_theme('a { gap: 1; }' + Chr(10) + 'b { back: nix; }'))
+  wt_error('a property that is not there', 'no property `foo`', lambda()
+    wt_theme('a { foo: 1; }'))
+  wt_error('a state that is not there', 'no state `hver`', lambda()
+    wt_theme('a:hver { gap: 1; }'))
+  wt_error('a } that is missing', 'expected `}`', lambda()
+    wt_theme('a { gap: 1;'))
+  wt_error('a ; that is missing', 'a `;` is missing', lambda()
+    wt_theme('a { gap: 1 radius: 2; }'))
+  wt_error('a variable that needs itself', 'needs itself', lambda()
+    wt_theme('$$x: $$y; $$y: $$x; a { gap: $$x; }'))
+  wt_error('three in each other', 'more is not possible', lambda()
+    wt_theme('a b c { gap: 1; }'))
+
+  var t := wt_theme('$$base: #336699; a { back: $$base; border: 2 fade(base, 50%); } /* no */ // no' + Chr(10) +
+                    'a, b { pad: 1 2 3 4; } $$base: #000000;')
+  var a := t.Look(new TWidget('a'), nil, [])
+  wt_check(a.Back = $000000, 'a later value of a variable counts for the rules before it too')
+  wt_check(t.Color('#369') = $336699, '#369 is short for #336699')
+  wt_check(t.Color('mix(white, black, 50%)') = $808080, 'mix')
+  wt_check((a.PadTop = 1) and (a.PadRight = 2) and (a.PadBottom = 3) and (a.PadLeft = 4), 'pad with four numbers')
+  wt_check((a.Edge[2] = 2) and wt_near(Opacity(a.EdgeColor[2]), 0.5), 'border')
+
+  t := wt_theme('a { gap: 1; } .big { gap: 2; } a { radius: 3; } .big:hover { gap: 4; } b a { gap: 9; }')
+  var w := new TWidget('a').Style('big')
+  wt_check((t.Look(w, nil, []).Gap = 2) and (t.Look(w, nil, []).Radius = 3), 'rules add up, and the later one wins')
+  wt_check(Pointer(t.Look(w, nil, [])) = Pointer(t.Look(new TWidget('a').Style('big'), nil, [])), 'the same look is one object')
+  var b := new TWidget('b')
+  b.Add(w)
+  wt_check(t.Look(w, nil, []).Gap = 9, 'one control in another')
+
+// -- layout -----------------------------------------------------------------------
+
+func wt_box(w, h: Double): TWidget
+  return new TWidget('box').Css('width: ' + w.ToStr() + '; height: ' + h.ToStr())
+
+func wt_at(w: TWidget; x, y, width, height: Double): Bool
+  var p := w.Origin
+  Result := wt_near(p.x, x) and wt_near(p.y, y) and wt_near(w.Width, width) and wt_near(w.Height, height)
+  if not Result then print '  it is at', p.x, p.y, w.Width, w.Height
+
+func wt_layout()
+  var win := Window('Layout', 400, 300)
+  AddTheme('test', 'window { pad: 10; } row, column, grid, wrap { gap: 10; }')
+  var a := wt_box(50, 20)
+  var b := wt_box(30, 40)
+  var c := new TWidget('box').Grow().Css('height: 10')
+  var d := new TWidget('box').Grow(3).Css('height: 10')
+  win.Content(Row([a, b, c, d]).Css('height: 100'))
+  win.Render(1)
+  // the content has all of the window
+  wt_check(wt_at(a, 10, 140, 50, 20) and wt_at(b, 70, 130, 30, 40), 'a row puts them next to each other, centered')
+  wt_check(wt_at(c, 110, 145, 67.5, 10) and wt_at(d, 187.5, 145, 202.5, 10), 'and shares out what is left')
+  a.Visible := False
+  win.Render(1)
+  wt_check(wt_at(b, 10, 130, 30, 40), 'one that is hidden takes no room')
+  a.Visible := True
+
+  var e := wt_box(50, 20)
+  var f := new TWidget('box').Grow()
+  var g := new TWidget('box').Css('height: 30; max-width: 100')
+  g.Fill := True
+  win.Content(Column([e, f, g]))
+  win.Render(1)
+  wt_check(wt_at(e, 10, 10, 50, 20) and wt_at(f, 10, 40, 380, 210) and wt_at(g, 10, 260, 100, 30), 'a column')
+
+  var cells: array of TWidget
+  for(var i := 0; i < 5; i += 1) do cells.Append(wt_box(40 + i * 10, 20))
+  cells[1].GrowBy := 1
+  win.Content(Grid(2, cells).Css('align: start'))
+  win.Render(1)
+  wt_check(wt_at(cells[0], 10, 10, 40, 20) and wt_at(cells[1], 100, 10, 50, 20) and wt_at(cells[4], 10, 70, 80, 20), 'a grid')
+
+  cells := []
+  for(var i := 0; i < 5; i += 1) do cells.Append(wt_box(100, 20))
+  win.Content(Wrap(cells))
+  win.Render(1)
+  wt_check(wt_at(cells[2], 230, 10, 100, 20) and wt_at(cells[3], 10, 40, 100, 20), 'wrap')
+
+  // text
+  var t := Text('one two three four five six seven')
+  win.Content(Row([t, wt_box(300, 10)]))
+  win.Render(1)
+  wt_check((t.Height >= 2 * t.LineHeight) and (t.Width <= 70), 'text goes on in the next line')
+  t.Text := 'one'
+  win.Render(1)
+  wt_check(t.Height = t.LineHeight, 'and has one line again')
+  wt_check(Elide(t, 'a rather long line', 60)[0..1] = 'a', 'elide')
+  wt_check(BreakLines(t, 'a' + Chr(10) + Chr(10) + 'b', 100).Len() = 3, 'lines of their own')
+  wt_check(BreakLines(t, 'ééééééééééééééééééé', 30)[0].Len() % 2 = 0, 'no character is cut in half')
+
+  // scrolling
+  cells := []
+  for(var i := 0; i < 20; i += 1) do cells.Append(Button('Button ' + i.ToStr()))
+  var s := Scroll(Column(cells))
+  win.Content(s)
+  win.Render(1)
+  wt_check((s.ExtentY > 600) and (s.ScrollY = 0), 'a scroll knows how large its content is')
+  win.MouseTo(100, 100)
+  win.Wheel(-2)
+  wt_check(s.ScrollY = 120, 'the wheel scrolls it')
+  win.Wheel(100)
+  wt_check(s.ScrollY = 0, 'not further than its start')
+  win.Key('Shift+Tab')
+  wt_check(cells[19].Focused and (s.ScrollY > 300), 'Tab brings a control into view')
+  var p := cells[19].Origin
+  wt_check((p.y > 0) and (p.y + cells[19].Height <= 300), 'all of it')
+  win.Key('Tab')
+  wt_check(cells[0].Focused and (s.ScrollY < 10), 'and goes round')
+
+  // the scrollbar
+  win.MouseTo(384, 20)
+  win.Press()
+  win.MouseTo(384, 500)
+  wt_check(wt_near(s.ScrollY, s.ExtentY - 280), 'its bar can be dragged')
+  win.Release()
+
+// -- what the user does -----------------------------------------------------------
+
+type TProbe = class(TWidget)
+  var log: String
+  var take: Bool
+
+  @override
+  func Input(e: TInputEvent)
+    switch e.Kind of
+      case EEvent.MouseDown:  self.log += 'd'
+      case EEvent.MouseUp:    self.log += 'u'
+      case EEvent.MouseLeave: self.log += 'l'
+      case EEvent.Focus:      self.log += 'F'
+      case EEvent.Blur:       self.log += 'B'
+      case EEvent.Click:      self.log += 'c'
+      case EEvent.Text:       self.log += '[' + e.Text + ']'
+    if self.take and (e.Kind != EEvent.Click) then e.Handled := True
+
+func wt_input()
+  var win := Window('Input', 400, 300)
+  var clicks: String
+  var ok := Button('OK').OnClick(lambda()
+    clicks += 'o')
+  var off := Button('Off').Disabled().OnClick(lambda()
+    clicks += 'x')
+  var probe := new TProbe()
+  probe.Css('width: 100; height: 50')
+  var inner := Button('In a row')
+  var row := Row([inner, probe]).OnClick(lambda()
+    clicks += 'r')
+  win.Content(Column([ok, off, row]))
+
+  win.Click(ok)
+  wt_check(clicks = 'o', 'a click')
+  win.Click(off)
+  wt_check(clicks = 'o', 'not on one that is disabled')
+  win.Click(probe)
+  wt_check((clicks = 'or') and (probe.log = 'du'), 'what a control leaves goes to the one around it')
+  probe.take := True
+  win.Click(probe)
+  wt_check((clicks = 'or') and (probe.log = 'dudu'), 'and what it takes does not')
+  win.MouseTo(ok)
+  wt_check(probe.log = 'dudul', 'the mouse left')
+  wt_check(ok.Has(EState.Hover) and not row.Has(EState.Hover), 'hover')
+  win.Press()
+  win.MouseTo(300, 280)
+  wt_check(ok.Has(EState.Active) and ok.Has(EState.Hover), 'a pressed one keeps the mouse')
+  win.Release()
+  wt_check((clicks = 'or') and not ok.Has(EState.Active), 'letting go elsewhere is no click')
+
+  // the keyboard
+  win.Key('Tab')
+  wt_check(inner.Focused and inner.Has(EState.Focus), 'Tab goes to the next that is enabled')
+  win.Key('Shift+Tab')
+  win.Key('Enter')
+  win.Key('Space')
+  wt_check(ok.Focused and (clicks = 'oroo'), 'Enter and Space click')
+  win.Click(ok)
+  wt_check(ok.Focused, 'a click gives it the keyboard')
+  probe.Focusable := True
+  win.Click(probe)
+  win.TypeText('é')
+  win.Click(inner)
+  wt_check(probe.log = 'dudulFdu[é]lB', 'text goes to the one with the keyboard')
+
+  // handlers that change the tree
+  var gone := Button('Remove me')
+  gone.OnClick(lambda()
+    clicks += 'g'
+    gone.Parent.Remove(gone))
+  row.Add(gone)
+  win.Click(gone)
+  win.Render(1)
+  wt_check((row.Kids.Len() = 2) and (gone.Parent = nil) and not gone.Clickable, 'one that removes itself')
+  ok.OnClick(lambda()
+    row.Remove(inner)
+    row.Add(inner))
+  inner.OnClick(lambda()
+    clicks += 'i')
+  win.Click(ok)
+  win.Click(inner)
+  wt_check(clicks[clicks.High()..clicks.Len()] = 'i', 'one that moves keeps its handlers')
+  wt_error('one in itself', 'can not be in itself', lambda()
+    row.Add(row))
+  ok.OnClick(lambda()
+    row.Enabled := False)
+  win.Click(ok)
+  wt_check(inner.Has(EState.Off) and inner.Enabled, 'what is in a disabled one is disabled')
+  row.Enabled := True
+  wt_check(not inner.Has(EState.Off), 'and enabled with it')
+  wt_check((win.Find('nobody') = nil) and (Pointer(win.Find('x')) = nil), 'Find')
+  ok.Named('ok')
+  wt_check(Pointer(win.Find('ok')) = Pointer(ok), 'Find by name')
+
+  // events that no control wanted
+  var left := ''
+  win.OnInput(lambda(e: TInputEvent)
+    if e.Kind = EEvent.KeyDown then left += e.Keys)
+  win.Key('Ctrl+S')
+  wt_check(left = 'Ctrl+S', 'the window gets the keys that nobody took')
+
+// -- controls ----------------------------------------------------------------------
+
+func wt_controls()
+  var win := Window('Controls', 400, 200)
+  var log := ''
+  var check := Check('Check me').OnChange(lambda(yes: Bool)
+    log += if(yes) '+' else '-')
+  var slider := Slider(0, 10, 5).Step(1).OnChange(lambda(x: Double)
+    log += ShortNumber(x))
+  win.Content(Column([check, slider]))
+  win.Click(check)
+  win.Key('Space')
+  wt_check((log = '+-') and not check.Checked, 'a check')
+  check.Checked := True
+  wt_check((log = '+-') and (check.State = 'on'), 'what the program sets is no change by the user')
+
+  log := ''
+  win.Key('Tab')
+  win.Key('Right')
+  win.Key('End')
+  win.Key('Right')
+  win.Key('Down')
+  wt_check((log = '6109') and (slider.Value = 9), 'a slider with the keys')
+  var p := slider.Origin
+  win.MouseTo(p.x + 8, p.y + 11)
+  win.Press()
+  wt_check(slider.Value = 0, 'a press on the track goes there')
+  win.MouseTo(1000, 0)
+  wt_check(slider.Value = 10, 'and it follows the mouse outside of the window')
+  win.Key('Escape')
+  wt_check((slider.Value = 9) and not slider.Has(EState.Active), 'Escape puts it back')
+  win.MouseTo(20, 20)
+  wt_check(slider.Value = 9, 'and lets go of it')
+  win.Release()
+  wt_check((ShortNumber(3) = '3') and (ShortNumber(-0.25) = '-0.25') and (ShortNumber(1.5) = '1.5') and (ShortNumber(2.0004) = '2'), 'numbers')
+
+// -- time --------------------------------------------------------------------------
+
+func wt_time()
+  var win := Window('Time', 200, 100)
+  var button := Button('X')
+  var ticks := 0
+  var once := 0
+  var parts := ''
+  button.Every(100, lambda()
+    ticks += 1)
+  win.Content(Column([button]))
+  button.After(250, lambda()
+    once += 1)
+  for(var i := 0; i < 10; i += 1) do win.Advance(50)
+  wt_check((ticks = 5) and (once = 1), 'timers of a control')
+  button.Animate(100, lambda(part: Double)
+    parts += Round(part * 100).ToStr() + ' ')
+  for(var i := 0; i < 5; i += 1) do win.Advance(40)
+  wt_check(parts = '40 80 100 ', 'Animate')
+
+  AddTheme('test', 'button { back: #000000; transition: back 100ms; } button:hover { back: #FFFFFF; }')
+  win.MouseTo(150, 90)
+  win.Render(1)
+  win.Advance(500)
+  win.MouseTo(button)
+  win.Advance(50)
+  var half := button.Shown.Back
+  win.Advance(60)
+  wt_check((half > $A0A0A0) and (half < $FFFFFF) and (button.Shown.Back = $FFFFFF), 'a transition')
+  var row := TWidget(button.Parent)
+  row.Remove(button)
+  win.Advance(500)
+  wt_check(ticks = 9, 'a control that is gone has no timers')
+
+  // a wider window is another case of @when
+  AddTheme('test', '@when window.width < 300 { column { pad: 7; } }')
+  win.Render(1)
+  wt_check(row.Look.PadLeft = 7, '@when')
+  UseTheme('light')
+  win.Render(1)
+  wt_check((row.Look.PadLeft = 7) and (win.Background = $F3F4F6), 'another theme keeps the rules of the program')
+  UseTheme('dark')
+  wt_error('a wrong theme is refused', 'test:1', lambda()
+    AddTheme('test', 'column { pad: x; }'))
+  win.Render(1)
+  wt_check(row.Look.PadLeft = 7, 'and the last good one stays')
+
+  // live
+  WriteFile('wt_live.style', 'column { pad: 3; }')
+  LoadTheme('wt_live.style', True)
+  win.Render(1)
+  var before := row.Look.PadLeft
+  WriteFile('wt_live.style', 'column { pad: 4; }')
+  win.Advance(400)
+  win.Render(1)
+  wt_check((before = 3) and (row.Look.PadLeft = 4), 'a live theme is read again')
+  var error := ''
+  OnUnhandled(lambda(e: Exception)
+    error := e.Message)
+  WriteFile('wt_live.style', 'column { pad: 5')
+  win.Advance(400)
+  win.Render(1)
+  wt_check((row.Look.PadLeft = 4) and (error != ''), 'a mistake in it is told, and changes nothing')
+  WriteFile('wt_live.style', 'column { pad: 6; }')
+  win.Advance(400)
+  win.Render(1)
+  wt_check(row.Look.PadLeft = 6, 'until it is right again')
+  AddTheme('wt_live.style', '')
+  AddTheme('test', '')
+  DeleteFile('wt_live.style')
+  OnUnhandled(nil)
+
+// -- pictures ----------------------------------------------------------------------
+
+type TBroken = class(TWidget)
+  @override
+  func Paint(c: TCanvas)
+    c.Save()
+    c.Clip(0, 0, 1, 1)
+    raise new Exception('broken')
+
+func wt_pictures()
+  var win := Window('Pictures', 100, 100)
+  AddTheme('test', 'window { pad: 0; back: #000000; } red { back: #FF0000; } green { back: #00FF00; } ' +
+                   'half { back: #0000FF; opacity: 0.5; }')
+  var broken := new TBroken()
+  broken.Css('height: 10')
+  var error := ''
+  OnUnhandled(lambda(e: Exception)
+    error := e.Message)
+  win.Content(Column([broken, new TWidget('red').Css('height: 20'), new TWidget('half').Css('height: 20')]).Css('gap: 0'))
+  for var k in broken.Parent.Kids do k.Fill := True
+  var img := win.Render(1)
+  wt_check(error = 'broken', 'an exception while painting is told')
+  wt_check((img.Pixels[50, 15] = $FF0000) and (img.Pixels[50, 90] = $000000), 'and the others are painted')
+  wt_check(Abs(Int(img.Pixels[50, 40]) - $7F) <= 2, 'opacity')
+  win.Background := $123456
+  wt_check(win.Render(1).Pixels[50, 90] = $123456, 'a background of its own')
+  OnUnhandled(nil)
+  AddTheme('test', '')
+
+wt_themes()
+wt_layout()
+wt_input()
+wt_controls()
+wt_time()
+wt_pictures()
+
+if wt_failed > 0 then raise new Exception(wt_failed.ToStr() + ' checks of controls failed')
+print 'test_ui_widget done'
