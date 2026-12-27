@@ -24,6 +24,24 @@ func __object_free(obj: Pointer)
     body(obj)
     obj := __object_release(obj, True)
 
+// x.Free of a Pascal object: its Destroy runs now, whoever else refers to it,
+// and what it refers to goes. The memory stays until the last reference goes.
+// Returns the object if there is one left, for x to give up its own.
+func __object_destroy(obj: Pointer): Pointer
+  if obj = nil then return nil
+  var code := __object_mark_destroyed(obj)
+  if Int(code) = -1 then return obj
+  var body: _TFreeFunc := code
+  var refs: PInt := obj - 2 * SizeOf(Int)
+  __atomic_inc_ref(obj)
+  body(obj)
+  __object_free(__object_finish(obj))
+  if refs^ = 1 then
+    __object_free(__object_release(obj, False))
+    return nil
+  __atomic_dec_ref(obj)
+  return obj
+
 (*
   ArraySetLength from Lape. Direct translation of implementation.
   

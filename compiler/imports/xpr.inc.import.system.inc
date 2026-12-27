@@ -25,6 +25,21 @@ end;
 procedure _ObjectFreeBody(const Params: PParamArray; const Result: Pointer); cdecl;
 begin
   PtrInt(Result^) := XprFreeBody(Pointer(Params^[0]^));
+  if PtrInt(Result^) <> -1 then XprMarkDestroyed(Pointer(Params^[0]^));
+end;
+
+// See __object_destroy (system/internals.xpr)
+procedure _ObjectMarkDestroyed(const Params: PParamArray; const Result: Pointer); cdecl;
+var Body: PtrInt;
+begin
+  Body := XprFreeBody(Pointer(Params^[0]^));
+  if (Body = -1) or not XprMarkDestroyed(Pointer(Params^[0]^)) then Body := -1;
+  PtrInt(Result^) := Body;
+end;
+
+procedure _ObjectFinish(const Params: PParamArray; const Result: Pointer); cdecl;
+begin
+  Pointer(Result^) := XprFinishDestroyed(Pointer(Params^[0]^));
 end;
 
 // What SetLen calls for a length that no memory has room for. The routines that

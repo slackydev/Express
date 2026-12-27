@@ -6,6 +6,10 @@ tree
   base root (TNode)
   True
 cycle
+  node root
+  node kid
+  base kid (TNode)
+  base root (TNode)
 nil
 as TObject, and Destroy
   True obj
@@ -21,10 +25,10 @@ from a method, a with, a call and a record
 generic
   holder 3
 other references
-  True True
   holder 0
   True True
   holder 0
+  True True
 branches
   node inner
   base inner (TNode)

@@ -2775,6 +2775,9 @@ var
     for NS in UsedNamespacesLower() do
     begin
       List := Self.VarDecl[GLOBAL_SCOPE].GetRef(NS + LName);
+      // SysUtils has two names for one variable
+      if (List <> nil) and (LName = 'formatsettings') and (NS = 'sysutils::') then
+        List := Self.VarDecl[GLOBAL_SCOPE].GetRef(NS + 'default' + LName);
       if (List <> nil) and (List^.Data <> nil) and VarInSight(DecodeVarIndex(List^.Data[0]).Index) then
       begin
         V := Self.Variables.Data[DecodeVarIndex(List^.Data[0]).Index];
@@ -3417,6 +3420,7 @@ begin
     if (FreeVar.VarType is XType_Method) and (XType_Method(FreeVar.VarType).ReturnType = nil) and
        (XType_Method(FreeVar.VarType).RealParamcount = 1) then
       Table.FreeAddr := LinkedAddr(FreeVar.Addr);
+    Table.DestroyOnFree := XType_Class(Table.DeclType).IsPascal and (Table.FreeAddr <> -1);
 
     Seen := nil;
     SetLength(Seen, Intermediate.ClassVMTs.Size);
@@ -5022,7 +5026,10 @@ begin
        (ToType.BaseType = xtPointer) and (XType_Pointer(ToType).ItemType = nil) then
       Exit(200); // callable -> untyped Pointer
     if ToType.CanAssign(FromType) then
+    begin
+      if ToType.BaseType in XprIntTypes then Exit(300); // its address as a number, last of all
       Exit(10);
+    end;
     Exit(-1);
   end;
 
@@ -5115,6 +5122,9 @@ begin
   begin
     // a number for a Bool or a Char: another number type comes first
     if (ToType.BaseType in XprBoolTypes + XprCharTypes) <> (FromType.BaseType in XprBoolTypes + XprCharTypes) then
+      Exit(300);
+    // an address for a number: a Pointer comes first
+    if (ToType.BaseType in XprIntTypes) and (FromType.BaseType in XprPointerTypes) then
       Exit(300);
     Exit(200);
   end;
@@ -5994,6 +6004,8 @@ begin
           XType_Method(inner).IsNested          := oldM.IsNested;
           XType_Method(inner).NestingLevel      := oldM.NestingLevel;
           XType_Method(inner).IsAutocast        := oldM.IsAutocast;
+          XType_Method(inner).Visibility        := oldM.Visibility;
+          XType_Method(inner).UnitDoc           := oldM.UnitDoc;
           XType_Method(inner).BaseType          := oldM.BaseType;
 
           PseudoType := inner;
@@ -6533,6 +6545,27 @@ begin
 end;
 
 function TCompilerContext.TryResolveWith(const Name: string; DocPos: TDocPos; out FieldNode: XTree_Node): Boolean;
+
+  // Every method T has with this name is one that this code may not use
+  function HidesMethod(T: XType_Class): Boolean;
+  var
+    List: TVMList;
+    k: Int32;
+    M: XType_Method;
+    Owner: XType;
+  begin
+    if not T.VMT.Get(XprCase(Name), List) then Exit(False);
+    for k := 0 to List.High do
+    begin
+      M := List.Data[k].MethodDef as XType_Method;
+      if (M.Visibility = fvPublic) or SameUnitFile(M.UnitDoc, DocPos.Document) or (Length(M.Params) = 0) then Exit(False);
+      Owner := M.Params[0];
+      if InMethodOf(Owner, M.Visibility = fvProtected) or
+         ((M.Visibility = fvProtected) and HasOwnDescendant(T, Owner, DocPos.Document)) then Exit(False);
+    end;
+    Result := List.High >= 0;
+  end;
+
 var
   i: Int32;
   typ: XType;
@@ -6567,6 +6600,7 @@ begin
          ((Info.UnitDoc = '') or not SameUnitFile(Info.UnitDoc, DocPos.Document)) and
          not InMethodOf(DeclClass, Info.Visibility = fvProtected) and
          not ((Info.Visibility = fvProtected) and HasOwnDescendant(typ, DeclClass, DocPos.Document)) then Continue;
+      if FSettings.PascalInts and (not WithStack.Data[i].Implicit) and HidesMethod(XType_Class(typ)) then Continue;
       if XType_Class(typ).FieldOffset(Name) <> -1 then found := True
       else if XType_Class(typ).VMT.Contains(XprCase(Name)) then found := True;
     end
@@ -7222,6 +7256,8 @@ begin
       XType_Method(Result).IsNested          := TM.IsNested;
       XType_Method(Result).NestingLevel      := TM.NestingLevel;
       XType_Method(Result).IsAutocast        := TM.IsAutocast;
+      XType_Method(Result).Visibility        := TM.Visibility;
+      XType_Method(Result).UnitDoc           := TM.UnitDoc;
       Self.AddManagedType(Result);
       Exit;
     end;
