@@ -16,8 +16,8 @@ var
   Source: TStringList;
 begin
   // FPC's -Fi for the compiler's own sources
-  PascalIncludePaths := ['compiler', 'compiler/includes', 'compiler/imports',
-                         'compiler/backends', 'compiler/ffi', 'compiler/extra'];
+  PascalIncludePaths := ['compiler', 'compiler/imports', 'compiler/backends/vm', 'compiler/backends/vm/includes',
+                         'compiler/backends/x64', 'compiler/ffi', 'compiler/extra'];
   for i := 1 to ParamCount do
   begin
     Script := TExpress.Create();
