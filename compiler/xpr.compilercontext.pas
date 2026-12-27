@@ -483,6 +483,7 @@ type
     DistinctTypes: Boolean;           // there is a type with DeclAs: methods and overloads go by it
     NotIntrinsic:   TStringToIntDict; // names GenerateIntrinsics was asked for in vain (lowercase)
     GenericTypeMap: TGenericMethods;  // template storage for generic types/classes
+    OlderTemplates: TGenericMethods;  // see SetGenericType
     //
     TypeIntrinsics: TIntrinsics;
     DelayedNodes: XNodeArray;
@@ -558,6 +559,9 @@ type
     function InFunction(Number: Int32): Boolean;
     procedure NoteNested(Index: Int32);
     function VarInSight(Index: Int32): Boolean;
+    procedure SetGenericType(const Name: string; Template: XTree_Node);
+    function GetGenericType(const Name: string): XTree_Node;
+    function IsMethodAside(Index: Int32): Boolean;
     function TypeInSight(const Key: string): Boolean;
     procedure SetGlobalType(const Key: string; Typ: XType; Owner: Int32);
     function GetGlobalType(const Key: string): XType;
@@ -1095,6 +1099,7 @@ begin
   Self.GenericMap     := TGenericMethods.Create(@HashStr);
   Self.NotIntrinsic   := TStringToIntDict.Create(@HashStr);
   Self.GenericTypeMap := TGenericMethods.Create(@HashStr);
+  Self.OlderTemplates := TGenericMethods.Create(@HashStr);
 
   FNamespaceStack.Init([]);
   FCompilingStack.Init([]);
@@ -1140,6 +1145,7 @@ begin
   NotIntrinsic.Free;
   NameSpelling.Free;
   GenericTypeMap.Free;
+  OlderTemplates.Free;
   TypeIntrinsics.Free;
   StringConstMap.Free; // the current unit's, whose own is nil
   DropUnits();
@@ -1608,6 +1614,17 @@ begin
             UnitInSight(UnitOfAddr(Variables.Data[Index].Addr));
 end;
 
+// A method is declared by its bare name as well. As a value (`ThreadSpawn(Start)`)
+// that name means a routine or a variable first, in whatever order they were
+// declared, except in the methods of the class.
+function TCompilerContext.IsMethodAside(Index: Int32): Boolean;
+var T: XType;
+begin
+  T := Variables.Data[Index].VarType;
+  Result := (T is XType_Method) and (XType_Method(T).ClassMethod or XType_Method(T).TypeMethod) and
+            ((Length(XType_Method(T).Params) = 0) or not InMethodOf(XType_Method(T).Params[0], True));
+end;
+
 // By key in TypeDecl[GLOBAL_SCOPE]
 function TCompilerContext.TypeInSight(const Key: string): Boolean;
 begin
@@ -1653,6 +1670,35 @@ begin
       Result := OlderTypes.GetDef(Key + '@' + IntToStr(i), nil);
       if Result <> nil then Exit;
     end;
+  Result := nil;
+end;
+
+// A generic type goes by its bare name, so two files that import one unit
+// `as *` have two of that name: as in SetGlobalType, GenericTypeMap has the
+// newest, and OlderTemplates the other units'.
+procedure TCompilerContext.SetGenericType(const Name: string; Template: XTree_Node);
+var
+  Key: string;
+  Older: XTree_Node;
+begin
+  Key := XprCase(Name);
+  if GenericTypeMap.Get(Key, Older) then
+    OlderTemplates[Key + '@' + IntToStr(GenericTypeUnits.GetDef(Key, 0))] := Older;
+  GenericTypeMap[Key]   := Template;
+  GenericTypeUnits[Key] := DeclaringUnit();
+end;
+
+// The newest that is in sight, or nil
+function TCompilerContext.GetGenericType(const Name: string): XTree_Node;
+var
+  Key: string;
+  i: Int32;
+begin
+  Key := XprCase(Name);
+  if not GenericTypeMap.Get(Key, Result) then Exit(nil);
+  if UnitInSight(GenericTypeUnits.GetDef(Key, 0)) then Exit;
+  for i := High(Units) downto 0 do
+    if UnitInSight(i) and OlderTemplates.Get(Key + '@' + IntToStr(i), Result) then Exit;
   Result := nil;
 end;
 
@@ -2790,59 +2836,43 @@ end;
 
 function TCompilerContext.TryGetGlobalVar(Name: string): TXprVar;
 var
-  idx: XIntList;
-  k: Int32;
   NS: string;
-  Decoded: TEncodedVar;
+  Aside: TXprVar;
+
+  // the first variable of the key that is in sight
+  function Find(const Key: string; OfUnit: Boolean; out V: TXprVar): Boolean;
+  var
+    k: Int32;
+    List: ^XIntList;
+    Decoded: TEncodedVar;
+  begin
+    Result := False;
+    V := NullResVar;
+    List := Self.VarDecl[GLOBAL_SCOPE].GetRef(XprCase(Key));
+    if List = nil then Exit;
+    for k := 0 to List^.High do
+    begin
+      Decoded := DecodeVarIndex(List^.Data[k]);
+      if (OfUnit or (Decoded.Depth <= NameScopeDepth)) and VarInSight(Decoded.Index) then
+        if not IsMethodAside(Decoded.Index) then
+        begin
+          V := Self.Variables.Data[Decoded.Index];
+          Exit(True);
+        end else if Aside = NullResVar then
+          Aside := Self.Variables.Data[Decoded.Index];
+    end;
+  end;
+
 begin
-  Result := NullResVar;
-
-  if PrivateNamespace <> '' then
-  begin
-    idx := Self.VarDecl[GLOBAL_SCOPE].GetDef(XprCase(PrivateNamespace + Name), NULL_INT_LIST);
-    if (idx.Data <> nil) then
-      for k := 0 to idx.High do
-      begin
-        Decoded := DecodeVarIndex(idx.Data[k]);
-        if (Decoded.Depth <= NameScopeDepth) and VarInSight(Decoded.Index) then
-          Exit(Self.Variables.Data[Decoded.Index]);
-      end;
-  end;
-
-  if CurrentNamespace <> '' then
-  begin
-    idx := Self.VarDecl[GLOBAL_SCOPE].GetDef(XprCase(CurrentNamespace + Name), NULL_INT_LIST);
-    if (idx.Data <> nil) then
-    begin
-      for k := 0 to idx.High do
-      begin
-        Decoded := DecodeVarIndex(idx.Data[k]);
-        if (Decoded.Depth <= NameScopeDepth) and VarInSight(Decoded.Index) then
-          Exit(Self.Variables.Data[Decoded.Index]);
-      end;
-    end;
-  end;
-
-  idx := Self.VarDecl[GLOBAL_SCOPE].GetDef(XprCase(Name), NULL_INT_LIST);
-  if (idx.Data <> nil) then
-  begin
-    for k := 0 to idx.High do
-    begin
-      Decoded := DecodeVarIndex(idx.Data[k]);
-      if (Decoded.Depth <= NameScopeDepth) and VarInSight(Decoded.Index) then
-        Exit(Self.Variables.Data[Decoded.Index]);
-    end;
-  end;
-
+  Aside := NullResVar;
+  if (PrivateNamespace <> '') and Find(PrivateNamespace + Name, False, Result) then Exit;
+  if (CurrentNamespace <> '') and Find(CurrentNamespace + Name, False, Result) then Exit;
+  if Find(Name, False, Result) then Exit;
   // then the used units, the last used first
   for NS in UsedNamespacesLower() do
-  begin
-    idx := Self.VarDecl[GLOBAL_SCOPE].GetDef(NS + XprCase(Name), NULL_INT_LIST);
-    if (idx.Data <> nil) and VarInSight(DecodeVarIndex(idx.Data[0]).Index) then
-      Exit(Self.Variables.Data[DecodeVarIndex(idx.Data[0]).Index]);
-  end;
+    if Find(NS + Name, True, Result) then Exit;
+  Result := Aside;
 end;
-
 
 
 // PastTypes: also a variable that a type of the routine hides (`ref t` in F<T>)
@@ -2852,7 +2882,7 @@ var
   LocalType: Boolean;
   Where: SizeInt;
   LName, LPrefixed, LPrivate, Bare: string;
-  Used: TXprVar;
+  Used, Aside: TXprVar; // Aside: see IsMethodAside
 
   // the first variable of the key in scope i that is in sight
   function Find(const Key: string; var V: TXprVar): Boolean;
@@ -2873,7 +2903,9 @@ var
         V.NestingLevel := Self.Scope - i;
         if (not IsInsideFunction(i)) then
           V.IsGlobal := True;
-        Exit(True);
+        if not IsMethodAside(Decoded.Index) then Exit(True);
+        if Aside = NullResVar then Aside := V;
+        V := NullResVar;
       end;
     end;
   end;
@@ -2881,6 +2913,7 @@ var
   // Name of a used unit, the last used first
   function FindUsed(var V: TXprVar): Boolean;
   var
+    k, Index: Int32;
     NS: string;
     List: ^XIntList;
   begin
@@ -2891,12 +2924,17 @@ var
       // SysUtils has two names for one variable
       if (List <> nil) and (LName = 'formatsettings') and (NS = 'sysutils::') then
         List := Self.VarDecl[GLOBAL_SCOPE].GetRef(NS + 'default' + LName);
-      if (List <> nil) and (List^.Data <> nil) and VarInSight(DecodeVarIndex(List^.Data[0]).Index) then
+      if List = nil then Continue;
+      for k := 0 to List^.High do
       begin
-        V := Self.Variables.Data[DecodeVarIndex(List^.Data[0]).Index];
+        Index := DecodeVarIndex(List^.Data[k]).Index;
+        if not VarInSight(Index) then Continue;
+        V := Self.Variables.Data[Index];
         V.NestingLevel := Self.Scope - GLOBAL_SCOPE;
         V.IsGlobal := True;
-        Exit(True);
+        if not IsMethodAside(Index) then Exit(True);
+        if Aside = NullResVar then Aside := V;
+        V := NullResVar;
       end;
     end;
   end;
@@ -2922,6 +2960,7 @@ var
 
 begin
   Result := NullResVar;
+  Aside  := NullResVar;
   LName := XprCase(Name);
   if IsSystemName(LName, Bare) and (FindSystem(Bare, Result) or FindSystem(LName, Result)) then Exit;
   Where := WhereDeclared(DeclaredVars, LName);
@@ -2964,6 +3003,7 @@ begin
 
     // then the used units, the last used first
     if (Where and 1 <> 0) and FindUsed(Result) then Exit;
+    if Aside <> NullResVar then Exit(Aside);
   end;
 
   // NoDocPos = No raise, we have no where to raise this..
@@ -7601,8 +7641,8 @@ var
 
 begin
   // Look up the template first - needed for constraint validation regardless of cache
-  if not Self.GenericTypeMap.Get(XprCase(SourceName), template) or
-     not UnitInSight(GenericTypeUnits.GetDef(XprCase(SourceName), 0)) then
+  template := GetGenericType(SourceName);
+  if template = nil then
     Self.RaiseException(Format('specialize: no generic type named `%s`', [SourceName]) + UnseenNote(SourceName), DocPos);
 
   if template is XTree_ClassDecl then

@@ -3062,8 +3062,7 @@ begin
   // Generic type declaration - store as template, don't compile yet
   if Length(TypeParams) > 0 then
   begin
-    ctx.GenericTypeMap[XprCase(Self.Name)] := Self;
-    ctx.GenericTypeUnits[XprCase(Self.Name)] := ctx.DeclaringUnit();
+    ctx.SetGenericType(Self.Name, Self);
     ctx.NoteTemplate(Self);
     Self.GenericNS := ctx.CurrentNamespace;
     Exit(NullResVar);
@@ -5115,8 +5114,7 @@ begin
   // Generic class template - store for later specialization, don't compile yet
   if Length(TypeParams) > 0 then
   begin
-    ctx.GenericTypeMap[XprCase(Self.ClassDeclName)] := Self;
-    ctx.GenericTypeUnits[XprCase(Self.ClassDeclName)] := ctx.DeclaringUnit();
+    ctx.SetGenericType(Self.ClassDeclName, Self);
     ctx.NoteTemplate(Self);
     Self.GenericNS := ctx.CurrentNamespace;
     Exit(NullResVar);
@@ -7834,8 +7832,7 @@ begin
   // Not a generic function - try as a generic TYPE (standalone pre-instantiation).
   // e.g. `specialize TBox<Bool>` in statement position to ensure the type exists.
   // Build a mangled name: TBox_Bool, TMap_Int_String, etc.
-  if ctx.GenericTypeMap.Contains(XprCase(FuncName)) and
-     ctx.UnitInSight(ctx.GenericTypeUnits.GetDef(XprCase(FuncName), 0)) then
+  if ctx.GetGenericType(FuncName) <> nil then
   begin
     mangledName := FuncName;
     for i := 0 to High(ExplicitTypes) do

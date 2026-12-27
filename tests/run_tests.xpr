@@ -128,3 +128,6 @@ import 'tests/test_constobject.xpr'
 
 print 'Running test_distinct_types:'
 import 'tests/test_distinct_types.xpr'
+
+print 'Running test_method_names:'
+import 'tests/test_method_names.xpr'
