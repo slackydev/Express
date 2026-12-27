@@ -18,7 +18,11 @@ type
   TRect = record
     x, y, w, h: Double
 
-  EEvent = enum(MouseMove, MouseDown, MouseUp, MouseLeave, Wheel, KeyDown, KeyUp, Text, Focus, Blur, Resize, Click)
+  EEvent = enum(MouseMove, MouseDown, MouseUp, MouseLeave, Wheel, KeyDown, KeyUp, Text, Focus, Blur, Resize, Click, Drop)
+  // What a window is for. A popup takes no keyboard, a tool floats above its owner, and
+  // an overlay is above all other programs
+  EWindowKind  = enum(Normal, Popup, Tool, Overlay)
+  EWindowState = enum(Normal, Maximized, Minimized, FullScreen)
   EButton = enum(None, Left, Middle, Right, Back, Forward)
 
 const NO_COLOR: UInt32 := $FF000000
@@ -36,6 +40,9 @@ type
     var Text: String      // what was typed
     var Shift, Ctrl, Alt, Meta: Bool // Meta is Cmd on a Mac, or the Windows key
     var Repeated: Bool    // a key that is held down
+    var Pressure: Double  // of a pen: 0 to 1. With a mouse it is 1
+    var IsPen: Bool
+    var Files: array of String // of Drop: what was dropped here from another program
     var Handled: Bool
 
     // 'Ctrl+Shift+S'
@@ -151,6 +158,18 @@ type
     func Sync(): TPixels
       return nil
 
+  // How a window is made
+  TWindowStyle = class
+    var Kind: EWindowKind
+    var OwnFrame: Bool      // without the frame of the system: the program draws one
+    var OnTop: Bool         // above all others
+    var ClicksPass: Bool    // the mouse goes to what is behind it
+    var SeeThrough: Bool    // where nothing is painted one sees what is behind it
+    var Fixed: Bool         // the user can't change its size
+    var Owner: TNativeWindow
+    var Placed: Bool        // at X, Y of the screen, in pixels: its inside
+    var X, Y: Double
+
   // A window as the system has it. It is only used in the UI thread
   TNativeWindow = class
     var Width, Height: Int  // of the inside, in pixels
@@ -164,10 +183,35 @@ type
     @virtual
     func SetTitle(s: String)
       pass
-    // arrow, pointer, text, cross, move, wait, resize-x, resize-y
+    // arrow, pointer, text, cross, move, wait, resize-x, resize-y, resize-nw, resize-ne, none
     @virtual
     func SetCursor(name: String)
       pass
+    // the top left of its inside on the screen, in pixels
+    @virtual
+    func Spot(): TPoint
+      return [0.0, 0.0]
+    @virtual
+    func MoveTo(x, y: Double)
+      pass
+    @virtual
+    func Resize(w, h: Double)
+      pass
+    @virtual
+    func State(): EWindowState
+      return EWindowState.Normal
+    @virtual
+    func SetState(s: EWindowState)
+      pass
+    // the system moves or resizes it with the mouse from now on, as if the user had
+    // taken its frame. The edges are n, s, e, w and nw, ne, sw, se. '' moves it
+    @virtual
+    func StartDrag(edge: String)
+      pass
+    // the screen that it is on, without the bars of the desktop, in pixels
+    @virtual
+    func Desk(): TRect
+      return [0.0, 0.0, 1e6, 1e6]
     // where the user types, in pixels: the window of an input method goes there
     @virtual
     func TextAt(x, y, h: Double)
@@ -189,6 +233,10 @@ type
     // the size or the scale is another one
     @virtual
     func NativeResize()
+      pass
+    // it is maximized now, or on another place
+    @virtual
+    func NativeState()
       pass
     // the user wants to close it. It is not closed yet
     @virtual

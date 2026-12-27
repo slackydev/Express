@@ -96,6 +96,9 @@ type
     private var FBackground: TColor
     private var FTimers: array of TTimer
     private var FClosed: TSignal
+    private var FStyle: TWindowStyle
+    private var FOwner: TWindow
+    private var FMoved: TUIJob
     private var FPaint: TPaintProc
     private var FInput: TInputProc
     private var FClose: TCloseProc
@@ -110,6 +113,7 @@ type
       self.FScale      := 1
       self.FBackground := $FFFFFF
       self.FClosed     := new TSignal(True)
+      self.FStyle      := new TWindowStyle()
 
     // -- what a program does with it ------------------------------------------
 
@@ -190,6 +194,120 @@ type
         self.FScale := before
         if (self.FContent != nil) and (scale != before) then self.FContent.Changed())
       return img
+
+    // -- what kind of window it is. Say these before it is opened --------------
+
+    // tool: it floats above its owner and has no button of its own in the taskbar.
+    // overlay: above all other programs. popup: a menu
+    func Kind(kind: EWindowKind; owner: TWindow = nil): TWindow
+      self.FStyle.Kind := kind
+      self.FOwner      := owner
+      return self
+
+    // The system draws no title bar and no frame: the program does. A control moves
+    // the window with Drags, and the edges still change its size
+    func OwnFrame(): TWindow
+      self.FStyle.OwnFrame := True
+      return self
+
+    func OnTop(): TWindow
+      self.FStyle.OnTop := True
+      return self
+
+    // The mouse does not notice it: what is behind it gets the clicks
+    func ClicksPass(): TWindow
+      self.FStyle.ClicksPass := True
+      return self
+
+    // Where nothing is painted, or something see-through, one sees what is behind it
+    func SeeThrough(): TWindow
+      self.FStyle.SeeThrough := True
+      self.Background := NO_COLOR
+      return self
+
+    // The user can't change its size
+    func FixedSize(): TWindow
+      self.FStyle.Fixed := True
+      return self
+
+    property Style(): TWindowStyle
+      return self.FStyle
+
+    // -- its place. All of these are in logical units of the screen ---------------
+
+    // The top left of its inside. Before it is opened too
+    func PlaceAt(x, y: Double): TWindow
+      self.Sync(lambda()
+        self.FStyle.Placed := True
+        self.FStyle.X := x
+        self.FStyle.Y := y
+        if self.FNative != nil then self.FNative.MoveTo(x * self.FScale, y * self.FScale))
+      return self
+
+    func MoveTo(x, y: Double)
+      self.PlaceAt(x, y)
+
+    func Resize(w, h: Double)
+      self.Sync(lambda()
+        if self.FNative != nil then
+          self.FNative.Resize(w * self.FScale, h * self.FScale)
+        else
+          self.FWidth  := w
+          self.FHeight := h)
+
+    // Where the top left of its inside is
+    property Place(): TPoint
+      var p: TPoint
+      self.Sync(lambda()
+        if self.FNative = nil then
+          p := [self.FStyle.X, self.FStyle.Y]
+        else
+          p := self.FNative.Spot()
+          p.x := p.x / self.FScale
+          p.y := p.y / self.FScale)
+      return p
+
+    // A place in the window as one of the screen. False if it is on none
+    func ToScreen(x, y: Double; ref sx, sy: Double): Bool
+      var p := self.Place
+      sx := p.x + x
+      sy := p.y + y
+      return self.FNative != nil
+
+    func FromScreen(sx, sy: Double; ref x, y: Double): Bool
+      var p := self.Place
+      x := sx - p.x
+      y := sy - p.y
+      return self.FNative != nil
+
+    // The screen that it is on, without the bars of the desktop
+    property Desk(): TRect
+      var r: TRect := [0.0, 0.0, 1e6, 1e6]
+      self.Sync(lambda()
+        if self.FNative != nil then
+          r := self.FNative.Desk()
+          r := [r.x / self.FScale, r.y / self.FScale, r.w / self.FScale, r.h / self.FScale])
+      return r
+
+    property State(): EWindowState
+      return if(self.FNative != nil) self.FNative.State() else EWindowState.Normal
+
+    property State(s: EWindowState)
+      self.Post(lambda()
+        if self.FNative != nil then self.FNative.SetState(s))
+
+    // From a press of the mouse on: the system moves it, or changes its size at one
+    // of the edges n, s, e, w, nw, ne, sw, se
+    func StartDrag(edge: String = '')
+      if self.FNative != nil then self.FNative.StartDrag(edge)
+
+    // Runs when it was maximized or put back
+    func OnState(f: TUIJob): TWindow
+      self.FMoved := f
+      return self
+
+    property Native(): TNativeWindow
+      return self.FNative
 
     property IsOpen(): Bool
       return self.FNative != nil
@@ -304,7 +422,10 @@ type
       if self.FNative != nil then return
       NeedLoop()
       self.FClosed.Reset()
-      self.FNative := NewNativeWindow(self, self.FTitle, self.FWidth, self.FHeight)
+      if (self.FOwner != nil) then self.FStyle.Owner := self.FOwner.Native
+      self.FNative := NewNativeWindow(self, self.FTitle, self.FWidth, self.FHeight, self.FStyle)
+      if self.FStyle.Placed and (self.FNative.Scale != 1) then
+        self.FNative.MoveTo(self.FStyle.X * self.FNative.Scale, self.FStyle.Y * self.FNative.Scale)
       AddWindow(self)
       self.NativeResize()
       var n := self.FNative // (a handler may close it at once)
@@ -414,6 +535,11 @@ type
       self.Deliver(e)
 
     @override
+    func NativeState()
+      self.Repaint()
+      if self.FMoved != nil then GuardUI(self.FMoved)
+
+    @override
     func NativeClose()
       var may := True
       GuardUI(lambda()
@@ -421,6 +547,11 @@ type
       if may then self.Shut()
 
 func Window(title: String; width, height: Double): TWindow
+// One that floats above another one
+func ToolWindow(title: String; width, height: Double; owner: TWindow): TWindow
+// A picture above all other programs that the mouse goes through: the status of a
+// script over a game. What is not painted is not there
+func Overlay(width, height: Double): TWindow
 
 // Is this the thread that owns the windows?
 func IsUIThread(): Bool
@@ -498,6 +629,12 @@ func IsUIThread(): Bool
 
 func Window(title: String; width, height: Double): TWindow
   return new TWindow(title, width, height)
+
+func ToolWindow(title: String; width, height: Double; owner: TWindow): TWindow
+  return new TWindow(title, width, height).Kind(EWindowKind.Tool, owner)
+
+func Overlay(width, height: Double): TWindow
+  return new TWindow('', width, height).Kind(EWindowKind.Overlay).SeeThrough().ClicksPass()
 
 func MayTouchUI(): Bool
   ref _thread
