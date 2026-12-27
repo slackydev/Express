@@ -36,6 +36,9 @@ uses
 // handled, which is then written to the error output.
 function RunProgram(var AImage: TProgramImage): Int32;
 
+// Writes it to the error output, or in a small window if there is none
+procedure ShowError(const Text: string);
+
 implementation
 
 uses
@@ -97,6 +100,9 @@ type
   TEnterCode = function(Context: PNativeContext; Globals, Args, Code: Pointer): Int32;
 
 var
+  {$IFDEF WINDOWS}
+  IsHidden:     Boolean;        // there is no place to write to
+  {$ENDIF}
   Image:        ^TProgramImage;
   Code:         PByte;
   CodeSize:     SizeInt;
@@ -889,17 +895,69 @@ begin
   end;
 end;
 
+{$IFDEF WINDOWS}
+// A program for windows has no console. What it prints goes to who started it, if
+// that has a console or asked for the output, and else nowhere.
+procedure FindOutput();
+var Handle: THandle;
+
+  function IsThere(Handle: THandle): Boolean;
+  begin
+    Result := (Handle <> 0) and (Handle <> INVALID_HANDLE_VALUE) and (GetFileType(Handle) <> FILE_TYPE_UNKNOWN);
+  end;
+
+  procedure Reopen(var F: Text);
+  begin
+    Assign(F, '');
+    Rewrite(F);
+  end;
+
+begin
+  if IsThere(StdOutputHandle) then Exit;
+  Handle := INVALID_HANDLE_VALUE;
+  if AttachConsole(DWORD(-1)) then // (of the process that started this one)
+    Handle := CreateFileW('CONOUT$', GENERIC_READ or GENERIC_WRITE, FILE_SHARE_READ or FILE_SHARE_WRITE, nil, OPEN_EXISTING, 0, 0);
+  IsHidden := Handle = INVALID_HANDLE_VALUE;
+  if IsHidden then
+    Handle := CreateFileW('NUL', GENERIC_READ or GENERIC_WRITE, FILE_SHARE_READ or FILE_SHARE_WRITE, nil, OPEN_EXISTING, 0, 0);
+  // the threads that start later open theirs with these
+  StdOutputHandle := Handle;
+  Reopen(Output);
+  Reopen(StdOut);
+  if not IsThere(StdErrorHandle) then
+  begin
+    StdErrorHandle := Handle;
+    Reopen(ErrOutput);
+    Reopen(StdErr);
+    TextRec(ErrOutput).Handle := Handle;
+    TextRec(StdErr).Handle    := Handle;
+  end;
+end;
+{$ENDIF}
+
+procedure ShowError(const Text: string);
+begin
+  {$IFDEF WINDOWS}
+  if IsHidden then
+  begin
+    MessageBoxW(0, PWideChar(UTF8Decode(Text)), PWideChar(UnicodeString(ExtractFileName(ParamStr(0)))), MB_OK or MB_ICONERROR);
+    Exit;
+  end;
+  {$ENDIF}
+  Flush(Output);
+  WriteLn(StdErr, Text);
+end;
+
 procedure ReportError(T: PNativeThread);
 var
   i: Int32;
-  Where: string;
+  Text, Where: string;
   Place: TImagePlace;
 begin
-  Flush(Output);
   if T^.Error.Current <> nil then
-    WriteLn(StdErr, Classes_.Data[PSizeInt(T^.Error.Current - 3*SizeOf(SizeInt))^].Name, ': ', PAnsiString(T^.Error.Current)^)
+    Text := Classes_.Data[PSizeInt(T^.Error.Current - 3*SizeOf(SizeInt))^].Name + ': ' + PAnsiString(T^.Error.Current)^
   else
-    WriteLn(StdErr, 'The program ended with an error');
+    Text := 'The program ended with an error';
   for i := 0 to Min(T^.Error.TraceCount, MAX_TRACE) - 1 do
   begin
     Place := Image^.Places[T^.Error.Trace[i]];
@@ -907,17 +965,21 @@ begin
     if Where <> '' then Where += ' ';
     // (the column is kept from 0 and shown from 1)
     Where += Format('(%s:%d:%d)', [Image^.Names[Place.Document], Place.Line, Place.Column + 1]);
-    if i = 0 then WriteLn(StdErr, 'from ', Where)
-    else          WriteLn(StdErr, '  at ', Where);
+    if i = 0 then Text += LineEnding + 'from ' + Where
+    else          Text += LineEnding + '  at ' + Where;
   end;
   if T^.Error.TraceCount > MAX_TRACE then
-    WriteLn(StdErr, '  ... and ', T^.Error.TraceCount - MAX_TRACE, ' more calls');
+    Text += LineEnding + '  ... and ' + IntToStr(T^.Error.TraceCount - MAX_TRACE) + ' more calls';
+  ShowError(Text);
 end;
 
 function RunProgram(var AImage: TProgramImage): Int32;
 var T: PNativeThread;
 begin
   Image := @AImage;
+  {$IFDEF WINDOWS}
+  FindOutput();
+  {$ENDIF}
   LoadCode();
   T := NewThread();
   StartOnThisThread(T, StackLength);

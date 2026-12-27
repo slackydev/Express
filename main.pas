@@ -191,7 +191,7 @@ begin
     AddSearchPaths(Script);
     Script.CompileFileToIR(ScriptArg);
     IR := Script.IR;
-    BuildExecutable(IR, FindStub(), BuildFile);
+    BuildExecutable(IR, FindStub(), BuildFile, Script.Context.AppType);
     WriteLn('Built ', BuildFile);
   except
     on E: Exception do

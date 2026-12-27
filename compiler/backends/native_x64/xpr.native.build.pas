@@ -23,7 +23,7 @@ unit xpr.Native.Build;
 interface
 
 uses
-  Classes, SysUtils, xpr.Types, xpr.Intermediate, xpr.Native.Image;
+  Classes, SysUtils, xpr.Types, xpr.Intermediate, xpr.CompilerContext, xpr.Native.Image;
 
 type
   EBuildError = class(Exception);
@@ -36,8 +36,9 @@ const
 // Looks for the runtime beside this program, and where its project file puts it
 function FindStub(): string;
 
-// IR is as the linker left it, and is used up
-procedure BuildExecutable(var IR: TIntermediateCode; const Stub, FileName: string);
+// IR is as the linker left it, and is used up. On Windows AppType says if the
+// program has a console. atAuto: it has none if it can open a window.
+procedure BuildExecutable(var IR: TIntermediateCode; const Stub, FileName: string; AppType: EAppType = atAuto);
 
 implementation
 
@@ -57,7 +58,29 @@ begin
       'compiler/backends/native_x64/xprstub.lpi once');
 end;
 
-procedure BuildExecutable(var IR: TIntermediateCode; const Stub, FileName: string);
+{$IFDEF WINDOWS}
+function OpensWindows(const Image: TProgramImage): Boolean;
+var i: Int32;
+begin
+  for i := 0 to High(Image.Slots) do
+    if (Image.Slots[i].Kind = slLibrary) and
+       (Image.Slots[i].Text.EndsWith(#0'CreateWindowExW') or Image.Slots[i].Text.EndsWith(#0'CreateWindowExA')) then
+      Exit(True);
+  Result := False;
+end;
+
+// Windows gives a program a console if its file says that it wants one
+procedure SetNoConsole(Exe: TMemoryStream);
+const
+  HEADER_AT    = $3C;     // where the offset of the PE header is
+  SUBSYSTEM_AT = 24 + 68; // behind the start of that header
+  SUBSYSTEM_GUI = 2;
+begin
+  PWord(Exe.Memory + PInt32(Exe.Memory + HEADER_AT)^ + SUBSYSTEM_AT)^ := SUBSYSTEM_GUI;
+end;
+{$ENDIF}
+
+procedure BuildExecutable(var IR: TIntermediateCode; const Stub, FileName: string; AppType: EAppType);
 var
   Image: TProgramImage;
   Output: TMemoryStream;
@@ -71,6 +94,9 @@ begin
   Output := TMemoryStream.Create();
   try
     Output.LoadFromFile(Stub);
+    {$IFDEF WINDOWS}
+    if (AppType = atGUI) or ((AppType = atAuto) and OpensWindows(Image)) then SetNoConsole(Output);
+    {$ENDIF}
     Output.Position := Output.Size;
     Start := Output.Position;
     Image.Save(Output);

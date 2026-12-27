@@ -63,7 +63,7 @@ begin
   except
     on E: Exception do
     begin
-      WriteLn(StdErr, E.Message);
+      ShowError(E.Message);
       ExitCode := 1;
     end;
   end;

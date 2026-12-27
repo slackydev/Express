@@ -217,6 +217,11 @@ It can do what the script can in the VM: threads, libraries, callbacks and windo
 itself, so that one runs scripts with the `main` beside it. `{$ifdef EXECUTABLE}` is for
 such differences. Routines and types that a host adds to the VM are not in it.
 
+On Windows a program that uses `system/ui.xpr` opens no console. `{$apptype console}` at
+its top gives it one, and `{$apptype gui}` takes it from any other. What such a program
+prints goes to the terminal or the pipe it was started from, and else nowhere. An error
+nobody handles is shown in a message box then.
+
 #### Exported units
 
 `main --export=<dir> mylib.xpr`, or `ExportUnit` of `TExpress` in a host, writes
