@@ -1,0 +1,462 @@
+// The larger parts: text fields, the editor, menus, lists, trees, tables, tabs, files,
+// images, rich text, charts, jobs, and what a screen reader is told. Nothing here needs
+// a screen: windows are painted into images, and the mouse, the keyboard and the clock
+// are made up
+import 'system/ui.xpr' as *
+
+var pt_failed := 0
+func pt_check(ok: Bool; what: String)
+  ref pt_failed
+  if ok then
+    print 'passed:', what
+  else
+    pt_failed += 1
+    print 'FAILED:', what
+
+const NL: String := Chr(10) + ''
+var pt_dir := ''
+
+// -- text --------------------------------------------------------------------------
+
+func pt_text()
+  var win := Window('Text', 400, 300)
+  var changes := 0
+  var entered := ''
+  var field := Input('one').OnChange(lambda(s: String)
+    changes += 1).OnEnter(lambda(s: String)
+    entered := s)
+  var secret := Input('abc').Secret()
+  var memo := Memo('A text that is so long that it needs more than one row, however wide the window may be, at least in this one')
+  win.Content(Column([field, secret, memo]))
+  win.Render(1)
+  win.Click(field)
+  win.Key('End')
+  win.TypeText(' two')
+  win.Advance(5)
+  pt_check((field.Text = 'one two') and (changes = 1), 'typing, told once when it is over')
+  win.Key('Ctrl+Left')
+  win.Key('Shift+End')
+  pt_check(field.Selected = 'two', 'a word is selected')
+  win.TypeText('é€')
+  win.Key('Backspace')
+  pt_check(field.Text = 'one é', 'a character of several bytes is one')
+  win.Key('Ctrl+Z')
+  win.Key('Ctrl+Z')
+  pt_check(field.Text != 'one é', 'undo')
+  win.Key('Ctrl+Y')
+  win.Key('Ctrl+Y')
+  pt_check(field.Text = 'one é', 'and redo')
+  win.Key('Enter')
+  pt_check(entered = 'one é', 'Enter')
+  win.Key('Ctrl+A')
+  win.Key('Ctrl+C')
+  win.Key('End')
+  win.Key('Ctrl+V')
+  pt_check(field.Text = 'one éone é', 'copy and paste')
+  field.Text := 'a' + NL + 'b'
+  pt_check(field.Text = 'a b', 'one line stays one line')
+  win.Click(secret)
+  win.Key('Ctrl+A')
+  win.Key('Ctrl+X')
+  pt_check((secret.Text = 'abc') and (Clipboard() != 'abc'), 'a secret can not be copied')
+  pt_check(memo.Height > field.Height, 'a memo goes on in the next row')
+
+func pt_editor()
+  var win := Window('Editor', 500, 300)
+  var ed := Editor('func A()' + NL + '  print 1' + NL + 'var x := 2').Language(ExpressLanguage()).Gutter('signs numbers folds')
+  win.Content(ed)
+  win.Render(1)
+  win.Click(ed)
+  ed.GoTo_(0, 8)
+  win.Key('Enter')
+  win.TypeText('x')
+  pt_check(ed.Document.Lines[1] = '  x', 'a new line is indented as it has to be')
+  win.Key('Ctrl+D')
+  win.Key('Ctrl+Z')
+  win.Key('Ctrl+Z')
+  win.Key('Ctrl+Z')
+  pt_check(ed.Document.Count = 3, 'undo of all of it')
+  ed.Fold(0)
+  pt_check(ed.IsFolded(0), 'a function can be folded')
+  ed.FoldAll(False)
+  ed.SelectAll()
+  ed.ToggleComment()
+  pt_check(ed.Document.Lines[2] = '// var x := 2', 'lines become comments')
+  ed.ToggleComment()
+  pt_check(ed.Text = 'func A()' + NL + '  print 1' + NL + 'var x := 2', 'and lines again')
+  ed.Text := 'aa bb aa'
+  pt_check((ed.ReplaceAll('aa', 'c') = 2) and (ed.Text = 'c bb c'), 'replace')
+  ed.Mark('error', 0, 0, 1, 'wrong')
+  pt_check(ed.IsMarked('error', 0), 'a mark')
+  ed.TypeHere('zz')
+  pt_check(ed.Text.Len() = 8, 'text goes to where the caret is')
+
+func T.TypeHere<T>(s: String): T
+  self.Insert(s)
+  return self
+
+// -- menus and dialogs ---------------------------------------------------------------
+
+func pt_menus()
+  var win := Window('Menus', 500, 400)
+  var ran := ''
+  var save := Command('Save', 'Ctrl+S', lambda()
+    ran += 's')
+  var wrap := Command('Wrap', '', lambda()
+    ran += 'w').Checkable(False)
+  var button := Button(save)
+  var here := Text('Here').ContextMenu([SubMenu('More', [Command('Deep', lambda()
+    ran += 'd')])])
+  win.Content(Column([button, here]))
+  win.Menu([SubMenu('File', [Command('New', lambda()
+    ran += 'n'), Separator(), save]), SubMenu('View', [wrap])])
+  win.Render(1)
+  win.Key('Ctrl+S')
+  win.Click(button)
+  pt_check(ran = 'ss', 'one command: its keys and its button')
+  save.Enabled := False
+  win.Render(1)
+  win.Key('Ctrl+S')
+  win.Click(button)
+  pt_check((ran = 'ss') and button.Has(EState.Off), 'disabled everywhere at once')
+  save.Enabled := True
+
+  win.Key('F10')
+  win.Key('Enter')
+  pt_check(ran[ran.High()..ran.Len()] = 'n', 'the menu bar by keys')
+  win.MouseTo(here)
+  win.Press(EButton.Right)
+  win.Release(EButton.Right)
+  win.Render(1)
+  var stage := TStage(win.Inside)
+  pt_check(stage.Popups.Len() = 1, 'a menu for the right button')
+  win.Key('Down')
+  win.Key('Right')
+  pt_check(stage.Popups.Len() = 2, 'with another one in it')
+  win.Key('Enter')
+  pt_check((ran[ran.High()..ran.Len()] = 'd') and (stage.Popups.Len() = 0), 'that runs, and all of it closes')
+
+  var answer := '-'
+  var d := Dialog('Sure?', Text('It is gone then'), ['No', 'Yes']).OnDone(lambda(s: String)
+    answer := s)
+  d.Open(win)
+  win.Render(1)
+  win.Key('Ctrl+S')
+  pt_check(ran[ran.High()..ran.Len()] = 'd', 'behind a dialog nothing runs')
+  win.Key('Enter')
+  pt_check(answer = 'Yes', 'Enter is the last button of a dialog')
+  d := Dialog('Sure?', Text('It is gone then'), ['No', 'Yes']).OnDone(lambda(s: String)
+    answer := s)
+  d.Open(win)
+  win.Key('Escape')
+  pt_check((answer = '') and (stage.Popups.Len() = 0), 'and Escape none of them')
+
+// -- lists, trees, tables --------------------------------------------------------------
+
+type TPerson = class
+  var Name: String
+  constructor Create(name: String)
+    self.Name := name
+
+func pt_lists()
+  var win := Window('Lists', 300, 300)
+  var items: array of String
+  for(var i := 0; i < 100000; i += 1) do items.Append('Row ' + i.ToStr())
+  var picked := -1
+  var opened := -1
+  var l := List(items).Many().OnPick(lambda(i: Int)
+    picked := i).OnOpen(lambda(i: Int)
+    opened := i)
+  win.Content(l)
+  win.Render(1)
+  pt_check(l.InView.Len() < 20, 'only the rows in view exist')
+  win.Click(l.InView[2])
+  win.Key('Shift+Down')
+  pt_check((picked = 3) and (l.Selection.Count = 2), 'picked with the mouse and the keys')
+  win.Key('End')
+  win.Render(1)
+  pt_check((l.Selected = 99999) and (l.InView[l.InView.High()].Index = 99999), 'the last of 100,000')
+  win.Key('Enter')
+  pt_check(opened = 99999, 'opened')
+  win.TypeText('row 5')
+  pt_check(l.Selected = 5, 'typing finds one')
+  l.Items := ['a', 'b']
+  win.Render(1)
+  pt_check((l.Count = 2) and (l.InView.Len() = 2), 'other rows')
+
+  var people: array of TPerson := [new TPerson('Ada'), new TPerson('Bob')]
+  var cards := new TList<TPerson>(people, lambda(p: TPerson): TWidget
+    return Column([Text(p.Name), Text('...')]))
+  win.Content(cards)
+  cards.Append(new TPerson('Cleo'))
+  cards.Insert(0, new TPerson('Zoe'))
+  cards.Delete(1)
+  win.Render(1)
+  pt_check((cards.Count = 3) and (TextIn(cards.InView[0]) = 'Zoe, ...'), 'rows of controls, with some added and taken away')
+
+func pt_trees()
+  var win := Window('Trees', 300, 300)
+  var leaf := Node('Leaf')
+  var branch := Node('Branch', [leaf, Node('Other')])
+  var opened := ''
+  var t := Tree([branch, Node('Second')]).OnOpen(lambda(n: TNode)
+    opened := n.Title)
+  win.Content(t)
+  win.Render(1)
+  pt_check(t.Count = 2, 'a tree is closed at first')
+  win.Click(t.InView[0])
+  win.Key('Right')
+  win.Key('Down')
+  pt_check((t.Count = 4) and (t.Node.Title = 'Leaf'), 'and opened with the keys')
+  win.Key('Enter')
+  pt_check(opened = 'Leaf', 'a leaf is opened')
+  win.Key('Left')
+  win.Key('Left')
+  pt_check(t.Count = 2, 'and closed')
+  t.Show(leaf)
+  pt_check((t.Count = 4) and (t.Node.Title = 'Leaf'), 'Show opens what is around it')
+
+func pt_tables()
+  var win := Window('Tables', 400, 300)
+  var names: array of String := ['b', 'c', 'a']
+  var numbers: array of Double := [10.0, 9, 100]
+  var t := Table(['Name', 'Number']).Sortable()
+  t.Column(1).Numbers := True
+  t.Cells(3, lambda(r, c: Int): String
+    return if(c = 0) names[r] else ShortNumber(numbers[r]))
+  t.Values(lambda(r, c: Int): Double
+    return numbers[r])
+  t.OnEdit(lambda(r, c: Int; s: String): Bool
+    if s = '' then return False
+    names[r] := s
+    return True)
+  win.Content(t)
+  win.Render(1)
+  t.SortBy(0)
+  LoopUntil(lambda(): Bool
+    return not t.IsSorting)
+  pt_check((t.Order(0) = 2) and (t.Order(2) = 1), 'sorted by text')
+  t.SortBy(1)
+  LoopUntil(lambda(): Bool
+    return not t.IsSorting)
+  pt_check((t.Order(0) = 1) and (t.Order(2) = 2), 'and by numbers')
+  win.Render(1)
+  t.Select(0)
+  pt_check(t.Line = 1, 'the line behind a row')
+  t.Edit('new', True)
+  win.Key('Enter')
+  pt_check(names[1] = 'new', 'a cell is edited')
+
+func pt_tabs()
+  var win := Window('Tabs', 600, 400)
+  var tabs := Tabs().Closable()
+  var one := Memo('1')
+  var two := Memo('2')
+  tabs.Page('One', one)
+  tabs.Page('Two', two)
+  var dock := Dock().Left('Files', List(['a']), 150).Center(tabs).Bottom('Output', Memo(''), 100)
+  dock.Behind('Output', 'Problems', List(['x']))
+  win.Content(dock)
+  win.Render(1)
+  pt_check(Pointer(tabs.Active) = Pointer(two), 'a new page is the one that is open')
+  tabs.Active := one
+  tabs.Active := two
+  win.Render(1)
+  pt_check(two.Visible and (two.Width > 300) and not one.Visible, 'only one of them is seen')
+  tabs.ClosePage(two)
+  pt_check((tabs.Count = 1) and (Pointer(tabs.Active) = Pointer(one)), 'and closed')
+  var layout := dock.Layout
+  dock.Show('Problems')
+  pt_check(dock.Layout != layout, 'a panel behind another one comes forward')
+  dock.Layout := layout
+  win.Render(1)
+  pt_check(dock.Layout = layout, 'the layout is kept and put back')
+
+func pt_fields()
+  var win := Window('Fields', 400, 400)
+  var got: Double := -1
+  var n := Number(0, 10, 5).OnChange(lambda(x: Double)
+    got := x)
+  var s := Select(['red', 'green', 'blue'], 0)
+  var t := Toggle('On')
+  var r := Radio(['a', 'b', 'c'], 0)
+  win.Content(Column([n, s, t, r]))
+  win.Render(1)
+  win.Key('Tab')
+  win.Key('Up')
+  pt_check((n.Value = 6) and (got = 6), 'a number goes up')
+  win.Key('PageUp')
+  pt_check(n.Value = 10, 'and not further than it can')
+  win.Key('Tab')
+  win.Key('Down')
+  pt_check(s.Text = 'green', 'a list to choose from, closed')
+  win.Key('Space')
+  win.Key('Down')
+  win.Key('Enter')
+  pt_check(s.Text = 'blue', 'and open')
+  win.Click(t)
+  pt_check(t.Checked, 'a switch')
+  win.Key('Tab')
+  win.Key('Down')
+  pt_check(r.Selected = 1, 'one of several')
+  var c: TColor
+  pt_check(ReadColor('#336699', c) and (c = $336699) and not ReadColor('nix', c), 'a colour as text')
+
+// -- files and images ------------------------------------------------------------------
+
+func pt_files()
+  ref pt_dir
+  var win := Window('Files', 600, 400)
+  var picked := ''
+  WriteFile(pt_dir + '/pt_a.txt', 'a')
+  WriteFile(pt_dir + '/pt_b.xpr', 'b')
+  var b := FileBrowser(pt_dir, '*.xpr').OnPick(lambda(p: String)
+    picked := p)
+  win.Content(b)
+  win.Render(1)
+  pt_check(b.Files.Count = 1, 'only what fits the mask is shown')
+  b.Pick(JoinPath(b.Folder, 'pt_b.xpr'))
+  pt_check((b.Selection.Len() = 1) and (NameOfFile(b.Selection[0]) = 'pt_b.xpr'), 'a file is found in its folder')
+
+// Linux has them from a library that is not on every machine
+func pt_can_images(): Bool
+  try
+    new TImage(1, 1).Encode('png')
+    return True
+  except on e: Exception do
+    print 'left out: image files.', e.Message
+  return False
+
+func pt_images()
+  ref pt_dir
+  var img := new TImage(8, 4)
+  img.Canvas.Rect(0, 0, 8, 4, $FF0000)
+  img.Canvas.Rect(0, 0, 4, 4, $0000FF)
+  img.Save(pt_dir + '/pt.png')
+  var back := LoadImage(pt_dir + '/pt.png')
+  pt_check((back.Width = 8) and (back.Pixels[1, 1] = $0000FF) and (back.Pixels[6, 1] = $FF0000), 'saved and read again')
+  var part := back.Part(4, 0, 4, 4)
+  pt_check((part.Width = 4) and (part.Pixels[0, 0] = $FF0000), 'a part of it')
+  var raw := part.ToRaw('rgb')
+  pt_check((raw.Len() = 48) and (Ord(raw[0]) = 255) and (Ord(raw[2]) = 0), 'as plain bytes')
+  var bad := ''
+  try
+    ImageFrom('no image')
+  except on e: Exception do
+    bad := e.Message
+  pt_check(bad != '', 'what is no image says so')
+
+func pt_world()
+  var win := Window('World', 300, 200)
+  var world := World()
+  var box := Button('Box')
+  world.Put(box, 50, 50)
+  win.Content(world)
+  win.Render(1)
+  world.ZoomAt(2, 0, 0)
+  win.Render(1)
+  var p := world.FromWorld(50, 50)
+  var o := box.Origin
+  pt_check((Abs(p.x + world.Origin.x - o.x) < 1) and (box.Magnified = 2), 'a place in a world that is zoomed')
+  var clicks := 0
+  box.OnClick(lambda()
+    clicks += 1)
+  win.Click(box)
+  pt_check(clicks = 1, 'and a control in it still works')
+
+// -- text with a look, and numbers ------------------------------------------------------
+
+func pt_rich()
+  var win := Window('Rich', 400, 300)
+  var went := ''
+  var r := RichText('# Title' + NL + 'Some *slanted* and **strong** text with `a_b` and [a link](https://example.com), 2 \* 3').OnLink(lambda(s: String)
+    went := s)
+  win.Content(r)
+  win.Render(1)
+  pt_check(r.Plain = 'Title' + NL + 'Some slanted and strong text with a_b and a link, 2 * 3', 'the marks are gone from the text')
+  for var w in win.Inside.Spoken() do pt_check(w.Name = r.Plain, 'and a screen reader gets it like that')
+  r.SelectAll()
+  pt_check(r.Selection = r.Plain, 'all of it selected')
+  var q := new TRichText()
+  q.Write('Done ', 'muted').Write('3 s', 'strong')
+  pt_check(q.Plain = 'Done 3 s', 'written piece by piece')
+
+func pt_charts()
+  var win := Window('Chart', 400, 300)
+  var c := Chart(['Mon', 'Tue']).Bars('Gold', [1.0, 2]).Line('Fish', [3.0, 4])
+  win.Content(c)
+  win.Render(1)
+  pt_check(c.Points() = 2, 'as many as there are numbers')
+  c.Push([5, 6])
+  c.Keep(2)
+  c.Push([7, 8])
+  win.Render(1)
+  pt_check(c.Points() = 2, 'the old ones go')
+  pt_check(c.AsText().Len() > 20, 'the numbers can be copied')
+
+// -- beside the UI thread -----------------------------------------------------------------
+
+func pt_jobs()
+  var over := new TSignal()
+  var sum := 0
+  var j := Job(lambda(j: TJob)
+    for(var i := 0; i < 1000; i += 1) do sum += i
+    j.Progress(1)).OnDone(lambda()
+    over.Signal())
+  j.Start()
+  pt_check(over.Wait(5000) and (sum = 499500), 'a job without a window')
+  over.Reset()
+  var bad := Job(lambda(j: TJob)
+    raise new Exception('oops'))
+  bad.OnError(lambda()
+    over.Signal())
+  bad.Start()
+  pt_check(over.Wait(5000) and (bad.Error.Message = 'oops'), 'and one that fails')
+
+// -- for screen readers -------------------------------------------------------------------
+
+func pt_spoken()
+  var win := Window('Spoken', 400, 400)
+  var name := Input('Ada')
+  var pressed := 0
+  var list := List(['one', 'two', 'three'])
+  win.Content(Column([Row([Text('Name'), name]), Check('Fast', True), Slider(0, 10, 3), Button('Go').OnClick(lambda()
+    pressed += 1), list.Css('height: 100')]))
+  win.Render(1)
+  var said := ''
+  var go := 0
+  var two := 0
+  for var s in win.Inside.Spoken() do
+    said += s.Role + ':' + s.Name + (if(s.Value != '') '=' + s.Value else '') + (if(s.Checked) '!' else '') + ' '
+    if s.Name = 'Go' then go := s.Id
+    if s.Name = 'two' then two := s.Id
+  pt_check(said = 'text:Name input:Name=Ada check:Fast! slider:=3 button:Go list: row:one row:two row:three ', 'all controls, in order')
+  win.Inside.PressSpoken(go, False)
+  pt_check(pressed = 1, 'a button is pressed')
+  win.Inside.PressSpoken(two, False)
+  pt_check((list.Selected = 1) and (win.Inside.SpokenNow().Name = 'two'), 'a row is picked, and the keyboard is there')
+  win.Key('Down')
+  pt_check(win.Inside.SpokenNow().Name = 'three', 'the arrow keys say the next one')
+
+pt_dir := 'pt_folder'
+MakeFolder(pt_dir)
+pt_text()
+pt_editor()
+pt_menus()
+pt_lists()
+pt_trees()
+pt_tables()
+pt_tabs()
+pt_fields()
+pt_files()
+if pt_can_images() then pt_images()
+pt_world()
+pt_rich()
+pt_charts()
+pt_jobs()
+pt_spoken()
+
+for var name in ['pt_a.txt', 'pt_b.xpr', 'pt.png'] do EraseFile(pt_dir + '/' + name)
+EraseFile(pt_dir)
+if pt_failed > 0 then raise new Exception(pt_failed.ToStr() + ' checks of the parts failed')
+print 'test_ui_parts done'

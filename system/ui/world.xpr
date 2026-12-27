@@ -283,6 +283,11 @@ type
         var n := self.NodeAt(e.Pos.x, e.Pos.y)
         self.Focus()
         if (n = nil) or n.HasStyle('fixed') then return
+        // a button in it is there to be clicked: what moves it is the rest
+        var over := self.Stage.Hovered
+        while (over != nil) and (Pointer(over) != Pointer(self)) do
+          if over.Clickable or over.Focusable then return
+          over := over.Parent
         self.FDrag := n
         self.FDragFrom := self.ToWorld(e.Pos.x, e.Pos.y)
         self.FDragBox  := [n.Box.x, n.Box.y]

@@ -11,6 +11,7 @@ on:
 jobs:
   build:
     name: ${{ matrix.config.name }}
+    timeout-minutes: 60 # a run that hangs would go on for six hours
     runs-on: ${{ matrix.config.runs-on }}
     defaults:
       run:
@@ -84,7 +85,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends xvfb xauth libx11-6 libcairo2 libpangocairo-1.0-0 fonts-dejavu-core
+          sudo apt-get install -qy --no-install-recommends xvfb xauth libx11-6 libcairo2 libpangocairo-1.0-0 libgdk-pixbuf-2.0-0 fonts-dejavu-core
 
       - name: Test
         continue-on-error: ${{ contains(matrix.runs-on, '-arm') }}
@@ -92,11 +93,12 @@ jobs:
           EXPRESS_UI_TESTS: 1
         run: |
           cd tests/runtests/
-          if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a ./runtests; else ./runtests*; fi
+          if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a timeout 1200 ./runtests; else ./runtests*; fi
 
   # FPC has no 64-to-32-bit setup for Linux in the action above, Debian has all of it
   linux32:
     name: Linux32
+    timeout-minutes: 60
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6.0.1
@@ -105,8 +107,8 @@ jobs:
         run: |
           docker run --rm --platform linux/386 -v "$PWD:/src" -w /src/tests/runtests i386/debian:12 bash -ec '
             apt-get update -q
-            apt-get install -qy --no-install-recommends fpc lcl-utils lcl-units libffi8 gcc libc6-dev xvfb xauth libx11-6 libcairo2 libpangocairo-1.0-0 fonts-dejavu-core
+            apt-get install -qy --no-install-recommends fpc lcl-utils lcl-units libffi8 gcc libc6-dev xvfb xauth libx11-6 libcairo2 libpangocairo-1.0-0 libgdk-pixbuf-2.0-0 fonts-dejavu-core
             lazbuild runtests.lpi
             lazbuild plugin/testplugin.lpi
-            EXPRESS_UI_TESTS=1 xvfb-run -a ./runtests
+            EXPRESS_UI_TESTS=1 xvfb-run -a timeout 1200 ./runtests
           '

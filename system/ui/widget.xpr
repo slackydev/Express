@@ -1700,6 +1700,8 @@ type
             var p := target.MenuPlace()
             var s := target.Magnified
             e.Handled := self.OpenMenu(target, o.x + p.x * s, o.y + p.y * s)
+        case 'F10':
+          if (self.Root.Bar != nil) and self.Root.Bar.Visible then self.Root.Bar.Input(e)
         case 'F12':
           self.Inspecting := not self.Inspecting
           self.Window.Repaint()

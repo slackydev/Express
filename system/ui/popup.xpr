@@ -249,6 +249,13 @@ type
       if self.FOpen = i then self.FView.Shut()
       else                   self.Open(i)
 
+    // F10 comes here, from wherever the keyboard is
+    @override
+    func Input(e: TInputEvent)
+      if (e.Keys = 'F10') and (e.Kind = EEvent.KeyDown) and (self.FMenus.Len() > 0) then
+        e.Handled := True
+        self.Open(0, True)
+
     @override
     func Forget()
       self.FView := nil
