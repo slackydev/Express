@@ -913,16 +913,6 @@ var
     if isBody then Result := TryNode[First + Idx] else Result := -1;
   end;
 
-  // Does the loop from Start to here make calls? One that does not gets no
-  // check for a soft stop: it is short, and the check would cost much of it.
-  function LoopCalls(Start: Int32): Boolean;
-  var k: Int32;
-  begin
-    for k := Max(Start, 0) to i do
-      if (Host[k] <> hoNone) or ((CodeList+k)^.Code in [bcCALL, bcINVOKE]) then Exit(True);
-    Result := False;
-  end;
-
   // The jump at Loc goes to the handler of Node
   procedure JumpToNode(Loc: PInt32; Node: Int32);
   begin
@@ -1200,6 +1190,39 @@ var
     end;
   end;
   {$ENDIF}
+
+  // The next round of a loop, all is in memory: has the script been told to stop,
+  // or to wait? Every loop asks, or Pause and Stop of the host would do nothing
+  // for as long as it runs.
+  procedure EmitStopCheck();
+  var c: Int32;
+  begin
+    {$IFNDEF EXPRESS}
+    LoadCtxR11();
+    CtxField([$41, $80, $BB], RunCode);             // cmp byte RunCode, 0
+    Emitter.WriteBytes([VM_RUNNING]);
+    c := AddCold(ckStop, Emitter.Jcc_Rel32(jne));
+    Colds[c].Resume := Emitter.CurrentPosition;
+    {$ENDIF}
+  end;
+
+  // The jump of the JZ (or the like) at instruction At, when the flags say Cond
+  procedure EmitCondJump(Cond: EJccCondition; At: Int32);
+  var
+    target: Int32;
+    stay: PInt32;
+  begin
+    target := At + (CodeList+At)^.Args[1].Data.i32 + 1;
+    if target <= At then // repeat..until, or an `if` with a `continue`
+    begin
+      stay := Emitter.Jcc_Rel32(EJccCondition(Ord(Cond) xor 1));
+      EmitStopCheck();
+      loc   := Emitter.JMP_Rel32;
+      stay^ := Int32(PtrInt(Emitter.CurrentPosition) - PtrInt(stay) - 4);
+    end else
+      loc := Emitter.Jcc_Rel32(Cond);
+    AddPatch(Patches, loc, target);
+  end;
 
   // A bcINVOKEX with its pushes (see FindHostCalls), as CallExternal does
   // it: an array of the pointers the pushes would have left on the
@@ -1619,7 +1642,7 @@ var
       p := CodeList + m;
       Inc(Result, OP_CODE + COLD_CODE);
       case p^.Code of
-        bcJZ, bcJNZ, bcJNIL, bcRELJMP: Inc(Result, 10); // the exits of JumpTarget
+        bcJZ, bcJNZ, bcJNIL, bcRELJMP: Inc(Result, 50); // the exits of JumpTarget, a check for a stop
         bcIncTry: Inc(Result, TRY_CODE);
         bcCALL, bcINVOKE, bcINVOKE_VIRTUAL:
           begin
@@ -2499,6 +2522,12 @@ begin
     if Host[i] in [hoPush, hoCall, hoRaise] then saveArgs := True;
     if isBody and (code in [bcDECLOCK, bcREFCNT]) and ((CodeList+i)^.Args[0].BaseType = xtClass) then
       usesCtx := True;
+    {$IFNDEF EXPRESS}
+    // a loop: EmitStopCheck
+    if (code = bcRELJMP) and ((CodeList+i)^.Args[0].Data.i32 < 0) or
+       (code in [bcJZ, bcJNZ, bcJNIL]) and ((CodeList+i)^.Args[1].Data.i32 < 0) then
+      usesCtx := True;
+    {$ENDIF}
   end;
   usesCtx    := usesCtx or hasCalls;
   saveArgs   := saveArgs or hasCalls;
@@ -2809,8 +2838,7 @@ begin
           if bc.Args[0].BaseType = xtBool then Emitter.TEST_Reg8_Reg8(gA)
           else                                 Emitter.TEST_Reg_Reg(gA, gA);
           //Emitter.TEST_Reg_Reg(gA, gA);
-          loc := Emitter.Jcc_Rel32(je);
-          AddPatch(Patches, loc, i + bc.Args[1].Data.i32 + 1);
+          EmitCondJump(je, i);
         end;
         bcJNZ: begin
           GPRAlloc.RestoreVIPs;
@@ -2820,8 +2848,7 @@ begin
           XMMAlloc.SpillAllDirty;
           if bc.Args[0].BaseType = xtBool then Emitter.TEST_Reg8_Reg8(gA)
           else                                 Emitter.TEST_Reg_Reg(gA, gA);
-          loc := Emitter.Jcc_Rel32(jne);
-          AddPatch(Patches, loc, i + bc.Args[1].Data.i32 + 1);
+          EmitCondJump(jne, i);
         end;
         bcJNIL: begin
           GPRAlloc.RestoreVIPs;
@@ -2831,24 +2858,13 @@ begin
           GPRAlloc.SpillAll;
           XMMAlloc.SpillAllDirty;
           Emitter.TEST_Reg_Reg(gA, gA);
-          loc := Emitter.Jcc_Rel32(je);
-          AddPatch(Patches, loc, i + bc.Args[1].Data.i32 + 1);
+          EmitCondJump(je, i);
         end;
         bcRELJMP: begin
           GPRAlloc.RestoreVIPs;
           GPRAlloc.SpillAll;
           XMMAlloc.SpillAllDirty;
-          {$IFNDEF EXPRESS}
-          // the next round of a loop: has the script been told to stop?
-          if (bc.Args[0].Data.i32 < 0) and LoopCalls(i + bc.Args[0].Data.i32 + 1) then
-          begin
-            LoadCtxR11();
-            CtxField([$41, $80, $BB], RunCode);             // cmp byte RunCode, 0
-            Emitter.WriteBytes([VM_RUNNING]);
-            k := AddCold(ckStop, Emitter.Jcc_Rel32(jne));
-            Colds[k].Resume := Emitter.CurrentPosition;
-          end;
-          {$ENDIF}
+          if bc.Args[0].Data.i32 < 0 then EmitStopCheck();
           loc := Emitter.JMP_Rel32;
           AddPatch(Patches, loc, i + bc.Args[0].Data.i32 + 1);
         end;
@@ -2933,8 +2949,7 @@ begin
             XMMAlloc.SpillAllDirty;
             cond := ConditionOf(code, IsUnsigned(arg_type));
             if OwnCode[i + 1].Code = bcJZ then cond := EJccCondition(Ord(cond) xor 1);
-            loc := Emitter.Jcc_Rel32(cond);
-            AddPatch(Patches, loc, i + 1 + OwnCode[i + 1].Args[1].Data.i32 + 1);
+            EmitCondJump(cond, i + 1);
             Labels[i + 1]    := Emitter.CurrentPosition;
             continue_count_i := 1;
             Continue;
