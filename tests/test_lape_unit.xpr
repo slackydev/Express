@@ -1,0 +1,28 @@
+// A Pascal unit in {$mode lape} imported by an Express program: what Lape reads
+// differently stays within that unit
+import 'tests/units/lape_unit.pas' as *
+
+type TLuItem = record
+  N: Int32
+
+type PLuItem = ^TLuItem
+type PPLuItem = ^PLuItem
+
+func lu_check(ok: Bool; name: string)
+  Assert(ok, name)
+
+func test_lape_unit()
+  var nums: TLapeNums := [10, 20, 30]
+  lu_check(LapeThird(addr(nums[0])) = 30, '1.1 p[2]^ in the unit')
+  lu_check(LapeSecond([addr(nums[2]), addr(nums[1])]) = 20, '1.2 array[1]^ in the unit')
+
+  var a, b: TLuItem
+  a.N := 7
+  b.N := 8
+  var items: array of PLuItem := [addr(a), addr(b)]
+  lu_check(items[1]^.N = 8, '1.3 array[1]^ in Express')
+  var p: PPLuItem := addr(items[0])
+  lu_check(p[1]^.N = 8, '1.4 p[1]^ in Express')
+
+test_lape_unit()
+print 'test_lape_unit: ok'

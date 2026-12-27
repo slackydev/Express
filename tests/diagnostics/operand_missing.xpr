@@ -1,0 +1,3 @@
+// what is below is a statement of its own: the operand is missing here
+var x := 1 +
+print x

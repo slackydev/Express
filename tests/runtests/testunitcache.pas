@@ -844,6 +844,93 @@ begin
   RemoveDir(Folder + 'b');
 end;
 
+// One file whose path is spelled in two ways: from the program's folder, and
+// from the folder it is in. It is one unit, with one file.
+procedure TestSamePath();
+const
+  MAIN: array[0..3] of string = (
+    'import ''a/kinds.xpr'' as *',
+    'import ''a/user.xpr'' as *',
+    'var Result := Use(TKind.Y)',
+    'Result := Result * 100 + Started * 10 + Peek(new TBox(4))');
+  REVERSED: array[0..3] of string = (
+    'import ''a/user.xpr'' as *',
+    'import ''a/../a/kinds.xpr'' as *',
+    'var Result := Use(TKind.Y)',
+    'Result := Result * 100 + Started * 10 + Peek(new TBox(4))');
+begin
+  ForceDirectories(Folder + 'a');
+  Write('a/kinds.xpr', [
+    'unit Kinds',
+    'interface',
+    'type TKind = enum(X, Y)',
+    'type TBox = class',
+    '  var N: Int',
+    '  constructor Create(n: Int)',
+    '    self.N := n',
+    'var Started: Int',
+    'implementation',
+    'initialization',
+    'Started += 1']);
+  Write('a/user.xpr', [
+    'unit User',
+    'interface',
+    'import ''kinds.xpr'' as *',
+    'func Use(k: TKind): Int',
+    'func Peek(b: TBox): Int',
+    'implementation',
+    'func Use(k: TKind): Int',
+    '  Result := Int(k)',
+    'func Peek(b: TBox): Int',
+    '  Result := b.N']);
+  Run('a file is one unit, however its path is spelled', MAIN, '114', 2, 2);
+  Run('and is read from its file',                       MAIN, '114', 0, 2);
+  Run('and in the other order',                          REVERSED, '114', 0, 2);
+  Clear(CacheDir);
+  Run('and made in the other order',                     REVERSED, '114', 2, 2);
+  Clear(Folder + 'a' + PathDelim);
+  RemoveDir(Folder + 'a');
+end;
+
+// An Express program that imports what stands on the names of Pascal's System
+// unit: those have files too
+procedure TestNeedsPascal();
+const
+  MAIN: array[0..1] of string = (
+    'import ''doubled.xpr'' as D',
+    'var Result := Round(D::Doubled(2)) * 10 + system::Copy(''1234'', 1, 2).Len()');
+var
+  Script: TExpress;
+  i, Pass: Int32;
+begin
+  Clear(CacheDir);
+  Write('doubled.xpr', [
+    'unit Doubled',
+    'interface',
+    'import ''system/rtl/math.xpr'' as *',
+    'func Doubled(x: Double): Double',
+    'implementation',
+    'func Doubled(x: Double): Double',
+    '  Result := Max(x, x - 1) * 2']);
+  for Pass := 1 to 2 do
+  begin
+    Script := TExpress.Create();
+    try
+      Script.Context.LibrarySearchPaths.Add('../../');
+      Script.UnitCacheDir := CacheDir;
+      Script.Compile(MAIN[0] + LineEnding + MAIN[1], Folder + 'program.xpr', xlExpress);
+      Script.Run();
+      Check(Script.GetVar('Result') = 42, 'a unit that needs Pascal''s names');
+      Check((Script.UnitCache.Built = 0) = (Pass = 2), 'its file, and those of the names, are made once');
+      Check(Length(Script.UnitCache.Problems) = 0, 'each of them has one');
+      for i := 0 to High(Script.UnitCache.Problems) do
+        WriteLn('  ', Script.UnitCache.Problems[i]);
+    finally
+      Script.Free();
+    end;
+  end;
+end;
+
 // Imported functions, which a call by name goes straight to. A script may
 // put another function in the place of one, and calls that one then.
 procedure TestImports();
@@ -897,6 +984,8 @@ begin
     TestPascalGenerics();
     TestSameCode();
     TestSameName();
+    TestSamePath();
+    TestNeedsPascal();
     TestImports();
 
     Clear(CacheDir);

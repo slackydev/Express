@@ -1,0 +1,4 @@
+EXC: ExpressError: tests/diagnostics/operand_missing.xpr:2:13: error: Invalid expression
+  2 | var x := 1 +
+    |             ^
+--- stderr

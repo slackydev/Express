@@ -218,7 +218,7 @@ end;
 function Parse(Tokenizer: TTokenizer; ctx: TCompilerContext = nil): XTree_Node;
 var
   Parser: TParser;
-  OldPascalInts, OldOneBased: Boolean;
+  OldPascalInts, OldOneBased, OldLapeMode: Boolean;
 begin
   if ctx = nil then
     ctx := TCompilerContext.Create(Tokenizer.Data)
@@ -230,12 +230,15 @@ begin
   ctx.FSettings.PascalInts := False;
   OldOneBased := ctx.FSettings.OneBasedStrings;
   if OldPascalInts then ctx.FSettings.OneBasedStrings := False;
+  OldLapeMode := ctx.FSettings.LapeMode;
+  ctx.FSettings.LapeMode := False;
   Parser := TParser.Create(Tokenizer, ctx);
   try
     Result := Parser.Parse();
   finally
     ctx.FSettings.PascalInts := OldPascalInts;
     if OldPascalInts then ctx.FSettings.OneBasedStrings := OldOneBased;
+    ctx.FSettings.LapeMode := OldLapeMode;
     Parser.Free();
   end;
 end;
@@ -2940,6 +2943,12 @@ begin
     if precedence < leftPrecedence then Exit(Left);
 
     op := Next(PostInc);
+
+    // a line that ends with a binary operator goes on below. What is there has
+    // to be indented under the statement, else its right operand is missing
+    if (precedence >= FIRST_BINARY) and (precedence <= LAST_BINARY) and
+       (Current.Token = tkNEWLINE) and (CurrentIndent() > FStatement) then
+      SkipNewline;
 
     if AsOperator(op.Token) = op_DEREF then
     begin

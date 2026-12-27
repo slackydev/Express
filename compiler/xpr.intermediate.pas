@@ -178,6 +178,7 @@ type
   TUnitImport = record
     Path, Alias: string;
     UsesUnit: Boolean;          // Pascal `uses`
+    IsSystem: Boolean;          // what it declares is Express's own (TCompilerContext.SystemDecl)
     NS: string;                 // the namespace of the importer
     Settings: TCompilerSettings; // in force there: the unit starts with them
     Key: string;                // see TCodeUnit.Key
