@@ -5584,7 +5584,9 @@ var
     if (SelfType <> nil) or SystemOnly or (XTree_GenericFunction(G).GenericFunction.SelfType = nil) then Exit;
     List := Self.GetVarList(LName);
     for j := 0 to List.High do
-      if (List.Data[j].VarType is XType_Method) and not XType_Method(List.Data[j].VarType).TypeMethod then
+      // (Max<Int> of Max(1, 2) hides nothing: Max(1.5, 2.5) makes another)
+      if (List.Data[j].VarType is XType_Method) and not XType_Method(List.Data[j].VarType).TypeMethod and
+         (Length(XType_Method(List.Data[j].VarType).TypeArgs) = 0) then
         Exit(True);
   end;
 

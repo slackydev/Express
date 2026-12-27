@@ -1,0 +1,862 @@
+(*
+  The macOS layer of the toolkit: AppKit for windows and input, Core Graphics and
+  Core Text for drawing. For Macs with an ARM64 processor: records that a method
+  returns come back another way on Intel.
+
+  Cocoa has its windows on the main thread only, so NativeOpen, NativeWait and so
+  on run there: see RunOnMainThread.
+*)
+unit UINative
+
+interface
+import 'system/ui/base.xpr' as *
+
+// See linux.xpr: every layer has these
+func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double): TNativeWindow
+func NewPixels(w, h: Int): TPixels
+func NativeTextSize(s: String; font: TFont; scale: Double): TTextSize
+func NativeOpen()
+func NativeClose()
+func NativeEvents()
+func NativeWait(milliseconds: Int)
+func NativeWake()
+var NativeStep: lambda()
+
+implementation
+import 'system/atomics.xpr' as *
+{$jit max}
+
+type
+  PPointer = ^Pointer
+  TAffine = record
+    a, b, c, d, x, y: Double
+
+// -- Objective-C ----------------------------------------------------------------
+// objc_msgSend takes what the method takes, so there is one name for each shape
+
+@native('/usr/lib/libobjc.A.dylib::objc_getClass')
+func objc_getClass(name: Pointer): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::sel_registerName')
+func sel_registerName(name: Pointer): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_allocateClassPair')
+func objc_allocateClassPair(super, name: Pointer; extra: Int): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_registerClassPair')
+func objc_registerClassPair(c: Pointer); cdecl
+@native('/usr/lib/libobjc.A.dylib::class_addMethod')
+func class_addMethod(c, sel, imp, types: Pointer): UInt8; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_autoreleasePoolPush')
+func PoolPush(): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_autoreleasePoolPop')
+func PoolPop(pool: Pointer); cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func Msg(o, sel: Pointer): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgP(o, sel, a: Pointer): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgPP(o, sel, a, b: Pointer): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgPPI(o, sel, a, b: Pointer; c: Int): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgPPB(o, sel, a, b: Pointer; c: UInt8): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgI(o, sel: Pointer; a: Int): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgD(o, sel: Pointer; a: Double): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgDD(o, sel: Pointer; a, b: Double): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgR(o, sel: Pointer; r: TRect): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgTimer(o, sel: Pointer; every: Double; target, action, info: Pointer; repeats: UInt8): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgTrack(o, sel: Pointer; r: TRect; options: Int; owner, info: Pointer): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgWindow(o, sel: Pointer; r: TRect; style, backing: Int; later: UInt8): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgEvent(o, sel: Pointer; kind: Int; where_: TPoint; flags: Int; time: Double; window: Int; context: Pointer; sub: Int16; a, b: Int): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgNext(o, sel: Pointer; mask: Int; date, mode: Pointer; take: UInt8): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+@waits
+func MsgSleep(o, sel: Pointer; mask: Int; date, mode: Pointer; take: UInt8): Pointer; cdecl
+// what gives something other than a pointer
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func GetInt(o, sel: Pointer): Int; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func GetWord(o, sel: Pointer): UInt16; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func GetBool(o, sel: Pointer): UInt8; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func GetDouble(o, sel: Pointer): Double; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func GetPoint(o, sel: Pointer): TPoint; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func GetRect(o, sel: Pointer): TRect; cdecl
+
+func Sel(s: String): Pointer
+  return sel_registerName(Pointer(s))
+
+func ClassOf(s: String): Pointer
+  return objc_getClass(Pointer(s))
+
+// (each of these is there until the pool around it goes)
+func NSText(s: String): Pointer
+  Result := MsgP(ClassOf('NSString'), Sel('stringWithUTF8String:'), Pointer(s))
+  if Result = nil then Result := Msg(ClassOf('NSString'), Sel('string')) // not UTF-8
+
+func FromNS(s: Pointer): String
+  if s = nil then return ''
+  var p: ^Char := Msg(s, Sel('UTF8String'))
+  if p = nil then return ''
+  while p^ != Chr(0) do
+    Result += p^
+    p := p + 1
+
+// -- Core Graphics --------------------------------------------------------------
+
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGColorSpaceCreateWithName')
+func CGColorSpaceCreateWithName(name: Pointer): Pointer; cdecl
+// (a variable, not a function: its address is what counts)
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::kCGColorSpaceSRGB')
+func kCGColorSpaceSRGB(); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGBitmapContextCreate')
+func CGBitmapContextCreate(data: Pointer; w, h, bits, row: Int; space: Pointer; info: UInt32): Pointer; cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGBitmapContextGetData')
+func CGBitmapContextGetData(c: Pointer): Pointer; cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextRelease')
+func CGContextRelease(c: Pointer); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextFlush')
+func CGContextFlush(c: Pointer); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextSaveGState')
+func CGContextSaveGState(c: Pointer); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextRestoreGState')
+func CGContextRestoreGState(c: Pointer); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextTranslateCTM')
+func CGContextTranslateCTM(c: Pointer; x, y: Double); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextScaleCTM')
+func CGContextScaleCTM(c: Pointer; x, y: Double); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextClipToRect')
+func CGContextClipToRect(c: Pointer; r: TRect); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextSetFillColorSpace')
+func CGContextSetFillColorSpace(c, space: Pointer); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextSetStrokeColorSpace')
+func CGContextSetStrokeColorSpace(c, space: Pointer); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextSetFillColor')
+func CGContextSetFillColor(c, parts: Pointer); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextSetStrokeColor')
+func CGContextSetStrokeColor(c, parts: Pointer); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextSetLineWidth')
+func CGContextSetLineWidth(c: Pointer; w: Double); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextFillRect')
+func CGContextFillRect(c: Pointer; r: TRect); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextBeginPath')
+func CGContextBeginPath(c: Pointer); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextMoveToPoint')
+func CGContextMoveToPoint(c: Pointer; x, y: Double); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextAddLineToPoint')
+func CGContextAddLineToPoint(c: Pointer; x, y: Double); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextAddCurveToPoint')
+func CGContextAddCurveToPoint(c: Pointer; x1, y1, x2, y2, x, y: Double); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextClosePath')
+func CGContextClosePath(c: Pointer); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextFillPath')
+func CGContextFillPath(c: Pointer); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextStrokePath')
+func CGContextStrokePath(c: Pointer); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextSetAlpha')
+func CGContextSetAlpha(c: Pointer; a: Double); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextBeginTransparencyLayer')
+func CGContextBeginTransparencyLayer(c, info: Pointer); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextEndTransparencyLayer')
+func CGContextEndTransparencyLayer(c: Pointer); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextSetInterpolationQuality')
+func CGContextSetInterpolationQuality(c: Pointer; q: Int32); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextDrawImage')
+func CGContextDrawImage(c: Pointer; r: TRect; image: Pointer); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextSetTextMatrix')
+func CGContextSetTextMatrix(c: Pointer; m: TAffine); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextSetTextPosition')
+func CGContextSetTextPosition(c: Pointer; x, y: Double); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGDataProviderCreateWithCFData')
+func CGDataProviderCreateWithCFData(data: Pointer): Pointer; cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGImageCreate')
+func CGImageCreate(w, h, bits, pixelBits, row: Int; space: Pointer; info: UInt32; data, decode: Pointer; smooth: UInt8; intent: Int32): Pointer; cdecl
+@native('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation::CFDataCreate')
+func CFDataCreate(allocator, data: Pointer; n: Int): Pointer; cdecl
+@native('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation::CFRelease')
+func CFRelease(o: Pointer); cdecl
+
+@native('/System/Library/Frameworks/CoreText.framework/CoreText::kCTFontAttributeName')
+func kCTFontAttributeName(); cdecl
+@native('/System/Library/Frameworks/CoreText.framework/CoreText::kCTForegroundColorFromContextAttributeName')
+func kCTForegroundColorFromContextAttributeName(); cdecl
+@native('/System/Library/Frameworks/CoreText.framework/CoreText::CTFontCreateWithName')
+func CTFontCreateWithName(name: Pointer; size: Double; matrix: Pointer): Pointer; cdecl
+@native('/System/Library/Frameworks/CoreText.framework/CoreText::CTFontCreateCopyWithSymbolicTraits')
+func CTFontCreateCopyWithSymbolicTraits(font: Pointer; size: Double; matrix: Pointer; value, mask: UInt32): Pointer; cdecl
+@native('/System/Library/Frameworks/CoreText.framework/CoreText::CTLineCreateWithAttributedString')
+func CTLineCreateWithAttributedString(s: Pointer): Pointer; cdecl
+@native('/System/Library/Frameworks/CoreText.framework/CoreText::CTLineDraw')
+func CTLineDraw(line, c: Pointer); cdecl
+@native('/System/Library/Frameworks/CoreText.framework/CoreText::CTLineGetTypographicBounds')
+func CTLineGetTypographicBounds(line, ascent, descent, leading: Pointer): Double; cdecl
+
+@native('/System/Library/Frameworks/AppKit.framework/AppKit::NSApplicationLoad')
+func NSApplicationLoad(): UInt8; cdecl
+@native('/System/Library/Frameworks/Foundation.framework/Foundation::NSDefaultRunLoopMode')
+func NSDefaultRunLoopMode(); cdecl
+@native('/System/Library/Frameworks/Foundation.framework/Foundation::NSRunLoopCommonModes')
+func NSRunLoopCommonModes(); cdecl
+
+// the value of a variable that a library has
+func Constant(at_: Pointer): Pointer
+  return PPointer(at_)^
+
+const BGRA: UInt32 := 8194 // 32 bits, blue first, multiplied by the alpha
+
+var _space: Pointer        // sRGB
+
+// -- text -----------------------------------------------------------------------
+
+// The attributes of a text: its font, and that its colour is the one of the context
+func TextStyle(font: TFont; scale: Double): Pointer
+  var size := font.Size * scale
+  var f: Pointer
+  if font.Family = '' then
+    var weight := 0.0 // as NSFontWeight has it
+    if font.Weight <= 100 then weight := -0.8
+    elif font.Weight <= 200 then weight := -0.6
+    elif font.Weight <= 300 then weight := -0.4
+    elif font.Weight <= 400 then weight := 0.0
+    elif font.Weight <= 500 then weight := 0.23
+    elif font.Weight <= 600 then weight := 0.3
+    elif font.Weight <= 700 then weight := 0.4
+    elif font.Weight <= 800 then weight := 0.56
+    else weight := 0.62
+    f := Msg(MsgDD(ClassOf('NSFont'), Sel('systemFontOfSize:weight:'), size, weight), Sel('retain'))
+  else
+    f := CTFontCreateWithName(NSText(font.Family), size, nil)
+  var traits: UInt32 := 0
+  if font.Italic then traits := 1
+  if (font.Family != '') and (font.Weight >= 600) then traits := traits or 2
+  if traits != 0 then
+    var g := CTFontCreateCopyWithSymbolicTraits(f, size, nil, traits, traits)
+    if g != nil then // nil: the font has no such face
+      CFRelease(f)
+      f := g
+  Result := Msg(Msg(ClassOf('NSMutableDictionary'), Sel('alloc')), Sel('init'))
+  MsgPP(Result, Sel('setObject:forKey:'), f, Constant(Pointer(kCTFontAttributeName)))
+  MsgPP(Result, Sel('setObject:forKey:'), MsgI(ClassOf('NSNumber'), Sel('numberWithBool:'), 1),
+        Constant(Pointer(kCTForegroundColorFromContextAttributeName)))
+  CFRelease(f)
+
+func TextLine(s: String; style: Pointer): Pointer
+  var a := MsgPP(Msg(ClassOf('NSAttributedString'), Sel('alloc')), Sel('initWithString:attributes:'), NSText(s), style)
+  Result := CTLineCreateWithAttributedString(a)
+  Msg(a, Sel('release'))
+
+func NativeTextSize(s: String; font: TFont; scale: Double): TTextSize
+  var pool  := PoolPush()
+  var style := TextStyle(font, scale)
+  var line  := TextLine(if(s = '') 'X' else s, style)
+  var ascent, descent, leading: Double
+  var w := CTLineGetTypographicBounds(line, addr(ascent), addr(descent), addr(leading))
+  Result.w := if(s = '') 0.0 else w / scale
+  Result.h := (ascent + descent + leading) / scale
+  Result.ascent := ascent / scale
+  CFRelease(line)
+  Msg(style, Sel('release'))
+  PoolPop(pool)
+
+// -- drawing --------------------------------------------------------------------
+
+type TQuartz = class(TSurface)
+  var c: Pointer
+  var style: Pointer         // of the font that was used last
+  var used: TFont
+  var usedSize: Double
+
+  // The context has its origin at the top left, and pixels as units. There is
+  // always one saved state on top, the one without a clip
+  constructor Create(context: Pointer)
+    self.c := context
+    CGContextSaveGState(context)
+
+  func Release()
+    if self.c = nil then return
+    CGContextRestoreGState(self.c)
+    if self.style != nil then Msg(self.style, Sel('release'))
+    self.style := nil
+    self.c     := nil
+
+  @virtual
+  func Free()
+    self.Release()
+
+  @override
+  func Clip(x, y, w, h: Double)
+    CGContextRestoreGState(self.c)
+    CGContextSaveGState(self.c)
+    var r: TRect := [x, y, w, h]
+    CGContextClipToRect(self.c, r)
+
+  func Source(color: TColor; lines: Bool)
+    ref _space
+    var p: array[0..3] of Double
+    p[0] := Double((color shr 16) and $FF) / 255
+    p[1] := Double((color shr 8) and $FF) / 255
+    p[2] := Double(color and $FF) / 255
+    p[3] := Opacity(color)
+    if lines then
+      CGContextSetStrokeColorSpace(self.c, _space)
+      CGContextSetStrokeColor(self.c, addr(p[0]))
+    else
+      CGContextSetFillColorSpace(self.c, _space)
+      CGContextSetFillColor(self.c, addr(p[0]))
+
+  func Outline(ref steps: array of Double)
+    CGContextBeginPath(self.c)
+    var i := 0
+    while i < steps.Len() do
+      if steps[i] = 0 then
+        CGContextMoveToPoint(self.c, steps[i+1], steps[i+2])
+        i += 3
+      elif steps[i] = 1 then
+        CGContextAddLineToPoint(self.c, steps[i+1], steps[i+2])
+        i += 3
+      elif steps[i] = 2 then
+        CGContextAddCurveToPoint(self.c, steps[i+1], steps[i+2], steps[i+3], steps[i+4], steps[i+5], steps[i+6])
+        i += 7
+      else
+        CGContextClosePath(self.c)
+        i += 1
+
+  @override
+  func FillRect(x, y, w, h: Double; color: TColor)
+    self.Source(color, False)
+    var r: TRect := [x, y, w, h]
+    CGContextFillRect(self.c, r)
+
+  @override
+  func Fill(ref steps: array of Double; color: TColor)
+    self.Source(color, False)
+    self.Outline(steps)
+    CGContextFillPath(self.c)
+
+  @override
+  func Stroke(ref steps: array of Double; color: TColor; width: Double)
+    self.Source(color, True)
+    CGContextSetLineWidth(self.c, width)
+    self.Outline(steps)
+    CGContextStrokePath(self.c)
+
+  @override
+  func Draw(data: Pointer; iw, ih: Int; x, y, w, h: Double; smooth: Bool)
+    ref _space
+    var bytes := CFDataCreate(nil, data, iw * ih * 4)
+    var from  := CGDataProviderCreateWithCFData(bytes)
+    var image := CGImageCreate(iw, ih, 8, 32, iw * 4, _space, BGRA, from, nil, if(smooth) UInt8(1) else UInt8(0), 0)
+    CGContextSaveGState(self.c)
+    CGContextSetInterpolationQuality(self.c, if(smooth) 3 else 1)
+    // the first row of an image is the top one where y goes up
+    CGContextTranslateCTM(self.c, x, y + h)
+    CGContextScaleCTM(self.c, 1, -1)
+    var r: TRect := [0.0, 0.0, w, h]
+    CGContextDrawImage(self.c, r, image)
+    CGContextRestoreGState(self.c)
+    CFRelease(image)
+    CFRelease(from)
+    CFRelease(bytes)
+
+  @override
+  func Text(s: String; font: TFont; scale: Double; x, y: Double; color: TColor)
+    var pool := PoolPush()
+    if (Pointer(self.used) != Pointer(font)) or (self.usedSize != font.Size * scale) then
+      if self.style != nil then Msg(self.style, Sel('release'))
+      self.style    := TextStyle(font, scale)
+      self.used     := font
+      self.usedSize := font.Size * scale
+    var line := TextLine(s, self.style)
+    var ascent, descent, leading: Double
+    CTLineGetTypographicBounds(line, addr(ascent), addr(descent), addr(leading))
+    self.Source(color, False)
+    CGContextSaveGState(self.c)
+    // the letters stand on y = 0, and y goes up for them
+    CGContextTranslateCTM(self.c, x, Floor(y + ascent + 0.5))
+    CGContextScaleCTM(self.c, 1, -1)
+    var m: TAffine := [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    CGContextSetTextMatrix(self.c, m)
+    CGContextSetTextPosition(self.c, 0, 0)
+    CTLineDraw(line, self.c)
+    CGContextRestoreGState(self.c)
+    CFRelease(line)
+    PoolPop(pool)
+
+  @override
+  func BeginLayer(opacity: Double)
+    CGContextSaveGState(self.c)
+    CGContextSetAlpha(self.c, opacity)
+    CGContextBeginTransparencyLayer(self.c, nil)
+    CGContextSaveGState(self.c)
+
+  @override
+  func EndLayer()
+    CGContextRestoreGState(self.c)
+    CGContextEndTransparencyLayer(self.c)
+    CGContextRestoreGState(self.c)
+
+type TQuartzPixels = class(TPixels)
+  var context: Pointer
+
+  constructor Create(w, h: Int)
+    ref _space
+    self.Width   := w
+    self.Height  := h
+    self.context := CGBitmapContextCreate(nil, w, h, 8, w * 4, _space, BGRA)
+    if self.context = nil then
+      raise new Exception('No room for an image of ' + w.ToStr() + ' x ' + h.ToStr())
+    self.Data := CGBitmapContextGetData(self.context)
+    CGContextTranslateCTM(self.context, 0, h)
+    CGContextScaleCTM(self.context, 1, -1)
+    self.Surface := new TQuartz(self.context)
+
+  @override
+  func Flush()
+    CGContextFlush(self.context)
+
+  @virtual
+  func Free()
+    if self.Surface != nil then (self.Surface as TQuartz).Release()
+    if self.context != nil then CGContextRelease(self.context)
+
+func NewPixels(w, h: Int): TPixels
+  return new TQuartzPixels(w, h)
+
+// -- windows --------------------------------------------------------------------
+
+var _app, _viewClass: Pointer
+var _woken: Int32          // an xprWake is on its way
+var _resizing: Int         // AppKit runs a loop of its own
+var _flags: Int            // the modifier keys that are down
+
+func Step()
+  ref NativeStep
+  if NativeStep != nil then NativeStep()
+
+func SetKeys(e: TInputEvent; flags: Int)
+  e.Shift := (flags and $20000)  != 0
+  e.Ctrl  := (flags and $40000)  != 0
+  e.Alt   := (flags and $80000)  != 0
+  e.Meta  := (flags and $100000) != 0
+
+// The names of the keys that are not letters, by their place on the keyboard
+func KeyName(code: Int): String
+  switch code of
+    case 36, 76: return 'Enter'
+    case 48: return 'Tab'
+    case 49: return 'Space'
+    case 51: return 'Backspace'
+    case 53: return 'Escape'
+    case 114: return 'Insert'
+    case 115: return 'Home'
+    case 116: return 'PageUp'
+    case 117: return 'Delete'
+    case 119: return 'End'
+    case 121: return 'PageDown'
+    case 123: return 'Left'
+    case 124: return 'Right'
+    case 125: return 'Down'
+    case 126: return 'Up'
+    case 122: return 'F1'
+    case 120: return 'F2'
+    case 99:  return 'F3'
+    case 118: return 'F4'
+    case 96:  return 'F5'
+    case 97:  return 'F6'
+    case 98:  return 'F7'
+    case 100: return 'F8'
+    case 101: return 'F9'
+    case 109: return 'F10'
+    case 103: return 'F11'
+    case 111: return 'F12'
+    case 56, 60: return 'Shift'
+    case 59, 62: return 'Ctrl'
+    case 58, 61: return 'Alt'
+    case 54, 55: return 'Meta'
+    case 57: return 'Caps_Lock'
+  return ''
+
+type TCocoaWindow = class(TNativeWindow)
+  var win, view: Pointer
+  var timer: Pointer
+  var owner: TWindowOwner
+  var shown: Bool
+
+  @override
+  func Paint(x, y, w, h: Double)
+    if (self.win = nil) or not self.shown then return // Show has all of it painted
+    var s := self.Scale
+    var r: TRect := [x / s, y / s, w / s, h / s]
+    MsgR(self.view, Sel('setNeedsDisplayInRect:'), r)
+    Msg(self.view, Sel('displayIfNeeded'))
+
+  // drawRect: of the view
+  func Draw(x, y, w, h: Double)
+    var c := Msg(Msg(ClassOf('NSGraphicsContext'), Sel('currentContext')), Sel('CGContext'))
+    if (c = nil) or (self.owner = nil) then return
+    var s := self.Scale
+    CGContextSaveGState(c)
+    CGContextScaleCTM(c, 1 / s, 1 / s)
+    var q := new TQuartz(c)
+    var l := Max(0.0, Floor(x * s))
+    var t := Max(0.0, Floor(y * s))
+    var r := Min(Double(self.Width), Ceil((x + w) * s))
+    var b := Min(Double(self.Height), Ceil((y + h) * s))
+    if (r > l) and (b > t) then self.owner.NativePaint(q, l, t, r - l, b - t)
+    q.Release()
+    CGContextRestoreGState(c)
+
+  @override
+  func Show()
+    ref _app
+    self.shown := True
+    MsgP(self.win, Sel('makeKeyAndOrderFront:'), nil)
+    MsgI(_app, Sel('activateIgnoringOtherApps:'), 1)
+
+  @override
+  func SetTitle(s: String)
+    var pool := PoolPush()
+    MsgP(self.win, Sel('setTitle:'), NSText(s))
+    PoolPop(pool)
+
+  @override
+  func Close()
+    ref _windows
+    if self.win = nil then return
+    var w := self.win
+    self.win   := nil
+    self.owner := nil
+    for(var i := _windows.High(); i >= 0; i -= 1) do
+      if Pointer(_windows[i]) = Pointer(self) then _windows.Delete(i)
+    self.Resizing(False)
+    MsgP(w, Sel('setDelegate:'), nil)
+    MsgP(w, Sel('orderOut:'), nil)
+    Msg(w, Sel('close'))
+    // later: it may be in the middle of an event of this window
+    Msg(w, Sel('autorelease'))
+    Msg(self.view, Sel('autorelease'))
+
+  // The size and the scale. True if one of them is new
+  func Measure(): Bool
+    var r := GetRect(self.view, Sel('bounds'))
+    var s := GetDouble(self.win, Sel('backingScaleFactor'))
+    if s <= 0 then s := 1
+    var w := Max(1, Round(r.w * s))
+    var h := Max(1, Round(r.h * s))
+    Result := (w != self.Width) or (h != self.Height) or (s != self.Scale)
+    self.Width  := w
+    self.Height := h
+    self.Scale  := s
+
+  // While AppKit runs its own loop (the window is resized) a timer goes on for ours
+  func Resizing(begins: Bool)
+    ref _resizing
+    if begins = (self.timer != nil) then return
+    if begins then
+      _resizing += 1
+      self.timer := MsgTimer(ClassOf('NSTimer'), Sel('timerWithTimeInterval:target:selector:userInfo:repeats:'),
+                             0.01, self.view, Sel('xprTick:'), nil, 1)
+      MsgPP(Msg(ClassOf('NSRunLoop'), Sel('currentRunLoop')), Sel('addTimer:forMode:'), self.timer,
+            Constant(Pointer(NSRunLoopCommonModes)))
+    else
+      _resizing -= 1
+      Msg(self.timer, Sel('invalidate')) // the loop lets it go
+      self.timer := nil
+
+  func Event(kind: EEvent; event: Pointer): TInputEvent
+    Result := new TInputEvent()
+    Result.Kind := kind
+    SetKeys(Result, GetInt(event, Sel('modifierFlags')))
+
+  func PointerEvent(kind: EEvent; event: Pointer): TInputEvent
+    Result := self.Event(kind, event)
+    // in points, from the bottom left
+    var p := GetPoint(event, Sel('locationInWindow'))
+    Result.Pos.x := p.x * self.Scale
+    Result.Pos.y := self.Height - p.y * self.Scale
+
+  func Mouse(kind: EEvent; event: Pointer)
+    var e := self.PointerEvent(kind, event)
+    if kind != EEvent.MouseMove then
+      switch GetInt(event, Sel('buttonNumber')) of
+        case 0: e.Button := EButton.Left
+        case 1: e.Button := EButton.Right
+        case 2: e.Button := EButton.Middle
+        case 3: e.Button := EButton.Back
+        case 4: e.Button := EButton.Forward
+      e.Clicks := GetInt(event, Sel('clickCount'))
+    self.owner.NativeInput(e)
+
+  func Wheel(event: Pointer)
+    var e := self.PointerEvent(EEvent.Wheel, event)
+    // a touchpad gives points, a wheel gives lines
+    var notch := if(GetBool(event, Sel('hasPreciseScrollingDeltas')) != 0) 40.0 else 1.0
+    e.Delta  := GetDouble(event, Sel('scrollingDeltaY')) / notch
+    e.DeltaX := -GetDouble(event, Sel('scrollingDeltaX')) / notch
+    if (e.Delta != 0) or (e.DeltaX != 0) then self.owner.NativeInput(e)
+
+  func Key(press: Bool; event: Pointer)
+    var e := self.Event(if(press) EEvent.KeyDown else EEvent.KeyUp, event)
+    var code := Int(GetWord(event, Sel('keyCode')))
+    e.Key := KeyName(code)
+    if e.Key = '' then
+      e.Key := Lowercase(FromNS(MsgI(event, Sel('charactersByApplyingModifiers:'), 0)))
+    e.Repeated := press and (GetBool(event, Sel('isARepeat')) != 0)
+    self.owner.NativeInput(e)
+    if (not press) or e.Handled or (self.owner = nil) or e.Ctrl or e.Meta then return
+    // (dead keys and input methods need NSTextInputClient: that comes with text fields)
+    var t := self.Event(EEvent.Text, event)
+    t.Text := FromNS(Msg(event, Sel('characters')))
+    if t.Text.Len() = 0 then return
+    if (Ord(t.Text[0]) < 32) or (Ord(t.Text[0]) = 127) then return
+    // the arrows and F keys have characters of their own, U+F700 and up
+    if (t.Text.Len() = 3) and (Ord(t.Text[0]) = $EF) and (Ord(t.Text[1]) < $A4) and (Ord(t.Text[1]) >= $9C) then return
+    self.owner.NativeInput(t)
+
+  func Flags(event: Pointer)
+    ref _flags
+    var e := self.Event(EEvent.KeyDown, event)
+    var now := GetInt(event, Sel('modifierFlags')) and $1E0000
+    if now = _flags then return
+    if (_flags and now) = _flags then e.Kind := EEvent.KeyDown
+    else                              e.Kind := EEvent.KeyUp
+    _flags := now
+    e.Key := KeyName(Int(GetWord(event, Sel('keyCode'))))
+    if e.Key != '' then self.owner.NativeInput(e)
+
+  func Focus(kind: EEvent)
+    var e := new TInputEvent()
+    e.Kind := kind
+    self.owner.NativeInput(e)
+
+var _windows: array of TCocoaWindow
+
+func WindowOf(view: Pointer): TCocoaWindow
+  ref _windows
+  for var w in _windows do
+    if w.view = view then return w
+  return nil
+
+// -- the methods of the view, which is the delegate of its window too
+
+func OnDraw(o, sel: Pointer; x, y, w, h: Double); cdecl // (an NSRect comes as four numbers)
+  var n := WindowOf(o)
+  if n != nil then n.Draw(x, y, w, h)
+
+func OnYes(o, sel: Pointer): UInt8; cdecl
+  return 1
+
+func OnFirstMouse(o, sel, event: Pointer): UInt8; cdecl
+  return 1
+
+func OnMouseDown(o, sel, event: Pointer); cdecl
+  var n := WindowOf(o)
+  if n != nil then n.Mouse(EEvent.MouseDown, event)
+
+func OnMouseUp(o, sel, event: Pointer); cdecl
+  var n := WindowOf(o)
+  if n != nil then n.Mouse(EEvent.MouseUp, event)
+
+func OnMouseMove(o, sel, event: Pointer); cdecl
+  var n := WindowOf(o)
+  if n != nil then n.Mouse(EEvent.MouseMove, event)
+
+func OnMouseExit(o, sel, event: Pointer); cdecl
+  var n := WindowOf(o)
+  if n != nil then n.owner.NativeInput(n.PointerEvent(EEvent.MouseLeave, event))
+
+func OnWheel(o, sel, event: Pointer); cdecl
+  var n := WindowOf(o)
+  if n != nil then n.Wheel(event)
+
+func OnKeyDown(o, sel, event: Pointer); cdecl
+  var n := WindowOf(o)
+  if n != nil then n.Key(True, event)
+
+func OnKeyUp(o, sel, event: Pointer); cdecl
+  var n := WindowOf(o)
+  if n != nil then n.Key(False, event)
+
+func OnFlags(o, sel, event: Pointer); cdecl
+  var n := WindowOf(o)
+  if n != nil then n.Flags(event)
+
+func OnShouldClose(o, sel, sender: Pointer): UInt8; cdecl
+  var n := WindowOf(o)
+  if n != nil then n.owner.NativeClose()
+  return 0 // Shut does it
+
+func OnResized(o, sel, note: Pointer); cdecl
+  ref _resizing
+  var n := WindowOf(o)
+  if n = nil then return
+  if n.Measure() then n.owner.NativeResize()
+  if _resizing > 0 then Step()
+
+func OnResizeStart(o, sel, note: Pointer); cdecl
+  var n := WindowOf(o)
+  if n != nil then n.Resizing(True)
+
+func OnResizeEnd(o, sel, note: Pointer); cdecl
+  var n := WindowOf(o)
+  if n != nil then n.Resizing(False)
+
+func OnFocus(o, sel, note: Pointer); cdecl
+  var n := WindowOf(o)
+  if n != nil then n.Focus(EEvent.Focus)
+
+func OnBlur(o, sel, note: Pointer); cdecl
+  ref _flags
+  _flags := 0
+  var n := WindowOf(o)
+  if n != nil then n.Focus(EEvent.Blur)
+
+func OnTick(o, sel, timer: Pointer); cdecl
+  Step()
+
+// from NativeWake. nextEventMatchingMask: only returns for an event
+func OnWake(o, sel, arg: Pointer); cdecl
+  ref _app, _woken, _resizing
+  AtomicStore(_woken, 0)
+  if _resizing > 0 then
+    Step()
+    return
+  if _app = nil then return
+  var at_: TPoint
+  MsgPPB(_app, Sel('postEvent:atStart:'),
+    MsgEvent(ClassOf('NSEvent'), Sel('otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:'),
+             15, at_, 0, 0, 0, nil, 0, 0, 0), nil, 0)
+
+func AddMethod(name: String; f: Pointer; types: String)
+  ref _viewClass
+  class_addMethod(_viewClass, Sel(name), f, Pointer(types))
+
+// (a host can have several scripts with windows, and a class stays)
+func MakeClass()
+  ref _viewClass
+  if _viewClass != nil then return
+  var draw := addr(OnDraw)
+  _viewClass := objc_allocateClassPair(ClassOf('NSView'), Pointer('XprView' + IntToHex(PtrUInt(Pointer(draw)), 16)), 0)
+  if _viewClass = nil then raise new Exception('The class of the view is there already')
+  AddMethod('drawRect:', draw, 'v@:{CGRect={CGPoint=dd}{CGSize=dd}}')
+  AddMethod('isFlipped', addr(OnYes), 'B@:')
+  AddMethod('isOpaque', addr(OnYes), 'B@:')
+  AddMethod('acceptsFirstResponder', addr(OnYes), 'B@:')
+  AddMethod('acceptsFirstMouse:', addr(OnFirstMouse), 'B@:@')
+  for var name in ['mouseDown:', 'rightMouseDown:', 'otherMouseDown:'] do AddMethod(name, addr(OnMouseDown), 'v@:@')
+  for var name in ['mouseUp:', 'rightMouseUp:', 'otherMouseUp:'] do AddMethod(name, addr(OnMouseUp), 'v@:@')
+  for var name in ['mouseMoved:', 'mouseDragged:', 'rightMouseDragged:', 'otherMouseDragged:'] do
+    AddMethod(name, addr(OnMouseMove), 'v@:@')
+  AddMethod('mouseExited:', addr(OnMouseExit), 'v@:@')
+  AddMethod('scrollWheel:', addr(OnWheel), 'v@:@')
+  AddMethod('keyDown:', addr(OnKeyDown), 'v@:@')
+  AddMethod('keyUp:', addr(OnKeyUp), 'v@:@')
+  AddMethod('flagsChanged:', addr(OnFlags), 'v@:@')
+  AddMethod('windowShouldClose:', addr(OnShouldClose), 'B@:@')
+  AddMethod('windowDidResize:', addr(OnResized), 'v@:@')
+  AddMethod('windowDidChangeBackingProperties:', addr(OnResized), 'v@:@')
+  AddMethod('windowWillStartLiveResize:', addr(OnResizeStart), 'v@:@')
+  AddMethod('windowDidEndLiveResize:', addr(OnResizeEnd), 'v@:@')
+  AddMethod('windowDidBecomeKey:', addr(OnFocus), 'v@:@')
+  AddMethod('windowDidResignKey:', addr(OnBlur), 'v@:@')
+  AddMethod('xprTick:', addr(OnTick), 'v@:@')
+  AddMethod('xprWake:', addr(OnWake), 'v@:@')
+  objc_registerClassPair(_viewClass)
+
+func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double): TNativeWindow
+  ref _viewClass, _windows
+  var pool := PoolPush()
+  var x := new TCocoaWindow()
+  var r: TRect := [0.0, 0.0, w, h]
+  // titled, with buttons to close and minimize, and it can be resized
+  x.win := MsgWindow(Msg(ClassOf('NSWindow'), Sel('alloc')), Sel('initWithContentRect:styleMask:backing:defer:'), r, 15, 2, 0)
+  if x.win = nil then raise new Exception('macOS did not give a window')
+  MsgI(x.win, Sel('setReleasedWhenClosed:'), 0)
+  x.view := MsgR(Msg(_viewClass, Sel('alloc')), Sel('initWithFrame:'), r)
+  MsgP(x.win, Sel('setContentView:'), x.view)
+  x.SetTitle(title)
+  // enter, leave and move, always, over all of the view
+  var area := MsgTrack(Msg(ClassOf('NSTrackingArea'), Sel('alloc')), Sel('initWithRect:options:owner:userInfo:'), r, $283, x.view, nil)
+  MsgP(x.view, Sel('addTrackingArea:'), area)
+  Msg(area, Sel('release'))
+  Msg(x.win, Sel('center'))
+  x.Measure()
+  x.owner := owner
+  _windows.Append(x)
+  MsgP(x.win, Sel('setDelegate:'), x.view)
+  MsgP(x.win, Sel('makeFirstResponder:'), x.view)
+  PoolPop(pool)
+  return x
+
+// -- the loop -------------------------------------------------------------------
+
+var _waker: Pointer        // a view without a window, for NativeWake
+
+func NativeOpen()
+  ref _app, _waker, _viewClass, _woken, _resizing
+  if GetBool(ClassOf('NSThread'), Sel('isMainThread')) = 0 then
+    raise new Exception('macOS has windows on the main thread only, and the host of this script does not lend it (see xpr.MainThread)')
+  var pool := PoolPush()
+  MakeClass()
+  _app := Msg(ClassOf('NSApplication'), Sel('sharedApplication'))
+  if GetBool(_app, Sel('isRunning')) = 0 then // otherwise it is the host's
+    MsgI(_app, Sel('setActivationPolicy:'), 0)
+    Msg(_app, Sel('finishLaunching'))
+  if _waker = nil then
+    var r: TRect
+    _waker := MsgR(Msg(_viewClass, Sel('alloc')), Sel('initWithFrame:'), r)
+  _resizing := 0
+  AtomicStore(_woken, 0)
+  PoolPop(pool)
+
+func NativeClose()
+  ref _windows, _app
+  if _app = nil then return
+  var pool := PoolPush()
+  while _windows.Len() > 0 do _windows[0].Close()
+  NativeEvents() // has the last window leave the screen
+  _app := nil
+  PoolPop(pool)
+
+func NativeEvents()
+  ref _app
+  if _app = nil then return
+  var pool := PoolPush()
+  while _app != nil do
+    var e := MsgNext(_app, Sel('nextEventMatchingMask:untilDate:inMode:dequeue:'), -1,
+                     Msg(ClassOf('NSDate'), Sel('distantPast')), Constant(Pointer(NSDefaultRunLoopMode)), 1)
+    if e = nil then break
+    MsgP(_app, Sel('sendEvent:'), e)
+  PoolPop(pool)
+
+func NativeWait(milliseconds: Int)
+  ref _app
+  var pool := PoolPush()
+  var limit := Msg(ClassOf('NSDate'), Sel('distantFuture'))
+  if milliseconds >= 0 then
+    limit := MsgD(ClassOf('NSDate'), Sel('dateWithTimeIntervalSinceNow:'), Double(milliseconds) / 1000)
+  // it leaves the event where it is, for NativeEvents
+  MsgSleep(_app, Sel('nextEventMatchingMask:untilDate:inMode:dequeue:'), -1, limit, Constant(Pointer(NSDefaultRunLoopMode)), 0)
+  PoolPop(pool)
+
+func NativeWake()
+  ref _app, _waker, _woken
+  if _app = nil then return
+  if AtomicExchange(_woken, 1) != 0 then return
+  var pool := PoolPush()
+  MsgPPB(_waker, Sel('performSelectorOnMainThread:withObject:waitUntilDone:'), Sel('xprWake:'), nil, 0)
+  PoolPop(pool)
+
+initialization
+  NSApplicationLoad() // (has AppKit loaded, and this does no harm in a host that has it)
+  _space := CGColorSpaceCreateWithName(Constant(Pointer(kCGColorSpaceSRGB)))

@@ -92,3 +92,12 @@ SwapThem(p, q)
 assert(p = 2.5)
 
 print 'test_generic_scope: ok'
+
+// one generic function for two types, in one program
+func test_two_types()
+  var i := Max(1, 2)
+  var d := Max(1.5, 2.5)
+  var j := Max(4, 3)
+  print i, d, j
+  if (i != 2) or (d != 2.5) or (j != 4) then raise Exception('Max of two types')
+test_two_types()

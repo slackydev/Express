@@ -12080,7 +12080,7 @@ begin
   // in case we created a class or rather if we did NOT, incref!
   ExceptionVar := ExceptionObject.Compile(NullResVar, Flags);
   // A ref operand (ref param, field, element) is borrowed: take a reference.
-  IsBorrowed := ExceptionVar.Reference or not ExceptionVar.IsTemporary;
+  IsBorrowed := ExceptionVar.Reference or ExceptionVar.IsBorrowedRef or not ExceptionVar.IsTemporary;
   ExceptionVar := ExceptionVar.IfRefDeref(ctx);
   if IsBorrowed then
     Self.Emit(GetInstr(icINCLOCK, [ExceptionVar]), FDocPos);
@@ -12381,6 +12381,8 @@ begin
   end;
 
   // Re-raise so the exception continues propagating up the call stack.
+  // (RAISE takes a reference with it, and the variable keeps its own)
+  Self.Emit(GetInstr(icINCLOCK, [ExVar]), FDocPos);
   Self.Emit(GetInstr(icRAISE, [ExVar]), FDocPos);
 
   // ------------------------------------------------------------------

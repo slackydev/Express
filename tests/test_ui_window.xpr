@@ -1,0 +1,267 @@
+// The windows of the toolkit (system/ui.xpr): the loop, its timers and frames,
+// and calls from other threads. It needs a screen
+import 'system/ui.xpr' as *
+
+var uw_failed: Int32 = 0
+
+func uw_check(cond: Bool; lbl: String)
+  ref uw_failed
+  if cond then
+    print 'passed: ' + lbl
+  else
+    print 'FAIL: ' + lbl
+    uw_failed += 1
+
+// Waits until it is so, for a while
+type TCond = lambda(): Bool
+func uw_until(f: TCond): Bool
+  var limit := MarkTime() + 5000
+  while MarkTime() < limit do
+    if f() then return True
+    Sleep(1)
+  return False
+
+var uw_errors: array of String
+OnUnhandled(lambda(e: Exception)
+  ref uw_errors
+  uw_errors.Append(e.Message))
+
+func uw_calls()
+  var win := Window('Calls', 200, 100)
+  var here := GetThreadID()
+  var there: UInt64
+  uw_check((not win.IsOpen) and (win.Width = 200), 'a window that is not open')
+  win.Sync(lambda()
+    there := GetThreadID())
+  uw_check(there = here, 'without a UI thread Sync runs right here')
+
+  win.Start()
+  uw_check(win.IsOpen and (win.Scale > 0), 'Start opens it')
+  win.Sync(lambda()
+    there := GetThreadID())
+  uw_check((there != here) and not IsUIThread(), 'and then Sync runs in the UI thread')
+  var nested := False
+  win.Sync(lambda()
+    win.Sync(lambda()
+      nested := IsUIThread()))
+  uw_check(nested, 'a Sync in a Sync')
+
+  var text := ''
+  try
+    win.Sync(lambda()
+      raise new Exception('from there'))
+  except on e: Exception do
+    text := e.Message
+  uw_check(text = 'from there', 'Sync raises what the job raised')
+
+  var order: array of Int
+  for(var i := 0; i < 100; i += 1) do
+    var n := i
+    win.Post(lambda()
+      order.Append(n))
+  win.Sync(lambda()
+    pass)
+  var sorted := order.Len() = 100
+  for(var i := 0; i < order.Len(); i += 1) do sorted := sorted and (order[i] = i)
+  uw_check(sorted, 'posted jobs run in their order')
+
+  win.Post(lambda()
+    raise new Exception('posted'))
+  win.Sync(lambda()
+    pass)
+  uw_check((uw_errors.Len() = 1) and (uw_errors[0] = 'posted'), 'what a posted job raises goes to OnUnhandled')
+
+  win.Title := 'Another'
+  uw_check(win.Title = 'Another', 'the title')
+
+  // from many threads at once
+  var count := 0
+  var threads: array of Int64
+  for(var t := 0; t < 8; t += 1) do
+    threads.Append(ThreadSpawn(lambda()
+      for(var i := 0; i < 200; i += 1) do
+        win.Post(lambda()
+          count += 1)
+        win.Sync(lambda()
+          count += 1)))
+  for var t in threads do ThreadJoin(t)
+  uw_check(count = 3200, 'calls from eight threads: none is lost')
+
+  win.Close()
+  win.Wait()
+  uw_check(not win.IsOpen, 'Close and Wait')
+  text := ''
+  win.Sync(lambda()
+    text := 'ran')
+  uw_check(text = 'ran', 'Sync works after it is closed')
+
+func uw_frames()
+  var win := Window('Frames', 300, 200)
+  var paints := 0
+  var move := True
+  win.OnPaint(lambda(c: TCanvas)
+    paints += 1
+    c.RoundRect(paints % 200, 20, 80, 40, 6, $4C8DFF)
+    if move then win.Repaint())
+  win.Start()
+  uw_until(lambda(): Bool
+    return paints > 5)
+  // this thread calculates meanwhile
+  var first := paints
+  var t := MarkTime()
+  var sum := 0
+  while MarkTime() - t < 1000 do
+    for(var i := 0; i < 1000; i += 1) do sum += i * i
+  var n := paints - first
+  print 'frames in a second, while the main body calculates:', n
+  uw_check((n > 30) and (n < 65), 'it redraws up to 60 times a second')
+
+  move := False
+  Sleep(100)
+  // The mouse, or a window over it, wakes it as well: one quiet time out of a few
+  var quiet := False
+  for(var i := 0; (i < 6) and not quiet; i += 1) do
+    first := paints
+    var rounds := UIRounds()
+    Sleep(500)
+    quiet := (paints = first) and (UIRounds() = rounds)
+  uw_check(quiet, 'and does nothing at all when there is nothing to do')
+
+  win.Sync(lambda()
+    for(var i := 0; i < 100; i += 1) do win.Repaint(i, 0, 1, 1))
+  Sleep(200)
+  uw_check(paints = first + 1, 'a hundred calls of Repaint are one paint')
+  win.Close()
+  win.Wait()
+
+func uw_timers()
+  var win := Window('Timers', 200, 100)
+  win.Start()
+  var ticks := 0
+  var inside := False
+  var t := win.Every(20, lambda()
+    ticks += 1
+    inside := IsUIThread())
+  uw_check(uw_until(lambda(): Bool
+    return ticks >= 5), 'Every')
+  uw_check(inside, 'runs in the UI thread')
+  t.Stop()
+  Sleep(50)
+  var n := ticks
+  Sleep(100)
+  uw_check(ticks = n, 'until it is stopped')
+
+  var once := 0
+  var start := MarkTime()
+  var took := 0.0
+  win.After(100, lambda()
+    took := MarkTime() - start
+    once += 1)
+  uw_until(lambda(): Bool
+    return once > 0)
+  Sleep(150)
+  uw_check((once = 1) and (took > 99) and (took < 1000), 'After runs once, and not too early')
+
+  // a tick that comes late is not made up for
+  ticks := 0
+  t := win.Every(10, lambda()
+    ticks += 1)
+  win.Sync(lambda()
+    Sleep(200)
+    ticks := 0)
+  win.Sync(lambda()
+    t.Stop())
+  uw_check(ticks < 4, 'ticks that were missed are left out')
+
+  win.After(1, lambda()
+    raise new Exception('in a timer'))
+  uw_check(uw_until(lambda(): Bool
+    return (uw_errors.Len() = 2) and (uw_errors[1] = 'in a timer')), 'an exception in a timer goes to OnUnhandled')
+  ticks := 0
+  win.Every(5, lambda()
+    ticks += 1)
+  win.Close()
+  win.Wait()
+  n := ticks
+  Sleep(50)
+  uw_check(ticks = n, 'timers end with their window')
+
+type TOwnWindow = class(TWindow)
+  var veto: Bool
+  var asked: Int
+  var resized: Bool
+  @override
+  func MayClose(): Bool
+    self.asked += 1
+    return not self.veto
+  @override
+  func Input(e: TInputEvent)
+    if e.Kind = EEvent.Resize then self.resized := True
+
+func uw_run()
+  var win := new TOwnWindow('Run', 200, 100)
+  var thread: UInt64
+  var here := GetThreadID()
+  win.After(30, lambda()
+    thread := GetThreadID()
+    // what the system calls when the user clicks on the cross
+    win.veto := True
+    win.NativeClose()
+    win.veto := False)
+  win.After(60, lambda()
+    win.NativeClose())
+  win.Run()
+  uw_check(win.resized, 'a window is told its size')
+  uw_check((win.asked = 2) and not win.IsOpen, 'MayClose can keep it open')
+  uw_check((not IsUIThread()) and (thread != 0), 'Run is over when it is closed')
+
+  // a window in a handler of another one, as a dialog is
+  var a := Window('First', 200, 100)
+  var b := Window('Second', 200, 100)
+  var ticks := 0
+  var during := 0
+  var log := ''
+  a.Every(5, lambda()
+    ticks += 1)
+  a.After(20, lambda()
+    log += 'open '
+    b.After(100, addr(b.Close))
+    ticks := 0
+    b.Run()
+    during := ticks
+    log += 'closed '
+    a.Close())
+  a.Run()
+  uw_check(log = 'open closed ', 'Run in a handler waits there')
+  uw_check(during > 3, 'and the first window goes on')
+
+  // closed in the middle of its own paint
+  var c := Window('Closes itself', 200, 100)
+  c.OnPaint(lambda(g: TCanvas)
+    c.Close()
+    g.Rect(0, 0, 10, 10, $FF0000))
+  c.Run()
+  uw_check(not c.IsOpen, 'a window that closes in its paint')
+
+  // again and again
+  var opened := 0
+  for(var i := 0; i < 5; i += 1) do
+    var d := Window('Again', 100 + i * 10, 100)
+    d.Start()
+    if d.IsOpen then opened += 1
+    d.Close()
+    d.Wait()
+  uw_check(opened = 5, 'one after the other')
+
+uw_calls()
+uw_frames()
+uw_timers()
+uw_run()
+uw_check(uw_errors.Len() = 2, 'no other errors')
+if uw_failed > 0 then
+  for var e in uw_errors do print 'error: ' + e
+  raise new Exception('test_ui_window: ' + uw_failed.ToStr() + ' checks failed')
+// it stays open: the end of the script closes it
+var uw_last := Window('Last', 100, 100)
+uw_last.Start()
+print 'test_ui_window done'

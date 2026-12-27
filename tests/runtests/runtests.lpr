@@ -13,6 +13,7 @@ uses
   testunitcache,
   testffi,
   testwaits,
+  testui,
   testselfhost,
   testlape;
 
@@ -64,6 +65,10 @@ begin
 
   WriteLn('---- Waits and Stop --------------------------------------------');
   if RunWaitTests() > 0 then
+    ExitCode := 1;
+
+  WriteLn('---- Windows --------------------------------------------------');
+  if RunUITests() > 0 then
     ExitCode := 1;
 
   WriteLn('---- Under a host written for Lape -----------------------------');

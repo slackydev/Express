@@ -1,0 +1,220 @@
+// Drawing with the toolkit (system/ui.xpr) into pixels: it needs no screen
+import 'system/ui.xpr' as *
+
+var uc_failed: Int32 = 0
+
+func uc_check(cond: Bool; lbl: String)
+  ref uc_failed
+  if cond then
+    print 'passed: ' + lbl
+  else
+    print 'FAIL: ' + lbl
+    uc_failed += 1
+
+const WHITE: UInt32 := $FFFFFF
+
+// each part of the colour is that, but for rounding
+func uc_near(a, b: TColor; by: Int = 3): Bool
+  for(var i := 0; i < 32; i += 8) do
+    if Abs(Int((a shr i) and $FF) - Int((b shr i) and $FF)) > by then return False
+  return True
+
+func uc_page(w, h: Int; scale: Double = 1): TImage
+  Result := new TImage(w, h)
+  Result.Canvas.Rect(0, 0, w, h, WHITE)
+  Result.Canvas.Scale(scale)
+
+// how many pixels of the area are not white
+func uc_ink(img: TImage; x, y, w, h: Int): Int
+  for(var j := y; j < y + h; j += 1) do
+    for(var i := x; i < x + w; i += 1) do
+      if img.Pixels[i, j] != WHITE then Result += 1
+
+func uc_colors()
+  uc_check(RGB(1, 2, 3) = $010203, 'RGB')
+  uc_check(RGB(300, -5, 0) = $FF0000, 'RGB stays in range')
+  uc_check(Fade($123456, 1) = $123456, 'Fade by nothing')
+  uc_check(Fade($123456, 0) = $FF123456, 'Fade to nothing')
+  uc_check(Abs(Opacity(Fade($123456, 0.5)) - 0.5) < 0.01, 'Opacity')
+  uc_check(Mix($000000, $FF8000, 0.5) = $804000, 'Mix')
+
+func uc_images()
+  var img := new TImage(4, 3)
+  uc_check((img.Width = 4) and (img.Height = 3), 'the size of an image')
+  uc_check(img.Pixels[1, 1] = NO_COLOR, 'a new image is empty')
+  img.Pixels[1, 1] := $FF8000
+  uc_check(img.Pixels[1, 1] = $FF8000, 'a pixel')
+  img.Pixels[2, 1] := Fade($0000FF, 0.5)
+  uc_check(uc_near(img.Pixels[2, 1], Fade($0000FF, 0.5)), 'a pixel that is half see-through')
+  uc_check(img.Pixels[-1, 0] = NO_COLOR, 'outside of the image')
+  img.Pixels[9, 9] := $FF0000
+  var p: ^UInt32 := img.Data
+  p := p + (1 * 4 + 1) * 4
+  uc_check(p^ = $FFFF8000, 'Data has the rows from the top')
+
+  var page := uc_page(40, 30)
+  page.Canvas.Draw(img, 0, 0, 40, 30, False)
+  uc_check((page.Pixels[10, 10] = $FF8000) and (page.Pixels[19, 19] = $FF8000), 'an image is drawn, larger')
+  uc_check((page.Pixels[9, 10] = WHITE) and (page.Pixels[10, 20] = WHITE), 'its pixels stay square')
+  uc_check(uc_near(page.Pixels[25, 15], $7F7FFF, 4), 'what is under it shows')
+  // what is drawn after a pixel was read
+  page.Canvas.Rect(0, 0, 5, 5, $00FF00)
+  uc_check(page.Pixels[4, 4] = $00FF00, 'drawing goes on after a look at the pixels')
+  page.Pixels[4, 4] := $0000FF
+  page.Canvas.Rect(0, 0, 2, 2, $FF0000)
+  uc_check((page.Pixels[4, 4] = $0000FF) and (page.Pixels[1, 1] = $FF0000), 'and after one was written')
+  var caught := False
+  try
+    new TImage(0, 5)
+  except on e: Exception do
+    caught := True
+  uc_check(caught, 'an image without pixels is an error')
+
+func uc_shapes()
+  var img := uc_page(100, 100)
+  var c := img.Canvas
+  c.Rect(10, 20, 30, 40, $FF0000)
+  uc_check((img.Pixels[10, 20] = $FF0000) and (img.Pixels[39, 59] = $FF0000), 'a rectangle')
+  uc_check(uc_ink(img, 0, 0, 100, 100) = 30 * 40, 'and nothing around it')
+
+  img := uc_page(100, 100)
+  c := img.Canvas
+  c.Rect(10, 10, 20, 20, NO_COLOR, $0000FF, 2)
+  uc_check((img.Pixels[10, 10] = $0000FF) and (img.Pixels[11, 28] = $0000FF) and (img.Pixels[12, 12] = WHITE), 'an edge is inside')
+  uc_check(uc_ink(img, 0, 0, 100, 100) = 20 * 20 - 16 * 16, 'and it is 2 wide')
+
+  img := uc_page(100, 100)
+  c := img.Canvas
+  c.Rect(0, 0, 50, 50, Fade($000000, 0.5), Fade($000000, 0.5))
+  uc_check(uc_near(img.Pixels[20, 20], $7F7F7F) and uc_near(img.Pixels[0, 0], $3F3F3F), 'see-through colours')
+  uc_check(img.Pixels[0, 0] = img.Pixels[1, 0], 'the corner of an edge is drawn once')
+
+  img := uc_page(100, 100)
+  c := img.Canvas
+  c.RoundRect(10, 10, 40, 40, 10, $FF0000)
+  uc_check((img.Pixels[10, 10] = WHITE) and (img.Pixels[30, 10] = $FF0000) and (img.Pixels[10, 30] = $FF0000), 'a round corner')
+  uc_check(img.Pixels[14, 14] = $FF0000, 'which is as round as it should be')
+  c.Circle(75, 75, 20, $0000FF)
+  uc_check((img.Pixels[75, 75] = $0000FF) and (img.Pixels[75, 57] = $0000FF) and (img.Pixels[58, 58] = WHITE), 'a circle')
+  var ink := uc_ink(img, 52, 52, 48, 48)
+  uc_check((ink > 1230) and (ink < 1360), 'of the right size')
+
+  img := uc_page(100, 100)
+  c := img.Canvas
+  c.Line(10, 50, 90, 50, $FF0000)
+  uc_check(uc_ink(img, 0, 0, 100, 100) = 80, 'a line is one pixel wide')
+  c.Line(10, 60, 90, 90, $FF0000, 3)
+  uc_check(img.Pixels[50, 75] = $FF0000, 'a line that is not level')
+  c.Path(new TPath().MoveTo(10, 10).LineTo(50, 10).LineTo(10, 40).Close(), $00FF00)
+  uc_check((img.Pixels[15, 15] = $00FF00) and (img.Pixels[45, 35] = WHITE), 'a path')
+  c.Path(new TPath().MoveTo(60, 10).CurveTo(60, 40, 90, 40, 90, 10).Close(), $00FF00)
+  uc_check((img.Pixels[75, 25] = $00FF00) and (img.Pixels[62, 30] = WHITE), 'a path with a curve')
+
+func uc_state()
+  var img := uc_page(100, 100)
+  var c := img.Canvas
+  c.Save()
+  c.Clip(10, 10, 20, 20)
+  c.Clip(20, 0, 50, 50)
+  uc_check(c.Sees(25, 25, 5, 5) and not c.Sees(40, 10, 10, 10), 'Sees')
+  c.Rect(0, 0, 100, 100, $FF0000)
+  uc_check(uc_ink(img, 0, 0, 100, 100) = 10 * 20, 'a clip in a clip')
+  c.Restore()
+  c.Rect(0, 0, 5, 5, $0000FF)
+  uc_check(img.Pixels[0, 0] = $0000FF, 'Restore takes it back')
+
+  c.Save()
+  c.Translate(50, 50)
+  c.Scale(2)
+  c.Rect(1, 1, 10, 10, $00FF00)
+  c.Restore()
+  uc_check((img.Pixels[52, 52] = $00FF00) and (img.Pixels[71, 71] = $00FF00) and (img.Pixels[72, 72] = WHITE), 'Translate and Scale')
+  var caught := False
+  try
+    c.Restore()
+  except on e: Exception do
+    caught := True
+  uc_check(caught, 'Restore without a Save is an error')
+
+  // edges between two pixels: 1.5 of them for one unit
+  img := uc_page(60, 60, 1.5)
+  img.Canvas.Rect(1, 1, 3, 3, $FF0000)
+  img.Canvas.Rect(4, 1, 3, 3, $0000FF)
+  uc_check((img.Pixels[5, 3] = $FF0000) and (img.Pixels[6, 3] = $0000FF), 'edges are whole pixels at 150%')
+
+func uc_layers()
+  var img := uc_page(60, 60)
+  var c := img.Canvas
+  c.Clip(0, 0, 50, 50)
+  c.Layer(0.5)
+  c.Rect(10, 10, 20, 20, $FF0000)
+  c.Rect(20, 20, 20, 40, $FF0000)
+  c.Restore()
+  uc_check(uc_near(img.Pixels[15, 15], $FF7F7F), 'a layer is see-through')
+  uc_check(img.Pixels[25, 25] = img.Pixels[15, 15], 'as a whole')
+  uc_check(img.Pixels[25, 55] = WHITE, 'and the clip around it holds')
+  c.Rect(0, 0, 60, 60, $000000)
+  uc_check((img.Pixels[49, 49] = 0) and (img.Pixels[55, 55] = WHITE), 'also after it')
+
+  img := uc_page(60, 60)
+  c := img.Canvas
+  c.Shadow(20, 20, 20, 20, 4, 10, Fade($000000, 0.6))
+  var a := img.Pixels[30, 30] and $FF
+  var b := img.Pixels[30, 18] and $FF
+  var d := img.Pixels[30, 13] and $FF
+  uc_check(uc_near(img.Pixels[30, 30], RGB(102, 102, 102), 12), 'a shadow has its colour in the middle')
+  uc_check((a < b) and (b < d) and (d < 255) and (img.Pixels[30, 5] = WHITE), 'and fades out')
+
+func uc_text()
+  var small := MeasureText('Hello')
+  var large := MeasureText('Hello', Font(28))
+  uc_check((small.w > 15) and (small.w < 60) and (small.h > 12) and (small.h < 30), 'the size of a text')
+  uc_check((large.w > small.w * 1.8) and (large.w < small.w * 2.2), 'twice the size')
+  uc_check((small.ascent > small.h * 0.5) and (small.ascent < small.h), 'where the letters stand')
+  uc_check(MeasureText('Hello', Font(14, 700)).w > small.w, 'bold is wider')
+  uc_check((MeasureText('').w = 0) and (MeasureText('').h > 10), 'an empty text has a height')
+  var two := MeasureText('Hello' + Chr(10) + 'Hi')
+  uc_check((two.w = small.w) and (Abs(two.h - 2 * small.h) < 0.01), 'two lines')
+  uc_check(MeasureText('Hello ').w > small.w, 'a space at the end counts')
+  var zoomed := MeasureText('Hello', nil, 2)
+  uc_check(Abs(zoomed.w - small.w) < 4, 'the size is in units, whatever the scale')
+
+  var img := uc_page(200, 80)
+  img.Canvas.Text(20, 20, 'Hello', $000000)
+  var ink := uc_ink(img, 18, 18, Ceil(small.w) + 4, Ceil(small.h) + 4)
+  uc_check((ink > 60) and (ink = uc_ink(img, 0, 0, 200, 80)), 'a text is where it should be')
+  var plain := ink
+  img := uc_page(200, 80)
+  img.Canvas.Text(20, 20, 'Hello' + Chr(10) + 'Hello', $000000)
+  uc_check(uc_ink(img, 0, 0, 200, 80) > plain * 3 div 2, 'the second line is drawn')
+  img := uc_page(200, 80)
+  img.Canvas.Text(20, 20, "äöü €", $FF0000)
+  uc_check(uc_ink(img, 0, 0, 200, 80) > 60, 'letters beyond ASCII')
+
+// A window that was never on a screen
+func uc_window()
+  var win := Window('Never shown', 100, 80)
+  win.Background := $202020
+  win.OnPaint(lambda(c: TCanvas)
+    c.Rect(10, 10, 20, 20, $FF0000)
+    raise new Exception('in OnPaint'))
+  var said := ''
+  OnUnhandled(lambda(e: Exception)
+    said := e.Message)
+  var img := win.Render()
+  uc_check((img.Width = 100) and (img.Height = 80), 'a picture of a window')
+  uc_check((img.Pixels[0, 0] = $202020) and (img.Pixels[15, 15] = $FF0000), 'with what it paints')
+  uc_check(said = 'in OnPaint', 'and its exceptions go to OnUnhandled')
+  img := win.Render(2)
+  uc_check((img.Width = 200) and (img.Pixels[59, 59] = $FF0000) and (img.Pixels[60, 60] = $202020), 'at twice the size')
+  OnUnhandled(nil)
+
+uc_colors()
+uc_images()
+uc_shapes()
+uc_state()
+uc_layers()
+uc_text()
+uc_window()
+if uc_failed > 0 then raise new Exception('test_ui_canvas: ' + uc_failed.ToStr() + ' checks failed')
+print 'test_ui_canvas done'

@@ -143,6 +143,7 @@ type
     Pos, LineStart: Int32;
     Tokens: TTokenArray;
     DocPos: TDocPos;
+    Conditions: Int32; // open {$ifdef}s, whose code is compiled
 
     function Next(): Char; inline;
     function Peek(n:Int32=1): Char; inline;
@@ -163,6 +164,8 @@ type
     procedure AddString(); inline;
     procedure HandleComment(); inline;
     procedure HandleDirective(); inline;
+    function HandleConditional(const Text: string): Boolean;
+    procedure SkipBranch(ToElse: Boolean);
     procedure Tokenize(FileName, Expr: string);
   end;
 
@@ -179,6 +182,10 @@ type
 
 const
     TokenAssignOps = [tkASGN..tkSHR_ASGN];
+
+var
+  // the names that an {$ifdef} knows (xpr.PascalTokenizer sets it)
+  XprDefines: function(): TStringArray = nil;
 
 function Tokenize(filename, script: string): TTokenizer;
 function Token(AToken: ETokenKind; AValue:string=''): TToken; inline;
@@ -697,6 +704,82 @@ begin
   end;
 end;
 
+// Goes on behind the {$endif} of the {$ifdef} it is in, or behind its {$else}.
+// What is skipped is no Express at all, as far as this knows.
+procedure TTokenizer.SkipBranch(ToElse: Boolean);
+var
+  Depth, Stop: Int32;
+  Word: string;
+begin
+  Depth := 0;
+  while Current <> #0 do
+  begin
+    if (Current = #10) or ((Current = #13) and (Peek(1) <> #10)) then
+    begin
+      Inc(DocPos.Line);
+      lineStart := pos + 1;
+    end
+    else if Test('{$') then
+    begin
+      Stop := pos + 2;
+      while data[Stop] in ['a'..'z', 'A'..'Z'] do Inc(Stop);
+      Word := LowerCase(Copy(data, pos + 2, Stop - pos - 2));
+      if (Word = 'ifdef') or (Word = 'ifndef') then
+        Inc(Depth)
+      else if (Word = 'endif') or ((Word = 'else') and (Depth = 0) and ToElse) then
+      begin
+        Dec(Depth);
+        if Depth < 0 then
+        begin
+          while not (Current in [#0, '}']) do Inc(pos);
+          if Current = '}' then Inc(pos);
+          if Word = 'endif' then Dec(Conditions);
+          Exit;
+        end;
+      end;
+    end;
+    Inc(pos);
+  end;
+  Error('An `{$ifdef}` has no `{$endif}`');
+end;
+
+// {$ifdef WINDOWS} .. {$else} .. {$endif}, and {$ifndef}. The names are those
+// that the Pascal source of the same program has.
+function TTokenizer.HandleConditional(const Text: string): Boolean;
+var
+  Word, Name: string;
+  Names: array of string;
+  i, p: Int32;
+  Known: Boolean;
+begin
+  p := System.Pos(' ', Text + ' ');
+  Word := LowerCase(Copy(Text, 1, p - 1));
+  Name := Trim(Copy(Text, p, Length(Text)));
+  Result := True;
+  case Word of
+    'ifdef', 'ifndef':
+      begin
+        if Name = '' then Error('`{$' + Word + '}` wants a name');
+        Known := False;
+        if XprDefines <> nil then
+        begin
+          Names := XprDefines();
+          for i := 0 to High(Names) do
+            if CompareText(Names[i], Name) = 0 then Known := True;
+        end;
+        Inc(Conditions);
+        if Known <> (Word = 'ifdef') then SkipBranch(True);
+      end;
+    'else', 'endif':
+      begin
+        if Conditions = 0 then Error('`{$' + Word + '}` without an `{$ifdef}`');
+        if Word = 'else' then SkipBranch(False) else Dec(Conditions);
+      end;
+  else
+    Result := False;
+  end;
+end;
+
 procedure TTokenizer.HandleDirective();
 var
   DirectiveText: string;
@@ -723,6 +806,8 @@ begin
     // This is a syntax error: unclosed directive
     Error('Unterminated compiler directive: `{$` has no closing `}`');
 
+  if HandleConditional(Trim(DirectiveText)) then Exit;
+
   // Add the directive as a single, special token.
   Self.Append(tkDIRECTIVE, Trim(DirectiveText));
 end;
@@ -738,6 +823,7 @@ begin
   DocPos.Document := filename;
   DocPos.Line := 1;
   lineStart   := 1;
+  Conditions  := 0;
 
   while (data[pos] <> #0) do
   begin
@@ -896,6 +982,7 @@ begin
     end;
   end;
   
+  if Conditions > 0 then Error('An `{$ifdef}` has no `{$endif}`');
   Self.Append(tkUnknown,'');
   SetLength(tokens, FArrHigh);
 end;
