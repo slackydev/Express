@@ -214,6 +214,9 @@ func pt_text()
   win.Key('Ctrl+A')
   win.Key('Ctrl+X')
   pt_check((secret.Text = 'abc') and (Clipboard() != 'abc'), 'a secret can not be copied')
+  // Windows takes a text up to the first zero
+  Clipboard('one' + Chr(0) + Chr(10) + 'two' + Chr(0))
+  pt_check(Clipboard() = 'one' + Chr(10) + 'two', 'all lines are copied, without the zeros in them')
   pt_check(memo.Height > field.Height, 'a memo goes on in the next row')
 
 func pt_editor()

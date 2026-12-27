@@ -4,11 +4,17 @@
 import 'system/ui.xpr' as *
 
 // What runs a script: the program that runs this one. Made into an executable
-// (main --build=simba examples/simba.xpr) it needs `main`, beside it
+// (main --build=simba examples/simba.xpr) it needs `main` beside it. Each build
+// mode gives that another name, and the one that was compiled last is taken
 func ScriptRunner(): String
   Result := ThisProgram()
   {$ifdef EXECUTABLE}
-  Result := JoinPath(FolderOf(Result), 'main' + ExtensionOf(Result))
+  var folder := FolderOf(Result)
+  var ending := ExtensionOf(Result)
+  Result := JoinPath(folder, 'main' + ending)
+  for var name in ['main64', 'main32', 'debug'] do
+    var path := JoinPath(folder, name + ending)
+    if AgeOf(path) > AgeOf(Result) then Result := path
   {$endif}
 
 type
