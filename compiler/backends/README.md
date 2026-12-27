@@ -11,7 +11,8 @@ joined by `xpr.linker`). Each backend has a folder of its own.
   `xprstub.lpr`, compiled once by FPC: it has FPC's memory manager, and the same routines
   for strings, arrays and objects as the VM (`xpr.objects`, `imports/`), but no compiler
   and no interpreter. `main --build=<file> script.xpr` uses it.
-  Not there yet: threads, callbacks and calls of a library.
+  `xpr.native.callback` makes the pointers that libraries call back through. The runtime
+  needs no libffi: how to call each routine of a library is in the code.
 * `x64/` is no backend: `xpr.x64` writes x64 machine code, for all that need it.
 
 These files are part of the larger project "Express" and are licensed under

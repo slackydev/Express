@@ -212,8 +212,10 @@ Windows: the one it runs on. It is native code all through, with no interpreter 
 it, and needs no other file. Compile `compiler/backends/native_x64/xprstub.lpi` once
 before; that is the runtime each executable starts with.
 
-Scripts that start threads, call a library or give a function to one can not be
-built yet: the compiler says so, and where.
+It can do what the script can in the VM: threads, libraries, callbacks and windows.
+`main --build=simba examples/simba.xpr` makes a small IDE. It can not compile Express
+itself, so that one runs scripts with the `main` beside it. `{$ifdef EXECUTABLE}` is for
+such differences. Routines and types that a host adds to the VM are not in it.
 
 #### Exported units
 

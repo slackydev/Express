@@ -19,15 +19,13 @@ const
   SCRIPT_FILE = 'native-test.xpr';
   STUB_DIR    = '../../compiler/backends/native_x64/bin/';
 
-  // What the backend can not build yet: threads, callbacks and library calls.
-  // (test_genericfunc is part of another test and does not compile by itself.)
-  NOT_YET: array[0..13] of string = (
-    'test_atomics', 'test_callback_errors', 'test_callbacks', 'test_genericfunc',
-    'test_signal', 'test_softstop', 'test_sort', 'test_static_array', 'test_thread', 'test_threadlib',
-    'test_ui_canvas', 'test_ui_parts', 'test_ui_widget', 'test_ui_window'
-  );
-  // It writes how long it took
-  TIMED = 'test_inline';
+  // One is part of another test and does not compile by itself, the other runs
+  // until its host stops it
+  LEFT_OUT: array[0..1] of string = ('test_genericfunc', 'test_softstop');
+  // They write how fast something was, or threads write in no order
+  VARYING: array[0..4] of string = ('test_inline', 'test_sort', 'test_thread', 'test_threadlib', 'test_ui_window');
+  // These need the libraries that draw, and one a screen: see testui
+  DRAWING: array[0..3] of string = ('test_ui_canvas', 'test_ui_parts', 'test_ui_widget', 'test_ui_window');
 
 procedure Build(const FileName: string);
 var
@@ -114,6 +112,14 @@ begin
   end;
 end;
 
+function IsIn(const Name: string; const List: array of string): Boolean;
+var i: Int32;
+begin
+  for i := 0 to High(List) do
+    if Name = List[i] then Exit(True);
+  Result := False;
+end;
+
 function RunNativeTests(): Int32;
 var
   Found: TSearchRec;
@@ -145,14 +151,14 @@ begin
     if FindFirst('../test_*.xpr', faAnyFile, Found) = 0 then
     repeat
       Name := ChangeFileExt(Found.Name, '');
-      for i := 0 to High(NOT_YET) do
-        if Name = NOT_YET[i] then Name := '';
-      if Name <> '' then Files.Add(Name);
+      if IsIn(Name, LEFT_OUT) then Continue;
+      if IsIn(Name, DRAWING) and (GetEnvironmentVariable('EXPRESS_UI_TESTS') <> '1') then Continue;
+      Files.Add(Name);
     until FindNext(Found) <> 0;
     FindClose(Found);
     Files.Sort();
     for i := 0 to Files.Count - 1 do
-      Check(SameAsVM('../' + Files[i] + '.xpr', Files[i] <> TIMED), Files[i]);
+      Check(SameAsVM('../' + Files[i] + '.xpr', not IsIn(Files[i], VARYING)), Files[i]);
     Check(UnhandledError(), 'an error nobody handles');
   finally
     Files.Free();

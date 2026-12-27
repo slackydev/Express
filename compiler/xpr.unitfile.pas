@@ -76,7 +76,7 @@ uses
 
 const
   // Raise this when the format, or what the compiler puts in it, changes
-  UNIT_FILE_VERSION = 19;
+  UNIT_FILE_VERSION = 20;
   UNIT_FILE_MAGIC   = 'XPRUNIT';
   EXPORT_FILE_MAGIC = 'XPREXPORT';
   UNIT_FILE_EXT     = '.xpu';
@@ -1338,7 +1338,10 @@ var
   begin
     Out_.Put(Info^.ArgCount);
     for j := 0 to Info^.ArgCount - 1 do
+    begin
       Out_.PutByte(Ord(Info^.ArgTypes[j]));
+      Out_.PutBool(Info^.ArgIsRef[j]);
+    end;
     Out_.PutBool(Info^.HasReturn);
     Out_.PutByte(Ord(Info^.RetType));
     Out_.PutByte(Ord(Info^.ABI));
@@ -2394,6 +2397,7 @@ var
     for j := 0 to Info^.ArgCount - 1 do
     begin
       Info^.ArgTypes[j] := EExpressBaseType(List.GetByte());
+      Info^.ArgIsRef[j] := List.GetBool();
       Info^.ArgSizes[j] := XprTypeSize[Info^.ArgTypes[j]];
     end;
     Info^.HasReturn := List.GetBool();
@@ -3082,6 +3086,9 @@ begin
   if LowerCase(ExtractFileExt(Import.ResolvedPath)) <> '.xpr' then
     for Path in ctx.IncludeSearchPaths() do
       W.PutStr(Path);
+  // what its {$ifdef} are answered with
+  for Path in PascalDefines do
+    W.PutStr(Path);
   Result := W.Text();
 end;
 

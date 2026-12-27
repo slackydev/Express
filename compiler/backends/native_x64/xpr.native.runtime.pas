@@ -39,7 +39,7 @@ function RunProgram(var AImage: TProgramImage): Int32;
 implementation
 
 uses
-  Math, xpr.Errors, xpr.Objects, xpr.Cycles, xpr.ConstObject, xpr.x64, xpr.Native.Imports
+  Math, xpr.Errors, xpr.Objects, xpr.Cycles, xpr.ConstObject, xpr.x64, xpr.Native.Imports, xpr.Native.Callback, DynLibs
   {$IFDEF UNIX}, BaseUnix{$ENDIF}
   {$IFDEF WINDOWS}, Windows{$ENDIF};
 
@@ -49,17 +49,48 @@ const
   MAX_TRACE  = 12;                // places shown for an error nobody caught
   ARG_STACK  = 1024 * 1024;       // arguments that may wait, of all calls
   STACK_KEPT = 256 * 1024;        // for the runtime and the system, below the script
+  THREAD_STACK  = 8 * 1024 * 1024;
+  FOREIGN_STACK = 512 * 1024;     // what a thread of a library is taken to have left
 
 type
+  TNativeError = record
+    Current:    Pointer;        // the exception that was raised, with a reference
+    TraceOf:    Pointer;
+    TraceCount: Int32;          // also those there was no room for
+    Trace:      array[0..MAX_TRACE - 1] of Int32; // in Image.Places
+  end;
+
+  // What a thread was given that it has to let go of at its end
+  THeld = record
+    P:        Pointer;
+    BaseType: EExpressBaseType;
+  end;
+
   // A thread that runs code of the program
   PNativeThread = ^TNativeThread;
   TNativeThread = record
     Context:    TNativeContext; // first: the code knows it by this address
     Args:       PPointer;
-    Current:    Pointer;        // the exception that was raised, with a reference
-    Trace:      array[0..MAX_TRACE - 1] of Int32; // in Image.Places
-    TraceCount: Int32;          // also those there was no room for
-    TraceOf:    Pointer;
+    Error:      TNativeError;
+    OfCallback: TNativeError;   // while Context.CallbackFailed
+    IsOut:      Boolean;        // it waits in a library, see XprStepOut
+    Outside:    Int32;
+    // of one that the program started
+    Entry:      Pointer;
+    ArgCount:   Int32;
+    Values:     Pointer;        // copies of the arguments
+    Held:       array of THeld;
+  end;
+
+  // What is kept in the frame of a callback while it runs: CALLBACK_STATE bytes
+  PCallbackState = ^TCallbackState;
+  TCallbackState = record
+    IsNew:     Boolean;         // the thread is not one of the program
+    WasOut:    Boolean;
+    InLibrary: Int64;
+    Failed:    Int64;
+    Outside:   Int32;
+    Error, OfCallback: TNativeError;
   end;
 
   // The entry: sets up the registers and calls Code
@@ -74,6 +105,13 @@ var
   MethodTables: array of Pointer;
   Strings:      array of AnsiString;
   WideStrings:  array of UnicodeString;
+  Slots:        PPointer;
+  MainThread:   PNativeThread;
+
+threadvar
+  ThisThread: PNativeThread;
+
+procedure ReportError(T: PNativeThread); forward;
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -82,7 +120,7 @@ var
 procedure ReleaseException(T: PNativeThread; var Obj: Pointer);
 begin
   if Obj = nil then Exit;
-  if Obj = T^.TraceOf then T^.TraceOf := nil; // handled
+  if Obj = T^.Error.TraceOf then T^.Error.TraceOf := nil; // handled
   XprReleaseManaged(Obj, xtClass, nil, -1);
 end;
 
@@ -91,8 +129,8 @@ procedure SetError(T: PNativeThread; Template: Pointer; const Message: string);
 begin
   if Template = nil then Exit;
   Template := XprExceptionLike(Template, Message);
-  ReleaseException(T, T^.Current);
-  T^.Current := Template;
+  ReleaseException(T, T^.Error.Current);
+  T^.Error.Current := Template;
 end;
 
 procedure SetErrorOf(T: PNativeThread; E: Exception);
@@ -124,10 +162,10 @@ end;
 
 procedure RaiseObject(T: PNativeThread; Obj: Pointer);
 begin
-  if Obj <> T^.Current then
+  if Obj <> T^.Error.Current then
   begin
-    ReleaseException(T, T^.Current);
-    T^.Current := Obj; // the reference moves here
+    ReleaseException(T, T^.Error.Current);
+    T^.Error.Current := Obj; // the reference moves here
   end
   else if Obj <> nil then // raised again: it has that reference already
     XprReleaseManaged(Obj, xtClass, nil, -1);
@@ -184,31 +222,31 @@ end;
 
 procedure TraceRaise(T: PNativeThread; Place: PtrInt);
 begin
-  if (T^.Current <> nil) and (T^.Current = T^.TraceOf) then Exit;
-  T^.TraceOf    := T^.Current;
-  T^.Trace[0]   := Place;
-  T^.TraceCount := 1;
+  if (T^.Error.Current <> nil) and (T^.Error.Current = T^.Error.TraceOf) then Exit;
+  T^.Error.TraceOf    := T^.Error.Current;
+  T^.Error.Trace[0]   := Place;
+  T^.Error.TraceCount := 1;
 end;
 
 procedure TraceCall(T: PNativeThread; Place: PtrInt);
 begin
-  if T^.TraceCount < MAX_TRACE then T^.Trace[T^.TraceCount] := Place;
-  Inc(T^.TraceCount);
+  if T^.Error.TraceCount < MAX_TRACE then T^.Error.Trace[T^.Error.TraceCount] := Place;
+  Inc(T^.Error.TraceCount);
 end;
 
 procedure GetException(T: PNativeThread; Dest: PPointer);
 begin
-  NoteHandled(T^.Current);
-  if Dest^ = T^.Current then Exit;
+  NoteHandled(T^.Error.Current);
+  if Dest^ = T^.Error.Current then Exit;
   ReleaseException(T, Dest^);
-  Dest^ := T^.Current;
-  if T^.Current <> nil then XprIncRef(T^.Current, xtClass);
+  Dest^ := T^.Error.Current;
+  if T^.Error.Current <> nil then XprIncRef(T^.Error.Current, xtClass);
 end;
 
 procedure UnsetException(T: PNativeThread);
 begin
   NoteHandled(nil);
-  ReleaseException(T, T^.Current);
+  ReleaseException(T, T^.Error.Current);
 end;
 
 // ---------------------------------------------------------------------------
@@ -361,6 +399,262 @@ function PowSingle(x, y: Single): Single; begin Result := Power(x, y); end;
 function PowInt(x, y: Int64): Int64;      begin Result := ipow(x, y); end;
 
 // ---------------------------------------------------------------------------
+// Threads
+// ---------------------------------------------------------------------------
+
+function NewThread(): PNativeThread;
+begin
+  Result := AllocMem(SizeOf(TNativeThread));
+  Result^.Args := GetMem(ARG_STACK * SizeOf(Pointer));
+  Result^.Context.MethodTables := @MethodTables[0];
+  Result^.Context.Globals      := Globals;
+  Result^.Context.ArgTop       := Result^.Args;
+  if MainThread <> nil then
+    Result^.Context.Templates := MainThread^.Context.Templates;
+end;
+
+// Room: how much of its stack is left
+procedure StartOnThisThread(T: PNativeThread; Room: PtrUInt);
+var Here: PtrUInt;
+begin
+  Here := PtrUInt(@Here);
+  T^.Context.StackLimit := Here - Room + STACK_KEPT;
+  ThisThread  := T;
+  GActiveVMTs := @Classes_; // (each thread has one)
+end;
+
+procedure FreeThread(T: PNativeThread);
+var i: Int32;
+begin
+  ReleaseException(T, T^.Error.Current);
+  if T^.Context.CallbackFailed <> 0 then ReleaseException(T, T^.OfCallback.Current);
+  for i := 0 to High(T^.Held) do
+    XprReleaseManaged(T^.Held[i].P, T^.Held[i].BaseType, nil, -1);
+  T^.Held := nil;
+  FreeMem(T^.Values);
+  FreeMem(T^.Args);
+  FreeMem(T);
+end;
+
+function ThreadEntry(Data: Pointer): PtrInt;
+var
+  T: PNativeThread;
+  Status: Int32;
+begin
+  T := PNativeThread(Data);
+  XprEnterVM(True);
+  StartOnThisThread(T, THREAD_STACK);
+  SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
+  Status := TEnterCode(Code + Image^.Enter)(@T^.Context, Globals, T^.Args + T^.ArgCount, T^.Entry);
+  if (Status <> 0) and (T^.Context.Stopping = 0) then ReportError(T);
+  ThisThread := nil;
+  FreeThread(T);
+  XprLeaveVM();
+  // Return, don't call EndThread: on Unix it detaches the thread, and the
+  // program would then join a detached one
+  Result := 0;
+end;
+
+// The arguments of a function are its caller's variables. A thread gets copies,
+// and holds what they refer to for as long as it runs. Those that the function
+// takes the address of stay the caller's.
+function Spawn(T: PNativeThread; Func: PPointer; Handle: PPtrInt; Info: PtrInt): Int32;
+var
+  New: PNativeThread;
+  Source, Value: PPointer;
+  Params: array of TImageParam;
+  i, Count, ByCaller: Int32;
+  Size: SizeInt;
+  Lambdas: PtrUInt;
+  Param: TImageParam;
+  ID: TThreadID;
+
+  procedure Hold(P: Pointer; BaseType: EExpressBaseType);
+  begin
+    if P = nil then Exit;
+    XprIncRef(P, BaseType);
+    SetLength(New^.Held, Length(New^.Held) + 1);
+    New^.Held[High(New^.Held)].P        := P;
+    New^.Held[High(New^.Held)].BaseType := BaseType;
+  end;
+
+  // what a lambda uses, for as long as the thread runs: [code][count][refs][owner]
+  procedure HoldLambda(Lambda: PPointer);
+  begin
+    Hold(Lambda[2], xtArray);
+    Hold(Lambda[3], xtClass);
+  end;
+
+begin
+  Result := 0;
+  if Func^ = nil then
+  begin
+    RaiseError(T, Ord(reNilCall));
+    Exit(1);
+  end;
+
+  ByCaller := Info and $FFFF;
+  Lambdas  := PtrUInt(Info) shr 32;
+  Source   := T^.Context.ArgTop - ByCaller;
+  New := NewThread();
+  New^.Entry := Func^;
+
+  Count := ByCaller;
+  Move(Source^, New^.Args^, ByCaller * SizeOf(Pointer));
+  if Info and SPAWN_LAMBDA <> 0 then
+    Count := PushClosure(New^.Args + ByCaller, Func) - New^.Args;
+  New^.ArgCount := Count;
+
+  Params := nil;
+  for i := 0 to High(Image^.Signatures) do
+    if Code + Image^.Signatures[i].Code = New^.Entry then
+      Params := Image^.Signatures[i].Params;
+
+  Size := 0;
+  for i := 0 to Count - 1 do
+    if (i <= High(Params)) and (Params[i].Size > 0) then Inc(Size, (Params[i].Size + 15) and not 15);
+  New^.Values := GetMem(Size);
+  Value := New^.Values;
+  for i := 0 to Count - 1 do
+  begin
+    // (the function takes the last one first)
+    if Count - 1 - i > High(Params) then Continue;
+    Param := Params[Count - 1 - i];
+    if Param.Size <= 0 then Continue;
+    Move(New^.Args[i]^, Value^, Param.Size);
+    New^.Args[i] := Value;
+    if Param.BaseType in [xtAnsiString, xtUnicodeString, xtArray, xtClass] then
+      Hold(Value^, Param.BaseType);
+    Value := Pointer(Value) + ((Param.Size + 15) and not 15);
+  end;
+  for i := 0 to Min(ByCaller, 32) - 1 do
+    if (Lambdas shr i) and 1 <> 0 then HoldLambda(Source[i]);
+  if Info and SPAWN_LAMBDA <> 0 then HoldLambda(Func);
+
+  InterlockedIncrement(XprVMThreads);
+  ID := BeginThread(@ThreadEntry, New, ID, THREAD_STACK);
+  Handle^ := PtrInt(ID);
+end;
+
+// ---------------------------------------------------------------------------
+// Libraries that call back
+// ---------------------------------------------------------------------------
+
+procedure StepOut(T: PNativeThread);
+begin
+  T^.Outside := XprStepOut();
+  T^.IsOut   := True;
+end;
+
+procedure StepIn(T: PNativeThread);
+begin
+  T^.IsOut := False;
+  XprStepIn(T^.Outside);
+end;
+
+// The library has returned, so what a callback in it has raised can go on
+procedure RaiseCallbackError(T: PNativeThread);
+begin
+  T^.Context.CallbackFailed := 0;
+  if T^.Context.Stopping <> 0 then Exit;
+  ReleaseException(T, T^.Error.Current);
+  T^.Error := T^.OfCallback;
+end;
+
+// Copies an error, or only that there is none: mostly there is not, and a
+// library that sorts comes by here for every two items
+procedure CopyError(const Source: TNativeError; out Dest: TNativeError); inline;
+begin
+  if Source.Current <> nil then
+    Dest := Source
+  else
+  begin
+    Dest.Current    := nil;
+    Dest.TraceOf    := nil;
+    Dest.TraceCount := 0;
+  end;
+end;
+
+// The thread may be one that the library has started
+function EnterCallback(State: PCallbackState): PNativeThread;
+begin
+  Result := ThisThread;
+  State^.IsNew  := Result = nil;
+  State^.WasOut := State^.IsNew or Result^.IsOut;
+  if State^.WasOut then XprEnterVM();
+  if State^.IsNew then
+  begin
+    Result := NewThread();
+    StartOnThisThread(Result, FOREIGN_STACK);
+    SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
+  end;
+  State^.InLibrary  := Result^.Context.InLibrary;
+  State^.Failed     := Result^.Context.CallbackFailed;
+  State^.Outside    := Result^.Outside;
+  CopyError(Result^.Error, State^.Error);
+  if State^.Failed <> 0 then State^.OfCallback := Result^.OfCallback;
+  Result^.IsOut := False;
+  Result^.Context.InLibrary      := 0;
+  Result^.Context.CallbackFailed := 0;
+  Result^.Error.Current    := nil;
+  Result^.Error.TraceOf    := nil;
+  Result^.Error.TraceCount := 0;
+end;
+
+// An error can not go through the library: it is kept until that returns, the
+// first one if there are more. On a thread of the library's own nobody waits
+// for it, and it is written.
+procedure LeaveCallback(T: PNativeThread; State: PCallbackState; Status: PtrInt; Res: PInt64);
+var
+  Failed: TNativeError;
+  Outside: Boolean;
+begin
+  CopyError(T^.Error, Failed);
+  T^.Context.InLibrary      := State^.InLibrary;
+  T^.Context.CallbackFailed := State^.Failed;
+  T^.Outside    := State^.Outside;
+  T^.IsOut      := State^.WasOut;
+  if State^.Failed <> 0 then T^.OfCallback := State^.OfCallback;
+  if Status <> 0 then
+  begin
+    Res^ := 0;
+    if T^.Context.InLibrary = 0 then
+    begin
+      if T^.Context.Stopping = 0 then ReportError(T);
+    end
+    else if T^.Context.CallbackFailed = 0 then
+    begin
+      T^.Context.CallbackFailed := 1;
+      T^.OfCallback := Failed;
+      Failed.Current := nil;
+    end;
+  end;
+  CopyError(State^.Error, T^.Error);
+  if Failed.Current <> nil then XprReleaseManaged(Failed.Current, xtClass, nil, -1);
+  Outside := State^.WasOut;
+  if State^.IsNew then
+  begin
+    ThisThread := nil;
+    FreeThread(T);
+  end;
+  if Outside then XprLeaveVM();
+end;
+
+function CreateCallback(Func: PPointer; Adapter: Pointer; Shared: PtrInt): Pointer;
+var i: Int32;
+begin
+  if Shared <> 0 then
+  begin
+    if Func^ = nil then Exit(nil);
+    // one that is a library's: C can call that itself
+    for i := 0 to High(Image^.Imports) do
+      if Code + Image^.Imports[i].Code = Func^ then
+        Exit(Slots[Image^.Imports[i].Slot]);
+  end;
+  Result := NewCallback(Func, Adapter, Shared <> 0);
+end;
+
+// ---------------------------------------------------------------------------
 // Bad addresses
 // ---------------------------------------------------------------------------
 
@@ -483,12 +777,29 @@ begin
     rcFill:           Result := @Fill;
     rcMove:           Result := @MoveBytes;
     rcPushClosure:    Result := @PushClosure;
+    rcSpawn:          Result := @Spawn;
+    rcStepOut:        Result := @StepOut;
+    rcStepIn:         Result := @StepIn;
+    rcCallbackError:  Result := @RaiseCallbackError;
+    rcCreateCallback: Result := @CreateCallback;
+    rcEnterCallback:  Result := @EnterCallback;
+    rcLeaveCallback:  Result := @LeaveCallback;
     rcModDouble:      Result := @ModDouble;
     rcModSingle:      Result := @ModSingle;
     rcPowDouble:      Result := @PowDouble;
     rcPowSingle:      Result := @PowSingle;
     rcPowInt:         Result := @PowInt;
   end;
+end;
+
+function LibraryRoutine(const Lib, Name: string): Pointer;
+var Handle: TLibHandle;
+begin
+  Result := nil;
+  Handle := system.LoadLibrary(Lib);
+  if Handle <> NilHandle then Result := system.GetProcAddress(Handle, Name);
+  if Result = nil then
+    raise RuntimeError.CreateFmt('Could not load "%s" from "%s"', [Name, Lib]);
 end;
 
 function SlotAddress(i: Int32): Pointer;
@@ -529,13 +840,13 @@ begin
           Result  := @Head[2];
         end;
       slConstObject: Result := ConstObject(StrToInt64(Text));
+      slLibrary:     Result := LibraryRoutine(Copy(Text, 1, Pos(#0, Text) - 1), Copy(Text, Pos(#0, Text) + 1, MaxInt));
     end;
 end;
 
 procedure LoadCode();
 var
   i, k: Int32;
-  Slots: PPointer;
   Heap: TCycleHeap; // of all classes that need one
 begin
   CodeSize := Length(Image^.Code);
@@ -585,13 +896,13 @@ var
   Place: TImagePlace;
 begin
   Flush(Output);
-  if T^.Current <> nil then
-    WriteLn(StdErr, Classes_.Data[PSizeInt(T^.Current - 3*SizeOf(SizeInt))^].Name, ': ', PAnsiString(T^.Current)^)
+  if T^.Error.Current <> nil then
+    WriteLn(StdErr, Classes_.Data[PSizeInt(T^.Error.Current - 3*SizeOf(SizeInt))^].Name, ': ', PAnsiString(T^.Error.Current)^)
   else
     WriteLn(StdErr, 'The program ended with an error');
-  for i := 0 to Min(T^.TraceCount, MAX_TRACE) - 1 do
+  for i := 0 to Min(T^.Error.TraceCount, MAX_TRACE) - 1 do
   begin
-    Place := Image^.Places[T^.Trace[i]];
+    Place := Image^.Places[T^.Error.Trace[i]];
     Where := Image^.Names[Place.Func];
     if Where <> '' then Where += ' ';
     // (the column is kept from 0 and shown from 1)
@@ -599,23 +910,18 @@ begin
     if i = 0 then WriteLn(StdErr, 'from ', Where)
     else          WriteLn(StdErr, '  at ', Where);
   end;
-  if T^.TraceCount > MAX_TRACE then
-    WriteLn(StdErr, '  ... and ', T^.TraceCount - MAX_TRACE, ' more calls');
+  if T^.Error.TraceCount > MAX_TRACE then
+    WriteLn(StdErr, '  ... and ', T^.Error.TraceCount - MAX_TRACE, ' more calls');
 end;
 
 function RunProgram(var AImage: TProgramImage): Int32;
-var
-  T: PNativeThread;
-  Here: PtrUInt;
+var T: PNativeThread;
 begin
   Image := @AImage;
   LoadCode();
-  T := AllocMem(SizeOf(TNativeThread));
-  Here := PtrUInt(@Here);
-  T^.Context.StackLimit   := Here - StackLength + STACK_KEPT;
-  T^.Context.MethodTables := @MethodTables[0];
-  T^.Args     := GetMem(ARG_STACK * SizeOf(Pointer));
-  GActiveVMTs := @Classes_;
+  T := NewThread();
+  StartOnThisThread(T, StackLength);
+  MainThread := T;
   CatchFaults();
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
 

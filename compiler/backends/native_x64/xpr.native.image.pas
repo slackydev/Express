@@ -36,7 +36,7 @@ const
   // What the last bytes of the file say: the size of the image, and this.
   // Another number here for every change of what the code and the runtime
   // expect of each other
-  IMAGE_MAGIC = UInt64($0100343658525058); // 'XPRX64', 0, 1
+  IMAGE_MAGIC = UInt64($0200343658525058); // 'XPRX64', 0, 2
 
 type
   // Who calls whom how: the registers of the arguments
@@ -46,12 +46,13 @@ type
   // (xpr.native.runtime).
   ERuntimeCall = (
     // these return 0, or something else when they raised
-    rcCallNative, rcRaise, rcRaiseError, rcRangeError, rcVirtualError, rcDynCast, rcIsClass,
+    rcCallNative, rcRaise, rcRaiseError, rcRangeError, rcVirtualError, rcDynCast, rcIsClass, rcSpawn,
     // the rest can not raise
     rcTraceRaise, rcTraceCall, rcGetException, rcUnsetException,
     rcNewObject, rcRelease, rcIncRef, rcDecRef, rcArrayRefcount,
     rcAssignStr, rcAssignWide, rcAddStr, rcAddWide, rcCharToStr, rcCharToWide, rcUniqueLit,
     rcPrint, rcFill, rcMove, rcPushClosure,
+    rcStepOut, rcStepIn, rcCallbackError, rcCreateCallback, rcEnterCallback, rcLeaveCallback,
     rcModDouble, rcModSingle, rcPowDouble, rcPowSingle, rcPowInt
   );
 
@@ -64,6 +65,9 @@ type
     MethodTables: PPointer; // of each class
     Stopping:     Int64;    // Halt: no except runs any more
     Failed:       Int64;    // an error has ended the program, which cleans up now
+    InLibrary:    Int64;    // it is in a call of a library
+    CallbackFailed: Int64;  // .. and that has called code that raised an error
+    Globals:      Pointer;
     Templates:    array[ENativeErrorKind] of Pointer; // see ENativeErrorKind
   end;
 
@@ -73,7 +77,23 @@ const
   CTX_METHOD_TABLES = 16;
   CTX_STOPPING      = 24;
   CTX_FAILED        = 32;
-  CTX_TEMPLATES     = 40;
+  CTX_IN_LIBRARY    = 40;
+  CTX_CALLBACK_FAILED = 48;
+  CTX_GLOBALS       = 56;
+  CTX_TEMPLATES     = 64;
+
+  // What a library calls instead of a function of the program: small code
+  // that has the address of a TNativeCallback in r10, and goes on in its
+  // Adapter. That gets the arguments from where the library has put them.
+  CB_CODE    = 0;
+  CB_ADAPTER = 8;
+  CB_CLOSURE = 16;
+  // room in the frame of the adapter for what the runtime keeps meanwhile
+  CALLBACK_STATE = 256;
+
+  // The last argument of rcSpawn: how many arguments the thread gets, this
+  // when it runs a lambda, and from bit 32 on a bit for each argument that is one
+  SPAWN_LAMBDA = 1 shl 16;
 
 type
   // What rcRaiseError raises
@@ -87,7 +107,8 @@ type
     slWideString, // the same as a UnicodeString, Text is UTF-8
     slArrayHead,  // what stands before the items of a static array that is
                   // passed as a dynamic one, Text: how many it has
-    slConstObject // the object that stands for the address Text (xpr.ConstObject)
+    slConstObject, // the object that stands for the address Text (xpr.ConstObject)
+    slLibrary     // a function of a library, Text: the library, #0, its name
   );
 
   TImageSlot = record
@@ -101,6 +122,22 @@ type
   TImageFunction = record
     Address: Int64; // of the variable, from the start of the globals
     Code:    Int32;
+  end;
+
+  // How a function takes what it is passed, the last one first: what a thread
+  // that starts with it has to make copies of
+  TImageParam = record
+    Size:     Int32; // -1: it takes the address
+    BaseType: EExpressBaseType;
+  end;
+  TImageSignature = record
+    Code:   Int32;
+    Params: array of TImageParam;
+  end;
+
+  // A function that does nothing but call one of a library
+  TImageImport = record
+    Code, Slot: Int32;
   end;
 
   // Something in the source that an error can come from
@@ -123,6 +160,8 @@ type
     Code:        TBytes;     // with the constants
     Slots:       array of TImageSlot;  // their addresses go right behind Code
     Functions:   array of TImageFunction;
+    Signatures:  array of TImageSignature; // of all functions, if there are threads
+    Imports:     array of TImageImport;
     Classes:     array of TVirtualMethodTable; // Methods and FreeAddr: where in Code, or -1
     Names:       TStringArray;
     Places:      array of TImagePlace;
@@ -215,6 +254,25 @@ begin
     F.PutInt(Functions[i].Code);
   end;
 
+  F.PutInt(Length(Signatures));
+  for i := 0 to High(Signatures) do
+  begin
+    F.PutInt(Signatures[i].Code);
+    F.PutInt(Length(Signatures[i].Params));
+    for k := 0 to High(Signatures[i].Params) do
+    begin
+      F.PutInt(Signatures[i].Params[k].Size);
+      F.PutInt(Ord(Signatures[i].Params[k].BaseType));
+    end;
+  end;
+
+  F.PutInt(Length(Imports));
+  for i := 0 to High(Imports) do
+  begin
+    F.PutInt(Imports[i].Code);
+    F.PutInt(Imports[i].Slot);
+  end;
+
   F.PutInt(Length(Classes));
   for i := 0 to High(Classes) do
     with Classes[i] do
@@ -305,6 +363,25 @@ begin
   begin
     Functions[i].Address := F.GetInt();
     Functions[i].Code    := F.GetInt();
+  end;
+
+  SetLength(Signatures, F.GetInt());
+  for i := 0 to High(Signatures) do
+  begin
+    Signatures[i].Code := F.GetInt();
+    SetLength(Signatures[i].Params, F.GetInt());
+    for k := 0 to High(Signatures[i].Params) do
+    begin
+      Signatures[i].Params[k].Size     := F.GetInt();
+      Signatures[i].Params[k].BaseType := EExpressBaseType(F.GetInt());
+    end;
+  end;
+
+  SetLength(Imports, F.GetInt());
+  for i := 0 to High(Imports) do
+  begin
+    Imports[i].Code := F.GetInt();
+    Imports[i].Slot := F.GetInt();
   end;
 
   SetLength(Classes, F.GetInt());

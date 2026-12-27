@@ -34,7 +34,8 @@ implementation
 uses
   Classes, Math, DateUtils, StrUtils, serial, sockets, DynLibs,
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  xpr.Errors, xpr.Utils, xpr.Objects, xpr.Cycles, xpr.Waiting, xpr.MainThread;
+  xpr.Errors, xpr.Utils, xpr.Objects, xpr.Cycles, xpr.Waiting, xpr.MainThread,
+  xpr.Native.Callback;
 
 function ProgramClasses(): PVMTList;
 begin
@@ -48,7 +49,7 @@ end;
 
 procedure XprUnregisterAndFreeClosure(FuncPtr: Pointer);
 begin
-  raise RuntimeError.Create('Callbacks are not supported in an executable yet');
+  FreeCallback(FuncPtr);
 end;
 
 {$I xpr.inc.import.system.inc}

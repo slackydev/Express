@@ -17,7 +17,7 @@ Strings: `compiler/header.inc` turns `{$zerobasedstrings off}` on, so `s[1]` is
 the first character for Express as for FPC (FPC ignores the switch there, it is
 its default).
 
-Status: 40 of 41 units compile (not `xpr.native.runtime`, which is only for the
+Status: 41 of 42 units compile (not `xpr.native.runtime`, which is only for the
 executables that Express makes and reads the registers of a signal), each through a program that uses it (so
 xpr.express pulls in the whole compiler), and the compiled compiler runs:
 

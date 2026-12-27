@@ -56,7 +56,7 @@ procedure GenerateImage(var IR: TIntermediateCode; ABI: ENativeABI; NameOf: TNat
 implementation
 
 uses
-  xpr.Dictionary, xpr.Tree, xpr.ConstObject, xpr.FrameInit, xpr.Bytecode;
+  xpr.Dictionary, xpr.Tree, xpr.ConstObject, xpr.FrameInit, xpr.Bytecode, xpr.libffi, xpr.ffi, xpr.CompilerContext;
 
 const
   // Below the frame of a function: room that Win64 wants for the arguments of
@@ -64,10 +64,11 @@ const
   SHADOW_SIZE = 32;
 
   ROOM = 64 * 1024; // the code of one instruction is shorter
+  ROOM_ON_STACK = 64 * 1024; // of what is passed to a library
 
 type
   // where in the code something that is not known yet has to go
-  EFixKind = (fxInstr, fxFunction, fxHandler, fxLeave, fxConst, fxSlot, fxTable);
+  EFixKind = (fxInstr, fxFunction, fxHandler, fxLeave, fxConst, fxSlot, fxTable, fxAdapter);
   TFix = record
     Kind:  EFixKind;
     At:    Int32; // the 32 bits to fill in, relative to their end
@@ -109,6 +110,14 @@ type
     Code: Int32;
   end;
 
+  // Code that a library calls, see CB_ADAPTER: one for all callbacks with the
+  // same parameters
+  TAdapter = record
+    Info: PXprCallbackTypeInfo;
+    Key:  string;
+    Code: Int32;
+  end;
+
   TCodeGen = record
     IR:     ^TIntermediateCode;
     Image:  ^TProgramImage;
@@ -127,6 +136,8 @@ type
     ConstUsed: array of Int64;
     Slots:     TStringToIntDict;
     Names:     TStringToIntDict;
+    Adapters:  array of TAdapter;
+    HasThreads: Boolean;
 
     // of the function that is being compiled
     Current:  Int32;
@@ -192,11 +203,16 @@ type
     procedure EmitInvoke(i: Int32);
     procedure EmitVirtual(i: Int32);
     procedure EmitNative(i: Int32);
+    procedure EmitLibraryCall(i: Int32);
+    procedure EmitCallback(i: Int32);
+    procedure EmitAdapter(var Adapter: TAdapter);
+    procedure EmitSpawn(i: Int32);
     procedure EmitBoundsCheck(i: Int32);
     procedure EmitTable(i: Int32);
 
     procedure Finish();
     procedure EmitEnter();
+    procedure PutFunctions();
     procedure PutClasses();
   end;
 
@@ -1406,6 +1422,570 @@ begin
   end;
 end;
 
+type
+  // One thing to put in a register or on the stack before a call
+  TNativeMove = record
+    Arg:    Int32;            // of which argument, -1: the address for the result
+    Typ:    EExpressBaseType; // xtUnknown: its address
+    Offset: Int32;            // in the argument
+    Copy:   Int32;            // where a copy of the argument is that is used instead, or -1
+    Int, Float: Int32;        // the number of the register, or -1
+    Stack:  Int32;            // or where on the stack, or -1
+  end;
+
+const
+  SYSV_INTS:  array[0..5] of EReg = (rdi, rsi, rdx, rcx, r8, r9);
+  WIN64_INTS: array[0..3] of EReg = (rcx, rdx, r8, r9);
+
+// Which of the two parts of 8 bytes of a record have only floats in them:
+// those go in the float registers
+procedure FindFloatParts(T: PFFIType; out IsFloat: array of Boolean);
+var
+  i, Offset: Int32;
+  Item: PFFIType;
+begin
+  for i := 0 to High(IsFloat) do IsFloat[i] := True;
+  Offset := 0;
+  i := 0;
+  while T^.elements^[i] <> nil do
+  begin
+    Item   := T^.elements^[i];
+    Offset := Align(Offset, Item^.alignment);
+    if (Item <> @ffi_type_float) and (Item <> @ffi_type_double) and (Offset div 8 <= High(IsFloat)) then
+      IsFloat[Offset div 8] := False;
+    Inc(Offset, Item^.size);
+    Inc(i);
+  end;
+end;
+
+function NumberType(T: PFFIType): EExpressBaseType;
+begin
+  if T = @ffi_type_double then      Result := xtDouble
+  else if T = @ffi_type_float then  Result := xtSingle
+  else if T = @ffi_type_uint8 then  Result := xtUInt8
+  else if T = @ffi_type_sint8 then  Result := xtInt8
+  else if T = @ffi_type_uint16 then Result := xtUInt16
+  else if T = @ffi_type_sint16 then Result := xtInt16
+  else if T = @ffi_type_uint32 then Result := xtUInt32
+  else if T = @ffi_type_sint32 then Result := xtInt32
+  else                              Result := xtInt64;
+end;
+
+// Args: how to call it. The arguments are on the argument stack, as addresses:
+// the one for the result, theirs, and for a call through a pointer that.
+procedure TCodeGen.EmitLibraryCall(i: Int32);
+var
+  Import: PXprNativeImport;
+  Moves: array of TNativeMove;
+  Copies: array of record Arg, At, Size: Int32; end; // At: of a copy from the start of those
+  Dynamic: Boolean;
+  Back, First: Int64;        // from r13: to pop them all, and the first argument
+  Ints, Floats, Outgoing, CopySize, Room, k, Over: Int32;
+
+  procedure AddMove(Arg: Int32; Typ: EExpressBaseType; Offset, Copy: Int32; IsFloat: Boolean);
+  var M: TNativeMove;
+  begin
+    M.Arg    := Arg;
+    M.Typ    := Typ;
+    M.Offset := Offset;
+    M.Copy   := Copy;
+    M.Int    := -1;
+    M.Float  := -1;
+    M.Stack  := -1;
+    if ABI = abiWin64 then
+    begin
+      // by its position. A function with "..." has floats in both registers
+      if Ints < 4 then
+      begin
+        M.Int := Ints;
+        if IsFloat then M.Float := Ints;
+      end else
+      begin
+        M.Stack := Outgoing;
+        Inc(Outgoing, 8);
+      end;
+      Inc(Ints);
+    end
+    else if IsFloat and (Floats < 8) then
+    begin
+      M.Float := Floats;
+      Inc(Floats);
+    end
+    else if not IsFloat and (Ints < 6) then
+    begin
+      M.Int := Ints;
+      Inc(Ints);
+    end else
+    begin
+      M.Stack := Outgoing;
+      Inc(Outgoing, 8);
+    end;
+    SetLength(Moves, Length(Moves) + 1);
+    Moves[High(Moves)] := M;
+  end;
+
+  function AddCopy(Arg, Size: Int32): Int32;
+  begin
+    Result := CopySize;
+    SetLength(Copies, Length(Copies) + 1);
+    Copies[High(Copies)].Arg  := Arg;
+    Copies[High(Copies)].At   := Result;
+    Copies[High(Copies)].Size := Size;
+    Inc(CopySize, (Size + 15) and not 15);
+  end;
+
+  // by value
+  procedure AddRecord(Arg: Int32; T: PFFIType);
+  var
+    IsFloat: array[0..1] of Boolean;
+    n, NeedInts, NeedFloats, Copy, Parts: Int32;
+  begin
+    if ABI = abiWin64 then
+    begin
+      // (a larger one goes as the address of a copy: CopySizes)
+      case T^.size of
+        1: AddMove(Arg, xtUInt8,  0, -1, False);
+        2: AddMove(Arg, xtUInt16, 0, -1, False);
+        4: AddMove(Arg, xtUInt32, 0, -1, False);
+        8: AddMove(Arg, xtInt64,  0, -1, False);
+      else
+        Fail(i, 'it passes a record of ' + IntToStr(T^.size) + ' bytes by value');
+      end;
+      Exit;
+    end;
+
+    // what is read has to be all of its last 8 bytes
+    Copy := -1;
+    if T^.size mod 8 <> 0 then Copy := AddCopy(Arg, T^.size);
+    Parts := (T^.size + 7) div 8;
+    if Parts <= 2 then
+    begin
+      FindFloatParts(T, IsFloat);
+      NeedInts   := 0;
+      NeedFloats := 0;
+      for n := 0 to Parts - 1 do
+        if IsFloat[n] then Inc(NeedFloats) else Inc(NeedInts);
+      if (Ints + NeedInts <= 6) and (Floats + NeedFloats <= 8) then
+      begin
+        for n := 0 to Parts - 1 do
+          if IsFloat[n] then AddMove(Arg, xtDouble, 8 * n, Copy, True)
+          else               AddMove(Arg, xtInt64,  8 * n, Copy, False);
+        Exit;
+      end;
+    end;
+    // all of it on the stack
+    SetLength(Moves, Length(Moves) + Parts);
+    for n := 0 to Parts - 1 do
+      with Moves[Length(Moves) - Parts + n] do
+      begin
+        Typ    := xtInt64;
+        Offset := 8 * n;
+        Int    := -1;
+        Float  := -1;
+        Stack  := Outgoing;
+        Inc(Outgoing, 8);
+      end;
+    for n := Length(Moves) - Parts to High(Moves) do
+    begin
+      Moves[n].Arg  := Arg;
+      Moves[n].Copy := Copy;
+    end;
+  end;
+
+  procedure Plan();
+  var
+    n: Int32;
+    T: PFFIType;
+    Typ: EExpressBaseType;
+  begin
+    if Import^.FPCResult then AddMove(-1, xtInt64, 0, -1, False);
+    for n := 0 to Import^.ExpressArgCount - 1 do
+    begin
+      T := Import^.ArgTypes[n + Ord(Import^.FPCResult)];
+      if Import^.CopySizes[n] > 0 then
+        AddMove(n, xtUnknown, 0, AddCopy(n, Import^.CopySizes[n]), False)
+      else if Import^.IsRef[n] then
+        AddMove(n, xtUnknown, 0, -1, False)
+      else if T^._type = Ord(FFI_CTYPE_STRUCT) then
+        AddRecord(n, T)
+      else
+      begin
+        Typ := NumberType(T);
+        AddMove(n, Typ, 0, -1, Typ in [xtSingle, xtDouble]);
+      end;
+    end;
+  end;
+
+  // Uses r10 and r11, and is done before the registers are filled
+  procedure Load(const M: TNativeMove);
+  var
+    Base, Reg: EReg;
+    Offset: Int32;
+  begin
+    Offset := M.Offset;
+    if M.Copy >= 0 then
+    begin
+      Base := rsp;
+      Inc(Offset, Outgoing + M.Copy);
+    end else
+    begin
+      Base := r10;
+      E.EncMem(0, True, [$8B], Ord(r10), Ord(r13), First + 8 * M.Arg);
+    end;
+
+    if M.Float >= 0 then
+      if M.Typ = xtSingle then E.MOVSS_XMM_Mem(EXMMReg(M.Float), Base, Offset)
+      else                     E.MOVSD_XMM_Mem(EXMMReg(M.Float), Base, Offset);
+    if (M.Int < 0) and (M.Stack < 0) then Exit;
+
+    Reg := r11;
+    if M.Int >= 0 then
+      if ABI = abiWin64 then Reg := WIN64_INTS[M.Int] else Reg := SYSV_INTS[M.Int];
+    if M.Arg < 0 then
+      E.MOV_Reg_Reg(Reg, r10)
+    else
+      case M.Typ of
+        xtUnknown:          E.EncMem(0, True,  [$8D],      Ord(Reg), Ord(Base), Offset); // its address
+        xtInt8:             E.EncMem(0, True,  [$0F, $BE], Ord(Reg), Ord(Base), Offset);
+        xtInt16:            E.EncMem(0, True,  [$0F, $BF], Ord(Reg), Ord(Base), Offset);
+        xtInt32:            E.EncMem(0, True,  [$63],      Ord(Reg), Ord(Base), Offset);
+        xtUInt8:            E.EncMem(0, False, [$0F, $B6], Ord(Reg), Ord(Base), Offset);
+        xtUInt16:           E.EncMem(0, False, [$0F, $B7], Ord(Reg), Ord(Base), Offset);
+        xtUInt32, xtSingle: E.EncMem(0, False, [$8B],      Ord(Reg), Ord(Base), Offset);
+      else
+        E.EncMem(0, True, [$8B], Ord(Reg), Ord(Base), Offset);
+      end;
+    if M.Stack >= 0 then
+      E.EncMem(0, True, [$89], Ord(Reg), Ord(rsp), M.Stack);
+  end;
+
+  // The lowest Size bytes of Reg, which loses them, to [r10 + Offset]
+  procedure StorePart(Reg: EReg; Offset, Size: Int32);
+  begin
+    if Size >= 8 then
+    begin
+      E.EncMem(0, True, [$89], Ord(Reg), Ord(r10), Offset);
+      Exit;
+    end;
+    if Size and 4 <> 0 then
+    begin
+      E.EncMem(0, False, [$89], Ord(Reg), Ord(r10), Offset);
+      E.Enc(0, True, [$C1], 3, 5, Ord(Reg), 0); // shr Reg, 32
+      E.WriteBytes([32]);
+      Inc(Offset, 4);
+    end;
+    if Size and 2 <> 0 then
+    begin
+      E.EncMem($66, False, [$89], Ord(Reg), Ord(r10), Offset);
+      E.Enc(0, True, [$C1], 3, 5, Ord(Reg), 0);
+      E.WriteBytes([16]);
+      Inc(Offset, 2);
+    end;
+    if Size and 1 <> 0 then
+      E.EncMem(0, False, [$88], Ord(Reg), Ord(r10), Offset); // (al, dl)
+  end;
+
+  procedure StoreResult();
+  var
+    T: PFFIType;
+    IsFloat: array[0..1] of Boolean;
+    n, Size, UsedInts, UsedFloats: Int32;
+  begin
+    E.EncMem(0, True, [$8B], Ord(r10), Ord(r13), First - 8);
+    T := Import^.RetType;
+    if T^._type <> Ord(FFI_CTYPE_STRUCT) then
+    begin
+      Size := T^.size;
+      if Import^.ShortResult > 0 then Size := Import^.ShortResult;
+      if T = @ffi_type_double then     E.MOVSD_Mem_XMM(r10, 0, xmm0)
+      else if T = @ffi_type_float then E.MOVSS_Mem_XMM(r10, 0, xmm0)
+      else                             StorePart(rax, 0, Size);
+      Exit;
+    end;
+    if ABI = abiWin64 then
+    begin
+      StorePart(rax, 0, T^.size);
+      Exit;
+    end;
+    FindFloatParts(T, IsFloat);
+    UsedInts   := 0;
+    UsedFloats := 0;
+    for n := 0 to (Int32(T^.size) + 7) div 8 - 1 do
+    begin
+      Size := Min(8, Int32(T^.size) - 8 * n);
+      if IsFloat[n] then
+      begin
+        if Size = 4 then E.MOVSS_Mem_XMM(r10, 8 * n, EXMMReg(UsedFloats))
+        else             E.MOVSD_Mem_XMM(r10, 8 * n, EXMMReg(UsedFloats));
+        Inc(UsedFloats);
+      end else
+      begin
+        if UsedInts = 0 then StorePart(rax, 8 * n, Size)
+        else                 StorePart(rdx, 8 * n, Size);
+        Inc(UsedInts);
+      end;
+    end;
+  end;
+
+  function ImportSlot(): Int32;
+  begin
+    Result := SlotOf(slLibrary, 0, string(Import^.Lib) + #0 + string(Import^.Sym));
+  end;
+
+begin
+  Import  := PXprNativeImport(PtrUInt(IR^.Code.Data[i].Args[0].Arg));
+  Dynamic := IR^.Code.Data[i].Code = icFFICALL_DYN;
+  if not Dynamic and (string(Import^.Lib) = HOST_FFI_LIBRARY) then Fail(i, 'it calls a routine of the host');
+  if Import^.Cif.abi <> FFI_DEFAULT_ABI then Fail(i, 'a calling convention that is not the one of the system');
+
+  First := -8 * (Import^.ExpressArgCount + Ord(Dynamic));
+  Back  := First - 8 * Ord(Import^.HasReturn);
+  Ints     := 0;
+  Floats   := 0;
+  CopySize := 0;
+  Outgoing := 0;
+  if ABI = abiWin64 then Outgoing := SHADOW_SIZE;
+  Plan();
+  Outgoing := (Outgoing + 15) and not 15;
+  Room     := Outgoing + CopySize;
+  if Room > ROOM_ON_STACK then Fail(i, 'its arguments do not fit on the stack');
+
+  if Dynamic then
+  begin
+    E.EncMem(0, True, [$8B], Ord(rax), Ord(r13), -8);
+    E.EncMem(0, True, [$8B], Ord(rax), Ord(rax), 0);
+    E.TEST_Reg_Reg(rax, rax);
+    Over := PByte(E.Jcc_Rel32(jne)) - @Buffer[0];
+    RaiseError(i, reNilCall);
+    PatchHere(Over);
+  end;
+  if Import^.Waits then
+  begin
+    E.MOV_Reg_Reg(Param(0), r14);
+    CallRuntime(rcStepOut);
+  end;
+
+  // what it calls back starts its arguments behind these
+  E.EncMem(0, True, [$89], Ord(r13), Ord(r14), CTX_ARG_TOP);
+  E.EncMem(0, True, [$C7], 0, Ord(r14), CTX_IN_LIBRARY);
+  E.WriteBytes([1, 0, 0, 0]);
+  if Room > 0 then
+  begin
+    // Windows has the stack grow by one page at a time
+    if ABI = abiWin64 then
+      for k := 1 to Room div 4096 do
+        E.EncMem(0, False, [$85], Ord(rax), Ord(rsp), -4096 * k); // test [rsp - ..], eax
+    E.Enc(0, True, [$81], 3, 5, Ord(rsp), 0); // sub rsp, ..
+    E.WriteBytes(@Room, 4);
+  end;
+  for k := 0 to High(Copies) do
+  begin
+    NeedRoom();
+    E.EncMem(0, True, [$8B], Ord(Param(1)), Ord(r13), First + 8 * Copies[k].Arg);
+    E.EncMem(0, True, [$8D], Ord(Param(0)), Ord(rsp), Outgoing + Copies[k].At);
+    Copy(Param(0), Param(1), Copies[k].Size);
+  end;
+  for k := 0 to High(Moves) do
+    if Moves[k].Stack >= 0 then
+    begin
+      NeedRoom();
+      Load(Moves[k]);
+    end;
+  NeedRoom();
+  for k := 0 to High(Moves) do
+    if Moves[k].Stack < 0 then Load(Moves[k]);
+
+  if Dynamic then
+  begin
+    E.EncMem(0, True, [$8B], Ord(r11), Ord(r13), -8);
+    E.EncMem(0, True, [$8B], Ord(r11), Ord(r11), 0);
+  end;
+  // a C function with "..." wants to know how many float registers there are
+  if ABI = abiSysV then E.MOV_Reg_Imm32(rax, Floats);
+  if Dynamic then E.WriteBytes([$41, $FF, $D3]) // call r11
+  else            AddFix(fxSlot, E.EncRip(0, False, [$FF], 2), ImportSlot());
+
+  if Room > 0 then
+  begin
+    E.Enc(0, True, [$81], 3, 0, Ord(rsp), 0);
+    E.WriteBytes(@Room, 4);
+  end;
+  if Import^.HasReturn and not Import^.FPCResult then StoreResult();
+  if Import^.Waits then
+  begin
+    E.MOV_Reg_Reg(Param(0), r14);
+    CallRuntime(rcStepIn);
+  end;
+  E.EncMem(0, True, [$C7], 0, Ord(r14), CTX_IN_LIBRARY);
+  E.WriteBytes([0, 0, 0, 0]);
+  if Back <> 0 then E.EncMem(0, True, [$8D], Ord(r13), Ord(r13), Back);
+
+  E.EncMem(0, False, [$83], 7, Ord(r14), CTX_CALLBACK_FAILED); // cmp dword [r14 + ..], 0
+  E.WriteBytes([0]);
+  Over := PByte(E.Jcc_Rel32(je)) - @Buffer[0];
+  E.MOV_Reg_Reg(Param(0), r14);
+  CallRuntime(rcCallbackError);
+  FailAlways(i, False);
+  PatchHere(Over);
+end;
+
+// Args: the function or lambda, what C passes to it, where to put the address
+procedure TCodeGen.EmitCallback(i: Int32);
+var
+  Info: PXprCallbackTypeInfo;
+  Key: string;
+  k, Found: Int32;
+begin
+  Info := PXprCallbackTypeInfo(PtrUInt(IR^.Code.Data[i].Args[1].Arg));
+  if Info^.ABI <> FFI_DEFAULT_ABI then Fail(i, 'a calling convention that is not the one of the system');
+
+  Key := '';
+  if Info^.HasReturn then Key := IntToStr(Ord(Info^.RetType));
+  for k := 0 to Info^.ArgCount - 1 do
+    Key += ',' + IntToStr(Ord(Info^.ArgTypes[k])) + ':' + IntToStr(Ord(Info^.ArgIsRef[k]));
+  Found := -1;
+  for k := 0 to High(Adapters) do
+    if Adapters[k].Key = Key then Found := k;
+  if Found < 0 then
+  begin
+    Found := Length(Adapters);
+    SetLength(Adapters, Found + 1);
+    Adapters[Found].Key  := Key;
+    Adapters[Found].Info := Info;
+  end;
+
+  Lea(Param(0), i, IR^.Code.Data[i].Args[0]);
+  AddFix(fxAdapter, E.EncRip(0, True, [$8D], Ord(Param(1))), Found);
+  SetReg(Param(2), Ord(Info^.Shared));
+  CallRuntime(rcCreateCallback);
+  StoreInt(rax, i, IR^.Code.Data[i].Args[2], 8);
+end;
+
+procedure TCodeGen.EmitAdapter(var Adapter: TAdapter);
+var
+  Info: PXprCallbackTypeInfo;
+  Homes, ResultAt, TopAt, StateAt, Size, Ints, Floats, Stack, k: Int32;
+  IsFloat: Boolean;
+begin
+  Info := Adapter.Info;
+  NeedRoom();
+  while Here() and 15 <> 0 do E.WriteBytes([$CC]);
+  Adapter.Code := Here();
+
+  Homes    := SHADOW_SIZE;
+  ResultAt := Homes + 8 * Info^.ArgCount;
+  TopAt    := ResultAt + 8;
+  StateAt  := TopAt + 8;
+  Size     := ((StateAt + CALLBACK_STATE + 15) and not 15) + 8;
+  E.WriteBytes([$53, $41, $54, $41, $55, $41, $56]);  // push rbx, r12, r13, r14
+  E.Enc(0, True, [$81], 3, 5, Ord(rsp), 0);
+  E.WriteBytes(@Size, 4);
+  E.MOV_Reg_Reg(rbx, r10);
+
+  // the arguments, each to its place in this frame
+  Ints   := 0;
+  Floats := 0;
+  Stack  := Size + 5 * 8; // behind what was pushed and the return address
+  if ABI = abiWin64 then Inc(Stack, 32);
+  for k := 0 to Info^.ArgCount - 1 do
+  begin
+    IsFloat := Info^.ArgTypes[k] in [xtSingle, xtDouble];
+    if (ABI = abiWin64) and (k < 4) then
+    begin
+      if IsFloat then E.MOVSD_Mem_XMM(rsp, Homes + 8 * k, EXMMReg(k))
+      else            E.EncMem(0, True, [$89], Ord(WIN64_INTS[k]), Ord(rsp), Homes + 8 * k);
+    end
+    else if (ABI = abiSysV) and IsFloat and (Floats < 8) then
+    begin
+      E.MOVSD_Mem_XMM(rsp, Homes + 8 * k, EXMMReg(Floats));
+      Inc(Floats);
+    end
+    else if (ABI = abiSysV) and not IsFloat and (Ints < 6) then
+    begin
+      E.EncMem(0, True, [$89], Ord(SYSV_INTS[Ints]), Ord(rsp), Homes + 8 * k);
+      Inc(Ints);
+    end else
+    begin
+      E.EncMem(0, True, [$8B], Ord(rax), Ord(rsp), Stack);
+      E.EncMem(0, True, [$89], Ord(rax), Ord(rsp), Homes + 8 * k);
+      Inc(Stack, 8);
+    end;
+  end;
+
+  E.EncMem(0, True, [$8D], Ord(Param(0)), Ord(rsp), StateAt);
+  CallRuntime(rcEnterCallback);
+  E.MOV_Reg_Reg(r14, rax);
+  E.EncMem(0, True, [$8B], Ord(r12), Ord(r14), CTX_GLOBALS);
+  E.EncMem(0, True, [$8B], Ord(r13), Ord(r14), CTX_ARG_TOP);
+  E.EncMem(0, True, [$89], Ord(r13), Ord(rsp), TopAt);
+
+  // what a call in the program pushes: where the result goes, the addresses of
+  // the arguments, and what a lambda has captured
+  SetReg(rax, 0);
+  E.EncMem(0, True, [$89], Ord(rax), Ord(rsp), ResultAt);
+  if Info^.HasReturn then
+  begin
+    E.EncMem(0, True, [$8D], Ord(rax), Ord(rsp), ResultAt);
+    E.EncMem(0, True, [$89], Ord(rax), Ord(r13), 0);
+    E.WriteBytes([$49, $83, $C5, 8]);                 // add r13, 8
+  end;
+  for k := 0 to Info^.ArgCount - 1 do
+  begin
+    if Info^.ArgIsRef[k] then E.EncMem(0, True, [$8B], Ord(rax), Ord(rsp), Homes + 8 * k)
+    else                      E.EncMem(0, True, [$8D], Ord(rax), Ord(rsp), Homes + 8 * k);
+    E.EncMem(0, True, [$89], Ord(rax), Ord(r13), 8 * k);
+  end;
+  E.EncMem(0, True, [$8D], Ord(Param(0)), Ord(r13), 8 * Info^.ArgCount);
+  E.EncMem(0, True, [$8D], Ord(Param(1)), Ord(rbx), CB_CLOSURE);
+  CallRuntime(rcPushClosure);
+  E.MOV_Reg_Reg(r13, rax);
+  E.EncMem(0, False, [$FF], 2, Ord(rbx), CB_CODE);    // call [rbx + ..]
+
+  E.EncMem(0, True, [$8B], Ord(r10), Ord(rsp), TopAt);
+  E.EncMem(0, True, [$89], Ord(r10), Ord(r14), CTX_ARG_TOP);
+  E.MOV_Reg_Reg(Param(2), rax);
+  E.MOV_Reg_Reg(Param(0), r14);
+  E.EncMem(0, True, [$8D], Ord(Param(1)), Ord(rsp), StateAt);
+  E.EncMem(0, True, [$8D], Ord(Param(3)), Ord(rsp), ResultAt);
+  CallRuntime(rcLeaveCallback);
+
+  case Info^.RetType of
+    xtDouble: E.MOVSD_XMM_Mem(xmm0, rsp, ResultAt);
+    xtSingle: E.MOVSS_XMM_Mem(xmm0, rsp, ResultAt);
+    xtInt8:   E.EncMem(0, True, [$0F, $BE], Ord(rax), Ord(rsp), ResultAt);
+    xtInt16:  E.EncMem(0, True, [$0F, $BF], Ord(rax), Ord(rsp), ResultAt);
+    xtInt32:  E.EncMem(0, True, [$63],      Ord(rax), Ord(rsp), ResultAt);
+  else
+    E.EncMem(0, True, [$8B], Ord(rax), Ord(rsp), ResultAt); // (the rest of it is zero)
+  end;
+  E.Enc(0, True, [$81], 3, 0, Ord(rsp), 0);
+  E.WriteBytes(@Size, 4);
+  E.WriteBytes([$41, $5E, $41, $5D, $41, $5C, $5B]);
+  E.RET();
+end;
+
+// Args: the function or lambda, where to put the handle, how many arguments,
+// and which of those are lambdas
+procedure TCodeGen.EmitSpawn(i: Int32);
+var Info: Int64;
+begin
+  HasThreads := True;
+  with IR^.Code.Data[i] do
+  begin
+    Info := (Args[2].Arg and $FFFF) or ((Args[3].Arg and $FFFFFFFF) shl 32);
+    if Args[0].BaseType <> xtMethod then Info := Info or SPAWN_LAMBDA;
+    E.EncMem(0, True, [$89], Ord(r13), Ord(r14), CTX_ARG_TOP);
+    if Args[2].Arg > 0 then
+      E.EncMem(0, True, [$8D], Ord(r13), Ord(r13), -8 * Args[2].Arg);
+    Lea(Param(1), i, Args[0]);
+    Lea(Param(2), i, Args[1]);
+    SetReg(Param(3), Info);
+    E.MOV_Reg_Reg(Param(0), r14);
+    CallRuntime(rcSpawn);
+    FailWhenSet(i, True);
+  end;
+end;
+
 // Args: the array or string, the index, the exception to raise a copy of
 procedure TCodeGen.EmitBoundsCheck(i: Int32);
 var
@@ -1694,9 +2274,9 @@ begin
           CallRuntime(rcPrint);
         end;
 
-      icFFICALL, icFFICALL_DYN: Fail(i, 'calls of a library are not supported yet');
-      icCREATE_CALLBACK:        Fail(i, 'callbacks are not supported yet');
-      icSPAWN:                  Fail(i, 'threads are not supported yet');
+      icFFICALL, icFFICALL_DYN: EmitLibraryCall(i);
+      icCREATE_CALLBACK:        EmitCallback(i);
+      icSPAWN:                  EmitSpawn(i);
     else
       Fail(i, 'instruction ' + IntToStr(Ord(Code)) + ' is not supported yet');
     end;
@@ -1709,8 +2289,10 @@ end;
 // The constants go behind the code, and the slots behind those
 procedure TCodeGen.Finish();
 var
-  i, ConstBase, SlotBase, Target, n: Int32;
+  i, ConstBase, SlotBase, Target: Int32;
 begin
+  PutFunctions(); // (may add a slot)
+  for i := 0 to High(Adapters) do EmitAdapter(Adapters[i]);
   NeedRoom();
   while Here() and 15 <> 0 do E.WriteBytes([$CC]);
   ConstBase := Here();
@@ -1725,6 +2307,7 @@ begin
       case Kind of
         fxFunction: Target := Funcs[Index].Code;
         fxSlot:     Target := SlotBase + Index * 8;
+        fxAdapter:  Target := Adapters[Index].Code;
       else
         Target := ConstBase + Index;
       end;
@@ -1732,17 +2315,66 @@ begin
     end;
   Image^.Code  := Buffer;
   Image^.Entry := Funcs[0].Code;
+end;
 
-  n := 0;
+// What the runtime has to know of the functions in the image
+procedure TCodeGen.PutFunctions();
+var
+  i, k, n, At: Int32;
+  F: ^TFunctionInfo;
+  Import: PXprNativeImport;
+  Done: Boolean;
+begin
   SetLength(Image^.Functions, Length(Queue));
+  if HasThreads then SetLength(Image^.Signatures, Length(Queue));
+  n := 0;
   for i := 0 to High(Queue) do
-    if Queue[i] > 0 then
+  begin
+    if Queue[i] = 0 then Continue;
+    F := @Funcs[Queue[i]];
+    Image^.Functions[n].Address := F^.Data;
+    Image^.Functions[n].Code    := F^.Code;
+
+    At := F^.First;
+    while IR^.Code.Data[At].Code <> icNEWFRAME do Inc(At);
+    Inc(At);
+    if IR^.Code.Data[At].Code = icFFICALL then
     begin
-      Image^.Functions[n].Address := Funcs[Queue[i]].Data;
-      Image^.Functions[n].Code    := Funcs[Queue[i]].Code;
-      Inc(n);
+      Import := PXprNativeImport(PtrUInt(IR^.Code.Data[At].Args[0].Arg));
+      SetLength(Image^.Imports, Length(Image^.Imports) + 1);
+      Image^.Imports[High(Image^.Imports)].Code := F^.Code;
+      Image^.Imports[High(Image^.Imports)].Slot := SlotOf(slLibrary, 0, string(Import^.Lib) + #0 + string(Import^.Sym));
     end;
+
+    if HasThreads then
+    begin
+      Image^.Signatures[n].Code := F^.Code;
+      Done := False;
+      while (At <= F^.Last) and not Done do
+      begin
+        with IR^.Code.Data[At] do
+          case Code of
+            icPOP, icPOPH:
+              begin
+                k := Length(Image^.Signatures[n].Params);
+                SetLength(Image^.Signatures[n].Params, k + 1);
+                Image^.Signatures[n].Params[k].Size     := -1;
+                Image^.Signatures[n].Params[k].BaseType := xtPointer;
+                if Code = icPOP then
+                begin
+                  Image^.Signatures[n].Params[k].Size     := Args[0].Arg;
+                  Image^.Signatures[n].Params[k].BaseType := Args[1].BaseType;
+                end;
+              end;
+            icIncTry, icRET, icRET_RAISE: Done := True;
+          end;
+        Inc(At);
+      end;
+    end;
+    Inc(n);
+  end;
   SetLength(Image^.Functions, n);
+  if HasThreads then SetLength(Image^.Signatures, n);
 end;
 
 // Called by the runtime: (Context, Globals, Args, Code), see TEnterCode

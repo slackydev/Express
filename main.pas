@@ -291,8 +291,8 @@ begin
   WriteLn('             write the unit given in place of a script to <dir>, as one .xpu');
   WriteLn('             file that programs can import without its source');
   WriteLn('  --build=<file>');
-  WriteLn('             make an executable of the script: a console program so far, without');
-  WriteLn('             threads, callbacks and calls of libraries');
+  WriteLn('             make an executable of the script, for the system this runs on.');
+  WriteLn('             EXECUTABLE is defined in it');
   WriteLn('  -p         run as the Pascal test (default script tests/pascal-test.pas)');
   WriteLn('  -q         only show what the script writes, without waiting for Enter at the end');
   WriteLn('  -h         this text');
@@ -327,7 +327,11 @@ begin
     else if Arg.StartsWith('--export=') then
       ExportDir := Copy(Arg, Length('--export=') + 1, MaxInt)
     else if Arg.StartsWith('--build=') then
-      BuildFile := Copy(Arg, Length('--build=') + 1, MaxInt)
+    begin
+      BuildFile := Copy(Arg, Length('--build=') + 1, MaxInt);
+      SetLength(PascalDefines, Length(PascalDefines) + 1);
+      PascalDefines[High(PascalDefines)] := 'EXECUTABLE';
+    end
     else if Arg.StartsWith('-Fu') then
       AddSearchPathList(Copy(Arg, 4, MaxInt))
     else if Arg.StartsWith('-u') then

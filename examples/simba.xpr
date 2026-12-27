@@ -3,6 +3,14 @@
 // in the text
 import 'system/ui.xpr' as *
 
+// What runs a script: the program that runs this one. Made into an executable
+// (main --build=simba examples/simba.xpr) it needs `main`, beside it
+func ScriptRunner(): String
+  Result := ThisProgram()
+  {$ifdef EXECUTABLE}
+  Result := JoinPath(FolderOf(Result), 'main' + ExtensionOf(Result))
+  {$endif}
+
 type
   TIDE = class
     var win: TWindow
@@ -150,7 +158,7 @@ type
       self.run.Enabled  := False
       self.stop.Enabled := True
       var start := MarkTime()
-      self.program_ := Program_(ThisProgram(), ['-q', path])
+      self.program_ := Program_(ScriptRunner(), ['-q', path])
       self.program_.OnLine(lambda(s: String)
         self.log.Post(s, if(FindIn(s, 'rror', 0) >= 0) 'error' else '')
         PostUI(lambda()
