@@ -108,6 +108,7 @@ type
     procedure EnsureSystemImported;
     function GetVarInfo(const AName: string; out Ptr: Pointer; out Typ: EExpressBaseType): Boolean;
     function XprTypeFromVariant(const AValue: Variant): XType;
+    procedure EndThreads;
     procedure ReleaseRunState;
     procedure ClearCompilation;
     procedure CacheTypes;
@@ -455,12 +456,28 @@ begin
   inherited;
 end;
 
+// The threads of the script run on its bytecode and its globals: before those
+// go, they are stopped as by Stop, and waited for. One that is in native code
+// ends when that returns.
+procedure TExpress.EndThreads;
+begin
+  while StopThreads(FInterpreter) do
+  begin
+    {$IFNDEF EXPRESS}
+    // it may wait for the main thread, to write something say
+    if GetCurrentThreadId() = MainThreadID then CheckSynchronize();
+    {$ENDIF}
+    Sleep(1);
+  end;
+end;
+
 // Drop what the previous run left behind before a new interpreter replaces
 // it. The JIT blocks stay: the bytecode's bcJIT ops still point at them, and
 // a re-run of the same script uses them. The native pointers to functions with
 // a calling convention go: they run on that interpreter's globals.
 procedure TExpress.ReleaseRunState;
 begin
+  EndThreads();
   XprFreeSharedCallbacks(@FEmitter.Bytecode);
   if FInterpreter.CurrentException <> nil then
   begin
@@ -472,6 +489,7 @@ end;
 procedure TExpress.ClearCompilation;
 var i: Int32;
 begin
+  EndThreads();
   XprFreeSharedCallbacks(@FEmitter.Bytecode);
 
   // the old bytecode goes away here, so its JIT blocks go with it
@@ -842,6 +860,7 @@ begin
 
   ReleaseRunState;
   FInterpreter := TInterpreter.New(FEmitter, 0, []);
+  FInterpreter.Root := @FInterpreter; // (Call has no other way to know)
   FInterpreter.OnOutput       := FOnOutput;
   FInterpreter.OnRuntimeError := FOnRuntimeError;
   FInterpreter.HasCreatedJIT := False;

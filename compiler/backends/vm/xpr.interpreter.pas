@@ -242,6 +242,8 @@ type
     ProgramRawLocation, ProgramBase: Pointer;
     HasCreatedJIT: Boolean;
     IsThread: Boolean;
+    IsSpawned: Boolean;    // it runs a thread of ThreadSpawn, and is in SpawnedList
+    NextSpawned: Pointer;
 
     // the stack
     Data: TByteArray;      // the VM stack: STACK_SIZE, or THREAD_STACK_SIZE in a thread
@@ -397,6 +399,10 @@ type
 // host, and wakes what waits in it
 procedure StopAndWake(var Interp: TInterpreter);
 
+// Tells the threads that the script of Interp has spawned to stop. False when
+// there are none left: only then may what the script runs on be freed.
+function StopThreads(var Interp: TInterpreter): Boolean;
+
 implementation
 
 uses
@@ -472,6 +478,34 @@ type
     Held:   TThreadHeldArgs;
   end;
   PThreadData = ^TThreadData;
+  PRunner = ^TInterpreter;
+
+var
+  SpawnedLock: TRTLCriticalSection; // over the list, and what its threads are told
+  SpawnedList: PRunner = nil;       // the threads of ThreadSpawn, of all scripts
+
+// Before the thread starts. What the spawner has been told goes for it too: a
+// pause of the script may be on its way from thread to thread.
+procedure AddSpawned(T: PRunner; const Spawner: TInterpreter);
+begin
+  EnterCriticalSection(SpawnedLock);
+  T^.IsSpawned      := True;
+  T^.PauseRequested := Spawner.PauseRequested;
+  T^.StopRequested  := Spawner.StopRequested and not Spawner.SoftStopPending;
+  T^.NextSpawned    := SpawnedList;
+  SpawnedList := T;
+  LeaveCriticalSection(SpawnedLock);
+end;
+
+procedure RemoveSpawned(T: PRunner);
+var P: ^PRunner;
+begin
+  EnterCriticalSection(SpawnedLock);
+  P := @SpawnedList;
+  while P^ <> T do P := @P^^.NextSpawned;
+  P^ := T^.NextSpawned;
+  LeaveCriticalSection(SpawnedLock);
+end;
 
 function XprThreadEntry(Data: Pointer): PtrInt;
 var
@@ -492,6 +526,7 @@ begin
     XprReleaseManaged(TD^.Held[i].P, TD^.Held[i].BaseType, nil, -1);
   SetLength(TD^.Held, 0);
   TD^.Interp^.FreeJitStack();
+  RemoveSpawned(TD^.Interp); // the script may be freed from here on
   SetLength(TD^.Interp^.Data,             0);  // thread stack
   SetLength(TD^.Interp^.CallStack.Frames, 0);  // call stack
   SetLength(TD^.Interp^.TryStack.Frames,  0);  // try stack
@@ -609,6 +644,7 @@ begin
   CallbackError  := nil;
 
   IsThread := False;
+  IsSpawned := False;
 
   GlobalBase := @Data[0];
 end;
@@ -661,6 +697,7 @@ begin
   NativeTemplates  := MainInterp.NativeTemplates;
 
   IsThread       := True;
+  IsSpawned      := False;
 
   // Push a sentinel call frame
   CallStack.Push(nil, StackPtr, BasePtr, ProgramStart);
@@ -1614,6 +1651,7 @@ procedure TInterpreter.RunThreadOpcode(pc: PBytecodeInstruction; var bc: TByteco
     HoldLambda(Lambda, TD^.Held);
     TD^.Interp^.TransferArgsFromInterp(Self, BC, pc^.Args[2].Data.u16 + captureCount, TD^.Held);
 
+    AddSpawned(TD^.Interp, Self);
     InterlockedIncrement(XprVMThreads);
     Handle := BeginThread(@XprThreadEntry, TD);
     PtrInt(Pointer(MEMBASE_1)^) := PtrInt(Handle);
@@ -1636,6 +1674,7 @@ procedure TInterpreter.RunThreadOpcode(pc: PBytecodeInstruction; var bc: TByteco
     // Transfer explicit args + captures, total must match method's full param count
     TD^.Interp^.TransferArgsFromInterp(Self, BC, pc^.Args[2].Data.u16, TD^.Held);
 
+    AddSpawned(TD^.Interp, Self);
     InterlockedIncrement(XprVMThreads);
     Handle := BeginThread(@XprThreadEntry, TD);
     PtrInt(Pointer(MEMBASE_1)^) := PtrInt(Handle);
@@ -1667,15 +1706,41 @@ begin
 end;
 
 procedure TInterpreter.Pause();
+var T: PRunner;
 begin
+  EnterCriticalSection(SpawnedLock);
   PauseRequested := True;
   SwapRunCode(RunCode, VM_RUNNING, VM_PAUSED);
+  T := SpawnedList;
+  while T <> nil do
+  begin
+    if T^.Root = @Self then
+    begin
+      T^.PauseRequested := True;
+      SwapRunCode(T^.RunCode, VM_RUNNING, VM_PAUSED);
+    end;
+    T := T^.NextSpawned;
+  end;
+  LeaveCriticalSection(SpawnedLock);
 end;
 
 procedure TInterpreter.Resume();
+var T: PRunner;
 begin
+  EnterCriticalSection(SpawnedLock);
   PauseRequested := False;
   SwapRunCode(RunCode, VM_PAUSED, VM_RUNNING);
+  T := SpawnedList;
+  while T <> nil do
+  begin
+    if T^.Root = @Self then
+    begin
+      T^.PauseRequested := False;
+      SwapRunCode(T^.RunCode, VM_PAUSED, VM_RUNNING);
+    end;
+    T := T^.NextSpawned;
+  end;
+  LeaveCriticalSection(SpawnedLock);
 end;
 
 function TInterpreter.MustStop(): Boolean;
@@ -1759,8 +1824,6 @@ begin
   end;
 end;
 
-type PRunner = ^TInterpreter;
-
 function CurrentRunner(): Pointer;
 var BC: Pointer;
 begin
@@ -1783,7 +1846,37 @@ procedure StopAndWake(var Interp: TInterpreter);
 begin
   Interp.StopRequested := True;
   Interp.RunCode       := VM_SOFT_STOP;
+  StopThreads(Interp);
   WakeStopped();
+end;
+
+function StopThreads(var Interp: TInterpreter): Boolean;
+var
+  T: PRunner;
+  Told: Boolean;
+begin
+  Result := False;
+  Told   := False;
+  EnterCriticalSection(SpawnedLock);
+  T := SpawnedList;
+  while T <> nil do
+  begin
+    if T^.Root = @Interp then
+    begin
+      Result := True;
+      // (once: what cleans up after a stop is let be)
+      if not T^.StopRequested then
+      begin
+        T^.StopRequested := True;
+        T^.RunCode       := VM_SOFT_STOP;
+        Told := True;
+      end;
+      T^.PauseRequested := False;
+    end;
+    T := T^.NextSpawned;
+  end;
+  LeaveCriticalSection(SpawnedLock);
+  if Told then WakeStopped();
 end;
 
 procedure TInterpreter.RunSafe(var BC: TBytecode; ResetExceptions:Boolean=True);
@@ -2005,7 +2098,7 @@ begin
   Self.RunCode := VM_RUNNING;
   Self.SoftStopPending := False;
   Self.HaltRequested := False;
-  Self.StopRequested := False;
+  if not Self.IsSpawned then Self.StopRequested := False; // (see AddSpawned)
   if not Self.IsThread then Self.Root := @Self;
 
   //as per IEEE 754 (in a callback they are masked already, and to set it is slow)
@@ -3360,6 +3453,7 @@ begin
 end;
 
 initialization
+  InitCriticalSection(SpawnedLock);
   StopHooks.Current  := @CurrentRunner;
   StopHooks.MustStop := @RunnerMustStop;
   StopHooks.Stop     := @StopRunner;
