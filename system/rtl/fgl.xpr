@@ -1,0 +1,319 @@
+(*
+  FPC's fgl, in Express: generic lists and maps.
+
+  type TIntList = specialize TFPGList<Integer>;
+       TNames   = specialize TFPGMap<Integer, string>;
+*)
+unit fgl
+
+interface
+{$scopedenums off}
+{$hints off}
+uses SysUtils, Types
+
+type EListError = class(Exception)
+
+type TFPGListEnumerator<T> = class
+  var FItems: array of T
+  var FCount: Int32
+  var FPosition: Int32
+  func MoveNext(): Bool
+    self.FPosition += 1
+    Result := self.FPosition < self.FCount
+  property Current(): T
+    Result := self.FItems[self.FPosition]
+
+type TFPGList<T> = class
+  type TCompareFunc = func(T, T): Int32
+  type TEnumerator  = specialize TFPGListEnumerator<T>
+  var FItems: array of T
+  var FCount: Int32
+  func CheckIndex(index: Int32)
+    if (index < 0) or (index >= self.FCount) then raise new EListError(Format('List index (%d) out of bounds', [index]))
+  func Get(index: Int32): T
+    self.CheckIndex(index)
+    Result := self.FItems[index]
+  func Put(index: Int32; item: T)
+    self.CheckIndex(index)
+    self.FItems[index] := item
+  func Insert(index: Int32; item: T)
+    if (index < 0) or (index > self.FCount) then raise new EListError(Format('List index (%d) out of bounds', [index]))
+    if self.FCount = self.FItems.Len() then self.FItems.SetLen(self.FCount * 2 + 4)
+    for (var i := self.FCount; i > index; i -= 1) do self.FItems[i] := self.FItems[i-1]
+    self.FItems[index] := item
+    self.FCount += 1
+  func Add(item: T): Int32
+    Result := self.FCount
+    self.Insert(Result, item)
+  func Delete(index: Int32)
+    self.CheckIndex(index)
+    for (var i := index; i < self.FCount - 1; i += 1) do self.FItems[i] := self.FItems[i+1]
+    self.FCount -= 1
+    self.FItems[self.FCount] := Default(T)
+  func IndexOf(item: T): Int32
+    for (var i := 0; i < self.FCount; i += 1) do
+      if self.FItems[i] = item then return i
+    Result := -1
+  func Remove(item: T): Int32
+    Result := self.IndexOf(item)
+    if Result >= 0 then self.Delete(Result)
+  func Extract(item: T): T
+    var i := self.IndexOf(item)
+    if i >= 0 then
+      Result := self.FItems[i]
+      self.Delete(i)
+  func Clear()
+    self.FCount := 0
+    self.FItems.SetLen(0)
+  func Exchange(a, b: Int32)
+    var item := self.Get(a)
+    self.Put(a, self.Get(b))
+    self.Put(b, item)
+  func Move(from_, to_: Int32)
+    var item := self.Get(from_)
+    self.CheckIndex(to_)
+    self.Delete(from_)
+    self.Insert(to_, item)
+  func AddList(list: TFPGList)
+    for (var i := 0; i < list.FCount; i += 1) do self.Add(list.FItems[i])
+  func Assign(list: TFPGList)
+    self.Clear()
+    self.AddList(list)
+  // stable
+  func Sort(compare: TCompareFunc)
+    var a := self.FItems
+    var b := a.Copy()
+    var width := 1
+    while width < self.FCount do
+      for (var start := 0; start < self.FCount; start += 2 * width) do
+        var middle := Min(start + width, self.FCount)
+        var last := Min(start + 2 * width, self.FCount)
+        var i := start
+        var j := middle
+        for (var k := start; k < last; k += 1) do
+          if (j >= last) or ((i < middle) and (compare(a[i], a[j]) <= 0)) then
+            b[k] := a[i]
+            i += 1
+          else
+            b[k] := a[j]
+            j += 1
+      var t := a
+      a := b
+      b := t
+      width *= 2
+    self.FItems := a
+  func GetEnumerator(): TEnumerator
+    Result := new TEnumerator()
+    Result.FItems    := self.FItems
+    Result.FCount    := self.FCount
+    Result.FPosition := -1
+  property Count(): Int32
+    Result := self.FCount
+  property Count(n: Int32)
+    self.FItems.SetLen(n)
+    self.FCount := n
+  property Capacity(): Int32
+    Result := Int32(self.FItems.Len())
+  property Capacity(n: Int32)
+    if n >= self.FCount then self.FItems.SetLen(n)
+  property First(): T
+    Result := self.Get(0)
+  property First(item: T)
+    self.Put(0, item)
+  property Last(): T
+    Result := self.Get(self.FCount - 1)
+  property Last(item: T)
+    self.Put(self.FCount - 1, item)
+  property Items(index: Int32): T
+    Result := self.Get(index)
+  property Items(index: Int32; item: T)
+    self.Put(index, item)
+  property __index__(index: Int32): T
+    Result := self.Get(index)
+  property __index__(index: Int32; item: T)
+    self.Put(index, item)
+
+// (an object is freed with its last reference: FreeObjects is only kept)
+type TFPGObjectList<T> = class(TFPGList<T>)
+  var FFreeObjects: Bool
+  constructor Create(freeObjects: Bool = True)
+    self.FFreeObjects := freeObjects
+  property FreeObjects(): Bool
+    Result := self.FFreeObjects
+  property FreeObjects(v: Bool)
+    self.FFreeObjects := v
+
+type TFPGInterfacedObjectList<T> = class(TFPGList<T>)
+
+type TFPGMap<K, V> = class
+  type TKeyCompareFunc  = func(K, K): Int32
+  type TDataCompareFunc = func(V, V): Int32
+  var FKeys: array of K
+  var FData: array of V
+  var FCount: Int32
+  var FSorted: Bool
+  var FDuplicates: TDuplicates
+  var FOnKeyCompare: TKeyCompareFunc
+  var FOnDataCompare: TDataCompareFunc
+  func CheckIndex(index: Int32)
+    if (index < 0) or (index >= self.FCount) then raise new EListError(Format('List index (%d) out of bounds', [index]))
+  func CompareKeys(a, b: K): Int32
+    if self.FOnKeyCompare != nil then return self.FOnKeyCompare(a, b)
+    if a < b then return -1
+    if b < a then return 1
+    Result := 0
+  // where the key is in a sorted map, or would go
+  func Find(key: K; ref index: Int32): Bool
+    Result := False
+    var low := 0
+    var high := self.FCount - 1
+    while low <= high do
+      var middle := low + (high - low) div 2
+      var order := self.CompareKeys(key, self.FKeys[middle])
+      if order > 0 then
+        low := middle + 1
+      else
+        high := middle - 1
+        if order = 0 then
+          Result := True
+          if self.FDuplicates != dupAccept then low := middle
+    index := low
+  func IndexOf(key: K): Int32
+    if self.FSorted then
+      if self.Find(key, Result) then return Result
+      return -1
+    for (var i := 0; i < self.FCount; i += 1) do
+      if self.CompareKeys(self.FKeys[i], key) = 0 then return i
+    Result := -1
+  func IndexOfData(data: V): Int32
+    for (var i := 0; i < self.FCount; i += 1) do
+      if self.FData[i] = data then return i
+    Result := -1
+  func PutAt(index: Int32; key: K; data: V)
+    if self.FCount = self.FKeys.Len() then
+      self.FKeys.SetLen(self.FCount * 2 + 4)
+      self.FData.SetLen(self.FCount * 2 + 4)
+    for (var i := self.FCount; i > index; i -= 1) do
+      self.FKeys[i] := self.FKeys[i-1]
+      self.FData[i] := self.FData[i-1]
+    self.FKeys[index] := key
+    self.FData[index] := data
+    self.FCount += 1
+  func InsertKeyData(index: Int32; key: K; data: V)
+    if self.FSorted then raise new EListError('Operation not allowed on sorted list')
+    self.PutAt(index, key, data)
+  func InsertKey(index: Int32; key: K)
+    var none: V
+    self.InsertKeyData(index, key, none)
+  func Add(key: K; data: V): Int32
+    Result := self.FCount
+    if self.FSorted then
+      if self.Find(key, Result) then
+        if self.FDuplicates = dupIgnore then return Result
+        if self.FDuplicates = dupError then raise new EListError('Duplicates not allowed in this list')
+    self.PutAt(Result, key, data)
+  func Add(key: K): Int32
+    var none: V
+    Result := self.Add(key, none)
+  func AddOrSetData(key: K; data: V)
+    var i := self.IndexOf(key)
+    if i < 0 then
+      self.Add(key, data)
+    else
+      self.FData[i] := data
+  func TryGetData(key: K; ref data: V): Bool
+    var i := self.IndexOf(key)
+    Result := i >= 0
+    if Result then
+      data := self.FData[i]
+    else
+      data := Default(V)
+  func Delete(index: Int32)
+    self.CheckIndex(index)
+    for (var i := index; i < self.FCount - 1; i += 1) do
+      self.FKeys[i] := self.FKeys[i+1]
+      self.FData[i] := self.FData[i+1]
+    self.FCount -= 1
+    self.FKeys[self.FCount] := Default(K)
+    self.FData[self.FCount] := Default(V)
+  func Remove(key: K): Int32
+    Result := self.IndexOf(key)
+    if Result >= 0 then self.Delete(Result)
+  func Clear()
+    self.FCount := 0
+    self.FKeys.SetLen(0)
+    self.FData.SetLen(0)
+  func Assign(map: TFPGMap)
+    self.Clear()
+    for (var i := 0; i < map.FCount; i += 1) do self.PutAt(i, map.FKeys[i], map.FData[i])
+  func Sort()
+    if self.FSorted then return
+    // each into its place among those before it
+    for (var i := 1; i < self.FCount; i += 1) do
+      var key  := self.FKeys[i]
+      var data := self.FData[i]
+      var j := i
+      while (j > 0) and (self.CompareKeys(self.FKeys[j-1], key) > 0) do
+        self.FKeys[j] := self.FKeys[j-1]
+        self.FData[j] := self.FData[j-1]
+        j -= 1
+      self.FKeys[j] := key
+      self.FData[j] := data
+  func GetKeyData(key: K): V
+    var i := self.IndexOf(key)
+    if i < 0 then raise new EListError('Failed to find an element with a corresponding key')
+    Result := self.FData[i]
+  property Count(): Int32
+    Result := self.FCount
+  property Capacity(): Int32
+    Result := Int32(self.FKeys.Len())
+  property Capacity(n: Int32)
+    if n >= self.FCount then
+      self.FKeys.SetLen(n)
+      self.FData.SetLen(n)
+  property Sorted(): Bool
+    Result := self.FSorted
+  property Sorted(v: Bool)
+    if v then self.Sort()
+    self.FSorted := v
+  property Duplicates(): TDuplicates
+    Result := self.FDuplicates
+  property Duplicates(v: TDuplicates)
+    self.FDuplicates := v
+  property OnCompare(): TKeyCompareFunc
+    Result := self.FOnKeyCompare
+  property OnCompare(f: TKeyCompareFunc)
+    self.FOnKeyCompare := f
+  property OnKeyCompare(): TKeyCompareFunc
+    Result := self.FOnKeyCompare
+  property OnKeyCompare(f: TKeyCompareFunc)
+    self.FOnKeyCompare := f
+  property Keys(index: Int32): K
+    self.CheckIndex(index)
+    Result := self.FKeys[index]
+  property Keys(index: Int32; key: K)
+    self.CheckIndex(index)
+    self.FKeys[index] := key
+  property Data(index: Int32): V
+    self.CheckIndex(index)
+    Result := self.FData[index]
+  property Data(index: Int32; value: V)
+    self.CheckIndex(index)
+    self.FData[index] := value
+  property KeyData(key: K): V
+    Result := self.GetKeyData(key)
+  property KeyData(key: K; value: V)
+    self.AddOrSetData(key, value)
+  property __index__(key: K): V
+    Result := self.GetKeyData(key)
+  property __index__(key: K; value: V)
+    self.AddOrSetData(key, value)
+
+type TFPGMapObject<K, V> = class(TFPGMap<K, V>)
+  constructor Create(freeObjects: Bool = True)
+    pass
+type TFPGMapInterfacedObjectData<K, V> = class(TFPGMap<K, V>)
+
+
+
+implementation

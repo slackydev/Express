@@ -1,0 +1,1026 @@
+(*
+  The rest of what FPC's System unit has, for Pascal source: files and the
+  console's input, bits and bytes, memory, directories, events.
+*)
+
+import 'system/pascal.xpr' as *
+
+// -- types (what pascal.xpr and the frontend do not have) --------------------------
+type
+  HRESULT       = Int32
+  PHRESULT      = ^Int32
+  THandle       = Int64
+  TDateTime     = Double
+  TDate         = Double
+  TTime         = Double
+  PDate         = ^Double
+  Comp          = Int64
+  PComp         = ^Int64
+  ValReal       = Double
+  ValSInt       = Int
+  ValUInt       = UInt
+  IntPtr        = Int
+  UIntPtr       = UInt
+  ALUSInt       = Int
+  ALUUInt       = UInt
+  CodePtrInt    = Int
+  CodePtrUInt   = UInt
+  TDynArrayIndex = Int
+  QWordBool     = Bool
+  PQWordBool    = ^Bool
+  PBoolean8     = ^Bool
+  PBoolean16    = ^Bool
+  PBoolean32    = ^Bool
+  PBoolean64    = ^Bool
+  RawByteString = String
+  UTF8String    = String
+  PRawByteString = ^String
+  PUTF8String   = ^String
+  TAnsiChar     = Char
+  UTF8Char      = Char
+  PUTF8Char     = ^Char
+  MarshaledAString = ^Char
+  WChar         = UnicodeChar
+  UCS2Char      = UnicodeChar
+  PUCS2Char     = ^UnicodeChar
+  MarshaledString = ^UnicodeChar
+  UCS4Char      = UInt32
+  PUCS4Char     = ^UInt32
+  UCS4String    = array of UInt32
+  CodePointer   = Pointer
+  PCodePointer  = ^Pointer
+  FarPointer    = Pointer
+  OpaquePointer = Pointer
+  PPPointer     = ^PPointer
+  PPByte        = ^PByte
+  PPLongint     = ^PInt32
+  PPDouble      = ^PDouble
+  PPWideChar    = ^PWideChar
+  PPPChar       = ^PPChar
+  TSystemCodePage = UInt16
+  TProcedure    = func()
+  PProcedure    = ^TProcedure
+
+const CP_ACP:   UInt16 := 0
+const CP_OEMCP: UInt16 := 1
+const CP_UTF16: UInt16 := 1200
+const CP_UTF7:  UInt16 := 65000
+const CP_UTF8:  UInt16 := 65001
+const CP_ASCII: UInt16 := 20127
+const CP_NONE:  UInt16 := 65535
+
+type TMethod = record
+  Code: Pointer
+  Data: Pointer
+type PMethod = ^TMethod
+
+type EInOutError = class(Exception)
+  var ErrorCode: Int32
+
+// the error of the last file routine: IOResult takes it, and under {$I+} (the
+// default) the compiler calls __iocheck after each statement that is one
+var InOutRes: Int32
+
+func IOResult(): Int32
+  Result   := InOutRes
+  InOutRes := 0
+
+func _iotext(code: Int32): String
+  switch code of
+    case 2: return 'File not found'
+    case 3: return 'Path not found'
+    case 4: return 'Too many open files'
+    case 5: return 'Access denied'
+    case 6: return 'Invalid file handle'
+    case 100: return 'End of file reached'
+    case 101: return 'Disk full'
+    case 102: return 'File not assigned'
+    case 103: return 'File not open'
+    case 104: return 'File not open for input'
+    case 105: return 'File not open for output'
+    case 106: return 'Invalid input'
+  Result := 'I/O error ' + code.ToStr()
+
+func __iocheck()
+  if InOutRes = 0 then return
+  var e := new EInOutError(_iotext(InOutRes))
+  e.ErrorCode := InOutRes
+  InOutRes := 0
+  raise e
+
+// the error of the system, as FPC numbers it
+func _osfail()
+  var code := Int32(system::__GetLastOSError())
+  switch code of
+    case 1, 13, 17, 21, 39: InOutRes := 5
+    case 20: InOutRes := 3
+    case 24: InOutRes := 4
+    case 0:  InOutRes := 2
+    else     InOutRes := code
+
+// ===| files |=====================================================================
+const fmClosed: Int32 := $D7B0
+const fmInput:  Int32 := $D7B1
+const fmOutput: Int32 := $D7B2
+const fmInOut:  Int32 := $D7B3
+var FileMode: Int32 := 2
+
+// `Text`: a file of lines
+type Text = record
+  Handle: Int64
+  Mode: Int32
+  Name: String
+  Buf: String   // what is read and not used, or written and not on its way
+  At_: Int      // where in it reading is
+  Ended: Bool
+  Console: Bool // the program's own output, as Write without a file
+  Ending: String
+type
+  TextFile = Text
+  PText    = ^Text
+
+// `file` and `file of T`
+type __File = record
+  Handle: Int64
+  Mode: Int32
+  RecSize: Int32
+  Name: String
+type PFile = ^__File
+
+var Input:  Text
+var Output: Text
+var StdErr: Text
+var StdInputHandle:  Int := system::__StdHandle(0)
+var StdOutputHandle: Int := system::__StdHandle(1)
+var StdErrorHandle:  Int := system::__StdHandle(2)
+Input.Handle  := system::__StdHandle(0)
+Input.Mode    := fmInput
+Output.Handle := system::__StdHandle(1)
+Output.Mode   := fmOutput
+Output.Console := True
+StdErr.Handle := system::__StdHandle(2)
+StdErr.Mode   := fmOutput
+var ErrOutput: ^Text := Addr(StdErr)
+var StdOut:    ^Text := Addr(Output)
+
+func Assign(ref f: Text; name: String)
+  f.Handle := -1
+  f.Mode   := fmClosed
+  f.Name   := name
+  f.Buf    := ''
+  f.At_    := 0
+  f.Ended  := False
+  f.Console := False
+
+func Assign(ref f: __File; name: String)
+  f.Handle := -1
+  f.Mode   := fmClosed
+  f.Name   := name
+
+func AssignFile(ref f: Text; name: String)
+  Assign(f, name)
+func AssignFile(ref f: __File; name: String)
+  Assign(f, name)
+
+// without a name it is the console
+func Reset(ref f: Text)
+  if (f.Mode = fmInput) or (f.Mode = fmOutput) then Close(f)
+  f.Buf   := ''
+  f.At_   := 0
+  f.Ended := False
+  if f.Mode = 0 then InOutRes := 102
+  elif f.Name = '' then
+    f.Handle := Input.Handle
+    f.Mode   := fmInput
+  else
+    f.Handle := system::__FileOpen(f.Name, 0)
+    if f.Handle < 0 then _osfail()
+    else f.Mode := fmInput
+
+func Rewrite(ref f: Text)
+  if (f.Mode = fmInput) or (f.Mode = fmOutput) then Close(f)
+  f.Buf := ''
+  if f.Mode = 0 then InOutRes := 102
+  elif f.Name = '' then
+    f.Handle  := Output.Handle
+    f.Console := True
+    f.Mode    := fmOutput
+  else
+    f.Handle := system::__FileCreate(f.Name)
+    if f.Handle < 0 then _osfail()
+    else f.Mode := fmOutput
+
+func Append(ref f: Text)
+  if (f.Mode = fmInput) or (f.Mode = fmOutput) then Close(f)
+  f.Buf := ''
+  if f.Mode = 0 then InOutRes := 102
+  else
+    f.Handle := system::__FileOpen(f.Name, 1)
+    if f.Handle < 0 then _osfail()
+    else
+      f.Mode := fmOutput
+      system::__FileSeek(f.Handle, 0, 2)
+
+func Flush(ref f: Text)
+  if (f.Buf.Len() = 0) or (f.Mode != fmOutput) then return
+  if system::__FileWrite(f.Handle, Addr(f.Buf[0]), f.Buf.Len()) != f.Buf.Len() then InOutRes := 101
+  f.Buf := ''
+
+func Close(ref f: Text)
+  if (f.Mode != fmInput) and (f.Mode != fmOutput) then
+    InOutRes := 103
+    return
+  Flush(f)
+  f.Mode := fmClosed
+  f.Buf  := ''
+  if (f.Name != '') and not f.Console then system::__FileClose(f.Handle)
+
+func CloseFile(ref f: Text)
+  Close(f)
+
+func Reset(ref f: __File; recSize: Int32)
+  if (f.Mode >= fmInput) and (f.Mode <= fmInOut) then Close(f)
+  if f.Mode = 0 then
+    InOutRes := 102
+    return
+  f.RecSize := recSize
+  f.Handle  := system::__FileOpen(f.Name, FileMode)
+  if f.Handle < 0 then _osfail()
+  else f.Mode := fmInOut
+
+func Rewrite(ref f: __File; recSize: Int32)
+  if (f.Mode >= fmInput) and (f.Mode <= fmInOut) then Close(f)
+  if f.Mode = 0 then
+    InOutRes := 102
+    return
+  f.RecSize := recSize
+  f.Handle  := system::__FileCreate(f.Name)
+  if f.Handle < 0 then _osfail()
+  else f.Mode := fmInOut
+
+func Reset(ref f: __File)
+  Reset(f, (if(f.RecSize = 0) Int32(128) else f.RecSize))
+func Rewrite(ref f: __File)
+  Rewrite(f, (if(f.RecSize = 0) Int32(128) else f.RecSize))
+
+func Close(ref f: __File)
+  if (f.Mode < fmInput) or (f.Mode > fmInOut) then
+    InOutRes := 103
+    return
+  f.Mode := fmClosed
+  system::__FileClose(f.Handle)
+
+func CloseFile(ref f: __File)
+  Close(f)
+
+func _Erase(name: String)
+  if not system::DeleteFile(name) then _osfail()
+func _Rename(old, name: String)
+  if not system::__RenameFile(old, name) then _osfail()
+
+func Erase(ref f: Text)
+  _Erase(f.Name)
+func Erase(ref f: __File)
+  _Erase(f.Name)
+
+func Rename(ref f: Text; name: String)
+  _Rename(f.Name, name)
+  f.Name := name
+func Rename(ref f: __File; name: String)
+  _Rename(f.Name, name)
+  f.Name := name
+
+func FilePos(ref f: __File): Int64
+  Result := system::__FileSeek(f.Handle, 0, 1) div f.RecSize
+
+func FileSize(ref f: __File): Int64
+  var here := system::__FileSeek(f.Handle, 0, 1)
+  Result := system::__FileSeek(f.Handle, 0, 2)
+  system::__FileSeek(f.Handle, here, 0)
+  Result := Result div f.RecSize
+
+func Seek(ref f: __File; index: Int64)
+  system::__FileSeek(f.Handle, index * f.RecSize, 0)
+
+func Truncate(ref f: __File)
+  system::__FileTruncate(f.Handle, system::__FileSeek(f.Handle, 0, 1))
+
+func EOF(ref f: __File): Bool
+  if (f.Mode < fmInput) or (f.Mode > fmInOut) then
+    InOutRes := 103
+    return True
+  Result := FilePos(f) >= FileSize(f)
+
+func _BlockRead(ref f: __File; p: Pointer; count: Int64): Int64
+  if (f.Mode < fmInput) or (f.Mode > fmInOut) then
+    InOutRes := 103
+    return 0
+  Result := system::__FileRead(f.Handle, p, count * f.RecSize)
+  if Result < 0 then
+    _osfail()
+    return 0
+  Result := Result div f.RecSize
+
+func _BlockWrite(ref f: __File; p: Pointer; count: Int64): Int64
+  if (f.Mode < fmInput) or (f.Mode > fmInOut) then
+    InOutRes := 103
+    return 0
+  Result := system::__FileWrite(f.Handle, p, count * f.RecSize)
+  if Result < 0 then
+    _osfail()
+    return 0
+  Result := Result div f.RecSize
+
+func BlockRead(ref f: __File; ref buf; count: Int64)
+  if _BlockRead(f, Addr(buf), count) < count then
+    if InOutRes = 0 then InOutRes := 100
+func BlockRead<T>(ref f: __File; ref buf; count: Int64; ref done: T)
+  done := T(_BlockRead(f, Addr(buf), count))
+func BlockWrite(ref f: __File; ref buf; count: Int64)
+  if _BlockWrite(f, Addr(buf), count) < count then
+    if InOutRes = 0 then InOutRes := 101
+func BlockWrite<T>(ref f: __File; ref buf; count: Int64; ref done: T)
+  done := T(_BlockWrite(f, Addr(buf), count))
+
+// -- text, out: Write(f, ...) ----------------------------------------------------
+func __textwrite(ref f: Text; s: String)
+  if f.Console then
+    system::__WriteNoLn(s)
+  elif f.Mode != fmOutput then
+    InOutRes := (if((f.Mode = 0) or (f.Mode = fmClosed)) Int32(103) else Int32(105))
+  else
+    f.Buf += s
+    if (f.Buf.Len() > 4000) or (f.Handle = StdErr.Handle) then Flush(f)
+
+func __textwriteln(ref f: Text; s: String)
+  __textwrite(f, s + (if(f.Ending = '') LineEnding else f.Ending))
+
+func SetTextLineEnding(ref f: Text; ending: String)
+  f.Ending := ending
+
+func SetTextBuf(ref f: Text; ref buf; size: Int64 = 0)
+  pass
+
+// -- text, in: Read(f, ...) --------------------------------------------------------
+// False when there is no more
+func _more(ref f: Text): Bool
+  if f.At_ < f.Buf.Len() then return True
+  if f.Ended then return False
+  if f.Mode != fmInput then
+    InOutRes := (if((f.Mode = 0) or (f.Mode = fmClosed)) Int32(103) else Int32(104))
+    return False
+  f.At_ := 0
+  f.Buf.SetLen(4096)
+  var n := Int(system::__FileRead(f.Handle, Addr(f.Buf[0]), 4096))
+  f.Buf.SetLen((if(n < 0) 0 else n))
+  f.Ended := n <= 0
+  Result  := n > 0
+
+func EOF(ref f: Text): Bool
+  Result := not _more(f)
+func EOF(): Bool
+  Result := EOF(Input)
+
+func EOLn(ref f: Text): Bool
+  if not _more(f) then return True
+  Result := (f.Buf[f.At_] = #10) or (f.Buf[f.At_] = #13)
+func EOLn(): Bool
+  Result := EOLn(Input)
+
+func SeekEOF(ref f: Text): Bool
+  while _more(f) do
+    if Ord(f.Buf[f.At_]) > 32 then return False
+    f.At_ += 1
+  Result := True
+func SeekEOF(): Bool
+  Result := SeekEOF(Input)
+
+func SeekEOLn(ref f: Text): Bool
+  while _more(f) do
+    if (f.Buf[f.At_] = #10) or (f.Buf[f.At_] = #13) then return True
+    if Ord(f.Buf[f.At_]) > 32 then return False
+    f.At_ += 1
+  Result := True
+func SeekEOLn(): Bool
+  Result := SeekEOLn(Input)
+
+// the rest of the line; its end stays
+func _line(ref f: Text): String
+  Result := ''
+  while _more(f) do
+    var from := f.At_
+    while f.At_ < f.Buf.Len() do
+      if (f.Buf[f.At_] = #10) or (f.Buf[f.At_] = #13) then
+        Result += f.Buf.Slice(from, f.At_)
+        return Result
+      f.At_ += 1
+    Result += f.Buf.Slice(from, f.At_)
+
+func _skipline(ref f: Text)
+  while _more(f) do
+    var c := f.Buf[f.At_]
+    f.At_ += 1
+    if c = #10 then return
+    if c = #13 then
+      if _more(f) then
+        if f.Buf[f.At_] = #10 then f.At_ += 1
+      return
+
+func _word(ref f: Text): String
+  Result := ''
+  while _more(f) do
+    if Ord(f.Buf[f.At_]) > 32 then break
+    f.At_ += 1
+  while _more(f) do
+    if Ord(f.Buf[f.At_]) <= 32 then break
+    Result += f.Buf[f.At_]
+    f.At_  += 1
+
+func _number(ref f: Text): Int64
+  var w := _word(f)
+  if w = '' then return 0
+  Result := system::StrToInt64Def(w, 0)
+  if (Result = 0) and (system::StrToInt64Def(w, 1) != 0) then InOutRes := 106
+
+func _real(ref f: Text): Double
+  var w := _word(f)
+  if w = '' then return 0.0
+  Result := system::StrToFloat(w, 0.0)
+  if (Result = 0.0) and (system::StrToFloat(w, 1.0) != 0.0) then InOutRes := 106
+
+// Where Read takes its items from: a file that is its first argument, else the console
+type __TReadFrom = record
+  Lines: ^Text
+  Items: ^__File
+
+func __read(ref src: __TReadFrom; ref x: Text)
+  src.Lines := Addr(x)
+func __read(ref src: __TReadFrom; ref x: __File)
+  src.Items := Addr(x)
+
+func _item(ref src: __TReadFrom; p: Pointer; size: Int64): Bool
+  if src.Items = nil then return False
+  if system::__FileRead(src.Items^.Handle, p, size) != size then InOutRes := 100
+  Result := True
+
+func __read(ref src: __TReadFrom; ref x: String)
+  x := _line(src.Lines^)
+func __read(ref src: __TReadFrom; ref x: Char)
+  if _item(src, Addr(x), 1) then return
+  if _more(src.Lines^) then
+    x := src.Lines^.Buf[src.Lines^.At_]
+    src.Lines^.At_ += 1
+  else
+    x := #26
+func __read(ref src: __TReadFrom; ref x: Double)
+  if not _item(src, Addr(x), 8) then x := _real(src.Lines^)
+func __read(ref src: __TReadFrom; ref x: Single)
+  if not _item(src, Addr(x), 4) then x := _real(src.Lines^)
+func __read(ref src: __TReadFrom; ref x: Int8)
+  if not _item(src, Addr(x), 1) then x := Int8(_number(src.Lines^))
+func __read(ref src: __TReadFrom; ref x: UInt8)
+  if not _item(src, Addr(x), 1) then x := UInt8(_number(src.Lines^))
+func __read(ref src: __TReadFrom; ref x: Int16)
+  if not _item(src, Addr(x), 2) then x := Int16(_number(src.Lines^))
+func __read(ref src: __TReadFrom; ref x: UInt16)
+  if not _item(src, Addr(x), 2) then x := UInt16(_number(src.Lines^))
+func __read(ref src: __TReadFrom; ref x: Int32)
+  if not _item(src, Addr(x), 4) then x := Int32(_number(src.Lines^))
+func __read(ref src: __TReadFrom; ref x: UInt32)
+  if not _item(src, Addr(x), 4) then x := UInt32(_number(src.Lines^))
+func __read(ref src: __TReadFrom; ref x: Int64)
+  if not _item(src, Addr(x), 8) then x := _number(src.Lines^)
+func __read(ref src: __TReadFrom; ref x: UInt64)
+  if not _item(src, Addr(x), 8) then x := UInt64(_number(src.Lines^))
+func __read<T>(ref src: __TReadFrom; ref x: T)
+  if not _item(src, Addr(x), SizeOf(T)) then InOutRes := 106
+
+func Read<A>(ref a: A)
+  var src: __TReadFrom
+  src.Lines := Addr(Input)
+  __read(src, a)
+func Read<A, B>(ref a: A; ref b: B)
+  var src: __TReadFrom
+  src.Lines := Addr(Input)
+  __read(src, a)
+  __read(src, b)
+func Read<A, B, C>(ref a: A; ref b: B; ref c: C)
+  var src: __TReadFrom
+  src.Lines := Addr(Input)
+  __read(src, a)
+  __read(src, b)
+  __read(src, c)
+func Read<A, B, C, D>(ref a: A; ref b: B; ref c: C; ref d: D)
+  var src: __TReadFrom
+  src.Lines := Addr(Input)
+  __read(src, a)
+  __read(src, b)
+  __read(src, c)
+  __read(src, d)
+func Read<A, B, C, D, E>(ref a: A; ref b: B; ref c: C; ref d: D; ref e: E)
+  var src: __TReadFrom
+  src.Lines := Addr(Input)
+  __read(src, a)
+  __read(src, b)
+  __read(src, c)
+  __read(src, d)
+  __read(src, e)
+
+func ReadLn()
+  _skipline(Input)
+func ReadLn<A>(ref a: A)
+  var src: __TReadFrom
+  src.Lines := Addr(Input)
+  __read(src, a)
+  _skipline(src.Lines^)
+func ReadLn<A, B>(ref a: A; ref b: B)
+  var src: __TReadFrom
+  src.Lines := Addr(Input)
+  __read(src, a)
+  __read(src, b)
+  _skipline(src.Lines^)
+func ReadLn<A, B, C>(ref a: A; ref b: B; ref c: C)
+  var src: __TReadFrom
+  src.Lines := Addr(Input)
+  __read(src, a)
+  __read(src, b)
+  __read(src, c)
+  _skipline(src.Lines^)
+func ReadLn<A, B, C, D>(ref a: A; ref b: B; ref c: C; ref d: D)
+  var src: __TReadFrom
+  src.Lines := Addr(Input)
+  __read(src, a)
+  __read(src, b)
+  __read(src, c)
+  __read(src, d)
+  _skipline(src.Lines^)
+func ReadLn<A, B, C, D, E>(ref a: A; ref b: B; ref c: C; ref d: D; ref e: E)
+  var src: __TReadFrom
+  src.Lines := Addr(Input)
+  __read(src, a)
+  __read(src, b)
+  __read(src, c)
+  __read(src, d)
+  __read(src, e)
+  _skipline(src.Lines^)
+
+// Write(f, x) of a `file of T`
+func __filewrite<T>(ref f: __File; x: T)
+  var item := x
+  if system::__FileWrite(f.Handle, Addr(item), SizeOf(T)) != SizeOf(T) then InOutRes := 101
+
+// -- directories --------------------------------------------------------------------
+func MkDir(path: String)
+  if not system::__CreateDir(path) then _osfail()
+func RmDir(path: String)
+  if not system::__RemoveDir(path) then _osfail()
+func ChDir(path: String)
+  if not system::__SetCurrentDir(path) then _osfail()
+func GetDir(drive: Int; ref path: String)
+  path := system::__GetCurrentDir()
+
+func ParamCount(): Int32
+  Result := Int32(system::__ArgCount())
+func ParamStr(index: Int32): String
+  Result := system::__Arg(index)
+
+func RunError(code: Int32 = 0)
+  raise new Exception('Runtime error ' + code.ToStr())
+
+// ===| bits and bytes |===============================================================
+@inline
+func Odd<T>(x: T): Bool
+  Result := (x and 1) != 0
+
+func Lo(x: UInt16): UInt8
+  Result := UInt8(x and 255)
+func Hi(x: UInt16): UInt8
+  Result := UInt8((x shr 8) and 255)
+func Lo(x: Int32): UInt16
+  Result := UInt16(x and 65535)
+func Hi(x: Int32): UInt16
+  Result := UInt16((x shr 16) and 65535)
+func Lo(x: UInt32): UInt16
+  Result := UInt16(x and 65535)
+func Hi(x: UInt32): UInt16
+  Result := UInt16((x shr 16) and 65535)
+func Lo(x: Int64): UInt32
+  Result := UInt32(x and 4294967295)
+func Hi(x: Int64): UInt32
+  Result := UInt32((x shr 32) and 4294967295)
+func Lo(x: UInt64): UInt32
+  Result := UInt32(x and 4294967295)
+func Hi(x: UInt64): UInt32
+  Result := UInt32((x shr 32) and 4294967295)
+
+func PopCnt<T>(x: T): Int32
+  var bits := SizeOf(T) * 8
+  var v    := Int64(x)
+  for (var i := 0; i < bits; i += 1) do
+    Result += Int32((v shr i) and 1)
+
+func _lowest(x: Int64; bits: Int): UInt32
+  for (var i := 0; i < bits; i += 1) do
+    if ((x shr i) and 1) != 0 then return UInt32(i)
+  Result := 255
+func _highest(x: Int64; bits: Int): UInt32
+  for (var i := bits - 1; i >= 0; i -= 1) do
+    if ((x shr i) and 1) != 0 then return UInt32(i)
+  Result := 255
+
+// the lowest and the highest bit that is set; 255 when none is
+func BsfByte(x: UInt8): UInt32
+  Result := _lowest(Int64(x), 8)
+func BsfWord(x: UInt16): UInt32
+  Result := _lowest(Int64(x), 16)
+func BsfDWord(x: UInt32): UInt32
+  Result := _lowest(Int64(x), 32)
+func BsfQWord(x: UInt64): UInt32
+  Result := _lowest(Int64(x), 64)
+func BsrByte(x: UInt8): UInt32
+  Result := _highest(Int64(x), 8)
+func BsrWord(x: UInt16): UInt32
+  Result := _highest(Int64(x), 16)
+func BsrDWord(x: UInt32): UInt32
+  Result := _highest(Int64(x), 32)
+func BsrQWord(x: UInt64): UInt32
+  Result := _highest(Int64(x), 64)
+
+func RolByte(x: UInt8; n: Int = 1): UInt8
+  Result := UInt8(((Int(x) shl (n and 7)) or (Int(x) shr (8 - (n and 7)))) and 255)
+func RorByte(x: UInt8; n: Int = 1): UInt8
+  Result := UInt8(((Int(x) shr (n and 7)) or (Int(x) shl (8 - (n and 7)))) and 255)
+func RolWord(x: UInt16; n: Int = 1): UInt16
+  Result := UInt16(((Int(x) shl (n and 15)) or (Int(x) shr (16 - (n and 15)))) and 65535)
+func RorWord(x: UInt16; n: Int = 1): UInt16
+  Result := UInt16(((Int(x) shr (n and 15)) or (Int(x) shl (16 - (n and 15)))) and 65535)
+func RolDWord(x: UInt32; n: Int = 1): UInt32
+  var k := n and 31
+  Result := UInt32(((Int64(x) shl k) or (Int64(x) shr (32 - k))) and 4294967295)
+func RorDWord(x: UInt32; n: Int = 1): UInt32
+  Result := RolDWord(x, 32 - (n and 31))
+func RolQWord(x: UInt64; n: Int = 1): UInt64
+  var k := n and 63
+  if k = 0 then return x
+  Result := (x shl k) or (x shr (64 - k))
+func RorQWord(x: UInt64; n: Int = 1): UInt64
+  Result := RolQWord(x, 64 - (n and 63))
+
+// the bytes the other way round
+func SwapEndian<T>(x: T): T
+  var a := x
+  var from := PByte(Addr(a))
+  var into := PByte(Addr(Result))
+  var last := SizeOf(T) - 1
+  for (var i := 0; i <= last; i += 1) do into[i] := from[last - i]
+
+// the machines Express runs on are little endian
+func BEtoN<T>(x: T): T
+  Result := SwapEndian(x)
+func NtoBE<T>(x: T): T
+  Result := SwapEndian(x)
+@inline
+func LEtoN<T>(x: T): T
+  Result := x
+@inline
+func NtoLE<T>(x: T): T
+  Result := x
+
+func _digits(value: Int64; count, bits: Int): String
+  var digits := '0123456789ABCDEF'
+  var v := value
+  var mask: Int64 := (Int64(1) shl bits) - 1
+  Result.SetLen(count)
+  for (var i := count - 1; i >= 0; i -= 1) do
+    Result[i] := digits[v and mask]
+    v := v shr bits
+
+func HexStr(value: Int64; count: Int): String
+  Result := _digits(value, count, 4)
+func OctStr(value: Int64; count: Int): String
+  Result := _digits(value, count, 3)
+func BinStr(value: Int64; count: Int): String
+  Result := _digits(value, count, 1)
+func HexStr(p: Pointer): String
+  Result := _digits(Int64(p), SizeOf(p) * 2, 4)
+
+func Space(count: Int): String
+  Result := StringOfChar(' ', count)
+
+// ===| strings |========================================================================
+// where sub is in s, from 1 on; 0 when it is not
+func Pos(sub, s: String; offset: Int = 1): Int32
+  var n := sub.Len()
+  if (n = 0) or (offset < 1) then return 0
+  for (var i := offset - 1; i <= s.Len() - n; i += 1) do
+    if s[i] = sub[0] then
+      var k := 1
+      while k < n do
+        if s[i + k] != sub[k] then break
+        k += 1
+      if k = n then return Int32(i + 1)
+  Result := 0
+
+func Concat(a, b: String; c: String = ''; d: String = ''; e: String = ''): String
+  Result := a + b + c + d + e
+
+// a string that others hold as well becomes one of its own
+func UniqueString(ref s: String)
+  // (a literal counts below zero, and is shared too)
+  if system::__astring_refcount(s) != 1 then s := s.Copy()
+
+func UniqueString(ref s: UnicodeString)
+  s := s.Copy()
+
+func Pos(sub, s: UnicodeString; offset: Int = 1): Int32
+  var n := sub.Len()
+  if (n = 0) or (offset < 1) then return 0
+  for (var i := offset - 1; i <= s.Len() - n; i += 1) do
+    var k := 0
+    while k < n do
+      if s[i + k] != sub[k] then break
+      k += 1
+    if k = n then return Int32(i + 1)
+  Result := 0
+
+func Concat(a, b: UnicodeString): UnicodeString
+  Result := a + b
+func Concat(a, b, c: UnicodeString): UnicodeString
+  Result := a + b + c
+
+func UpCase(c: UnicodeChar): UnicodeChar
+  Result := c
+  var p := PUInt16(Addr(Result))
+  if (p^ >= 97) and (p^ <= 122) then p^ := p^ - 32
+func UpCase(c: Char): Char
+  Result := c
+  if (Ord(c) >= 97) and (Ord(c) <= 122) then Result := Chr(Ord(c) - 32)
+func UpCase(s: String): String
+  Result := system::Uppercase(s)
+
+// The value of a text; code is where it is no number any more, or 0
+func _Val(s: String; ref v: UInt64; ref negative: Bool): Int32
+  v := 0
+  negative := False
+  var n := s.Len()
+  var i := 0
+  while i < n do
+    if (s[i] != ' ') and (s[i] != #9) then break
+    i += 1
+  if i < n then
+    if (s[i] = '-') or (s[i] = '+') then
+      negative := s[i] = '-'
+      i += 1
+  var base: UInt64 := 10
+  if i < n then
+    if (s[i] = '$') or (s[i] = 'x') or (s[i] = 'X') then base := 16
+    elif s[i] = '%' then base := 2
+    elif s[i] = '&' then base := 8
+    elif (s[i] = '0') and (i + 1 < n) then
+      if (s[i + 1] = 'x') or (s[i + 1] = 'X') then
+        base := 16
+        i += 1
+    if (base != 10) then i += 1
+  if i >= n then return Int32(i + 1)
+  while i < n do
+    var c := Ord(s[i])
+    var d := 99
+    if (c >= 48) and (c <= 57) then d := c - 48
+    elif (c >= 65) and (c <= 70) then d := c - 55
+    elif (c >= 97) and (c <= 102) then d := c - 87
+    if d >= Int(base) then return Int32(i + 1)
+    v := v * base + UInt64(d)
+    i += 1
+  Result := 0
+
+func Val<T>(s: String; ref v: T; ref code: Int32)
+  var wide: UInt64
+  var negative: Bool
+  v    := T(0)
+  code := _Val(s, wide, negative)
+  if code != 0 then return
+  var value := (if(negative) -Int64(wide) else Int64(wide))
+  v := T(value)
+  // a type that is too small for it
+  if (SizeOf(T) = 4) and (Int64(v) != value) and ((value < 0) or (value > 4294967295)) then
+    v    := T(0)
+    code := Int32(s.Len())
+
+func _ValReal(s: String; ref v: Double; ref code: Int32)
+  code := 0
+  v    := system::StrToFloat(s, 0.0)
+  if (v = 0.0) and (system::StrToFloat(s, 1.0) != 0.0) then
+    code := 1
+    // the place of the first character that is not one of a number
+    while (code < s.Len()) and (Pos('' + s[(if(code <= s.Len()) code - 1 else 0)], '0123456789+-.eE') > 0) do code += 1
+
+func Val(s: String; ref v: Double; ref code: Int32)
+  _ValReal(s, v, code)
+func Val(s: String; ref v: Single; ref code: Int32)
+  var wide: Double
+  _ValReal(s, wide, code)
+  v := Single(wide)
+
+func Val<T>(s: String; ref v: T)
+  var code: Int32
+  Val(s, v, code)
+
+// the bits of from, as an ordinal or a set: what one is longer by is zero
+func __bitcast<T, S>(ref into: T; from: S)
+  var value := from
+  var size  := (if(SizeOf(T) < SizeOf(S)) SizeOf(T) else SizeOf(S))
+  FillByte(Addr(into), SizeOf(T), 0)
+  Move(PByte(Addr(value))^, PByte(Addr(into))^, size)
+
+func Initialize<T>(ref x: T)
+  x := Default(T)
+func Finalize<T>(ref x: T)
+  x := Default(T)
+
+// ===| memory |==========================================================================
+func GetMemory(size: Int64): Pointer
+  Result := system::GetMem(size)
+func FreeMemory(p: Pointer)
+  system::FreeMem(p)
+func GetMem<T>(ref p: ^T; size: Int64)
+  p := system::GetMem(size)
+func ReallocMem<T>(ref p: ^T; size: Int64): Pointer
+  var q: Pointer := p
+  var n := Int(size)
+  Result := system::ReallocMem(q, n)
+  p := Result
+func FreeMem(p: Pointer; size: Int64)
+  system::FreeMem(p)
+func ReallocMemory(p: Pointer; size: Int64): Pointer
+  var q := p
+  var n := Int(size)
+  Result := system::ReallocMem(q, n)
+
+// a record of its own, which is empty
+func __New<T>(ref p: ^T)
+  p := system::AllocMem(SizeOf(T))
+
+// lets go of what it holds too
+func Dispose<T>(p: ^T)
+  if p = nil then return
+  p^ := Default(T)
+  system::FreeMem(p)
+
+func SetString(ref s: String; p: PChar; count: Int64)
+  var text: String
+  text.SetLen(count)
+  if count > 0 then
+    if p = nil then FillByte(Addr(text[0]), count, 0)
+    else Move(p^, text[0], count)
+  s := text
+
+func SetString(ref s: UnicodeString; p: PWideChar; count: Int64)
+  var text: UnicodeString
+  text.SetLen(count)
+  if (count > 0) and (p != nil) then Move(PByte(p)^, PByte(Addr(text[0]))^, count * 2)
+  s := text
+
+func _Index<T>(item: ^T; count: Int64; x: T): Int64
+  var n := count
+  if n < 0 then n := High(Int64)
+  for (var i := 0; i < n; i += 1) do
+    if item[i] = x then return i
+  Result := -1
+
+func IndexByte(ref buf; count: Int64; x: UInt8): Int64
+  Result := _Index(PUInt8(Addr(buf)), count, x)
+func IndexChar(ref buf; count: Int64; x: Char): Int64
+  Result := _Index(PChar(Addr(buf)), count, x)
+func IndexWord(ref buf; count: Int64; x: UInt16): Int64
+  Result := _Index(PUInt16(Addr(buf)), count, x)
+func IndexDWord(ref buf; count: Int64; x: UInt32): Int64
+  Result := _Index(PUInt32(Addr(buf)), count, x)
+func IndexQWord(ref buf; count: Int64; x: UInt64): Int64
+  Result := _Index(PUInt64(Addr(buf)), count, x)
+
+// stops at a #0 too
+func IndexChar0(ref buf; count: Int64; x: Char): Int64
+  var p := PChar(Addr(buf))
+  for (var i := 0; i < count; i += 1) do
+    if p[i] = x then return i
+    if p[i] = #0 then return -1
+  Result := -1
+
+func _Compare<T>(a, b: ^T; count: Int64): Int64
+  for (var i := 0; i < count; i += 1) do
+    if a[i] != b[i] then return (if(a[i] < b[i]) -1 else 1)
+  Result := 0
+
+func CompareByte(ref a, b; count: Int64): Int64
+  Result := _Compare(PUInt8(Addr(a)), PUInt8(Addr(b)), count)
+func CompareChar(ref a, b; count: Int64): Int64
+  Result := _Compare(PUInt8(Addr(a)), PUInt8(Addr(b)), count)
+func CompareWord(ref a, b; count: Int64): Int64
+  Result := _Compare(PUInt16(Addr(a)), PUInt16(Addr(b)), count)
+func CompareDWord(ref a, b; count: Int64): Int64
+  Result := _Compare(PUInt32(Addr(a)), PUInt32(Addr(b)), count)
+
+func _Fill<T>(p: ^T; count: Int64; x: T)
+  for (var i := 0; i < count; i += 1) do p[i] := x
+
+func FillWord(ref buf; count: Int64; x: UInt16)
+  _Fill(PUInt16(Addr(buf)), count, x)
+func FillDWord(ref buf; count: Int64; x: UInt32)
+  _Fill(PUInt32(Addr(buf)), count, x)
+func FillQWord(ref buf; count: Int64; x: UInt64)
+  _Fill(PUInt64(Addr(buf)), count, x)
+
+// ===| threads |=============================================================================
+func GetCurrentThreadId(): UInt64
+  Result := system::GetThreadID()
+
+func ReadBarrier()
+  pass
+func WriteBarrier()
+  pass
+func ReadWriteBarrier()
+  pass
+
+// an event: set it, and the one that waits for it goes on
+type _TRTLEvent = record
+  Lock: TCriticalSection
+  IsSet: Bool
+type PRTLEvent = ^_TRTLEvent
+
+func RTLEventCreate(): PRTLEvent
+  Result := PRTLEvent(AllocMem(SizeOf(_TRTLEvent)))
+  Result^.Lock := Result^.Lock.Create()
+
+func RTLEventDestroy(e: PRTLEvent)
+  e^.Lock.Destroy()
+  system::FreeMem(e)
+
+func RTLEventSetEvent(e: PRTLEvent)
+  e^.Lock.Lock()
+  e^.IsSet := True
+  e^.Lock.Unlock()
+
+func RTLEventResetEvent(e: PRTLEvent)
+  e^.Lock.Lock()
+  e^.IsSet := False
+  e^.Lock.Unlock()
+
+func RTLEventWaitFor(e: PRTLEvent; timeout: Int64 = -1)
+  var start := system::GetTickCount()
+  while True do
+    e^.Lock.Lock()
+    var done := e^.IsSet
+    e^.IsSet := False
+    e^.Lock.Unlock()
+    if done then return
+    if (timeout >= 0) and (system::GetTickCount() - start >= timeout) then return
+    system::Sleep(1)
+
+// the next multiple of `alignment`, or the value itself
+func Align(addr: PtrUInt; alignment: PtrUInt): PtrUInt
+  var over := addr % alignment
+  if over = 0 then return addr
+  return addr + alignment - over
+
+func Align(addr: Pointer; alignment: PtrUInt): Pointer
+  return Pointer(Align(PtrUInt(addr), alignment))
+
+// ===| the exception that is being handled |===================================================
+// In an except block: the object that was raised. nil outside of one, and
+// after a handler inside the block has ended.
+func ExceptObject(): TObject
+  return TObject(system::__HandledException())
+
+// FPC lists addresses here. A program has none of its own to list: an exception
+// that nothing handles is reported with its stack, so this says which it was.
+func DumpExceptionBacktrace(ref f: Text)
+  var e := ExceptObject()
+  if e != nil then __textwriteln(f, '  ' + e.ClassName())
+
+// The same: it is counted, so there is nothing to take over or to give back.
+func AcquireExceptionObject(): Pointer
+  return system::__HandledException()
+
+func ReleaseExceptionObject()
+  pass
+
+func ExceptAddr(): CodePointer
+  return nil
+
+// ===| the stack: Express keeps its frames to itself |=========================================
+func get_frame(): Pointer
+  Result := nil
+func get_caller_addr(frame: Pointer; addr: Pointer = nil): Pointer
+  Result := nil
+func get_caller_frame(frame: Pointer; addr: Pointer = nil): Pointer
+  Result := nil
+func Dump_Stack(ref f: Text; frame: Pointer; addr: Pointer = nil)
+  pass
+
+// A String is its bytes here, and those are UTF-8: there is no other code page
+// to mark it with, and nothing to convert
+func StringCodePage(s: String): TSystemCodePage
+  return CP_UTF8
+
+func SetCodePage(ref s: String; codePage: TSystemCodePage; convert: Bool = True)
+  pass

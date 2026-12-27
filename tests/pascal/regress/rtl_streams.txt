@@ -1,0 +1,12 @@
+4
+11 5
+4 6 /tmp/xpr_regress_c5.bin
+4
+16 5
+4 6 /tmp/xpr_regress_c5.bin
+4
+16 5
+4 6 /tmp/xpr_regress_c5.bin
+4
+16 5
+4 6 /tmp/xpr_regress_c5.bin

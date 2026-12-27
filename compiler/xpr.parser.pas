@@ -137,6 +137,7 @@ type
     // which means a generic instantiation rather than a comparison.
     function IsGenericCallAhead(): Boolean;
     function ParseImport(): XTree_ImportUnit;
+    function ParseUses(): XTree_Node;
     function ParseStaticArrayType(AllowUntyped: Boolean): XType;
     function ParseAddType(Name: string=''; SkipFinalSeparators: Boolean=True;
                           AllowUntyped: Boolean=False;
@@ -159,6 +160,8 @@ type
     function ParseClassDecl(ClassDeclName: string; ParentIndent: Int32;
                              ATypeParams: TStringArray = nil;
                              ATypeConstraints: TStringArray = nil): XTree_ClassDecl;
+    procedure NameType(Typ: XType; const Name: string);
+    function EnumConstants(const Name: string; Typ: XType): XNodeArray;
     function ParseTypeDecl(): XTree_Node;
     function ParseRaise(): XTree_Raise;
     function ParseIfExpr(): XTree_IfExpr;
@@ -179,6 +182,7 @@ type
     function ParseExpression(ExpectSeparator: Boolean=True; PostParse: Boolean=True): XTree_Node;
     function ParseExpressionList(Insensitive: Boolean; AllowEmpty: Boolean=False): XNodeArray;
     function ParseAnnotation(): XTree_ExprList;
+    procedure MakeStatic(Func: XTree_Function; Annotation: XTree_ExprList);
     function ParseStatement(): XTree_Node;
     procedure KeepTemplates(Node: XTree_Node; First: Int32);
   end;
@@ -212,7 +216,7 @@ end;
 function Parse(Tokenizer: TTokenizer; ctx: TCompilerContext = nil): XTree_Node;
 var
   Parser: TParser;
-  OldPascalInts: Boolean;
+  OldPascalInts, OldOneBased: Boolean;
 begin
   if ctx = nil then
     ctx := TCompilerContext.Create(Tokenizer.Data)
@@ -222,11 +226,14 @@ begin
   // an Express unit imported from Pascal source keeps Express's own rules
   OldPascalInts := ctx.FSettings.PascalInts;
   ctx.FSettings.PascalInts := False;
+  OldOneBased := ctx.FSettings.OneBasedStrings;
+  if OldPascalInts then ctx.FSettings.OneBasedStrings := False;
   Parser := TParser.Create(Tokenizer, ctx);
   try
     Result := Parser.Parse();
   finally
     ctx.FSettings.PascalInts := OldPascalInts;
+    if OldPascalInts then ctx.FSettings.OneBasedStrings := OldOneBased;
     Parser.Free();
   end;
 end;
@@ -809,6 +816,30 @@ begin
   Result := XTree_ImportUnit.Create(UnitPath, UnitAlias, FContext, DocPos);
 end;
 
+// uses SysUtils, Classes: units by their name, as in Pascal. A unit is one for
+// the whole program, whoever uses it, and its names are both `SysUtils.Trim`
+// and, unless something nearer has that name, `Trim`.
+function TParser.ParseUses(): XTree_Node;
+var
+  Nodes: XNodeArray;
+  Import: XTree_ImportUnit;
+  Doc: TDocPos;
+  Name: string;
+begin
+  Doc := DocPos;
+  Nodes := nil;
+  Next();
+  repeat
+    Name := Consume(tkIDENT).Value;
+    while NextIf(tkDOT) do Name += '.' + Consume(tkIDENT).Value;
+    Import := XTree_ImportUnit.Create(Name, Name, FContext, Doc);
+    Import.UsesUnit := True;
+    Nodes += Import;
+  until not NextIf(tkCOMMA);
+  Result := XTree_ExprList.Create(Nodes, FContext, Doc);
+  XTree_ExprList(Result).NoScope := True;
+end;
+
 // -- ParseAddType --------------------------------------------------------------
 //
 //  BlockParentIndent is only meaningful when parsing a record/class type that
@@ -821,6 +852,7 @@ end;
 function TParser.ParseStaticArrayType(AllowUntyped: Boolean): XType;
 var
   Los, Counts: array of Int64;
+  IndexNames: TStringArray;
   Lo, Hi: Int64;
   k: Int32;
 
@@ -837,8 +869,22 @@ var
 
 begin
   Consume(tkLSQUARE);
-  Los := nil; Counts := nil;
+  Los := nil; Counts := nil; IndexNames := nil;
   repeat
+    // array[Bool] of T, array[TColor] of T: an item for each value
+    SetLength(IndexNames, Length(Los) + 1);
+    if Current.Token = tkIDENT then
+    begin
+      Lo := 0;
+      Hi := 0;
+      // (a type that is declared later has its bounds filled in by then)
+      if not OrdinalBounds(FContext.GetType(Current.Value), Lo, Hi) then
+        IndexNames[High(IndexNames)] := Current.Value;
+      Next();
+      SetLength(Los, Length(Los) + 1); Los[High(Los)] := Lo;
+      SetLength(Counts, Length(Counts) + 1); Counts[High(Counts)] := Hi - Lo + 1;
+      Continue;
+    end;
     Lo := Bound();
     if NextIf(tkDOTDOT) then
     begin
@@ -862,6 +908,7 @@ begin
   for k := High(Counts) downto 0 do
   begin
     Result := XType_StaticArray.Create(Result, Los[k], Counts[k]);
+    XType_StaticArray(Result).IndexTypeName := IndexNames[k];
     FContext.AddManagedType(Result);
   end;
 end;
@@ -903,6 +950,14 @@ begin
   if NextIf(tkDEREF) then
     Result := XType_Pointer.Create(ParseAddType('', False))
   else case Current.Token of
+
+    // class of TFoo: TFoo or a descendant, as a value
+    tkKW_CLASS:
+      begin
+        Next();
+        Consume(tkKW_OF);
+        Result := FContext.ClassRefOf(ParseAddType('', False));
+      end;
 
     tkKW_TYPE:
       begin
@@ -1322,6 +1377,13 @@ begin
           Branches.Add(CurrentBranch);
         end;
 
+      tkKW_ELSE: // also as one of the labels
+        begin
+          Next();
+          ElseBody := ParseBlockAsExprList(caseIndent);
+          Break;
+        end;
+
       tkNEWLINE, tkSEMI:
         Next();
     else
@@ -1329,7 +1391,7 @@ begin
     end;
   end;
 
-  if (Current.Token = tkKW_ELSE) and (CurrentIndent() = myIndent) then
+  if (ElseBody = nil) and (Current.Token = tkKW_ELSE) and (CurrentIndent() = myIndent) then
   begin
     Next(); // consume 'else'
     ElseBody := ParseBlockAsExprList(myIndent);
@@ -1700,10 +1762,15 @@ var
     begin
       SetLength(Idents, 0);
       Idents := ParseIdentListRaw(True);
-      Consume(tkCOLON);
-
-      // AllowUntyped=True so param types named T/U/etc. (xtUnknown) are accepted
-      DType := ParseAddType('', True, True);
+      // `ref buffer` without a type: any variable, its memory is given
+      if isRef and (Current.Token in [tkSEMI, tkRPARENTHESES]) then
+        DType := FContext.UntypedVar()
+      else
+      begin
+        Consume(tkCOLON);
+        // AllowUntyped=True so param types named T/U/etc. (xtUnknown) are accepted
+        DType := ParseAddType('', True, True);
+      end;
 
       // Optional default value:  param: Type = expr
       defaultExpr := nil;
@@ -1753,8 +1820,8 @@ begin
     tkKW_OPERATOR:    begin Consume(tkKW_OPERATOR);    isOperator    := True; end;
   end;
 
-  if isLambda then
-    myIndent := LineStartIndent(myLine);
+  // (`@static func ...` on one line too: the body is indented past the line)
+  myIndent := LineStartIndent(myLine);
 
   TypeMethod := nil;
   if not isLambda then
@@ -2068,6 +2135,28 @@ end;
 //           var x: Int
 //           func Create() ...
 //
+// A type without a name gets that of its declaration, for messages. Not Pointer:
+// all share the one there is, and `nil` is of it.
+procedure TParser.NameType(Typ: XType; const Name: string);
+begin
+  if (Typ.Name = '') and not ((Typ is XType_Pointer) and not (Typ is XType_Array) and (XType_Pointer(Typ).ItemType = nil)) then
+    Typ.Name := Name;
+end;
+
+// {$scopedenums off}: const Red = TColor.Red for each member of the enum
+function TParser.EnumConstants(const Name: string; Typ: XType): XNodeArray;
+var i: Int32;
+begin
+  Result := nil;
+  if not (Typ is XType_Enum) or not FContext.FSettings.UnscopedEnums then Exit;
+  for i := 0 to High(XType_Enum(Typ).MemberNames) do
+    Result += XTree_VarDecl.Create(XType_Enum(Typ).MemberNames[i],
+      XTree_Field.Create(
+        XTree_Identifier.Create(Name, FContext, DocPos),
+        XTree_Identifier.Create(XType_Enum(Typ).MemberNames[i], FContext, DocPos), FContext, DocPos),
+      Typ, True, FContext, DocPos);
+end;
+
 function TParser.ParseTypeDecl(): XTree_Node;
 var
   myIndent, declIndent: Int32;
@@ -2080,9 +2169,12 @@ var
   Constraints: TStringArray;
   TypeDecl:    XTree_TypeDecl;
   ExplicitTypes: XTypeArray;
+  enumConst:   XTree_Node;
+  hasConsts:   Boolean;
 begin
   _pos     := DocPos;
   myIndent := DocPos.Column;
+  hasConsts := False;
   Consume(tkKW_TYPE);
 
   // -- Block form: 'type' alone on line --------------------------------------
@@ -2116,7 +2208,7 @@ begin
         ExplicitTypes := ParseTypeParams_Concrete();
         nodes += XTree_Specialize.CreateTypeSpec(Name, SourceName, ExplicitTypes, FContext, DocPos);
       end
-      else if Current.Token = tkKW_CLASS then
+      else if (Current.Token = tkKW_CLASS) and (Peek(1).Token <> tkKW_OF) then
       begin
         nodes += ParseClassDecl(Name, declIndent, TypeParams, Constraints);
       end
@@ -2124,12 +2216,17 @@ begin
       begin
         SetInsesitive();
         Typ := ParseAddType('', True, Length(TypeParams) > 0, declIndent);
-        if Typ.Name = '' then Typ.Name := Name;
+        NameType(Typ, Name);
         ResetInsesitive();
         TypeDecl := XTree_TypeDecl.Create(Name, Typ, FContext, DocPos);
         TypeDecl.TypeParams      := TypeParams;
         TypeDecl.TypeConstraints := Constraints;
         nodes += TypeDecl;
+        for enumConst in EnumConstants(Name, Typ) do
+        begin
+          nodes += enumConst;
+          hasConsts := True;
+        end;
       end;
       SkipTokens(SEPARATORS);
     end;
@@ -2141,6 +2238,7 @@ begin
       Result := nodes[0]
     else
       Result := XTree_ExprList.Create(nodes, FContext, _pos);
+    if hasConsts then XTree_ExprList(Result).NoScope := True;
 
     Exit;
   end;
@@ -2165,7 +2263,7 @@ begin
     ExplicitTypes := ParseTypeParams_Concrete();
     Result := XTree_Specialize.CreateTypeSpec(Name, SourceName, ExplicitTypes, FContext, DocPos);
   end
-  else if Current.Token = tkKW_CLASS then
+  else if (Current.Token = tkKW_CLASS) and (Peek(1).Token <> tkKW_OF) then
   begin
     Result := ParseClassDecl(Name, myIndent, TypeParams, Constraints);
   end
@@ -2173,12 +2271,19 @@ begin
   begin
     SetInsesitive();
     Typ := ParseAddType('', True, Length(TypeParams) > 0, myIndent);
-    if Typ.Name = '' then Typ.Name := Name;
+    NameType(Typ, Name);
     ResetInsesitive();
     TypeDecl := XTree_TypeDecl.Create(Name, Typ, FContext, DocPos);
     TypeDecl.TypeParams      := TypeParams;
     TypeDecl.TypeConstraints := Constraints;
     Result := TypeDecl;
+    nodes := EnumConstants(Name, Typ);
+    if nodes <> nil then
+    begin
+      Insert(XTree_Node(TypeDecl), nodes, 0);
+      Result := XTree_ExprList.Create(nodes, FContext, _pos);
+      XTree_ExprList(Result).NoScope := True;
+    end;
   end;
 end;
 
@@ -2234,7 +2339,11 @@ var
   Expr:     XTree_Node;
   DocStart: TDocPos;
   StartExpr, EndExpr: XTree_Node;
+  Highs:    XNodeArray;
+  HasRange: Boolean;
 begin
+  HasRange := False;
+  Highs := nil;
   Consume(tkLSQUARE);
   SkipTokens(SEPARATORS);
   SetInsesitive();
@@ -2244,7 +2353,8 @@ begin
 
     // inclusive range array generation
     // 1) intarr := [0..100]
-    if (Current.Token = tkINTEGER) and (Peek(1).Token = tkDOTDOT) and (Peek(2).Token = tkINTEGER) then
+    if (Current.Token = tkINTEGER) and (Peek(1).Token = tkDOTDOT) and (Peek(2).Token = tkINTEGER) and
+       (Peek(3).Token = tkRSQUARE) then
     begin
       StartExpr := XTree_Int.Create(Current.Value, FContext, Current.DocPos);
       Consume(tkINTEGER);
@@ -2276,11 +2386,22 @@ begin
       Expr := ParseExpression(False, False);
       if Expr = nil then RaiseException('Expected an expression inside initializer list.');
       Items += Expr;
+      // a range as an item of a set: ['0'..'9', '_']
+      SetLength(Highs, Length(Items));
+      if NextIf(tkDOTDOT) then
+      begin
+        HasRange := True;
+        Highs[High(Highs)] := ParseExpression(False, False);
+        if Highs[High(Highs)] = nil then RaiseException('Expected the end of the range');
+      end;
       SkipNewline;
     until not NextIf(tkCOMMA);
 
     Consume(tkRSQUARE);
-    Result := XTree_InitializerList.Create(Items, FContext, DocStart);
+    if HasRange then
+      Result := XTree_RangeList.Create(Items, Highs, FContext, DocStart)
+    else
+      Result := XTree_InitializerList.Create(Items, FContext, DocStart);
   finally
     ResetInsesitive();
   end;
@@ -2898,7 +3019,14 @@ begin
         Right := RHSExpr(Right, precedence + OperatorAssoc());
     end;
     
-    if op.Token = tkKW_NOTIN then
+    // c in ['0'..'9', '_']: compared with each, no set is made
+    if (Right is XTree_RangeList) and (op.Token in [tkKW_IN, tkKW_NOTIN]) then
+    begin
+      Left := XTree_InRanges.Create(Left, XTree_RangeList(Right).Lo, XTree_RangeList(Right).Hi, FContext, op.DocPos);
+      if op.Token = tkKW_NOTIN then
+        Left := XTree_UnaryOp.Create(op_not, Left, FContext, op.DocPos);
+    end
+    else if op.Token = tkKW_NOTIN then
       Left := XTree_UnaryOp.Create(
         op_not,
         XTree_BinaryOp.Create(op_IN, Left, Right, FContext, op.DocPos),
@@ -3049,6 +3177,28 @@ begin
   end;
 end;
 
+// @static func T.Name(): called on the type, T.Name(), and it has no self. It is
+// a plain function by the name `!T.Name` (see TCompilerContext.FindStatic).
+procedure TParser.MakeStatic(Func: XTree_Function; Annotation: XTree_ExprList);
+var
+  i: Int32;
+  IsStatic: Boolean;
+  Owner: string;
+begin
+  IsStatic := False;
+  for i := 0 to High(Annotation.List) do
+    IsStatic := IsStatic or (XprCase(XTree_Identifier(XTree_Annotation(Annotation.List[i]).Identifier).Name) = 'static');
+  if not IsStatic then Exit;
+  Owner := '';
+  if Func.SelfType <> nil then Owner := Func.SelfType.Name;
+  if (Func.SelfType <> nil) and (Func.SelfType.Name = '') and (Func.SelfType.BaseType in XprSimpleTypes + XprStringTypes) then
+    Owner := BT2S(Func.SelfType.BaseType);
+  if Owner = '' then
+    FContext.RaiseException('`@static` needs a function of a named type: @static func TFoo.Name()', Func.FDocPos);
+  Func.Name     := FContext.StaticName(Owner, Func.Name);
+  Func.SelfType := nil;
+end;
+
 // -- ParseStatement ------------------------------------------------------------
 
 function TParser.ParseStatement(): XTree_Node;
@@ -3073,6 +3223,10 @@ begin
   if hadDirective then
     Exit(nil);
 
+  if (Current.Token = tkIDENT) and (XprCase(Current.Value) = 'uses') and
+     (Peek().Token = tkIDENT) and (Peek().DocPos.Line = Current.DocPos.Line) then
+    Exit(ParseUses());
+
   First := FPos;
   Annotation := ParseAnnotation();
 
@@ -3083,7 +3237,7 @@ begin
     tkKW_REF:      Result := ParseRefdecl();
     tkKW_VAR:      Result := ParseVardecl();
     tkKW_CONST:    Result := ParseVardecl();
-    tkKW_FUNC:     Result := ParseFunction();
+    tkKW_FUNC, tkKW_CONSTRUCTOR: Result := ParseFunction();
     tkKW_PROPERTY: Result := ParseFunction();
     tkKW_OPERATOR: Result := ParseFunction();
     tkKW_PRINT:    Result := ParsePrint();
@@ -3103,7 +3257,11 @@ begin
   end;
 
   if (Result is XTree_Annotating) and (Annotation <> nil) then
-    XTree_Annotating(Result).Annotations := Annotation
+  begin
+    XTree_Annotating(Result).Annotations := Annotation;
+    if Result is XTree_Function then
+      MakeStatic(XTree_Function(Result), Annotation);
+  end
   else if (Result is XTree_GenericFunction) and (Annotation <> nil) then
     XTree_GenericFunction(Result).GenericFunction.Annotations := Annotation
   else if Annotation <> nil then

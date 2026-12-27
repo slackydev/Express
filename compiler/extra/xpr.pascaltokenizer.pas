@@ -63,6 +63,8 @@ var
   // where {$I file} looks after the including file's folder and the current
   // folder (FPC's -Fi)
   PascalIncludePaths: TStringArray;
+  // more names for {$IFDEF}, as FPC's -d. A source written for FPC wants 'FPC'
+  PascalDefines: TStringArray;
 
 implementation
 
@@ -236,6 +238,7 @@ begin
   {$IFDEF UNIX}     Result := Result + ['UNIX']; {$ENDIF}                  // OS generic unix
   {$IFDEF LINUX}    Result := Result + ['LINUX']; {$ENDIF}                 // Linux
   {$IFDEF DARWIN}   Result := Result + ['DARWIN', 'MACOS']; {$ENDIF}       // MACOS
+  Result := Result + PascalDefines;
 end;
 
 procedure InitSource(out Source: TPascalSource; const SearchPaths: TStringArray; Host: TPascalHost);
@@ -295,6 +298,7 @@ begin
   InitSource(Source, SearchPaths, nil);
   Result := TokenizePascalWith(filename, script, Source, 0);
   if IncludedFiles <> nil then IncludedFiles^ := Source.Included;
+  NoteIncludes(filename, Source.Included);
 end;
 
 { Evaluates a {$IF} made of defined(X), not, and, or, parentheses, true and
@@ -408,8 +412,10 @@ var
   // {$ELSE}/{$ENDIF} are passed on as directive tokens
   Deferred: array of Boolean;
   MacName, MacVal: string;
+  Octal: Int64;
   IncPath, HostText: string;
   MacroExpansions: Int32;
+  InAsm: Boolean;
   Taken: array of Boolean;
   Cond: Boolean;
   Seen: Boolean;
@@ -579,6 +585,7 @@ var
   end;
 
 begin
+  InAsm := False;
   MacroExpansions := 0;
   Result.Data     := script + #0#0#0;
   Result.Pos      := 1;
@@ -779,6 +786,28 @@ begin
           Continue;
         end;
 
+        // {$I %LINE%}: a text about where it is, or of the environment
+        if (SkipDepth = 0) and ((dir = 'i') or (dir = 'include')) and
+           (Length(arg) > 2) and (arg[1] = '%') and (arg[Length(arg)] = '%') then
+        begin
+          arg := Copy(arg, 2, Length(arg) - 2);
+          case XprCase(arg) of
+            'line':    arg := IntToStr(Result.DocPos.Line);
+            'linenum': begin Result.Append(tkINTEGER, IntToStr(Result.DocPos.Line)); Continue; end;
+            'file':    arg := ExtractFileName(filename);
+            'date':    arg := FormatDateTime('yyyy/mm/dd', Now());
+            'time':    arg := FormatDateTime('hh:nn:ss', Now());
+            'fpcversion':   arg := '3.2.2';
+            'fpctarget', 'fpctargetcpu': arg := {$I %FPCTARGETCPU%};
+            'fpctargetos':  arg := {$I %FPCTARGETOS%};
+            'currentroutine': arg := '';
+          else
+            arg := GetEnvironmentVariable(arg);
+          end;
+          Result.Append(tkSTRING, arg);
+          Continue;
+        end;
+
         // {$I file}: the file's tokens take the directive's place, read with
         // the defines and macros as they stand here; {$I %DATE%} and a file
         // that is not found stay a directive
@@ -850,6 +879,22 @@ begin
     if SkipDepth > 0 then
     begin
       Inc(Result.Pos);
+      Continue;
+    end;
+
+    // -- asm .. end: nothing of what is between them is kept --
+    if InAsm then
+    begin
+      startPos := Result.Pos;
+      while Result.Current in ['a'..'z', 'A'..'Z', '0'..'9', '_', '.', '@', '%', '$'] do
+        Inc(Result.Pos);
+      if Result.Pos = startPos then
+        Inc(Result.Pos)
+      else if XprCase(Copy(Result.Data, startPos, Result.Pos - startPos)) = 'end' then
+      begin
+        Result.Append(tkKW_END, 'end');
+        InAsm := False;
+      end;
       Continue;
     end;
 
@@ -989,6 +1034,31 @@ begin
       '$': Result.AddHexNumber();
       '0'..'9': Result.AddNumber();
 
+      // &644 is octal, and &type a name that is otherwise a keyword
+      '&':
+        begin
+          tokPos := Result.DocPos;
+          Inc(Result.Pos);
+          startPos := Result.Pos;
+          while Result.Current in ['a'..'z', 'A'..'Z', '0'..'9', '_'] do
+            Inc(Result.Pos);
+          identStr := Copy(Result.Data, startPos, Result.Pos - startPos);
+          if identStr = '' then
+            Result.Error('Invalid symbol `&`');
+          if identStr[1] in ['0'..'9'] then
+          begin
+            Octal := 0;
+            for P := 1 to Length(identStr) do
+              if identStr[P] in ['0'..'7'] then
+                Octal := Octal * 8 + Ord(identStr[P]) - Ord('0')
+              else
+                Result.Error('`&' + identStr + '` is no octal number');
+            Result.Append(tkINTEGER, IntToStr(Octal));
+          end
+          else
+            Result.Append(tkIDENT, identStr);
+        end;
+
       // -- identifiers & keywords --
       'a'..'z', 'A'..'Z', '_':
         begin
@@ -1018,7 +1088,15 @@ begin
             Result.Append(tok, identStr);
           end
           else
+          begin
+            InAsm := (XprCase(identStr) = 'asm') and (Result.FArrHigh > 0) and
+                     (Result.Tokens[Result.FArrHigh - 1].Token in [tkNEWLINE, tkSEMI, tkKW_BEGIN]);
+            // (a variable of that name, which Lape allows)
+            P := Result.Pos;
+            while Result.Data[P] = ' ' do Inc(P);
+            if Result.Data[P] in [':', '=', '.', ',', '[', '(', ')', ';', '^'] then InAsm := False;
             Result.Append(tkIDENT, identStr);
+          end;
         end;
 
       #0: Break;

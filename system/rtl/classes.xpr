@@ -1,0 +1,2814 @@
+(*
+  FPC's Classes, in Express: lists, streams, string lists, collections,
+  components and threads.
+
+  Objects are counted here. A list of pointers (TList) therefore also keeps the
+  object when it is given one, so List.Add(TFoo.Create) works as in Pascal, and
+  TFoo(List[i]).Free lets go of it. What owns another object refers to it in
+  the usual way, and the owned one refers back by a plain pointer, so that
+  neither keeps the other alive.
+*)
+unit Classes
+
+interface
+{$scopedenums off}
+{$hints off}
+uses SysUtils, Types
+
+type
+  TPoint      = Types::TPoint
+  TRect       = Types::TRect
+  TSize       = Types::TSize
+  TSmallPoint = Types::TSmallPoint
+  TDuplicates = Types::TDuplicates
+  THandle     = Int64
+  HRSRC       = Int64
+  TComponentName = String
+  THelpContext   = Int32
+  TShortCut      = UInt16
+  TPointerList   = array [0..134217726] of Pointer
+  PPointerList   = ^TPointerList
+
+  TSeekOrigin   = enum(soBeginning, soCurrent, soEnd)
+  TAlignment    = enum(taLeftJustify, taRightJustify, taCenter)
+  TLeftRight    = enum(LrLeftJustify, LrRightJustify)
+  TBiDiMode     = enum(bdLeftToRight, bdRightToLeft, bdRightToLeftNoAlign, bdRightToLeftReadingOnly)
+  THelpType     = enum(htKeyword, htContext)
+  TShiftStateEnum = enum(ssShift, ssAlt, ssCtrl, ssLeft, ssRight, ssMiddle, ssDouble,
+    ssMeta, ssSuper, ssHyper, ssAltGr, ssCaps, ssNum, ssScroll, ssTriple, ssQuad, ssExtra1, ssExtra2)
+  TShiftState   = set of TShiftStateEnum
+  TListAssignOp = enum(laCopy, laAnd, laOr, laXor, laSrcUnique, laDestUnique)
+  TListNotification = enum(lnAdded, lnExtracted, lnDeleted)
+  TListDirection    = enum(FromBeginning, FromEnd)
+  TCollectionNotification = enum(cnAdded, cnExtracting, cnDeleting)
+  TStringsOption  = enum(soStrictDelimiter, soWriteBOM, soTrailingLineBreak, soUseLocale, soPreserveBOM)
+  TStringsOptions = set of TStringsOption
+  TStringsSortStyle = enum(sslNone, sslUser, sslAuto)
+  TMissingNameValueSeparatorAction = enum(mnvaValue, mnvaName, mnvaEmpty, mnvaError)
+  TTextLineBreakStyle = enum(tlbsLF, tlbsCRLF, tlbsCR)
+  TOperation      = enum(opInsert, opRemove)
+  TComponentStateFlag = enum(csLoading, csReading, csWriting, csDestroying, csDesigning, csAncestor,
+    csUpdating, csFixups, csFreeNotification, csInline, csDesignInstance)
+  TComponentState = set of TComponentStateFlag
+  TComponentStyleFlag = enum(csInheritable, csCheckPropAvail, csSubComponent, csTransient)
+  TComponentStyle = set of TComponentStyleFlag
+  TStreamOwnership = enum(soReference, soOwned)
+  TThreadPriority = enum(tpIdle, tpLowest, tpLower, tpNormal, tpHigher, tpHighest, tpTimeCritical)
+  TValueType = enum(vaNull, vaList, vaInt8, vaInt16, vaInt32, vaExtended, vaString, vaIdent, vaFalse, vaTrue,
+    vaBinary, vaSet, vaLString, vaNil, vaCollection, vaSingle, vaCurrency, vaDate, vaWString, vaInt64,
+    vaUTF8String, vaUString, vaQWord)
+
+  TNotifyEvent = lambda(TObject)
+  THelpEvent   = lambda(UInt16, Int32, ref Bool): Bool
+  TGetStrProc  = lambda(String)
+  TListSortCompare = func(Pointer, Pointer): Int32
+  TListCallback       = lambda(Pointer, Pointer)
+  TListStaticCallback = func(Pointer, Pointer)
+  TStringsFilterMethod  = lambda(String): Bool
+  TStringsReduceMethod  = lambda(String, String): String
+  TStringsMapMethod     = lambda(String): String
+  TStringsForEachMethod = lambda(String)
+  TStringsForEachMethodEx    = lambda(String, Int32)
+  TStringsForEachMethodExObj = lambda(String, Int32, TObject)
+  TThreadMethod  = lambda()
+  TNotifyCallBack = func(TObject, Pointer)
+  TThreadExecuteCallBack = func(Pointer)
+
+type EStreamError     = class(Exception)
+type EFCreateError    = class(EStreamError)
+type EFOpenError      = class(EStreamError)
+type EFilerError      = class(EStreamError)
+type EReadError       = class(EFilerError)
+type EWriteError      = class(EFilerError)
+type EClassNotFound   = class(EFilerError)
+type EMethodNotFound  = class(EFilerError)
+type EInvalidImage    = class(EFilerError)
+type EResNotFound     = class(Exception)
+type EListError       = class(Exception)
+type EBitsError       = class(Exception)
+type EStringListError = class(EListError)
+type EComponentError  = class(Exception)
+type EParserError     = class(Exception)
+type EOutOfResources  = class(EOutOfMemory)
+type EInvalidOperation = class(Exception)
+type EObserver        = class(Exception)
+type EThread          = class(Exception)
+type EThreadDestroyCalled = class(EThread)
+type TExceptionClass  = class of Exception
+
+// ===== lists of pointers =====================================================
+type TFPListEnumerator = class
+  var FList: Pointer
+  var FCount: Int32
+  var FPosition: Int32
+  var FItems: array of Pointer
+  func MoveNext(): Bool
+    self.FPosition += 1
+    Result := self.FPosition < self.FCount
+  func GetCurrent(): Pointer
+    Result := self.FItems[self.FPosition]
+  property Current(): Pointer
+    Result := self.FItems[self.FPosition]
+type TListEnumerator = TFPListEnumerator
+
+type TFPList = class
+  var FItems: array of Pointer
+  var FObjects: array of TObject // the item, when it was given as an object
+  var FCount: Int32
+
+  func Free()
+    self.Clear()
+
+  @virtual
+  func Notify(p: Pointer; action: TListNotification)
+    pass
+
+  func Error(msg: String; data: Int)
+    raise new EListError(Format(msg, [data]))
+  func CheckIndex(index: Int32)
+    if (index < 0) or (index >= self.FCount) then self.Error('List index (%d) out of bounds', index)
+
+  func Get(index: Int32): Pointer
+    self.CheckIndex(index)
+    Result := self.FItems[index]
+
+  func PutItem(index: Int32; p: Pointer; obj: TObject)
+    self.CheckIndex(index)
+    var old := self.FItems[index]
+    if old = p then
+      self.FObjects[index] := obj
+      return
+    var keep := self.FObjects[index]
+    self.FItems[index]   := p
+    self.FObjects[index] := obj
+    if old != nil then self.Notify(old, lnDeleted)
+    if p != nil then self.Notify(p, lnAdded)
+  func Put(index: Int32; p: Pointer)
+    self.PutItem(index, p, nil)
+  func Put(index: Int32; obj: TObject)
+    self.PutItem(index, Pointer(obj), obj)
+
+  func GetCapacity(): Int32
+    Result := Int32(self.FItems.Len())
+  func SetCapacity(n: Int32)
+    if n < self.FCount then self.Error('List capacity (%d) exceeded.', n)
+    self.FItems.SetLen(n)
+    self.FObjects.SetLen(n)
+  func SetCount(n: Int32)
+    if n < 0 then self.Error('List count (%d) out of bounds.', n)
+    while self.FCount > n do self.Delete(self.FCount - 1)
+    if n > self.GetCapacity() then self.SetCapacity(n)
+    self.FCount := n
+  @virtual
+  func Grow()
+    self.SetCapacity(self.GetCapacity() * 2 + 4)
+
+  func InsertItem(index: Int32; p: Pointer; obj: TObject)
+    if (index < 0) or (index > self.FCount) then self.Error('List index (%d) out of bounds', index)
+    if self.FCount = self.GetCapacity() then self.Grow()
+    for (var i := self.FCount; i > index; i -= 1) do
+      self.FItems[i]   := self.FItems[i-1]
+      self.FObjects[i] := self.FObjects[i-1]
+    self.FItems[index]   := p
+    self.FObjects[index] := obj
+    self.FCount += 1
+    if p != nil then self.Notify(p, lnAdded)
+  func Insert(index: Int32; p: Pointer)
+    self.InsertItem(index, p, nil)
+  func Insert(index: Int32; obj: TObject)
+    self.InsertItem(index, Pointer(obj), obj)
+  func Add(p: Pointer): Int32
+    Result := self.FCount
+    self.InsertItem(Result, p, nil)
+  func Add(obj: TObject): Int32
+    Result := self.FCount
+    self.InsertItem(Result, Pointer(obj), obj)
+
+  func Take(index: Int32; action: TListNotification)
+    self.CheckIndex(index)
+    var p := self.FItems[index]
+    var keep := self.FObjects[index]
+    for (var i := index; i < self.FCount - 1; i += 1) do
+      self.FItems[i]   := self.FItems[i+1]
+      self.FObjects[i] := self.FObjects[i+1]
+    self.FCount -= 1
+    self.FItems[self.FCount]   := nil
+    self.FObjects[self.FCount] := nil
+    if p != nil then self.Notify(p, action)
+  func Delete(index: Int32)
+    self.Take(index, lnDeleted)
+  func Extract(p: Pointer): Pointer
+    Result := nil
+    var i := self.IndexOf(p)
+    if i >= 0 then
+      Result := p
+      self.Take(i, lnExtracted)
+  func Remove(p: Pointer): Int32
+    Result := self.IndexOf(p)
+    if Result >= 0 then self.Delete(Result)
+
+  @virtual
+  func Clear()
+    while self.FCount > 0 do self.Take(self.FCount - 1, lnDeleted)
+    self.FItems.SetLen(0)
+    self.FObjects.SetLen(0)
+
+  func Exchange(a, b: Int32)
+    self.CheckIndex(a)
+    self.CheckIndex(b)
+    var p := self.FItems[a]
+    var o := self.FObjects[a]
+    self.FItems[a]   := self.FItems[b]
+    self.FObjects[a] := self.FObjects[b]
+    self.FItems[b]   := p
+    self.FObjects[b] := o
+  func Move(from_, to_: Int32)
+    self.CheckIndex(from_)
+    self.CheckIndex(to_)
+    while from_ < to_ do
+      self.Exchange(from_, from_ + 1)
+      from_ += 1
+    while from_ > to_ do
+      self.Exchange(from_, from_ - 1)
+      from_ -= 1
+
+  func First(): Pointer
+    Result := (if(self.FCount = 0) nil else self.FItems[0])
+  func Last(): Pointer
+    Result := (if(self.FCount = 0) nil else self.FItems[self.FCount-1])
+  func IndexOf(p: Pointer): Int32
+    for (var i := 0; i <= self.FCount-1; i += 1) do
+      if self.FItems[i] = p then return i
+    Result := -1
+  func IndexOfItem(p: Pointer; direction: TListDirection): Int32
+    if direction = FromBeginning then return self.IndexOf(p)
+    for (var i := self.FCount-1; i >= 0; i -= 1) do
+      if self.FItems[i] = p then return i
+    Result := -1
+
+  // takes out the nils
+  func Pack()
+    var n := 0
+    for (var i := 0; i <= self.FCount-1; i += 1) do
+      if self.FItems[i] != nil then
+        self.FItems[n]   := self.FItems[i]
+        self.FObjects[n] := self.FObjects[i]
+        n += 1
+    for (var i := n; i <= self.FCount-1; i += 1) do
+      self.FItems[i]   := nil
+      self.FObjects[i] := nil
+    self.FCount := n
+
+  // stable: items that compare as equal stay in their order
+  func Sort(compare: TListSortCompare)
+    var items := self.FItems.Copy()
+    var objects := self.FObjects.Copy()
+    var order := _SortedOrder(self.FCount, lambda(a, b: Int32): Int32 => compare(items[a], items[b]))
+    for (var i := 0; i <= self.FCount-1; i += 1) do
+      self.FItems[i]   := items[order[i]]
+      self.FObjects[i] := objects[order[i]]
+
+  func AddList(list: TFPList)
+    for (var i := 0; i <= list.FCount-1; i += 1) do self.InsertItem(self.FCount, list.FItems[i], list.FObjects[i])
+  func Assign(a: TFPList; op: TListAssignOp = laCopy; b: TFPList = nil)
+    var left  := self
+    var right := a
+    if b != nil then
+      left  := a
+      right := b
+    var res := new TFPList()
+    if op = laCopy then res.AddList((if(b != nil) b else a))
+    else
+      if op != laDestUnique then
+        for (var i := 0; i <= left.FCount-1; i += 1) do
+          var both := right.IndexOf(left.FItems[i]) >= 0
+          if (op = laOr) or (both = (op = laAnd)) then res.InsertItem(res.FCount, left.FItems[i], left.FObjects[i])
+      if op in [laOr, laXor, laDestUnique] then
+        for (var i := 0; i <= right.FCount-1; i += 1) do
+          if left.IndexOf(right.FItems[i]) < 0 then res.InsertItem(res.FCount, right.FItems[i], right.FObjects[i])
+    self.Clear()
+    self.AddList(res)
+
+  func Expand(): TFPList
+    if self.FCount = self.GetCapacity() then self.Grow()
+    Result := self
+  func ForEachCall(callback: TListCallback; arg: Pointer)
+    for (var i := 0; i <= self.FCount-1; i += 1) do
+      if self.FItems[i] != nil then callback(self.FItems[i], arg)
+  func GetEnumerator(): TFPListEnumerator
+    Result := new TFPListEnumerator()
+    Result.FItems    := self.FItems
+    Result.FCount    := self.FCount
+    Result.FPosition := -1
+
+  property Count(): Int32
+    Result := self.FCount
+  property Count(n: Int32)
+    self.SetCount(n)
+  property Capacity(): Int32
+    Result := self.GetCapacity()
+  property Capacity(n: Int32)
+    self.SetCapacity(n)
+  property Items(index: Int32): Pointer
+    Result := self.Get(index)
+  property Items(index: Int32; p: Pointer)
+    self.Put(index, p)
+  property Items(index: Int32; obj: TObject)
+    self.Put(index, obj)
+  property __index__(index: Int32): Pointer
+    Result := self.Get(index)
+  property __index__(index: Int32; p: Pointer)
+    self.Put(index, p)
+  property __index__(index: Int32; obj: TObject)
+    self.Put(index, obj)
+  property List(): PPointerList
+    Result := (if(self.FItems.Len() = 0) nil else PPointerList(Addr(self.FItems[0])))
+
+type TList = class(TFPList)
+
+type TThreadList = class
+  var FList: TList
+  var FLock: TCriticalSection
+  var FDuplicates: TDuplicates
+  constructor Create()
+    self.FLock := self.FLock.Create()
+    self.FList := new TList()
+    self.FDuplicates := dupIgnore
+  func Free()
+    self.FLock.Destroy()
+  func LockList(): TList
+    self.FLock.Lock()
+    Result := self.FList
+  func UnlockList()
+    self.FLock.Unlock()
+  func Allowed(p: Pointer): Bool
+    Result := (self.FDuplicates = dupAccept) or (self.FList.IndexOf(p) < 0)
+    if not Result and (self.FDuplicates = dupError) then
+      self.FLock.Unlock()
+      raise new EListError('Duplicates not allowed in this list ($0)')
+  func Add(p: Pointer)
+    self.FLock.Lock()
+    if self.Allowed(p) then self.FList.Add(p)
+    self.FLock.Unlock()
+  func Add(obj: TObject)
+    self.FLock.Lock()
+    if self.Allowed(Pointer(obj)) then self.FList.Add(obj)
+    self.FLock.Unlock()
+  func Remove(p: Pointer)
+    self.FLock.Lock()
+    self.FList.Remove(p)
+    self.FLock.Unlock()
+  func Clear()
+    self.FLock.Lock()
+    self.FList.Clear()
+    self.FLock.Unlock()
+  property Duplicates(): TDuplicates
+    Result := self.FDuplicates
+  property Duplicates(v: TDuplicates)
+    self.FDuplicates := v
+
+type TInterfaceListEnumerator = class
+  var FItems: array of IInterface
+  var FPosition: Int32
+  func MoveNext(): Bool
+    self.FPosition += 1
+    Result := self.FPosition < self.FItems.Len()
+  property Current(): IInterface
+    Result := self.FItems[self.FPosition]
+
+type TInterfaceList = class(TInterfacedObject)
+  var FItems: array of IInterface
+  var FLock: TCriticalSection
+  constructor Create()
+    self.FLock := self.FLock.Create()
+  func Free()
+    self.FLock.Destroy()
+  func CheckIndex(index: Int32)
+    if (index < 0) or (index >= self.FItems.Len()) then raise new EListError(Format('List index (%d) out of bounds', [index]))
+  func Get(index: Int32): IInterface
+    self.CheckIndex(index)
+    Result := self.FItems[index]
+  func Put(index: Int32; item: IInterface)
+    self.CheckIndex(index)
+    self.FItems[index] := item
+  func Lock()
+    self.FLock.Lock()
+  func Unlock()
+    self.FLock.Unlock()
+  func Clear()
+    self.FItems.SetLen(0)
+  func Add(item: IInterface): Int32
+    Result := Int32(self.FItems.Len())
+    self.FItems.Append(item)
+  func Insert(index: Int32; item: IInterface)
+    if index != self.FItems.Len() then self.CheckIndex(index)
+    self.FItems.Append(item)
+    for (var i := self.FItems.Len() - 1; i > index; i -= 1) do self.FItems[i] := self.FItems[i-1]
+    self.FItems[index] := item
+  func Delete(index: Int32)
+    self.CheckIndex(index)
+    for (var i := Int(index); i < self.FItems.Len() - 1; i += 1) do self.FItems[i] := self.FItems[i+1]
+    self.FItems.SetLen(self.FItems.Len() - 1)
+  func Exchange(a, b: Int32)
+    var item := self.Get(a)
+    self.Put(a, self.Get(b))
+    self.Put(b, item)
+  func First(): IInterface
+    Result := self.Get(0)
+  func Last(): IInterface
+    Result := self.Get(Int32(self.FItems.Len()) - 1)
+  func IndexOf(item: IInterface): Int32
+    for (var i := 0; i <= self.FItems.Len()-1; i += 1) do
+      if self.FItems[i] = item then return Int32(i)
+    Result := -1
+  func Remove(item: IInterface): Int32
+    Result := self.IndexOf(item)
+    if Result >= 0 then self.Delete(Result)
+  func Expand(): TInterfaceList
+    Result := self
+  func GetEnumerator(): TInterfaceListEnumerator
+    Result := new TInterfaceListEnumerator()
+    Result.FItems    := self.FItems
+    Result.FPosition := -1
+  property Count(): Int32
+    Result := Int32(self.FItems.Len())
+  property Count(n: Int32)
+    self.FItems.SetLen(n)
+  property Capacity(): Int32
+    Result := Int32(self.FItems.Len())
+  property Capacity(n: Int32)
+    pass
+  property Items(index: Int32): IInterface
+    Result := self.Get(index)
+  property Items(index: Int32; item: IInterface)
+    self.Put(index, item)
+  property __index__(index: Int32): IInterface
+    Result := self.Get(index)
+  property __index__(index: Int32; item: IInterface)
+    self.Put(index, item)
+
+// ===== a set of bits of any size =============================================
+type TBits = class
+  var FBits: array of Bool
+  var FFindIndex: Int32
+  var FFindState: Bool
+  @virtual
+  constructor Create(size_: Int32 = 0)
+    self.FBits.SetLen(size_)
+    self.FFindIndex := -1
+    self.FFindState := True
+  func CheckBitIndex(bit: Int32)
+    if bit < 0 then raise new EBitsError(Format('Invalid bit index : %d', [bit]))
+  func Grow(n: Int32)
+    if n > self.FBits.Len() then self.FBits.SetLen(n)
+  func SetBit(bit: Int32; v: Bool)
+    self.CheckBitIndex(bit)
+    self.Grow(bit + 1)
+    self.FBits[bit] := v
+  func SetOn(bit: Int32)
+    self.SetBit(bit, True)
+  func Clear(bit: Int32)
+    self.SetBit(bit, False)
+  func Clearall()
+    for (var i := 0; i <= self.FBits.Len()-1; i += 1) do self.FBits[i] := False
+  func Get(bit: Int32): Bool
+    if (bit < 0) or (bit >= self.FBits.Len()) then raise new EBitsError(Format('Invalid bit index : %d', [bit]))
+    Result := self.FBits[bit]
+  func CopyBits(b: TBits)
+    self.FBits := b.FBits.Copy()
+  func Have(bit: Int): Bool
+    Result := (bit < self.FBits.Len()) and self.FBits[bit]
+  func AndBits(b: TBits)
+    for (var i := 0; i <= self.FBits.Len()-1; i += 1) do self.FBits[i] := self.FBits[i] and b.Have(i)
+  func OrBits(b: TBits)
+    self.Grow(Int32(b.FBits.Len()))
+    for (var i := 0; i <= b.FBits.Len()-1; i += 1) do self.FBits[i] := self.FBits[i] or b.FBits[i]
+  func XorBits(b: TBits)
+    self.Grow(Int32(b.FBits.Len()))
+    for (var i := 0; i <= b.FBits.Len()-1; i += 1) do self.FBits[i] := self.FBits[i] != b.FBits[i]
+  // takes out the bits that b has
+  func NotBits(b: TBits)
+    for (var i := 0; i <= self.FBits.Len()-1; i += 1) do self.FBits[i] := self.FBits[i] and not b.Have(i)
+  func Equals(b: TBits): Bool
+    for (var i := 0; i <= system::Max(self.FBits.Len(), b.FBits.Len())-1; i += 1) do
+      if self.Have(i) != b.Have(i) then return False
+    Result := True
+  func SetIndex(index: Int32)
+    self.FFindIndex := index
+  func FindFirstBit(state: Bool): Int32
+    self.FFindIndex := -1
+    self.FFindState := state
+    Result := self.FindNextBit()
+  func FindNextBit(): Int32
+    for (var i := self.FFindIndex + 1; i <= Int32(self.FBits.Len())-1; i += 1) do
+      if self.FBits[i] = self.FFindState then
+        self.FFindIndex := i
+        return i
+    Result := -1
+  func FindPrevBit(): Int32
+    for (var i := self.FFindIndex - 1; i >= 0; i -= 1) do
+      if self.FBits[i] = self.FFindState then
+        self.FFindIndex := i
+        return i
+    Result := -1
+  // the first bit that is off, also when it is past the end
+  func OpenBit(): Int32
+    for (var i := 0; i <= self.FBits.Len()-1; i += 1) do
+      if not self.FBits[i] then return Int32(i)
+    Result := Int32(self.FBits.Len())
+  property Size(): Int32
+    Result := Int32(self.FBits.Len())
+  property Size(n: Int32)
+    self.FBits.SetLen(n)
+  property Bits(bit: Int32): Bool
+    Result := self.Get(bit)
+  property Bits(bit: Int32; v: Bool)
+    self.SetBit(bit, v)
+  property __index__(bit: Int32): Bool
+    Result := self.Get(bit)
+  property __index__(bit: Int32; v: Bool)
+    self.SetBit(bit, v)
+
+// ===== streams ===============================================================
+type TStream = class
+  var FSeeking: Bool // Seek of either size may be the one that a class has
+
+  func ReadNotImplemented()
+    raise new EStreamError(Format('Reading from %s is not supported', [self.ClassName()]))
+  func WriteNotImplemented()
+    raise new EStreamError(Format('Writing to %s is not supported', [self.ClassName()]))
+  func InvalidSeek()
+    raise new EStreamError(Format('%s.Seek not implemented', [self.ClassName()]))
+
+  @virtual
+  func Read(ref buffer; count: Int32): Int32
+    self.ReadNotImplemented()
+    Result := 0
+  @virtual
+  func Write(ref buffer; count: Int32): Int32
+    self.WriteNotImplemented()
+    Result := 0
+  @virtual
+  func Seek(offset: Int64; origin: TSeekOrigin): Int64
+    if self.FSeeking then self.InvalidSeek()
+    self.FSeeking := True
+    Result := self.Seek(Int32(offset), UInt16(Ord(origin)))
+    self.FSeeking := False
+  @virtual
+  func Seek(offset: Int32; origin: UInt16): Int32
+    if self.FSeeking then self.InvalidSeek()
+    self.FSeeking := True
+    Result := Int32(self.Seek(Int64(offset), TSeekOrigin(Int32(origin))))
+    self.FSeeking := False
+
+  @virtual
+  func GetPosition(): Int64
+    Result := self.Seek(Int64(0), soCurrent)
+  @virtual
+  func SetPosition(p: Int64)
+    self.Seek(p, soBeginning)
+  @virtual
+  func GetSize(): Int64
+    var p := self.Seek(Int64(0), soCurrent)
+    Result := self.Seek(Int64(0), soEnd)
+    self.Seek(p, soBeginning)
+  @virtual
+  func SetSize(n: Int64)
+    pass
+  @virtual
+  func SetSize(n: Int32)
+    self.SetSize(Int64(n))
+  @virtual
+  func SetSize64(n: Int64)
+    self.SetSize(n)
+
+  property Position(): Int64
+    Result := self.GetPosition()
+  property Position(p: Int64)
+    self.SetPosition(p)
+  property Size(): Int64
+    Result := self.GetSize()
+  property Size(n: Int64)
+    self.SetSize64(n)
+
+  // all of it, or an error
+  func ReadBuffer(ref buffer; count: Int64)
+    var p := PByte(Addr(buffer))
+    while count > 0 do
+      var n := self.Read(p^, Int32(count))
+      if n <= 0 then raise new EReadError('Stream read error')
+      p     += n
+      count -= n
+  func WriteBuffer(ref buffer; count: Int64)
+    var p := PByte(Addr(buffer))
+    while count > 0 do
+      var n := self.Write(p^, Int32(count))
+      if n <= 0 then raise new EWriteError('Stream write error')
+      p     += n
+      count -= n
+
+  func ReadData(p: Pointer; count: Int32): Int32
+    Result := self.Read(PByte(p)^, count)
+  func WriteData(p: Pointer; count: Int32): Int32
+    Result := self.Write(PByte(p)^, count)
+  func Read(ref buffer: TBytes; offset, count: Int32): Int32
+    if count <= 0 then return 0
+    Result := self.Read(buffer[offset], count)
+  func Write(buffer: TBytes; offset, count: Int32): Int32
+    if count <= 0 then return 0
+    Result := self.Write(buffer[offset], count)
+
+  // of 0 bytes: all that the other stream has, from its start
+  func CopyFrom(source: TStream; count: Int64): Int64
+    Result := 0
+    if count = 0 then
+      source.Position := 0
+      count := source.Size
+    var buffer: TBytes
+    buffer.SetLen(65536)
+    while count > 0 do
+      var n := Int32((if(count > 65536) 65536 else count))
+      source.ReadBuffer(buffer[0], n)
+      self.WriteBuffer(buffer[0], n)
+      count  -= n
+      Result += n
+
+  func ReadByte(): UInt8
+    self.ReadBuffer(Result, 1)
+  func ReadWord(): UInt16
+    self.ReadBuffer(Result, 2)
+  func ReadDWord(): UInt32
+    self.ReadBuffer(Result, 4)
+  func ReadQWord(): UInt64
+    self.ReadBuffer(Result, 8)
+  func WriteByte(v: UInt8)
+    self.WriteBuffer(v, 1)
+  func WriteWord(v: UInt16)
+    self.WriteBuffer(v, 2)
+  func WriteDWord(v: UInt32)
+    self.WriteBuffer(v, 4)
+  func WriteQWord(v: UInt64)
+    self.WriteBuffer(v, 8)
+  // its length in 4 bytes, then the text
+  func ReadAnsiString(): String
+    var n := Int32(self.ReadDWord())
+    Result := ''
+    Result.SetLen(n)
+    if n > 0 then self.ReadBuffer(Result[0], n)
+  @virtual
+  func WriteAnsiString(s: String)
+    self.WriteDWord(UInt32(s.Len()))
+    if s != '' then self.WriteBuffer(s[0], s.Len())
+
+type TOwnerStream = class(TStream)
+  var FOwner: Bool
+  var FSource: TStream
+  constructor Create(source: TStream)
+    self.FSource := source
+  property Source(): TStream
+    Result := self.FSource
+  property SourceOwner(): Bool
+    Result := self.FOwner
+  property SourceOwner(v: Bool)
+    self.FOwner := v
+
+type THandleStream = class(TStream)
+  var FHandle: Int64
+  constructor Create(handle: Int64)
+    self.FHandle := handle
+  @override
+  func Read(ref buffer; count: Int32): Int32
+    Result := Int32(FileRead(self.FHandle, Addr(buffer), Int64(count)))
+    if Result < 0 then Result := 0
+  @override
+  func Write(ref buffer; count: Int32): Int32
+    Result := Int32(FileWrite(self.FHandle, Addr(buffer), Int64(count)))
+    if Result < 0 then Result := 0
+  @override
+  func Seek(offset: Int64; origin: TSeekOrigin): Int64
+    Result := FileSeek(self.FHandle, offset, Int32(Ord(origin)))
+  @override
+  func SetSize(n: Int64)
+    FileTruncate(self.FHandle, n)
+  property Handle(): Int64
+    Result := self.FHandle
+
+type TFileStream = class(THandleStream)
+  var FFileName: String
+  constructor Create(name: String; mode: UInt16)
+    self.OpenFile(name, mode, 438)
+  constructor Create(name: String; mode: UInt16; rights: UInt32)
+    self.OpenFile(name, mode, rights)
+  func OpenFile(name: String; mode: UInt16; rights: UInt32)
+    self.FFileName := name
+    self.FHandle   := feInvalidHandle
+    if mode >= 65280 then
+      self.FHandle := FileCreate(name, Int32(rights))
+      if self.FHandle = feInvalidHandle then raise new EFCreateError(Format('Unable to create file "%s": %s', [name, SysErrorMessage(GetLastOSError())]))
+    else
+      self.FHandle := FileOpen(name, Int32(mode))
+      if self.FHandle = feInvalidHandle then raise new EFOpenError(Format('Unable to open file "%s": %s', [name, SysErrorMessage(GetLastOSError())]))
+  func Free()
+    if self.FHandle != feInvalidHandle then FileClose(self.FHandle)
+    self.FHandle := feInvalidHandle
+  property FileName(): String
+    Result := self.FFileName
+
+type TCustomMemoryStream = class(TStream)
+  var FMemory: Pointer
+  var FSize: Int64
+  var FPosition: Int64
+  func SetPointer(p: Pointer; size_: Int)
+    self.FMemory := p
+    self.FSize   := size_
+  @override
+  func GetSize(): Int64
+    Result := self.FSize
+  @override
+  func GetPosition(): Int64
+    Result := self.FPosition
+  @override
+  func Read(ref buffer; count: Int32): Int32
+    Result := 0
+    if (self.FSize > 0) and (self.FPosition < self.FSize) and (self.FPosition >= 0) and (count > 0) then
+      Result := count
+      if Result > self.FSize - self.FPosition then Result := Int32(self.FSize - self.FPosition)
+      Move((PByte(self.FMemory) + self.FPosition)^, buffer, Result)
+      self.FPosition += Result
+  @override
+  func Seek(offset: Int64; origin: TSeekOrigin): Int64
+    switch origin of
+      case soBeginning: self.FPosition := offset
+      case soCurrent: self.FPosition += offset
+      case soEnd: self.FPosition := self.FSize + offset
+    if self.FPosition < 0 then raise new EStreamError('Invalid stream operation TMemoryStream.Seek')
+    Result := self.FPosition
+  func SaveToStream(stream: TStream)
+    if self.FSize > 0 then stream.WriteBuffer(PByte(self.FMemory)^, self.FSize)
+  func SaveToFile(name: String)
+    var f := new TFileStream(name, fmCreate)
+    self.SaveToStream(f)
+  property Memory(): Pointer
+    Result := self.FMemory
+
+type TMemoryStream = class(TCustomMemoryStream)
+  var FBytes: TBytes // as long as the capacity
+  func GetCapacity(): Int
+    Result := self.FBytes.Len()
+  func SetCapacity(n: Int)
+    self.FBytes.SetLen(n)
+    self.FMemory := (if(n = 0) nil else Pointer(Addr(self.FBytes[0])))
+  func Clear()
+    self.FSize     := 0
+    self.FPosition := 0
+    self.SetCapacity(0)
+  @override
+  func SetSize(n: Int64)
+    self.SetCapacity(Int(n))
+    self.FSize := n
+    if self.FPosition > n then self.FPosition := n
+  @override
+  func Write(ref buffer; count: Int32): Int32
+    if (count <= 0) or (self.FPosition < 0) then return 0
+    var last := self.FPosition + count
+    if last > self.FSize then
+      if last > self.FBytes.Len() then self.SetCapacity(last + last div 4 + 64)
+      self.FSize := last
+    Move(buffer, (PByte(self.FMemory) + self.FPosition)^, count)
+    self.FPosition := last
+    Result := count
+  func LoadFromStream(stream: TStream)
+    stream.Position := 0
+    self.SetSize(stream.Size)
+    if self.FSize > 0 then stream.ReadBuffer(PByte(self.FMemory)^, self.FSize)
+  func LoadFromFile(name: String)
+    var f := new TFileStream(name, fmOpenRead)
+    self.LoadFromStream(f)
+  property Capacity(): Int
+    Result := self.FBytes.Len()
+  property Capacity(n: Int)
+    self.SetCapacity(n)
+
+type TBytesStream = class(TMemoryStream)
+  @virtual
+  constructor Create(bytes: TBytes)
+    self.SetBytes(bytes.Copy())
+  func SetBytes(bytes: TBytes)
+    self.FBytes  := bytes
+    self.FSize   := bytes.Len()
+    self.FMemory := (if(self.FSize = 0) nil else Pointer(Addr(self.FBytes[0])))
+  property Bytes(): TBytes
+    Result := self.FBytes
+
+type TStringStream = class(TBytesStream)
+  var FEncoding: TEncoding
+  constructor Create(s: String = '')
+    self.SetBytes(_AsBytes(s))
+  constructor Create(s: String; encoding: TEncoding; ownsEncoding: Bool = True)
+    self.FEncoding := encoding
+    self.SetBytes(encoding.GetBytes(s))
+  constructor CreateRaw(s: String)
+    self.SetBytes(_AsBytes(s))
+  func GetDataString(): String
+    Result := ''
+    if self.FEncoding != nil then return self.FEncoding.GetString(self.FBytes.Slice(0, Int(self.FSize)))
+    Result.SetLen(Int(self.FSize))
+    if self.FSize > 0 then Move(self.FBytes[0], Result[0], self.FSize)
+  func ReadString(count: Int32): String
+    Result := ''
+    if count > self.FSize - self.FPosition then count := Int32(self.FSize - self.FPosition)
+    if count <= 0 then return ''
+    Result.SetLen(count)
+    self.ReadBuffer(Result[0], count)
+  func ReadAnsiString(count: Int32): String
+    Result := self.ReadString(count)
+  func WriteString(s: String)
+    if s != '' then self.WriteBuffer(s[0], s.Len())
+  @override
+  func WriteAnsiString(s: String)
+    self.WriteString(s)
+  property DataString(): String
+    Result := self.GetDataString()
+  property Encoding(): TEncoding
+    Result := self.FEncoding
+
+type TRawByteStringStream = class(TStringStream)
+
+// ===== values in a stream ====================================================
+// Each value is written with its TValueType before it. (The properties of a
+// component are not walked: only what DefineProperties writes itself.)
+type TFiler = class
+  var FStream: TStream
+  var FRoot: TObject
+  constructor Create(stream: TStream; bufSize: Int32 = 4096)
+    self.FStream := stream
+  @virtual
+  func FlushBuffer()
+    pass
+  property Root(): TObject
+    Result := self.FRoot
+  property Root(v: TObject)
+    self.FRoot := v
+
+type TWriter = class(TFiler)
+  func WriteValue(kind: TValueType)
+    self.FStream.WriteByte(UInt8(Ord(kind)))
+  func WriteListBegin()
+    self.WriteValue(vaList)
+  func WriteListEnd()
+    self.WriteValue(vaNull)
+  func WriteBoolean(v: Bool)
+    self.WriteValue((if(v) vaTrue else vaFalse))
+  func WriteInteger(v: Int64)
+    if (v >= -128) and (v <= 127) then
+      self.WriteValue(vaInt8)
+      self.FStream.WriteByte(UInt8(v % 256))
+    elif (v >= -32768) and (v <= 32767) then
+      self.WriteValue(vaInt16)
+      self.FStream.WriteWord(UInt16(v % 65536))
+    elif (v >= -2147483648) and (v <= 2147483647) then
+      self.WriteValue(vaInt32)
+      self.FStream.WriteDWord(UInt32(v % 4294967296))
+    else
+      self.WriteValue(vaInt64)
+      self.FStream.WriteQWord(UInt64(v))
+  func WriteFloat(v: Double)
+    self.WriteValue(vaExtended)
+    self.FStream.WriteBuffer(v, 8)
+  func WriteDate(v: Double)
+    self.WriteValue(vaDate)
+    self.FStream.WriteBuffer(v, 8)
+  func WriteString(s: String)
+    if s.Len() < 256 then
+      self.WriteValue(vaString)
+      self.FStream.WriteByte(UInt8(s.Len()))
+    else
+      self.WriteValue(vaLString)
+      self.FStream.WriteDWord(UInt32(s.Len()))
+    if s != '' then self.FStream.WriteBuffer(s[0], s.Len())
+  func WriteChar(c: Char)
+    self.WriteString('' + c)
+  func WriteIdent(s: String)
+    self.WriteValue(vaIdent)
+    self.FStream.WriteByte(UInt8(s.Len()))
+    if s != '' then self.FStream.WriteBuffer(s[0], s.Len())
+  func Write(ref buffer; count: Int32)
+    self.FStream.WriteBuffer(buffer, count)
+
+type TReader = class(TFiler)
+  func ReadValue(): TValueType
+    Result := TValueType(Int32(self.FStream.ReadByte()))
+  func NextValue(): TValueType
+    Result := self.ReadValue()
+    self.FStream.Position := self.FStream.Position - 1
+  func EndOfList(): Bool
+    Result := self.NextValue() = vaNull
+  func Expect(kind, want: TValueType)
+    if kind != want then raise new EReadError('Invalid value for property')
+  func ReadListBegin()
+    self.Expect(self.ReadValue(), vaList)
+  func ReadListEnd()
+    self.Expect(self.ReadValue(), vaNull)
+  func ReadBoolean(): Bool
+    var kind := self.ReadValue()
+    if kind != vaFalse then self.Expect(kind, vaTrue)
+    Result := kind = vaTrue
+  func ReadInt64(): Int64
+    Result := 0
+    switch self.ReadValue() of
+      case vaInt8: Result := Int64(Int8(self.FStream.ReadByte()))
+      case vaInt16: Result := Int64(Int16(self.FStream.ReadWord()))
+      case vaInt32: Result := Int64(Int32(self.FStream.ReadDWord()))
+      case vaInt64: Result := Int64(self.FStream.ReadQWord())
+      else
+        raise new EReadError('Invalid value for property')
+  func ReadInteger(): Int32
+    Result := Int32(self.ReadInt64())
+  func ReadFloat(): Double
+    if self.NextValue() in [vaInt8, vaInt16, vaInt32, vaInt64] then return Double(self.ReadInt64())
+    self.Expect(self.ReadValue(), vaExtended)
+    self.FStream.ReadBuffer(Result, 8)
+  func ReadDate(): Double
+    self.Expect(self.ReadValue(), vaDate)
+    self.FStream.ReadBuffer(Result, 8)
+  func ReadText(n: Int32): String
+    Result := ''
+    Result.SetLen(n)
+    if n > 0 then self.FStream.ReadBuffer(Result[0], n)
+  func ReadString(): String
+    Result := ''
+    switch self.ReadValue() of
+      case vaString: Result := self.ReadText(Int32(self.FStream.ReadByte()))
+      case vaLString: Result := self.ReadText(Int32(self.FStream.ReadDWord()))
+      else
+        raise new EReadError('Invalid value for property')
+  func ReadChar(): Char
+    Result := self.ReadString()[0]
+  func ReadIdent(): String
+    self.Expect(self.ReadValue(), vaIdent)
+    Result := self.ReadText(Int32(self.FStream.ReadByte()))
+  func Read(ref buffer; count: Int32)
+    self.FStream.ReadBuffer(buffer, count)
+
+type
+  TReaderProc = lambda(TReader)
+  TWriterProc = lambda(TWriter)
+
+// ===== persistent objects ====================================================
+type TPersistent = class
+  @virtual
+  func AssignTo(dest: TPersistent)
+    dest.AssignError(self)
+  func AssignError(source: TPersistent)
+    raise new EConvertError(Format('Cannot assign a %s to a %s.', [(if(source = nil) 'Nil' else source.ClassName()), self.ClassName()]))
+  @virtual
+  func Assign(source: TPersistent)
+    if source != nil then
+      source.AssignTo(self)
+    else
+      self.AssignError(nil)
+  @virtual
+  func DefineProperties(filer: TFiler)
+    pass
+  @virtual
+  func GetOwner(): TPersistent
+    Result := nil
+  @virtual
+  func GetNamePath(): String
+    Result := self.ClassName()
+    if self.GetOwner() != nil then
+      var path := self.GetOwner().GetNamePath()
+      if path != '' then Result := path + '.' + Result
+  @virtual
+  func AfterConstruction()
+    pass
+  @virtual
+  func BeforeDestruction()
+    pass
+type TPersistentClass = class of TPersistent
+type TInterfacedPersistent = class(TPersistent)
+
+type TRecall = class
+  var FStorage: TPersistent
+  var FReference: TPersistent
+  constructor Create(storage, reference: TPersistent)
+    self.FStorage   := storage
+    self.FReference := reference
+    self.Store()
+  func Store()
+    if self.FReference != nil then self.FStorage.Assign(self.FReference)
+  func Free()
+    if self.FReference != nil then self.FReference.Assign(self.FStorage)
+  func Forget()
+    self.FReference := nil
+  property Reference(): TPersistent
+    Result := self.FReference
+
+// ===== collections ===========================================================
+type TCollectionItem = class(TPersistent)
+  var FCollection: Pointer
+  var FID: Int32
+  var FUpdateCount: Int32
+  @virtual
+  constructor Create(collection: TPersistent)
+    self.SetOwner(collection)
+  @virtual
+  func GetDisplayName(): String
+    Result := self.ClassName()
+  @virtual
+  func SetDisplayName(s: String)
+    self.Changed(False)
+  property DisplayName(): String
+    Result := self.GetDisplayName()
+  property DisplayName(s: String)
+    self.SetDisplayName(s)
+  property ID(): Int32
+    Result := self.FID
+  func SetOwner(collection: TPersistent)
+  func Changed(allItems: Bool)
+  // x.Free: the collection lets go of it too
+  @virtual
+  func __letgo__()
+    self.SetOwner(nil)
+type TCollectionItemClass   = class of TCollectionItem
+type TCollectionSortCompare = func(TCollectionItem, TCollectionItem): Int32
+
+type TCollectionEnumerator = class
+  var FItems: array of TCollectionItem
+  var FPosition: Int32
+  func MoveNext(): Bool
+    self.FPosition += 1
+    Result := self.FPosition < self.FItems.Len()
+  property Current(): TCollectionItem
+    Result := self.FItems[self.FPosition]
+
+type TCollection = class(TPersistent)
+  var FItemClass: TCollectionItemClass
+  var FItems: array of TCollectionItem
+  var FUpdateCount: Int32
+  var FNextID: Int32
+  var FPropName: String
+  constructor Create(itemClass: TCollectionItemClass)
+    self.FItemClass := itemClass
+  func Free()
+    self.FUpdateCount := 1
+    self.Clear()
+  @virtual
+  func Update(item: TCollectionItem)
+    pass
+  @virtual
+  func Notify(item: TCollectionItem; action: TCollectionNotification)
+    pass
+  @virtual
+  func SetItemName(item: TCollectionItem)
+    pass
+  func Changed()
+    if self.FUpdateCount = 0 then self.Update(nil)
+  func Owner(): TPersistent
+    Result := self.GetOwner()
+
+  func InsertItem(item: TCollectionItem)
+    item.FCollection := Pointer(self)
+    item.FID := self.FNextID
+    self.FNextID += 1
+    self.FItems.Append(item)
+    self.SetItemName(item)
+    self.Notify(item, cnAdded)
+    self.Changed()
+  func RemoveItem(item: TCollectionItem)
+    var index := self.IndexOf(item)
+    if index < 0 then return
+    self.Notify(item, cnExtracting)
+    item.FCollection := nil
+    for (var i := index; i < self.FItems.Len() - 1; i += 1) do self.FItems[i] := self.FItems[i+1]
+    self.FItems.SetLen(self.FItems.Len() - 1)
+    self.Changed()
+  func IndexOf(item: TCollectionItem): Int32
+    for (var i := 0; i <= self.FItems.Len()-1; i += 1) do
+      if self.FItems[i] = item then return Int32(i)
+    Result := -1
+
+  func CheckIndex(index: Int32)
+    if (index < 0) or (index >= self.FItems.Len()) then raise new EListError(Format('List index (%d) out of bounds', [index]))
+  func GetItem(index: Int32): TCollectionItem
+    self.CheckIndex(index)
+    Result := self.FItems[index]
+  // of nil: Items[i].Free
+  func SetItem(index: Int32; item: TCollectionItem)
+    if item = nil then
+      self.RemoveItem(self.GetItem(index))
+    else
+      self.GetItem(index).Assign(item)
+  func Add(): TCollectionItem
+    Result := self.FItemClass.Create(self)
+  func Insert(index: Int32): TCollectionItem
+    Result := self.Add()
+    self.Move(Int32(self.FItems.Len()) - 1, index)
+    self.Changed()
+  func Delete(index: Int32)
+    self.Notify(self.GetItem(index), cnDeleting)
+    self.RemoveItem(self.GetItem(index))
+  @override
+  func Assign(source: TPersistent)
+    if source is TCollection then
+      self.BeginUpdate()
+      self.Clear()
+      for var item in TCollection(source).FItems do self.Add().Assign(item)
+      self.EndUpdate()
+    elif source != nil then
+      source.AssignTo(self)
+    else
+      self.AssignError(nil)
+  @virtual
+  func BeginUpdate()
+    self.FUpdateCount += 1
+  @virtual
+  func EndUpdate()
+    if self.FUpdateCount > 0 then self.FUpdateCount -= 1
+    self.Changed()
+  func Clear()
+    if self.FItems.Len() = 0 then return
+    self.BeginUpdate()
+    while self.FItems.Len() > 0 do self.Delete(Int32(self.FItems.Len()) - 1)
+    self.EndUpdate()
+  func FindItemID(id: Int32): TCollectionItem
+    for var item in self.FItems do
+      if item.FID = id then return item
+    Result := nil
+  func Exchange(a, b: Int32)
+    var item := self.GetItem(a)
+    self.CheckIndex(b)
+    self.FItems[a] := self.FItems[b]
+    self.FItems[b] := item
+  func Move(from_, to_: Int32)
+    self.CheckIndex(from_)
+    self.CheckIndex(to_)
+    while from_ < to_ do
+      self.Exchange(from_, from_ + 1)
+      from_ += 1
+    while from_ > to_ do
+      self.Exchange(from_, from_ - 1)
+      from_ -= 1
+  func Sort(compare: TCollectionSortCompare)
+    var items := self.FItems.Copy()
+    var order := _SortedOrder(Int32(items.Len()), lambda(a, b: Int32): Int32 => compare(items[a], items[b]))
+    self.BeginUpdate()
+    for (var i := 0; i <= items.Len()-1; i += 1) do self.FItems[i] := items[order[i]]
+    self.EndUpdate()
+  func GetEnumerator(): TCollectionEnumerator
+    Result := new TCollectionEnumerator()
+    Result.FItems    := self.FItems
+    Result.FPosition := -1
+  @override
+  func GetNamePath(): String
+    var owner := self.GetOwner()
+    Result := (if(self.FPropName != '') self.FPropName else self.ClassName())
+    if owner != nil then
+      if owner.GetNamePath() != '' then Result := owner.GetNamePath() + '.' + Result
+  property UpdateCount(): Int32
+    Result := self.FUpdateCount
+  property PropName(): String
+    Result := self.FPropName
+  property PropName(s: String)
+    self.FPropName := s
+  property Count(): Int32
+    Result := Int32(self.FItems.Len())
+  property ItemClass(): TCollectionItemClass
+    Result := self.FItemClass
+  property Items(index: Int32): TCollectionItem
+    Result := self.GetItem(index)
+  property Items(index: Int32; item: TCollectionItem)
+    self.SetItem(index, item)
+type TCollectionClass = class of TCollection
+
+type TOwnedCollection = class(TCollection)
+  var FOwner: Pointer
+  constructor Create(owner: TPersistent; itemClass: TCollectionItemClass)
+    self.FOwner     := Pointer(owner)
+    self.FItemClass := itemClass
+  @override
+  func GetOwner(): TPersistent
+    Result := TPersistent(self.FOwner)
+
+// ===== lists of strings ======================================================
+type TStringsEnumerator = class
+  var FStrings: TPersistent
+  var FPosition: Int32
+  func MoveNext(): Bool
+  func GetCurrent(): String
+
+type TStrings = class(TPersistent)
+  // (a zero stands for the usual one)
+  var FDelimiter: Char
+  var FQuoteChar: Char
+  var FNameValueSeparator: Char
+  var FLineBreak: String
+  var FOptions: TStringsOptions
+  var FAlwaysQuote: Bool
+  var FMissing: TMissingNameValueSeparatorAction
+  var FUpdateCount: Int32
+  var FEncoding: TEncoding
+  var FDefaultEncoding: TEncoding
+
+  func Error(msg: String; data: Int32)
+    raise new EStringListError(Format(msg, [data]))
+
+  // -- what a kind of string list has to have ----
+  @virtual
+  func Get(index: Int32): String
+    raise new EAbstractError('Abstract method called')
+    Result := ''
+  @virtual
+  func GetCount(): Int32
+    raise new EAbstractError('Abstract method called')
+    Result := 0
+  @virtual
+  func Clear()
+    raise new EAbstractError('Abstract method called')
+  @virtual
+  func Delete(index: Int32)
+    raise new EAbstractError('Abstract method called')
+  @virtual
+  func Insert(index: Int32; s: String)
+    raise new EAbstractError('Abstract method called')
+
+  // -- and what it can have -----------------------
+  @virtual
+  func Put(index: Int32; s: String)
+    var obj := self.GetObject(index)
+    self.Delete(index)
+    self.InsertObject(index, s, obj)
+  @virtual
+  func GetObject(index: Int32): TObject
+    Result := nil
+  @virtual
+  func PutObject(index: Int32; obj: TObject)
+    pass
+  @virtual
+  func GetCapacity(): Int32
+    Result := self.GetCount()
+  @virtual
+  func SetCapacity(n: Int32)
+    pass
+  @virtual
+  func SetUpdateState(updating: Bool)
+    pass
+  @virtual
+  func DoCompareText(a, b: String): Int
+    Result := AnsiCompareText(a, b)
+  @virtual
+  func CompareStrings(a, b: String): Int32
+    Result := Int32(self.DoCompareText(a, b))
+
+  // -- add and take ---------------------------------
+  @virtual
+  func Add(s: String): Int32
+    Result := self.GetCount()
+    self.Insert(Result, s)
+  @virtual
+  func AddObject(s: String; obj: TObject): Int32
+    Result := self.Add(s)
+    self.PutObject(Result, obj)
+  func Append(s: String)
+    self.Add(s)
+  func AddPair(name, value: String): TStrings
+    self.Add(name + self.GetNameValueSeparator() + value)
+    Result := self
+  func AddPair(name, value: String; obj: TObject): TStrings
+    self.AddObject(name + self.GetNameValueSeparator() + value, obj)
+    Result := self
+  @virtual
+  func AddStrings(list: TStrings)
+    self.BeginUpdate()
+    for (var i := 0; i <= list.GetCount()-1; i += 1) do self.AddObject(list.Get(i), list.GetObject(i))
+    self.EndUpdate()
+  @virtual
+  func AddStrings(list: array of String)
+    self.BeginUpdate()
+    for var s in list do self.Add(s)
+    self.EndUpdate()
+  func AddStrings(list: TStrings; clearFirst: Bool)
+    self.BeginUpdate()
+    if clearFirst then self.Clear()
+    self.AddStrings(list)
+    self.EndUpdate()
+  func AddStrings(list: array of String; clearFirst: Bool)
+    self.BeginUpdate()
+    if clearFirst then self.Clear()
+    self.AddStrings(list)
+    self.EndUpdate()
+  @virtual
+  func SetStrings(list: TStrings)
+    self.AddStrings(list, True)
+  @virtual
+  func SetStrings(list: array of String)
+    self.AddStrings(list, True)
+  func InsertObject(index: Int32; s: String; obj: TObject)
+    self.Insert(index, s)
+    self.PutObject(index, obj)
+  @override
+  func Assign(source: TPersistent)
+    if source is TStrings then
+      var list := TStrings(source)
+      self.BeginUpdate()
+      self.Clear()
+      self.FDelimiter          := list.FDelimiter
+      self.FQuoteChar          := list.FQuoteChar
+      self.FNameValueSeparator := list.FNameValueSeparator
+      self.FLineBreak          := list.FLineBreak
+      self.FOptions            := list.FOptions
+      self.FAlwaysQuote        := list.FAlwaysQuote
+      self.AddStrings(list)
+      self.EndUpdate()
+    elif source != nil then
+      source.AssignTo(self)
+    else
+      self.AssignError(nil)
+  func Pop(): String
+    Result := ''
+    if self.GetCount() > 0 then
+      Result := self.Get(self.GetCount() - 1)
+      self.Delete(self.GetCount() - 1)
+  func Shift(): String
+    Result := ''
+    if self.GetCount() > 0 then
+      Result := self.Get(0)
+      self.Delete(0)
+  func Fill(value: String; first, last: Int32)
+    self.BeginUpdate()
+    for (var i := system::Max(first, 0); i <= (if(last < 0) self.GetCount() - 1 else last); i += 1) do self.Put(i, value)
+    self.EndUpdate()
+  @virtual
+  func Exchange(a, b: Int32)
+    var s := self.Get(a)
+    var o := self.GetObject(a)
+    self.BeginUpdate()
+    self.Put(a, self.Get(b))
+    self.PutObject(a, self.GetObject(b))
+    self.Put(b, s)
+    self.PutObject(b, o)
+    self.EndUpdate()
+  @virtual
+  func Move(from_, to_: Int32)
+    if from_ = to_ then return
+    var s := self.Get(from_)
+    var o := self.GetObject(from_)
+    self.BeginUpdate()
+    self.Delete(from_)
+    self.InsertObject(to_, s, o)
+    self.EndUpdate()
+  func BeginUpdate()
+    if self.FUpdateCount = 0 then self.SetUpdateState(True)
+    self.FUpdateCount += 1
+  func EndUpdate()
+    if self.FUpdateCount > 0 then self.FUpdateCount -= 1
+    if self.FUpdateCount = 0 then self.SetUpdateState(False)
+
+  // -- search ---------------------------------------
+  @virtual
+  func IndexOf(s: String): Int32
+    Result := self.IndexOf(s, 0)
+  @virtual
+  func IndexOf(s: String; start: Int32): Int32
+    if start < 0 then start := system::Max(self.GetCount() + start, 0)
+    for (var i := start; i <= self.GetCount()-1; i += 1) do
+      if self.DoCompareText(self.Get(i), s) = 0 then return i
+    Result := -1
+  func LastIndexOf(s: String): Int32
+    Result := self.LastIndexOf(s, self.GetCount() - 1)
+  @virtual
+  func LastIndexOf(s: String; start: Int32): Int32
+    if start < 0 then start += self.GetCount()
+    if start >= self.GetCount() then start := self.GetCount() - 1
+    for (var i := start; i >= 0; i -= 1) do
+      if self.DoCompareText(self.Get(i), s) = 0 then return i
+    Result := -1
+  @virtual
+  func IndexOfObject(obj: TObject): Int32
+    for (var i := 0; i <= self.GetCount()-1; i += 1) do
+      if self.GetObject(i) = obj then return i
+    Result := -1
+  @virtual
+  func IndexOfName(name: String): Int32
+    for (var i := 0; i <= self.GetCount()-1; i += 1) do
+      var s := self.Get(i)
+      var p := s.IndexOf(self.GetNameValueSeparator())
+      if (p >= 0) and (self.DoCompareText(name, s.Slice(0, p)) = 0) then return i
+    Result := -1
+  func Equals(list: TStrings): Bool
+    if self.GetCount() != list.GetCount() then return False
+    for (var i := 0; i <= self.GetCount()-1; i += 1) do
+      if self.Get(i) != list.Get(i) then return False
+    Result := True
+  func Contains(s: String): Bool
+    Result := self.IndexOf(s) >= 0
+
+  // -- name=value -------------------------------------
+  func GetNameValueSeparator(): Char
+    Result := (if(self.FNameValueSeparator = #0) '=' else self.FNameValueSeparator)
+  func GetNameValue(index: Int32; ref name, value: String)
+    value := self.Get(index)
+    name  := ''
+    var p := value.IndexOf(self.GetNameValueSeparator())
+    if p >= 0 then
+      name  := value.Slice(0, p)
+      value := value.Slice(p + 1)
+    else
+      switch self.FMissing of
+        case mnvaName:
+          name  := value
+          value := ''
+        case mnvaEmpty: value := ''
+        case mnvaError: raise new EStringListError('Missing name-value separator')
+  func ExtractName(s: String): String
+    var p := s.IndexOf(self.GetNameValueSeparator())
+    Result := (if(p < 0) '' else s.Slice(0, p))
+  func GetValue(name: String): String
+    var i := self.IndexOfName(name)
+    Result := (if(i < 0) '' else self.Get(i).Slice(self.Get(i).IndexOf(self.GetNameValueSeparator()) + 1))
+  func SetValue(name, value: String)
+    var i := self.IndexOfName(name)
+    if i < 0 then
+      self.Add(name + self.GetNameValueSeparator() + value)
+    else
+      self.Put(i, name + self.GetNameValueSeparator() + value)
+
+  // -- as one text --------------------------------------
+  func GetLineBreak(): String
+    Result := (if(self.FLineBreak = '') sLineBreak else self.FLineBreak)
+  @virtual
+  func GetTextStr(): String
+    Result := ''
+    var last := self.GetCount() - 1
+    for (var i := 0; i <= last; i += 1) do
+      Result += self.Get(i)
+      if (i < last) or not self.GetSkipLastLineBreak() then Result += self.GetLineBreak()
+  @virtual
+  func SetTextStr(s: String)
+    self.BeginUpdate()
+    self.Clear()
+    self.AddText(s)
+    self.EndUpdate()
+  // FOptions has it when there is no break at the end, as that is not the usual
+  func GetSkipLastLineBreak(): Bool
+    Result := soTrailingLineBreak in self.FOptions
+  @virtual
+  func AddText(s: String)
+    self.BeginUpdate()
+    var n := s.Len()
+    var start := 0
+    var i := 0
+    var custom := self.FLineBreak
+    if (custom = #10) or (custom = #13) or (custom = _CRLF) then custom := ''
+    while i < n do
+      var length_ := 0
+      if custom != '' then
+        if (i + custom.Len() <= n) and CompareMem(Addr(s[i]), Addr(custom[0]), custom.Len()) then length_ := custom.Len()
+      elif s[i] = #10 then
+        length_ := 1
+      elif s[i] = #13 then length_ := (if((i + 1 < n) and (s[i+1] = #10)) 2 else 1)
+      if length_ > 0 then
+        self.Add(s.Slice(start, i))
+        i     += length_
+        start := i
+      else
+        i += 1
+    if start < n then self.Add(s.Slice(start))
+    self.EndUpdate()
+
+  func GetStrictDelimiter(): Bool
+    Result := soStrictDelimiter in self.FOptions
+  func Joined(quote, delimiter: Char; strict: Bool): String
+    Result := ''
+    var last := self.GetCount() - 1
+    for (var i := 0; i <= last; i += 1) do
+      var s := self.Get(i)
+      var quoted := self.FAlwaysQuote
+      for var c in s do
+        if (c = quote) or (c = delimiter) or (c = #0) or (not strict and (c <= ' ')) then quoted := True
+      if quoted and (quote != #0) then
+        Result += AnsiQuotedStr(s, quote)
+      else
+        Result += s
+      if i < last then Result += delimiter
+    if (Result = '') and (last = 0) then
+      Result += quote
+      Result += quote
+  func AddJoined(s: String; quote, delimiter: Char; strict: Bool)
+    self.BeginUpdate()
+    var n := s.Len()
+    var i := 0
+    var isFirst := True
+    while (i < n) or (not isFirst and (i = n) and (n > 0) and (s[n-1] = delimiter)) do
+      if not strict then
+        while (i < n) and (s[i] <= ' ') do i += 1
+      if i >= n then
+        if not isFirst then self.Add('')
+        break
+      isFirst := False
+      if (s[i] = quote) and (quote != #0) then
+        var item := ''
+        i += 1
+        while i < n do
+          if s[i] = quote then
+            if (i + 1 < n) and (s[i+1] = quote) then
+              i += 1
+            else
+              break
+          item += s[i]
+          i += 1
+        i += 1
+        self.Add(item)
+      else
+        var start := i
+        while (i < n) and (s[i] != delimiter) and (strict or (s[i] > ' ')) do i += 1
+        self.Add(s.Slice(start, i))
+      if not strict then
+        while (i < n) and (s[i] <= ' ') do i += 1
+      if (i < n) and (s[i] = delimiter) then
+        i += 1
+        if i = n then
+          self.Add('')
+          break
+    self.EndUpdate()
+  func GetDelimiter(): Char
+    Result := (if(self.FDelimiter = #0) ',' else self.FDelimiter)
+  func GetQuoteChar(): Char
+    Result := (if(self.FQuoteChar = #0) '"' else (if(self.FQuoteChar = #1) #0 else self.FQuoteChar))
+  func GetDelimitedText(): String
+    Result := self.Joined(self.GetQuoteChar(), self.GetDelimiter(), self.GetStrictDelimiter())
+  func SetDelimitedText(s: String)
+    self.BeginUpdate()
+    self.Clear()
+    self.AddJoined(s, self.GetQuoteChar(), self.GetDelimiter(), self.GetStrictDelimiter())
+    self.EndUpdate()
+  func AddDelimitedText(s: String)
+    self.AddJoined(s, self.GetQuoteChar(), self.GetDelimiter(), self.GetStrictDelimiter())
+  func AddDelimitedText(s: String; delimiter: Char; strict: Bool)
+    self.AddJoined(s, self.GetQuoteChar(), delimiter, strict)
+  func AddCommaText(s: String)
+    self.AddJoined(s, '"', ',', False)
+
+  // -- files ------------------------------------------------
+  func LoadFromBytes(bytes: TBytes; encoding: TEncoding)
+    var n := bytes.Len()
+    if encoding = nil then
+      if (n >= 3) and (bytes[0] = $EF) and (bytes[1] = $BB) and (bytes[2] = $BF) then
+        bytes := bytes.Slice(3)
+      elif (n >= 2) and (bytes[0] = $FF) and (bytes[1] = $FE) then
+        encoding := TEncoding.Unicode()
+        bytes    := bytes.Slice(2)
+      elif (n >= 2) and (bytes[0] = $FE) and (bytes[1] = $FF) then
+        encoding := TEncoding.BigEndianUnicode()
+        bytes    := bytes.Slice(2)
+      else
+        encoding := self.FDefaultEncoding
+    self.FEncoding := encoding
+    if encoding != nil then
+      self.SetTextStr(encoding.GetString(bytes))
+    else
+      self.SetTextStr(_AsText(bytes))
+  func BytesOf(stream: TStream): TBytes
+    Result.SetLen(Int(stream.Size - stream.Position))
+    if Result.Len() > 0 then stream.ReadBuffer(Result[0], Result.Len())
+  @virtual
+  func LoadFromStream(stream: TStream)
+    self.LoadFromBytes(self.BytesOf(stream), nil)
+  @virtual
+  func LoadFromStream(stream: TStream; encoding: TEncoding)
+    self.LoadFromBytes(self.BytesOf(stream), encoding)
+  func LoadFromStream(stream: TStream; ignoreEncoding: Bool)
+    if ignoreEncoding then
+      self.SetTextStr(_AsText(self.BytesOf(stream)))
+    else
+      self.LoadFromStream(stream)
+  @virtual
+  func LoadFromFile(name: String)
+    self.LoadFromStream(new TFileStream(name, UInt16(fmOpenRead or fmShareDenyWrite)))
+  @virtual
+  func LoadFromFile(name: String; encoding: TEncoding)
+    self.LoadFromStream(new TFileStream(name, UInt16(fmOpenRead or fmShareDenyWrite)), encoding)
+  func LoadFromFile(name: String; ignoreEncoding: Bool)
+    self.LoadFromStream(new TFileStream(name, UInt16(fmOpenRead or fmShareDenyWrite)), ignoreEncoding)
+  @virtual
+  func SaveToStream(stream: TStream)
+    self.SaveToStream(stream, self.FEncoding)
+  @virtual
+  func SaveToStream(stream: TStream; encoding: TEncoding)
+    var bytes := (if(encoding = nil) _AsBytes(self.GetTextStr()) else encoding.GetBytes(self.GetTextStr()))
+    if (encoding != nil) and (soWriteBOM in self.FOptions) then
+      var mark := encoding.GetPreamble()
+      if mark.Len() > 0 then stream.WriteBuffer(mark[0], mark.Len())
+    if bytes.Len() > 0 then stream.WriteBuffer(bytes[0], bytes.Len())
+  func SaveToStream(stream: TStream; ignoreEncoding: Bool)
+    self.SaveToStream(stream, (if(ignoreEncoding) TEncoding(nil) else self.FEncoding))
+  @virtual
+  func SaveToFile(name: String)
+    self.SaveToStream(new TFileStream(name, fmCreate))
+  @virtual
+  func SaveToFile(name: String; encoding: TEncoding)
+    self.SaveToStream(new TFileStream(name, fmCreate), encoding)
+  func SaveToFile(name: String; ignoreEncoding: Bool)
+    self.SaveToStream(new TFileStream(name, fmCreate), ignoreEncoding)
+  @virtual
+  func SetText(p: PChar)
+    self.SetTextStr(StrPas(p))
+  @virtual
+  func GetText(): PChar
+    Result := StrNew(PChar(self.GetTextStr()))
+
+  // -- all items ------------------------------------------------
+  func ForEach(f: TStringsForEachMethod)
+    for (var i := 0; i <= self.GetCount()-1; i += 1) do f(self.Get(i))
+  func ForEach(f: TStringsForEachMethodEx)
+    for (var i := 0; i <= self.GetCount()-1; i += 1) do f(self.Get(i), i)
+  func ForEach(f: TStringsForEachMethodExObj)
+    for (var i := 0; i <= self.GetCount()-1; i += 1) do f(self.Get(i), i, self.GetObject(i))
+  func Filter(f: TStringsFilterMethod; list: TStrings)
+    for (var i := 0; i <= self.GetCount()-1; i += 1) do
+      if f(self.Get(i)) then list.Add(self.Get(i))
+  func Map(f: TStringsMapMethod; list: TStrings)
+    for (var i := 0; i <= self.GetCount()-1; i += 1) do list.Add(f(self.Get(i)))
+  func Reduce(f: TStringsReduceMethod; start: String): String
+    Result := start
+    for (var i := 0; i <= self.GetCount()-1; i += 1) do Result := f(Result, self.Get(i))
+  func Reverse(list: TStrings)
+    for (var i := self.GetCount()-1; i >= 0; i -= 1) do list.Add(self.Get(i))
+  func Slice(from_: Int32; list: TStrings)
+    for (var i := from_; i <= self.GetCount()-1; i += 1) do list.Add(self.Get(i))
+  func ToStringArray(first, last: Int32): array of String
+    for (var i := first; i <= last; i += 1) do Result.Append(self.Get(i))
+  func ToStringArray(): array of String
+    Result := self.ToStringArray(0, self.GetCount() - 1)
+  func ToObjectArray(first, last: Int32): array of TObject
+    for (var i := first; i <= last; i += 1) do Result.Append(self.GetObject(i))
+  func ToObjectArray(): array of TObject
+    Result := self.ToObjectArray(0, self.GetCount() - 1)
+  func GetEnumerator(): TStringsEnumerator
+    Result := new TStringsEnumerator()
+    Result.FStrings  := self
+    Result.FPosition := -1
+
+  // -- properties ---------------------------------------------------
+  property Count(): Int32
+    Result := self.GetCount()
+  property Capacity(): Int32
+    Result := self.GetCapacity()
+  property Capacity(n: Int32)
+    self.SetCapacity(n)
+  property UpdateCount(): Int32
+    Result := self.FUpdateCount
+  property Strings(index: Int32): String
+    Result := self.Get(index)
+  property Strings(index: Int32; s: String)
+    self.Put(index, s)
+  property __index__(index: Int32): String
+    Result := self.Get(index)
+  property __index__(index: Int32; s: String)
+    self.Put(index, s)
+  property Objects(index: Int32): TObject
+    Result := self.GetObject(index)
+  property Objects(index: Int32; obj: TObject)
+    self.PutObject(index, obj)
+  property Names(index: Int32): String
+    var value: String
+    self.GetNameValue(index, Result, value)
+  property Values(name: String): String
+    Result := self.GetValue(name)
+  property Values(name: String; value: String)
+    self.SetValue(name, value)
+  property ValueFromIndex(index: Int32): String
+    var name: String
+    self.GetNameValue(index, name, Result)
+  property ValueFromIndex(index: Int32; value: String)
+    var name, old: String
+    self.GetNameValue(index, name, old)
+    self.Put(index, name + self.GetNameValueSeparator() + value)
+  property Text(): String
+    Result := self.GetTextStr()
+  property Text(s: String)
+    self.SetTextStr(s)
+  property CommaText(): String
+    Result := self.Joined('"', ',', False)
+  property CommaText(s: String)
+    self.BeginUpdate()
+    self.Clear()
+    self.AddCommaText(s)
+    self.EndUpdate()
+  property DelimitedText(): String
+    Result := self.GetDelimitedText()
+  property DelimitedText(s: String)
+    self.SetDelimitedText(s)
+  property Delimiter(): Char
+    Result := self.GetDelimiter()
+  property Delimiter(c: Char)
+    self.FDelimiter := c
+  property QuoteChar(): Char
+    Result := self.GetQuoteChar()
+  property QuoteChar(c: Char)
+    self.FQuoteChar := (if(c = #0) #1 else c)
+  property NameValueSeparator(): Char
+    Result := self.GetNameValueSeparator()
+  property NameValueSeparator(c: Char)
+    self.FNameValueSeparator := c
+  property MissingNameValueSeparatorAction(): TMissingNameValueSeparatorAction
+    Result := self.FMissing
+  property MissingNameValueSeparatorAction(v: TMissingNameValueSeparatorAction)
+    self.FMissing := v
+  property StrictDelimiter(): Bool
+    Result := soStrictDelimiter in self.FOptions
+  property StrictDelimiter(v: Bool)
+    self.SetOption(soStrictDelimiter, v)
+  property AlwaysQuote(): Bool
+    Result := self.FAlwaysQuote
+  property AlwaysQuote(v: Bool)
+    self.FAlwaysQuote := v
+  property LineBreak(): String
+    Result := self.GetLineBreak()
+  property LineBreak(s: String)
+    self.FLineBreak := s
+  property SkipLastLineBreak(): Bool
+    Result := self.GetSkipLastLineBreak()
+  property SkipLastLineBreak(v: Bool)
+    self.SetOption(soTrailingLineBreak, v)
+  property TrailingLineBreak(): Bool
+    Result := not self.GetSkipLastLineBreak()
+  property TrailingLineBreak(v: Bool)
+    self.SetOption(soTrailingLineBreak, not v)
+  property TextLineBreakStyle(): TTextLineBreakStyle
+    Result := (if(self.GetLineBreak() = _CRLF) tlbsCRLF else (if(self.GetLineBreak() = #13) tlbsCR else tlbsLF))
+  property TextLineBreakStyle(v: TTextLineBreakStyle)
+    self.FLineBreak := (if(v = tlbsCRLF) _CRLF else (if(v = tlbsCR) #13 + '' else #10 + ''))
+  property WriteBOM(): Bool
+    Result := soWriteBOM in self.FOptions
+  property WriteBOM(v: Bool)
+    self.SetOption(soWriteBOM, v)
+  property UseLocale(): Bool
+    Result := not (soUseLocale in self.FOptions)
+  property UseLocale(v: Bool)
+    self.SetOption(soUseLocale, not v)
+  property Encoding(): TEncoding
+    Result := self.FEncoding
+  property DefaultEncoding(): TEncoding
+    Result := self.FDefaultEncoding
+  property DefaultEncoding(v: TEncoding)
+    self.FDefaultEncoding := v
+  func SetOption(option: TStringsOption; v: Bool)
+    if v then
+      self.FOptions.Include(option)
+    else
+      self.FOptions.Exclude(option)
+type TStringsClass = class of TStrings
+
+type TStringList = class(TStrings)
+  var FItems: array of String
+  var FObjs: array of TObject
+  var FCount: Int32
+  var FSortStyle: TStringsSortStyle
+  var FDuplicates: TDuplicates
+  var FCaseSensitive: Bool
+  var FOwnsObjects: Bool
+  var FOnChange: TNotifyEvent
+  var FOnChanging: TNotifyEvent
+
+  constructor Create()
+    pass
+  constructor Create(ownsObjects: Bool)
+    self.FOwnsObjects := ownsObjects
+
+  @virtual
+  func Changed()
+    if (self.FUpdateCount = 0) and (self.FOnChange != nil) then self.FOnChange(self)
+  @virtual
+  func Changing()
+    if (self.FUpdateCount = 0) and (self.FOnChanging != nil) then self.FOnChanging(self)
+  @override
+  func SetUpdateState(updating: Bool)
+    if updating then
+      self.Changing()
+    else
+      self.Changed()
+  func CheckIndex(index: Int32)
+    if (index < 0) or (index >= self.FCount) then self.Error('List index (%d) out of bounds', index)
+
+  @override
+  func Get(index: Int32): String
+    self.CheckIndex(index)
+    Result := self.FItems[index]
+  @override
+  func Put(index: Int32; s: String)
+    if self.FSortStyle = sslAuto then self.Error('Operation not allowed on sorted list', 0)
+    self.CheckIndex(index)
+    self.Changing()
+    self.FItems[index] := s
+    self.Changed()
+  @override
+  func GetObject(index: Int32): TObject
+    self.CheckIndex(index)
+    Result := self.FObjs[index]
+  @override
+  func PutObject(index: Int32; obj: TObject)
+    self.CheckIndex(index)
+    self.Changing()
+    self.FObjs[index] := obj
+    self.Changed()
+  @override
+  func GetCount(): Int32
+    Result := self.FCount
+  @override
+  func GetCapacity(): Int32
+    Result := Int32(self.FItems.Len())
+  @override
+  func SetCapacity(n: Int32)
+    if n < self.FCount then self.Error('List capacity (%d) exceeded.', n)
+    self.FItems.SetLen(n)
+    self.FObjs.SetLen(n)
+
+  @virtual
+  func InsertItem(index: Int32; s: String)
+    self.InsertItem(index, s, nil)
+  @virtual
+  func InsertItem(index: Int32; s: String; obj: TObject)
+    self.Changing()
+    if self.FCount = self.FItems.Len() then self.SetCapacity(self.FCount * 2 + 4)
+    for (var i := self.FCount; i > index; i -= 1) do
+      self.FItems[i] := self.FItems[i-1]
+      self.FObjs[i]  := self.FObjs[i-1]
+    self.FItems[index] := s
+    self.FObjs[index]  := obj
+    self.FCount += 1
+    self.Changed()
+  @override
+  func Insert(index: Int32; s: String)
+    if self.FSortStyle = sslAuto then self.Error('Operation not allowed on sorted list', 0)
+    if (index < 0) or (index > self.FCount) then self.Error('List index (%d) out of bounds', index)
+    self.InsertItem(index, s)
+  @override
+  func Add(s: String): Int32
+    Result := self.FCount
+    if self.FSortStyle = sslAuto then
+      if self.Find(s, Result) then
+        if self.FDuplicates = dupIgnore then return Result
+        if self.FDuplicates = dupError then self.Error('String list does not allow duplicates', 0)
+    self.InsertItem(Result, s)
+  @override
+  func Delete(index: Int32)
+    self.CheckIndex(index)
+    self.Changing()
+    for (var i := index; i < self.FCount - 1; i += 1) do
+      self.FItems[i] := self.FItems[i+1]
+      self.FObjs[i]  := self.FObjs[i+1]
+    self.FCount -= 1
+    self.FItems[self.FCount] := ''
+    self.FObjs[self.FCount]  := nil
+    self.Changed()
+  @override
+  func Clear()
+    if self.FCount = 0 then return
+    self.Changing()
+    self.FCount := 0
+    self.FItems.SetLen(0)
+    self.FObjs.SetLen(0)
+    self.Changed()
+  @virtual
+  func ExchangeItems(a, b: Int32)
+    var s := self.FItems[a]
+    var o := self.FObjs[a]
+    self.FItems[a] := self.FItems[b]
+    self.FObjs[a]  := self.FObjs[b]
+    self.FItems[b] := s
+    self.FObjs[b]  := o
+  @override
+  func Exchange(a, b: Int32)
+    self.CheckIndex(a)
+    self.CheckIndex(b)
+    self.Changing()
+    self.ExchangeItems(a, b)
+    self.Changed()
+
+  @override
+  func DoCompareText(a, b: String): Int
+    if self.FCaseSensitive then return AnsiCompareStr(a, b)
+    Result := AnsiCompareText(a, b)
+  // where s is in a sorted list, or would go
+  @virtual
+  func Find(s: String; ref index: Int32): Bool
+    if self.FSortStyle != sslAuto then raise new EListError('Cannot use find on unsorted list')
+    Result := False
+    var low := 0
+    var high := self.FCount - 1
+    while low <= high do
+      var middle := low + (high - low) div 2
+      var order := self.DoCompareText(s, self.FItems[middle])
+      if order > 0 then
+        low := middle + 1
+      else
+        high := middle - 1
+        if order = 0 then
+          Result := True
+          if self.FDuplicates != dupAccept then low := middle
+    index := low
+  @override
+  func IndexOf(s: String): Int32
+    if self.FSortStyle = sslAuto then
+      if self.Find(s, Result) then return Result
+      return -1
+    Result := inherited(s)
+  @virtual
+  func Sort()
+    if self.FSortStyle = sslAuto then return
+    self.SortNow()
+  func SortNow()
+    if self.FCount < 2 then return
+    self.Changing()
+    var items := self.FItems.Copy()
+    var objs := self.FObjs.Copy()
+    var order := _SortedOrder(self.FCount, lambda(a, b: Int32): Int32 => Int32(self.DoCompareText(items[a], items[b])))
+    for (var i := 0; i <= self.FCount-1; i += 1) do
+      self.FItems[i] := items[order[i]]
+      self.FObjs[i]  := objs[order[i]]
+    self.Changed()
+
+  func SetSortStyle(v: TStringsSortStyle)
+    if (v = sslAuto) and (self.FSortStyle != sslAuto) then self.SortNow()
+    self.FSortStyle := v
+  property SortStyle(): TStringsSortStyle
+    Result := self.FSortStyle
+  property SortStyle(v: TStringsSortStyle)
+    self.SetSortStyle(v)
+  property Sorted(): Bool
+    Result := self.FSortStyle != sslNone
+  property Sorted(v: Bool)
+    self.SetSortStyle((if(v) sslAuto else sslNone))
+  property Duplicates(): TDuplicates
+    Result := self.FDuplicates
+  property Duplicates(v: TDuplicates)
+    self.FDuplicates := v
+  property CaseSensitive(): Bool
+    Result := self.FCaseSensitive
+  property CaseSensitive(v: Bool)
+    if self.FCaseSensitive != v then
+      self.FCaseSensitive := v
+      if self.FSortStyle = sslAuto then self.SortNow()
+  property OwnsObjects(): Bool
+    Result := self.FOwnsObjects
+  property OwnsObjects(v: Bool)
+    self.FOwnsObjects := v
+  property OnChange(): TNotifyEvent
+    Result := self.FOnChange
+  property OnChange(v: TNotifyEvent)
+    self.FOnChange := v
+  property OnChanging(): TNotifyEvent
+    Result := self.FOnChanging
+  property OnChanging(v: TNotifyEvent)
+    self.FOnChanging := v
+type TStringListSortCompare = func(TStringList, Int32, Int32): Int32
+
+// ===== components ============================================================
+type TComponentEnumerator = class
+  var FItems: array of TPersistent
+  var FPosition: Int32
+  func MoveNext(): Bool
+    self.FPosition += 1
+    Result := self.FPosition < self.FItems.Len()
+
+type TBasicActionBase = class(TPersistent)
+
+type TComponent = class(TPersistent)
+  var FOwner: Pointer
+  var FName: String
+  var FTag: Int
+  var FComponents: array of TComponent
+  var FFreeNotifies: array of Pointer
+  var FComponentState: TComponentState
+  var FComponentStyle: TComponentStyle
+  var FDesignInfo: Int32
+
+  @virtual
+  constructor Create(owner: TComponent)
+    self.FComponentStyle := [csInheritable]
+    if owner != nil then owner.InsertComponent(self)
+
+  // x.Free: the owner lets go of it too
+  @virtual
+  func __letgo__()
+    if self.FOwner != nil then TComponent(self.FOwner).RemoveComponent(self)
+  func Free()
+    if not (csDestroying in self.FComponentState) then
+      self.BeforeDestruction()
+      self.Destroying()
+    var list := self.FFreeNotifies
+    self.FFreeNotifies := nil
+    for var p in list do TComponent(p).Notification(self, opRemove)
+    self.DestroyComponents()
+  func Destroying()
+    if csDestroying in self.FComponentState then return
+    self.FComponentState.Include(csDestroying)
+    for var c in self.FComponents do c.Destroying()
+  func DestroyComponents()
+    while self.FComponents.Len() > 0 do
+      var last := self.FComponents[self.FComponents.High()]
+      self.FComponents.SetLen(self.FComponents.High())
+      last.FOwner := nil
+
+  @virtual
+  func Notification(component: TComponent; operation: TOperation)
+    if operation = opRemove then self.RemoveFreeNotification(component)
+    for (var i := self.FComponents.Len() - 1; i >= 0; i -= 1) do
+      if i < self.FComponents.Len() then self.FComponents[i].Notification(component, operation)
+  func FreeNotification(component: TComponent)
+    if (component = nil) or (Pointer(component) = self.FOwner) then return
+    if not (Pointer(component) in self.FFreeNotifies) then
+      self.FFreeNotifies.Append(Pointer(component))
+      component.FreeNotification(self)
+  func RemoveFreeNotification(component: TComponent)
+    for (var i := self.FFreeNotifies.Len() - 1; i >= 0; i -= 1) do
+      if self.FFreeNotifies[i] = Pointer(component) then self.FFreeNotifies.Delete(i)
+
+  @virtual
+  func ValidateRename(component: TComponent; old, new_: String)
+    if (component != nil) and (new_ != '') and not SameText(old, new_) and (self.FindComponent(new_) != nil) then
+      raise new EComponentError(Format('Duplicate name: A component named "%s" already exists', [new_]))
+  @virtual
+  func ValidateContainer(component: TComponent)
+    component.ValidateInsert(self)
+  @virtual
+  func ValidateInsert(component: TComponent)
+    pass
+  func InsertComponent(component: TComponent)
+    component.ValidateContainer(self)
+    self.ValidateRename(component, '', component.FName)
+    self.FComponents.Append(component)
+    component.FOwner := Pointer(self)
+    self.Notification(component, opInsert)
+  func RemoveComponent(component: TComponent)
+    var keep := component
+    self.Notification(component, opRemove)
+    for (var i := self.FComponents.Len() - 1; i >= 0; i -= 1) do
+      if self.FComponents[i] = component then self.FComponents.Delete(i)
+    component.FOwner := nil
+  func FindComponent(name: String): TComponent
+    Result := nil
+    if name = '' then return nil
+    for var c in self.FComponents do
+      if SameText(c.FName, name) then return c
+
+  func ChangeName(name: String)
+    self.FName := name
+  @virtual
+  func SetName(name: String)
+    if self.FName = name then return
+    if (name != '') and not IsValidIdent(name) then raise new EComponentError(Format('"%s" is not a valid component name', [name]))
+    if self.FOwner != nil then TComponent(self.FOwner).ValidateRename(self, self.FName, name)
+    self.ChangeName(name)
+  @override
+  func GetOwner(): TPersistent
+    Result := TPersistent(self.FOwner)
+  @override
+  func GetNamePath(): String
+    Result := self.FName
+  @virtual
+  func GetParentComponent(): TComponent
+    Result := nil
+  @virtual
+  func SetParentComponent(v: TComponent)
+    pass
+  @virtual
+  func HasParent(): Bool
+    Result := False
+  @virtual
+  func Loaded()
+    self.FComponentState.Exclude(csLoading)
+  @virtual
+  func Loading()
+    self.FComponentState.Include(csLoading)
+  @virtual
+  func Updating()
+    self.FComponentState.Include(csUpdating)
+  @virtual
+  func Updated()
+    self.FComponentState.Exclude(csUpdating)
+  @virtual
+  func SetChildOrder(child: TComponent; order: Int32)
+    pass
+  func SetFlag(flag: TComponentStateFlag; v: Bool)
+    if v then
+      self.FComponentState.Include(flag)
+    else
+      self.FComponentState.Exclude(flag)
+  func SetDesigning(v: Bool; setChildren: Bool = True)
+    self.SetFlag(csDesigning, v)
+    if setChildren then
+      for var c in self.FComponents do c.SetDesigning(v)
+  func SetAncestor(v: Bool)
+    self.SetFlag(csAncestor, v)
+    for var c in self.FComponents do c.SetAncestor(v)
+  func SetInline(v: Bool)
+    self.SetFlag(csInline, v)
+  func SetDesignInstance(v: Bool)
+    self.SetFlag(csDesignInstance, v)
+  func SetSubComponent(v: Bool)
+    if v then
+      self.FComponentStyle.Include(csSubComponent)
+    else
+      self.FComponentStyle.Exclude(csSubComponent)
+  func GetComponentIndex(): Int32
+    Result := -1
+    if self.FOwner != nil then
+      var list := TComponent(self.FOwner).FComponents
+      for (var i := 0; i <= list.Len()-1; i += 1) do
+        if list[i] = self then return Int32(i)
+  func SetComponentIndex(index: Int32)
+    if self.FOwner = nil then return
+    var owner := TComponent(self.FOwner)
+    var last := Int32(owner.FComponents.Len()) - 1
+    index := system::Max(0, system::Min(index, last))
+    var old := self.GetComponentIndex()
+    var me := owner.FComponents[old]
+    for (var i := old; i < index; i += 1) do owner.FComponents[i] := owner.FComponents[i+1]
+    for (var i := old; i > index; i -= 1) do owner.FComponents[i] := owner.FComponents[i-1]
+    owner.FComponents[index] := me
+  func GetComponent(index: Int32): TComponent
+    if (index < 0) or (index >= self.FComponents.Len()) then raise new EListError(Format('List index (%d) out of bounds', [index]))
+    Result := self.FComponents[index]
+  func GetEnumerator(): TComponentEnumerator
+    Result := new TComponentEnumerator()
+    Result.FPosition := -1
+    for var c in self.FComponents do Result.FItems.Append(c)
+
+  property Owner(): TComponent
+    Result := TComponent(self.FOwner)
+  property Name(): String
+    Result := self.FName
+  property Name(s: String)
+    self.SetName(s)
+  property Tag(): Int
+    Result := self.FTag
+  property Tag(v: Int)
+    self.FTag := v
+  property DesignInfo(): Int32
+    Result := self.FDesignInfo
+  property DesignInfo(v: Int32)
+    self.FDesignInfo := v
+  property Components(index: Int32): TComponent
+    Result := self.GetComponent(index)
+  property ComponentCount(): Int32
+    Result := Int32(self.FComponents.Len())
+  property ComponentIndex(): Int32
+    Result := self.GetComponentIndex()
+  property ComponentIndex(index: Int32)
+    self.SetComponentIndex(index)
+  property ComponentState(): TComponentState
+    Result := self.FComponentState
+  property ComponentStyle(): TComponentStyle
+    Result := self.FComponentStyle
+type TComponentClass = class of TComponent
+
+type TBasicAction = class(TComponent)
+  var FActionComponent: TComponent
+  var FOnExecute: TNotifyEvent
+  var FOnUpdate: TNotifyEvent
+  var FOnChange: TNotifyEvent
+  var FClients: array of TObject
+  @virtual
+  func Change()
+    if self.FOnChange != nil then self.FOnChange(self)
+  @virtual
+  func HandlesTarget(target: TObject): Bool
+    Result := False
+  @virtual
+  func UpdateTarget(target: TObject)
+    pass
+  @virtual
+  func ExecuteTarget(target: TObject)
+    pass
+  @virtual
+  func Execute(): Bool
+    Result := self.FOnExecute != nil
+    if Result then self.FOnExecute(self)
+  @virtual
+  func Update(): Bool
+    Result := self.FOnUpdate != nil
+    if Result then self.FOnUpdate(self)
+  @virtual
+  func SetOnExecute(v: TNotifyEvent)
+    self.FOnExecute := v
+    self.Change()
+  property ActionComponent(): TComponent
+    Result := self.FActionComponent
+  property ActionComponent(v: TComponent)
+    self.FActionComponent := v
+  property OnExecute(): TNotifyEvent
+    Result := self.FOnExecute
+  property OnExecute(v: TNotifyEvent)
+    self.SetOnExecute(v)
+  property OnUpdate(): TNotifyEvent
+    Result := self.FOnUpdate
+  property OnUpdate(v: TNotifyEvent)
+    self.FOnUpdate := v
+  property OnChange(): TNotifyEvent
+    Result := self.FOnChange
+  property OnChange(v: TNotifyEvent)
+    self.FOnChange := v
+
+type TDataModule = class(TComponent)
+  var FOnCreate: TNotifyEvent
+  var FOnDestroy: TNotifyEvent
+  @virtual
+  func DoCreate()
+    if self.FOnCreate != nil then self.FOnCreate(self)
+  @virtual
+  func DoDestroy()
+    if self.FOnDestroy != nil then self.FOnDestroy(self)
+  @override
+  func AfterConstruction()
+    self.DoCreate()
+  @override
+  func BeforeDestruction()
+    self.DoDestroy()
+  property OnCreate(): TNotifyEvent
+    Result := self.FOnCreate
+  property OnCreate(v: TNotifyEvent)
+    self.FOnCreate := v
+  property OnDestroy(): TNotifyEvent
+    Result := self.FOnDestroy
+  property OnDestroy(v: TNotifyEvent)
+    self.FOnDestroy := v
+
+// ===== threads ===============================================================
+func _ThisThread(): Int64
+  Result := Int64(system::GetThreadID())
+
+type TThread = class
+  var FHandle: Int64
+  var FThreadID: Int64
+  var FTerminated: Bool
+  var FFinished: Bool
+  var FSuspended: Bool
+  var FFreeOnTerminate: Bool
+  var FReturnValue: Int32
+  var FOnTerminate: TNotifyEvent
+  var FFatalException: TObject
+  var FPriority: TThreadPriority
+
+  constructor Create(createSuspended: Bool; stackSize: UInt = 0)
+    self.FSuspended := createSuspended
+    self.FPriority  := tpNormal
+  // the thread starts when the whole object is made
+  @virtual
+  func AfterConstruction()
+    if not self.FSuspended then self.StartNow()
+  // x.Free ends the thread first (while it runs it is kept alive, see _Running)
+  @virtual
+  func __letgo__()
+    if (self.FHandle != 0) and not self.FFinished and (self.FThreadID != _ThisThread()) then
+      self.Terminate()
+      if self.FSuspended then self.Start()
+      self.WaitFor()
+  func Free()
+    if self.FHandle != 0 then system::ThreadClose(self.FHandle)
+    self.FHandle := 0
+
+  @virtual
+  func Execute()
+    raise new EAbstractError('Abstract method called')
+  @virtual
+  func TerminatedSet()
+    pass
+  @virtual
+  func DoTerminate()
+    if self.FOnTerminate = nil then return
+    var call: TThreadMethod := lambda()
+      self.CallOnTerminate()
+    self.Synchronize(call)
+  func CallOnTerminate()
+    self.FOnTerminate(self)
+
+  func StartNow()
+  func Start()
+    if self.FHandle != 0 then
+      if self.FSuspended then system::ThreadResume(self.FHandle)
+      self.FSuspended := False
+    else
+      self.FSuspended := False
+      self.StartNow()
+  func Resume()
+    self.Start()
+  func Suspend()
+    if (self.FHandle != 0) and not self.FSuspended then
+      self.FSuspended := True
+      system::ThreadSuspend(self.FHandle)
+  func Terminate()
+    self.FTerminated := True
+    self.TerminatedSet()
+  func WaitFor(): Int32
+  func Synchronize(method: TThreadMethod)
+  func Queue(method: TThreadMethod)
+  func ForceQueue(method: TThreadMethod)
+
+  property Terminated(): Bool
+    Result := self.FTerminated
+  property Finished(): Bool
+    Result := self.FFinished
+  property Suspended(): Bool
+    Result := self.FSuspended
+  property Suspended(v: Bool)
+    if v then
+      self.Suspend()
+    else
+      self.Start()
+  property FreeOnTerminate(): Bool
+    Result := self.FFreeOnTerminate
+  property FreeOnTerminate(v: Bool)
+    self.FFreeOnTerminate := v
+  property ReturnValue(): Int32
+    Result := self.FReturnValue
+  property ReturnValue(v: Int32)
+    self.FReturnValue := v
+  property Handle(): Int64
+    Result := self.FHandle
+  property ThreadID(): Int64
+    Result := self.FThreadID
+  property Priority(): TThreadPriority
+    Result := self.FPriority
+  property Priority(v: TThreadPriority)
+    self.FPriority := v
+  property OnTerminate(): TNotifyEvent
+    Result := self.FOnTerminate
+  property OnTerminate(v: TNotifyEvent)
+    self.FOnTerminate := v
+  property FatalException(): TObject
+    Result := self.FFatalException
+
+type _TMethodThread = class(TThread)
+  var FMethod: TThreadMethod
+  @override
+  func Execute()
+    self.FMethod()
+
+// what the main thread has to run for another one
+type _TSyncCall = class
+  var Method: TThreadMethod
+  var Thread: Pointer
+  var Done: Bool
+  var Error: Exception
+const fmCreate: UInt16 := $FF00
+const MaxListSize: Int32 := 134217727
+const soFromBeginning: Int32 := 0
+const soFromCurrent: Int32 := 1
+const soFromEnd: Int32 := 2
+const toEOF: Char := #0
+const toSymbol: Char := #1
+const toString: Char := #2
+const toInteger: Char := #3
+const toFloat: Char := #4
+const scShift: Int32 := $2000
+const scCtrl: Int32 := $4000
+const scAlt: Int32 := $8000
+const scNone: Int32 := 0
+const dupIgnore: Types::TDuplicates := Types::dupIgnore
+const dupAccept: Types::TDuplicates := Types::dupAccept
+const dupError: Types::TDuplicates := Types::dupError
+const _CRLF: String := Chr(13) + Chr(10)
+var WakeMainThread: TNotifyEvent
+var _MainThread: Int64
+var _SyncLock: TCriticalSection
+var _SyncCalls: array of _TSyncCall
+var _Running: array of TThread
+var _Classes: array of TPersistentClass
+
+// -- help for what is above -------------------------------------------------------------
+func TFPList.ForEachCall(callback: TListStaticCallback; arg: Pointer)
+
+// -- items of a collection -------------------------------------------------------------------
+property TCollectionItem.Collection(): TCollection
+property TCollectionItem.Collection(c: TCollection)
+property TCollectionItem.Index(): Int32
+property TCollectionItem.Index(i: Int32)
+
+// -- strings ----------------------------------------------------------------------------------
+property TStringsEnumerator.Current(): String
+func TStrings.Add(fmt: String; args: array of TVarRec): Int32
+func TStrings.AddObject(fmt: String; args: array of TVarRec; obj: TObject): Int32
+func TStrings.Filter(f: TStringsFilterMethod): TStrings
+func TStrings.Map(f: TStringsMapMethod): TStrings
+func TStrings.Reverse(): TStrings
+func TStrings.Slice(from_: Int32): TStrings
+func TStringList.CustomSort(compare: TStringListSortCompare)
+func TStringList._QuickSort(low, high: Int32; compare: TStringListSortCompare)
+property TComponentEnumerator.Current(): TComponent
+func TFiler.DefineProperty(name: String; read, write: TReaderProc; hasData: Bool)
+func TWriter.DefineProperty(name: String; read: TReaderProc; write: TWriterProc; hasData: Bool)
+func TReader.DefineProperty(name: String; read: TReaderProc; write: TWriterProc; hasData: Bool)
+
+// -- threads -------------------------------------------------------------------------------------
+@static func TThread.Synchronize(thread: TThread; method: TThreadMethod)
+@static func TThread.Queue(thread: TThread; method: TThreadMethod)
+@static func TThread.CreateAnonymousThread(proc: TThreadMethod): TThread
+@static func TThread.ExecuteInThread(method: TThreadMethod; onTerminate: TNotifyEvent = nil): TThread
+@static func TThread.GetTickCount64(): UInt64
+@static func TThread.Sleep(ms: UInt32)
+@static func TThread.Yield()
+@static func TThread.CurrentThread(): TThread
+func CheckSynchronize(timeout: Int32 = 0): Bool
+
+// -- classes by name ----------------------------------------------------------------------------------
+func RegisterClass(c: TPersistentClass)
+func RegisterClasses(list: array of TPersistentClass)
+func UnRegisterClass(c: TPersistentClass)
+func GetClass(name: String): TPersistentClass
+func FindClass(name: String): TPersistentClass
+
+// -- what else the unit has ------------------------------------------------------------------------------
+func Point(x, y: Int32): TPoint
+func Size(w, h: Int32): TSize
+func Rect(left_, top_, right_, bottom_: Int32): TRect
+func Bounds(left_, top_, w, h: Int32): TRect
+func PointsEqual(a, b: TPoint): Bool
+func PointsEqual(x1, y1, x2, y2: Int32): Bool
+func InvalidPoint(x, y: Int32): Bool
+func InvalidPoint(p: TPoint): Bool
+func BinToHex(bin, hex: PChar; size_: Int32)
+func HexToBin(hex, bin: PChar; size_: Int32): Int32
+func LineStart(buffer, position: PChar): PChar
+func ExtractStrings(separators, whiteSpace: set of Char; content: PChar; strings: TStrings; addEmpty: Bool = False): Int32
+func CollectionsEqual(a, b: TCollection): Bool
+func GetStrings(list: TStrings): array of String
+
+implementation
+
+// -- help for what is above -------------------------------------------------------------
+type _TIndexCompare = lambda(Int32, Int32): Int32
+
+// the indexes 0..n-1 in order, those that are equal as they were
+func _SortedOrder(n: Int32; compare: _TIndexCompare): array of Int32
+  var a: array of Int32
+  var b: array of Int32
+  a.SetLen(n)
+  b.SetLen(n)
+  for (var i := 0; i <= n-1; i += 1) do a[i] := i
+  var width := 1
+  while width < n do
+    var start := 0
+    while start < n do
+      var middle := (if(start + width < n) start + width else n)
+      var last := (if(start + 2*width < n) start + 2*width else n)
+      var i := start
+      var j := middle
+      for (var k := start; k <= last-1; k += 1) do
+        if (j >= last) or ((i < middle) and (compare(a[i], a[j]) <= 0)) then
+          b[k] := a[i]
+          i += 1
+        else
+          b[k] := a[j]
+          j += 1
+      start += 2*width
+    var t := a
+    a := b
+    b := t
+    width *= 2
+  Result := a
+
+func _AsBytes(s: String): TBytes
+  Result.SetLen(s.Len())
+  if s != '' then Move(s[0], Result[0], s.Len())
+
+func _AsText(bytes: TBytes): String
+  Result := ''
+  Result.SetLen(bytes.Len())
+  if bytes.Len() > 0 then Move(bytes[0], Result[0], bytes.Len())
+
+func TFPList.ForEachCall(callback: TListStaticCallback; arg: Pointer)
+  for (var i := 0; i <= self.FCount-1; i += 1) do
+    if self.FItems[i] != nil then callback(self.FItems[i], arg)
+
+// -- items of a collection -------------------------------------------------------------------
+func TCollectionItem.SetOwner(collection: TPersistent)
+  if Pointer(collection) = self.FCollection then return
+  if self.FCollection != nil then TCollection(self.FCollection).RemoveItem(self)
+  if collection != nil then TCollection(Pointer(collection)).InsertItem(self)
+
+func TCollectionItem.Changed(allItems: Bool)
+  if self.FCollection = nil then return
+  var c := TCollection(self.FCollection)
+  if c.FUpdateCount = 0 then c.Update((if(allItems) TCollectionItem(nil) else self))
+
+property TCollectionItem.Collection(): TCollection
+  Result := TCollection(self.FCollection)
+
+property TCollectionItem.Collection(c: TCollection)
+  self.SetOwner(c)
+
+property TCollectionItem.Index(): Int32
+  Result := (if(self.FCollection = nil) -1 else TCollection(self.FCollection).IndexOf(self))
+
+property TCollectionItem.Index(i: Int32)
+  var c := TCollection(self.FCollection)
+  if c != nil then
+    c.Move(c.IndexOf(self), i)
+    c.Changed()
+
+// -- strings ----------------------------------------------------------------------------------
+func TStringsEnumerator.MoveNext(): Bool
+  self.FPosition += 1
+  Result := self.FPosition < TStrings(Pointer(self.FStrings)).GetCount()
+
+func TStringsEnumerator.GetCurrent(): String
+  Result := TStrings(Pointer(self.FStrings)).Get(self.FPosition)
+
+property TStringsEnumerator.Current(): String
+  Result := self.GetCurrent()
+
+func TStrings.Add(fmt: String; args: array of TVarRec): Int32
+  Result := self.Add(Format(fmt, args))
+
+func TStrings.AddObject(fmt: String; args: array of TVarRec; obj: TObject): Int32
+  Result := self.AddObject(Format(fmt, args), obj)
+
+func TStrings.Filter(f: TStringsFilterMethod): TStrings
+  Result := new TStringList()
+  self.Filter(f, Result)
+
+func TStrings.Map(f: TStringsMapMethod): TStrings
+  Result := new TStringList()
+  self.Map(f, Result)
+
+func TStrings.Reverse(): TStrings
+  Result := new TStringList()
+  self.Reverse(Result)
+
+func TStrings.Slice(from_: Int32): TStrings
+  Result := new TStringList()
+  self.Slice(from_, Result)
+
+// by the indexes of two items, which move while it sorts
+func TStringList.CustomSort(compare: TStringListSortCompare)
+  if self.FCount < 2 then return
+  self.Changing()
+  self._QuickSort(0, self.FCount - 1, compare)
+  self.Changed()
+
+func TStringList._QuickSort(low, high: Int32; compare: TStringListSortCompare)
+  while low < high do
+    var i := low
+    var j := high
+    var pivot := low + (high - low) div 2
+    while i <= j do
+      while compare(self, i, pivot) < 0 do i += 1
+      while compare(self, j, pivot) > 0 do j -= 1
+      if i <= j then
+        if i != j then
+          self.ExchangeItems(i, j)
+          if pivot = i then
+            pivot := j
+          elif pivot = j then
+            pivot := i
+        i += 1
+        j -= 1
+    if low < j then self._QuickSort(low, j, compare)
+    low := i
+
+property TComponentEnumerator.Current(): TComponent
+  Result := TComponent(Pointer(self.FItems[self.FPosition]))
+
+func TFiler.DefineProperty(name: String; read, write: TReaderProc; hasData: Bool)
+  pass
+
+func TWriter.DefineProperty(name: String; read: TReaderProc; write: TWriterProc; hasData: Bool)
+  if hasData and (write != nil) then
+    self.WriteString(name)
+    write(self)
+
+func TReader.DefineProperty(name: String; read: TReaderProc; write: TWriterProc; hasData: Bool)
+  if read != nil then
+    if self.ReadString() = name then read(self)
+
+// -- threads -------------------------------------------------------------------------------------
+func _RunThread(p: Pointer)
+  var t := TThread(p)
+  t.FThreadID := _ThisThread()
+  try
+    if not t.FTerminated then t.Execute()
+  except on e: Exception do
+    t.FFatalException := e
+  t.FFinished := True
+  t.DoTerminate()
+  // (it was kept for as long as it ran)
+  _SyncLock.Lock()
+  for (var i := _Running.Len() - 1; i >= 0; i -= 1) do
+    if _Running[i] = t then _Running.Delete(i)
+  _SyncLock.Unlock()
+
+func TThread.StartNow()
+  _SyncLock.Lock()
+  _Running.Append(self)
+  _SyncLock.Unlock()
+  self.FHandle := system::ThreadSpawn(_RunThread, Pointer(self))
+
+// the main thread runs what the thread synchronizes while it waits
+func TThread.WaitFor(): Int32
+  if self.FHandle != 0 then
+    while not self.FFinished do
+      if _ThisThread() = _MainThread then
+        CheckSynchronize(1)
+      else
+        SysUtils::Sleep(1)
+    if _ThisThread() = _MainThread then CheckSynchronize(0)
+    system::ThreadJoin(self.FHandle)
+  Result := self.FReturnValue
+
+func TThread.Synchronize(method: TThreadMethod)
+  if _ThisThread() = _MainThread then
+    method()
+    return
+  var call := new _TSyncCall()
+  call.Method := method
+  call.Thread := Pointer(self)
+  _SyncLock.Lock()
+  _SyncCalls.Append(call)
+  _SyncLock.Unlock()
+  if WakeMainThread != nil then WakeMainThread(self)
+  while not call.Done do SysUtils::Sleep(1)
+  if call.Error != nil then raise call.Error
+
+func TThread.Queue(method: TThreadMethod)
+  if _ThisThread() = _MainThread then
+    method()
+  else
+    self.ForceQueue(method)
+
+func TThread.ForceQueue(method: TThreadMethod)
+  var call := new _TSyncCall()
+  call.Method := method
+  call.Thread := Pointer(self)
+  _SyncLock.Lock()
+  _SyncCalls.Append(call)
+  _SyncLock.Unlock()
+  if WakeMainThread != nil then WakeMainThread(self)
+
+@static func TThread.Synchronize(thread: TThread; method: TThreadMethod)
+  if thread != nil then
+    thread.Synchronize(method)
+  else
+    (new TThread(True)).Synchronize(method)
+
+@static func TThread.Queue(thread: TThread; method: TThreadMethod)
+  if thread != nil then
+    thread.Queue(method)
+  else
+    (new TThread(True)).Queue(method)
+
+@static func TThread.CreateAnonymousThread(proc: TThreadMethod): TThread
+  var t := new _TMethodThread(True)
+  t.FMethod := proc
+  t.FFreeOnTerminate := True
+  Result := t
+
+@static func TThread.ExecuteInThread(method: TThreadMethod; onTerminate: TNotifyEvent): TThread
+  Result := TThread.CreateAnonymousThread(method)
+  Result.FOnTerminate := onTerminate
+  Result.Start()
+
+@static func TThread.GetTickCount64(): UInt64
+  Result := SysUtils::GetTickCount64()
+
+@static func TThread.Sleep(ms: UInt32)
+  SysUtils::Sleep(ms)
+
+@static func TThread.Yield()
+  SysUtils::Sleep(0)
+
+@static func TThread.CurrentThread(): TThread
+  var id := _ThisThread()
+  Result := nil
+  _SyncLock.Lock()
+  for var t in _Running do
+    if t.FThreadID = id then Result := t
+  _SyncLock.Unlock()
+  if Result = nil then
+    Result := new TThread(True)
+    Result.FThreadID := id
+
+// runs what other threads wait for; to be called by the main thread
+func CheckSynchronize(timeout: Int32): Bool
+  Result := False
+  while True do
+    _SyncLock.Lock()
+    var calls := _SyncCalls
+    _SyncCalls := nil
+    _SyncLock.Unlock()
+    for var call in calls do
+      Result := True
+      try
+        call.Method()
+      except on e: Exception do
+        call.Error := e
+      call.Done := True
+    if Result or (timeout <= 0) then break
+    SysUtils::Sleep(1)
+    timeout -= 1
+
+// -- classes by name ----------------------------------------------------------------------------------
+func RegisterClass(c: TPersistentClass)
+  if GetClass(c.ClassName()) = nil then _Classes.Append(c)
+
+func RegisterClasses(list: array of TPersistentClass)
+  for var c in list do RegisterClass(c)
+
+func UnRegisterClass(c: TPersistentClass)
+  for (var i := _Classes.Len() - 1; i >= 0; i -= 1) do
+    if _Classes[i] = c then _Classes.Delete(i)
+
+func GetClass(name: String): TPersistentClass
+  Result := nil
+  for var c in _Classes do
+    if SameText(c.ClassName(), name) then return c
+
+func FindClass(name: String): TPersistentClass
+  Result := GetClass(name)
+  if Result = nil then raise new EClassNotFound(Format('Class "%s" not found', [name]))
+
+// -- what else the unit has ------------------------------------------------------------------------------
+func Point(x, y: Int32): TPoint
+  Result := Types::Point(x, y)
+
+func Size(w, h: Int32): TSize
+  Result := Types::Size(w, h)
+
+func Rect(left_, top_, right_, bottom_: Int32): TRect
+  Result := Types::Rect(left_, top_, right_, bottom_)
+
+func Bounds(left_, top_, w, h: Int32): TRect
+  Result := Types::Bounds(left_, top_, w, h)
+
+func PointsEqual(a, b: TPoint): Bool
+  Result := (a.X = b.X) and (a.Y = b.Y)
+
+func PointsEqual(x1, y1, x2, y2: Int32): Bool
+  Result := (x1 = x2) and (y1 = y2)
+
+func InvalidPoint(x, y: Int32): Bool
+  Result := (x = -1) and (y = -1)
+
+func InvalidPoint(p: TPoint): Bool
+  Result := InvalidPoint(p.X, p.Y)
+
+func BinToHex(bin, hex: PChar; size_: Int32)
+  const DIGITS: String := '0123456789ABCDEF'
+  for (var i := 0; i <= size_-1; i += 1) do
+    hex[2*i]   := DIGITS[Ord(bin[i]) shr 4]
+    hex[2*i+1] := DIGITS[Ord(bin[i]) % 16]
+
+func HexToBin(hex, bin: PChar; size_: Int32): Int32
+  Result := 0
+  while Result < size_ do
+    var v := 0
+    for (var k := 0; k <= 1; k += 1) do
+      var c := hex[2*Result + k]
+      if c in ['0'..'9'] then
+        v := v*16 + Ord(c) - 48
+      elif c in ['A'..'F'] then
+        v := v*16 + Ord(c) - 55
+      elif c in ['a'..'f'] then
+        v := v*16 + Ord(c) - 87
+      else
+        return Result
+    bin[Result] := Chr(v)
+    Result += 1
+
+// where the line that position is in starts
+func LineStart(buffer, position: PChar): PChar
+  Result := position
+  while (Result != buffer) and (Result[-1] != #10) do Result -= 1
+
+// the parts between separators; white space before a part is left out, and quotes keep a part whole
+func ExtractStrings(separators, whiteSpace: set of Char; content: PChar; strings: TStrings; addEmpty: Bool): Int32
+  Result := 0
+  if content = nil then return 0
+  separators := separators + [#13, #10] - [#39, '"']
+  var s := StrPas(content)
+  var i := 0
+  while i <= s.Len() do
+    while (i < s.Len()) and (s[i] in whiteSpace) do i += 1
+    var start := i
+    var quote := #0
+    while (i < s.Len()) and ((quote != #0) or not (s[i] in separators)) do
+      if quote != #0 then
+        if s[i] = quote then quote := #0
+      elif (s[i] = #39) or (s[i] = '"') then
+        quote := s[i]
+      i += 1
+    if (i > start) or (addEmpty and (i < s.Len())) then
+      if strings != nil then strings.Add(s.Slice(start, i))
+      Result += 1
+    i += 1
+
+func CollectionsEqual(a, b: TCollection): Bool
+  Result := a.Count = b.Count
+
+func GetStrings(list: TStrings): array of String
+  Result := list.ToStringArray()
+
+initialization
+_MainThread := _ThisThread()
+_SyncLock   := _SyncLock.Create()

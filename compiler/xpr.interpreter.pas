@@ -404,6 +404,8 @@ type
 threadvar
   // VMTs of the program running on this thread (set by TInterpreter.Run).
   GActiveVMTs: ^TVMTList;
+  // The exception that this thread is handling, or nil (Pascal's ExceptObject)
+  GHandledException: Pointer;
 
 // Releases the managed fields of a class instance by its runtime class, so a
 // field declared in a subclass is released even when the object is freed
@@ -564,6 +566,12 @@ end;
 threadvar
   GDying:     Pointer; // objects to free, linked through their refcount words
   GReleasing: Boolean;
+
+// a routine of its own: a threadvar takes a call, which Run stays free of
+procedure NoteHandled(Obj: Pointer);
+begin
+  GHandledException := Obj;
+end;
 
 // Queues an object whose last reference is gone. The + 1 keeps its count from
 // being 0, which a cycle collection would take for garbage.
@@ -1103,7 +1111,12 @@ end;
 // =============================================================================
 
 function TInterpreter.IsA(const ClassVMTs: TVMTList; CurrentID, TargetID: Int32): Boolean;
+var
+  i: Int32;
 begin
+  for i := 0 to High(ClassVMTs.Data[CurrentID].Interfaces) do
+    if ClassVMTs.Data[CurrentID].Interfaces[i] = TargetID then Exit(True);
+
   // This loop walks up the inheritance chain using the ParentID from the VMT.
   while CurrentID <> -1 do // -1 indicates no parent (base class)
   begin
@@ -2417,6 +2430,8 @@ begin
       end;
 
     bcGET_EXCEPTION:
+      begin
+      NoteHandled(Self.CurrentException);
       if PPointer(MEMBASE_0)^ <> Self.CurrentException then
       begin
         if PPointer(MEMBASE_0)^ <> nil then
@@ -2425,9 +2440,11 @@ begin
         if Self.CurrentException <> nil then
           Self.IncRef(Self.CurrentException, xtClass);
       end;
+      end;
 
     bcUNSET_EXCEPTION:
       begin
+        NoteHandled(nil);
         Self.ReleaseException(Self.CurrentException);
         Self.CurrentException := nil;
       end;
@@ -2437,6 +2454,7 @@ begin
 
     bcNEW:     Self.NewClassOpcode(pc, BC);
     bcDYNCAST: Self.DynCastOpcode(BC.ClassVMTs, pc);
+    bcCLASSREF: PPtrInt(MEMBASE_0)^ := PtrInt(pc^.Args[1].Data.i32) + 1;
     bcRELEASE:
       begin
         FreeMem(PPointer(MEMBASE_0)^ - SizeOf(Pointer)*3);
@@ -3360,6 +3378,8 @@ begin
         end;
 
       bcGET_EXCEPTION:
+        begin
+        NoteHandled(Self.CurrentException);
         // Equal objects? No entry here!
         if PPointer(MEMBASE_0)^ <> Self.CurrentException then
         begin
@@ -3371,15 +3391,18 @@ begin
           if Self.CurrentException <> nil then
             Self.IncRef(Self.CurrentException, xtClass);
         end;
+        end;
 
       bcUNSET_EXCEPTION:
         begin
+          NoteHandled(nil);
           Self.ReleaseException(Self.CurrentException); // release our reference
           Self.CurrentException := nil;
         end;
 
       bcNEW:     Self.NewClassOpcode(pc,bc);
       bcDYNCAST: Self.DynCastOpcode(BC.ClassVMTs,pc);
+      bcCLASSREF: PPtrInt(MEMBASE_0)^ := PtrInt(pc^.Args[1].Data.i32) + 1;
 
       bcRELEASE:
         begin

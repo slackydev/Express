@@ -77,6 +77,63 @@ type
   TStringArray  = array of string;
   TDoubleArray  = array of Double;
 
+// Pascal: the text in an array of characters, which ends at a #0
+func __charstext(p: ^Char; count: Int): String
+  Result := ''
+  var n := 0
+  while (n < count) and (p[n] != #0) do n += 1
+  Result.SetLen(n)
+  if n > 0 then Move(p^, Result[0], n)
+
+// The pointer types of FPC's System unit. (Pascal's PChar and the like are
+// here too, so that all units have the same one.)
+type
+  PChar = ^Char
+  PAnsiChar = ^Char
+  PString = ^String
+  PAnsiString = ^String
+  PUnicodeString = ^UnicodeString
+  PWideString = ^UnicodeString
+  PInt8    = ^Int8
+  PInt16   = ^Int16
+  PInt32   = ^Int32
+  PInt64   = ^Int64
+  PUInt8   = ^UInt8
+  PUInt16  = ^UInt16
+  PUInt32  = ^UInt32
+  PUInt64  = ^UInt64
+  PByte    = ^UInt8
+  PShortInt = ^Int8
+  PSmallInt = ^Int16
+  PWord     = ^UInt16
+  PInteger  = ^Int32
+  PLongInt  = ^Int32
+  PCardinal = ^UInt32
+  PLongWord = ^UInt32
+  PDWord    = ^UInt32
+  PQWord    = ^UInt64
+  PSingle   = ^Single
+  PDouble   = ^Double
+  PExtended = ^Double
+  PCurrency = ^Double
+  PBoolean  = ^Bool
+  PByteBool = ^Bool
+  PWordBool = ^Bool
+  PLongBool = ^Bool
+  PPointer  = ^Pointer
+  PPChar    = ^PChar
+  PPAnsiChar = ^PChar
+  PSizeInt  = ^Int
+  PSizeUInt = ^UInt
+  PPtrInt   = ^Int
+  PPtrUInt  = ^UInt
+  PNativeInt  = ^Int
+  PNativeUInt = ^UInt
+  PUnicodeChar = ^UnicodeChar
+  PWideChar    = ^UnicodeChar
+  PShortString = ^String
+  PDateTime    = ^Double
+
 // --- Operators Pascal code expects ------------------------------------------
 // String ordering
 @inline
@@ -276,6 +333,12 @@ func Copy1(x: string; start: Int): string
 func Copy1(x: string; start, count: Int): string
   Result := system::Copy(x, start - 1, count)
 
+func Copy1(x: UnicodeString; start: Int): UnicodeString
+  Result := system::Copy(x, start - 1)
+
+func Copy1(x: UnicodeString; start, count: Int): UnicodeString
+  Result := system::Copy(x, start - 1, count)
+
 func Copy1<T>(x: T; start: Int): T
   Result := system::Copy(x, start)
 
@@ -285,8 +348,19 @@ func Copy1<T>(x: T; start, count: Int): T
 func Delete1(ref s: string; index, count: Int)
   system::Delete(s, index - 1, count)
 
+func Delete1(ref s: UnicodeString; index, count: Int)
+  system::Delete(s, index - 1, count)
+
 func Delete1<T>(ref arr: T; index, count: Int)
   system::Delete(arr, index, count)
+
+func Insert(item: UnicodeString; ref s: UnicodeString; index: Int)
+  if (index < 0) then index := 0
+  if (index > s.Len()) then index := s.Len()
+  s := s.Slice(0, index) + item + s.Slice(index)
+
+func Insert1(item: UnicodeString; ref s: UnicodeString; index: Int)
+  system::Insert(item, s, index - 1)
 
 func Insert1(item: string; ref s: string; index: Int)
   system::Insert(item, s, index - 1)
@@ -339,6 +413,10 @@ func DoneCriticalSection(ref cs: TRTLCriticalSection)
 
 func EnterCriticalSection(ref cs: TRTLCriticalSection)
   cs.Lock()
+
+// 0 when another thread holds it
+func TryEnterCriticalSection(ref cs: TRTLCriticalSection): Int32
+  Result := Int32(cs.TryLock())
 
 func LeaveCriticalSection(ref cs: TRTLCriticalSection)
   cs.Unlock()
@@ -406,3 +484,73 @@ type TFPCHeapStatus = record
 
 func GetFPCHeapStatus(): TFPCHeapStatus
   Result.CurrHeapUsed := 0
+
+// of SysUtils, for a Variant to raise (system/variant.pas)
+type EExternal    = class(Exception)
+type EMathError   = class(EExternal)
+type EInvalidOp   = class(EMathError)
+type EZeroDivide  = class(EMathError)
+type EOverflow    = class(EMathError)
+type EUnderflow   = class(EMathError)
+
+// TypeInfo(T): what there is to know of a type at runtime. The compiler makes
+// a call of __typeinfo of it. (The TypInfo unit has what works on it.)
+{$scopedenums off}
+type TTypeKind = enum(tkUnknown, tkInteger, tkChar, tkEnumeration, tkFloat, tkSet, tkMethod, tkSString,
+  tkLString, tkAString, tkWString, tkVariant, tkArray, tkRecord, tkInterface, tkClass, tkObject, tkWChar,
+  tkBool, tkInt64, tkQWord, tkDynArray, tkInterfaceRaw, tkProcVar, tkUString, tkUChar, tkHelper, tkFile,
+  tkClassRef, tkPointer)
+{$scopedenums on}
+
+type TTypeInfo = record
+  Kind: TTypeKind
+  Name: String
+  Size: Int
+  MinValue: Int64
+  MaxValue: Int64
+  Names: array of String  // of an enum
+  Values: array of Int64  // and what they are
+  CompType: Pointer       // of a set: the type of its items
+  Source: String          // what __typeinfo made it from
+
+type PTypeInfo = ^TTypeInfo
+
+var __typeinfos: array of PTypeInfo
+var __typeinfolock: TCriticalSection
+__typeinfolock := __typeinfolock.Create()
+
+func __typeinfo(kind, name: String; size: Int; lo, hi: Int64; names: String; item: Pointer): PTypeInfo
+  __typeinfolock.Lock()
+  for (var i := 0; i < __typeinfos.Len(); i += 1) do
+    if (__typeinfos[i]^.Name = name) and (__typeinfos[i]^.Source = kind + names) then
+      __typeinfolock.Unlock()
+      return __typeinfos[i]
+
+  Result := PTypeInfo(AllocMem(SizeOf(TTypeInfo)))
+  Result^.Name     := name
+  Result^.Source   := kind + names
+  Result^.Size     := size
+  Result^.MinValue := lo
+  Result^.MaxValue := hi
+  Result^.CompType := item
+  for (var k := 0; k <= Ord(TTypeKind.tkPointer); k += 1) do
+    if ToStr(TTypeKind(k)) = kind then Result^.Kind := TTypeKind(k)
+  // Name=0,Other=1
+  var word := ''
+  var value: Int64 := 0
+  var negative, inValue: Bool
+  for (var i := 0; i <= names.Len(); i += 1) do
+    if (i = names.Len()) or (names[i] = ',') then
+      if word != '' then
+        Result^.Names.Append(word)
+        Result^.Values.Append((if(negative) -value else value))
+      word     := ''
+      value    := 0
+      negative := False
+      inValue  := False
+    elif names[i] = '=' then inValue := True
+    elif not inValue then word += names[i]
+    elif names[i] = '-' then negative := True
+    else value := value * 10 + Ord(names[i]) - 48
+  __typeinfos.Append(Result)
+  __typeinfolock.Unlock()

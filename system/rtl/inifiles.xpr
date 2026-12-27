@@ -1,0 +1,478 @@
+(*
+  FPC's IniFiles, in Express: settings in sections, in a text file.
+*)
+unit IniFiles
+
+interface
+{$scopedenums off}
+{$hints off}
+uses SysUtils, Classes, Contnrs
+
+type
+  TIniFileOption = enum(ifoStripComments, ifoStripInvalid, ifoEscapeLineFeeds, ifoCaseSensitive,
+    ifoStripQuotes, ifoFormatSettingsActive, ifoWriteStringBoolean)
+  TIniFileOptions = set of TIniFileOption
+  TSectionValuesOption  = enum(svoIncludeComments, svoIncludeInvalid, svoIncludeQuotes)
+  TSectionValuesOptions = set of TSectionValuesOption
+
+type EIniFileException = class(Exception)
+
+type TStringHash = class
+  var FKeys: array of String
+  var FValues: array of Int32
+  var FReplaces: Bool
+  constructor Create(capacity: UInt32 = 256)
+    pass
+  func Find(key: String): Int
+    for (var i := 0; i <= self.FKeys.Len()-1; i += 1) do
+      if self.FKeys[i] = key then return i
+    Result := -1
+  func Add(key: String; value: Int32)
+    var i := self.Find(key)
+    if (i >= 0) and self.FReplaces then
+      self.FValues[i] := value
+      return
+    self.FKeys.Append(key)
+    self.FValues.Append(value)
+  func Clear()
+    self.FKeys.SetLen(0)
+    self.FValues.SetLen(0)
+  func Modify(key: String; value: Int32): Bool
+    var i := self.Find(key)
+    Result := i >= 0
+    if Result then self.FValues[i] := value
+  func Remove(key: String)
+    var i := self.Find(key)
+    if i >= 0 then
+      self.FKeys.Delete(i)
+      self.FValues.Delete(i)
+  func ValueOf(key: String): Int32
+    var i := self.Find(key)
+    Result := (if(i < 0) -1 else self.FValues[i])
+  property AddReplacesExisting(): Bool
+    Result := self.FReplaces
+  property AddReplacesExisting(v: Bool)
+    self.FReplaces := v
+
+type THashedStringList = class(TStringList)
+
+type TIniFileKey = class
+  var Ident: String
+  var Value: String
+  constructor Create(ident, value: String)
+    self.Ident := ident
+    self.Value := value
+
+type TIniFileSection = class
+  var Name: String
+  var Keys: array of TIniFileKey
+  constructor Create(name: String)
+    self.Name := name
+  func IndexOf(ident: String; caseSensitive: Bool): Int
+    for (var i := 0; i <= self.Keys.Len()-1; i += 1) do
+      if (self.Keys[i].Ident = ident) or (not caseSensitive and SameText(self.Keys[i].Ident, ident)) then return i
+    Result := -1
+  func Empty(): Bool
+    for var k in self.Keys do
+      if not _IsComment(k.Ident) then return False
+    Result := True
+
+type TCustomIniFile = class
+  var FFileName: String
+  var FOptions: TIniFileOptions
+  var FEncoding: TEncoding
+  var BoolTrueStrings: array of String
+  var BoolFalseStrings: array of String
+  var FormatSettings: TFormatSettings
+
+  @virtual
+  constructor Create(fileName: String; options: TIniFileOptions = [])
+    self.Init(fileName, options)
+  func Init(fileName: String; options: TIniFileOptions)
+    self.FFileName      := fileName
+    self.FOptions       := options
+    self.FormatSettings := DefaultFormatSettings
+  func SetOption(option: TIniFileOption; v: Bool)
+    if v then
+      self.FOptions.Include(option)
+    else
+      self.FOptions.Exclude(option)
+  func SetBoolStringValues(v: Bool; values: array of String)
+    if v then
+      self.BoolTrueStrings := values.Copy()
+    else
+      self.BoolFalseStrings := values.Copy()
+  func Missing()
+    raise new EAbstractError('Abstract method called')
+
+  // -- what a kind of file has to have -----
+  @virtual
+  func ReadString(section, ident, default_: String): String
+    self.Missing()
+    Result := ''
+  @virtual
+  func WriteString(section, ident, value: String)
+    self.Missing()
+  @virtual
+  func ReadSection(section: String; strings: TStrings)
+    self.Missing()
+  @virtual
+  func ReadSections(strings: TStrings)
+    self.Missing()
+  @virtual
+  func EraseSection(section: String)
+    self.Missing()
+  @virtual
+  func DeleteKey(section, ident: String)
+    self.Missing()
+  @virtual
+  func UpdateFile()
+    self.Missing()
+  @virtual
+  func ReadSectionValues(section: String; strings: TStrings; options: TSectionValuesOptions)
+    self.Missing()
+  @virtual
+  func ReadSectionValues(section: String; strings: TStrings)
+    self.ReadSectionValues(section, strings, [svoIncludeInvalid])
+
+  // -- the rest is made of that ------------
+  @virtual
+  func SectionExists(section: String): Bool
+    var keys := new TStringList()
+    self.ReadSection(section, keys)
+    Result := keys.Count > 0
+  @virtual
+  func ValueExists(section, ident: String): Bool
+    var keys := new TStringList()
+    self.ReadSection(section, keys)
+    Result := keys.IndexOf(ident) >= 0
+  @virtual
+  func ReadInt64(section, ident: String; default_: Int64): Int64
+    var s := self.ReadString(section, ident, '')
+    if (s.Len() > 2) and (s[0] = '0') and (s[1] in ['x', 'X']) then s := '$' + s.Slice(2)
+    Result := StrToInt64Def(s, default_)
+  @virtual
+  func WriteInt64(section, ident: String; value: Int64)
+    self.WriteString(section, ident, IntToStr(value))
+  @virtual
+  func ReadInteger(section, ident: String; default_: Int32): Int32
+    var v := self.ReadInt64(section, ident, Int64(default_))
+    Result := (if((v < -2147483648) or (v > 2147483647)) default_ else Int32(v))
+  @virtual
+  func WriteInteger(section, ident: String; value: Int32)
+    self.WriteString(section, ident, IntToStr(value))
+  @virtual
+  func ReadBool(section, ident: String; default_: Bool): Bool
+    Result := default_
+    var s := self.ReadString(section, ident, '')
+    if s = '' then return default_
+    if (self.BoolTrueStrings.Len() > 0) or (self.BoolFalseStrings.Len() > 0) then
+      for var t in self.BoolTrueStrings do
+        if SameText(t, s) then return True
+      for var t in self.BoolFalseStrings do
+        if SameText(t, s) then return False
+    else
+      Result := s[0] = '1'
+  @virtual
+  func WriteBool(section, ident: String; value: Bool)
+    var s := (if(value) '1' else '0') + ''
+    if ifoWriteStringBoolean in self.FOptions then
+      var names := (if(value) self.BoolTrueStrings else self.BoolFalseStrings)
+      s := (if(names.Len() > 0) names[0] else (if(value) 'true' else 'false'))
+    self.WriteString(section, ident, s)
+  func Settings(): TFormatSettings
+    Result := (if(ifoFormatSettingsActive in self.FOptions) self.FormatSettings else DefaultFormatSettings)
+  @virtual
+  func ReadFloat(section, ident: String; default_: Double): Double
+    var s := self.ReadString(section, ident, '')
+    Result := default_
+    if s != '' then
+      if not TryStrToFloat(s, Result, self.Settings()) then Result := default_
+  @virtual
+  func WriteFloat(section, ident: String; value: Double)
+    self.WriteString(section, ident, FloatToStr(value, self.Settings()))
+  @virtual
+  func ReadDate(section, ident: String; default_: Double): Double
+    Result := default_
+    if not TryStrToDate(self.ReadString(section, ident, ''), Result, self.Settings()) then Result := default_
+  @virtual
+  func ReadTime(section, ident: String; default_: Double): Double
+    Result := default_
+    if not TryStrToTime(self.ReadString(section, ident, ''), Result, self.Settings()) then Result := default_
+  @virtual
+  func ReadDateTime(section, ident: String; default_: Double): Double
+    Result := default_
+    if not TryStrToDateTime(self.ReadString(section, ident, ''), Result, self.Settings()) then Result := default_
+  @virtual
+  func WriteDate(section, ident: String; value: Double)
+    self.WriteString(section, ident, DateToStr(value, self.Settings()))
+  @virtual
+  func WriteTime(section, ident: String; value: Double)
+    self.WriteString(section, ident, TimeToStr(value, self.Settings()))
+  @virtual
+  func WriteDateTime(section, ident: String; value: Double)
+    self.WriteString(section, ident, DateTimeToStr(value, self.Settings()))
+  @virtual
+  func ReadBinaryStream(section, name: String; stream: TStream): Int32
+    var s := self.ReadString(section, name, '')
+    Result := Int32(s.Len() div 2)
+    for (var i := 0; i <= Result-1; i += 1) do stream.WriteByte(UInt8(StrToInt('$' + s.Slice(2*i, 2*i + 2))))
+  @virtual
+  func WriteBinaryStream(section, name: String; stream: TStream)
+    var s := ''
+    for (var i := stream.Position; i <= stream.Size-1; i += 1) do s += IntToHex(Int64(stream.ReadByte()), 2)
+    self.WriteString(section, name, s)
+
+  property FileName(): String
+    Result := self.FFileName
+  property Options(): TIniFileOptions
+    Result := self.FOptions
+  property Options(v: TIniFileOptions)
+    self.FOptions := v
+  property Encoding(): TEncoding
+    Result := self.FEncoding
+  property Encoding(v: TEncoding)
+    self.FEncoding := v
+  property EscapeLineFeeds(): Bool
+    Result := ifoEscapeLineFeeds in self.FOptions
+  property CaseSensitive(): Bool
+    Result := ifoCaseSensitive in self.FOptions
+  property CaseSensitive(v: Bool)
+    self.SetOption(ifoCaseSensitive, v)
+  property StripQuotes(): Bool
+    Result := ifoStripQuotes in self.FOptions
+  property StripQuotes(v: Bool)
+    self.SetOption(ifoStripQuotes, v)
+  property FormatSettingsActive(): Bool
+    Result := ifoFormatSettingsActive in self.FOptions
+  property FormatSettingsActive(v: Bool)
+    self.SetOption(ifoFormatSettingsActive, v)
+
+type TIniFile = class(TCustomIniFile)
+  var FSections: array of TIniFileSection
+  var FStream: TStream
+  var FCacheUpdates: Bool
+  var FDirty: Bool
+  var FWriteBOM: Bool
+
+  @override
+  constructor Create(fileName: String; options: TIniFileOptions = [])
+    self.Init(fileName, options)
+    self.SetOption(ifoStripQuotes, True)
+    self.ReadIniValues()
+  constructor Create(fileName: String; escapeLineFeeds: Bool)
+    self.Init(fileName, [ifoStripQuotes])
+    self.SetOption(ifoEscapeLineFeeds, escapeLineFeeds)
+    self.ReadIniValues()
+  constructor Create(fileName: String; encoding: TEncoding; options: TIniFileOptions = [])
+    self.Init(fileName, options)
+    self.SetOption(ifoStripQuotes, True)
+    self.FEncoding := encoding
+    self.ReadIniValues()
+  constructor Create(stream: TStream; options: TIniFileOptions = [])
+    self.Init('', options)
+    self.SetOption(ifoStripQuotes, True)
+    self.FStream := stream
+    var list := new TStringList()
+    list.LoadFromStream(stream)
+    self.FillSections(list)
+  constructor Create(stream: TStream; escapeLineFeeds: Bool)
+    self.Init('', [ifoStripQuotes])
+    self.SetOption(ifoEscapeLineFeeds, escapeLineFeeds)
+    self.FStream := stream
+    var list := new TStringList()
+    list.LoadFromStream(stream)
+    self.FillSections(list)
+  func Free()
+    if self.FDirty and self.FCacheUpdates then
+      try
+        self.UpdateFile()
+      except
+        self.FDirty := False
+
+  func ReadIniValues()
+    self.FSections.SetLen(0)
+    if (self.FFileName = '') or not FileExists(self.FFileName) then return
+    var list := new TStringList()
+    if self.FEncoding != nil then list.DefaultEncoding := self.FEncoding
+    list.LoadFromFile(self.FFileName)
+    self.FillSections(list)
+
+  func FillSections(list: TStrings)
+    self.FSections.SetLen(0)
+    var section: TIniFileSection
+    var i := 0
+    while i < list.Count do
+      var line := list[i]
+      if ifoEscapeLineFeeds in self.FOptions then
+        while (line != '') and (line[line.High()] = '\') and (i + 1 < list.Count) do
+          i += 1
+          line := line.Slice(0, line.High()) + list[i]
+      i += 1
+      line := Trim(line)
+      if line = '' then continue
+      var isComment := _IsComment(line)
+      if isComment and (ifoStripComments in self.FOptions) then continue
+      if isComment and (section = nil) then
+        self.FSections.Append(new TIniFileSection(line))
+      elif (line[0] = '[') and (line[line.High()] = ']') then
+        section := new TIniFileSection(line.Slice(1, line.High()))
+        self.FSections.Append(section)
+      elif section != nil then
+        var p := line.IndexOf('=')
+        if isComment then
+          section.Keys.Append(new TIniFileKey(line, ''))
+        elif p >= 0 then
+          section.Keys.Append(new TIniFileKey(Trim(line.Slice(0, p)), Trim(line.Slice(p + 1))))
+        elif not (ifoStripInvalid in self.FOptions) then section.Keys.Append(new TIniFileKey('', line))
+
+  // the lines of the file
+  func AsStrings(): TStringList
+    Result := new TStringList()
+    for (var i := 0; i <= self.FSections.Len()-1; i += 1) do
+      var s := self.FSections[i]
+      Result.Add((if(_IsComment(s.Name)) s.Name else '[' + s.Name + ']'))
+      for var k in s.Keys do
+        Result.Add((if(_IsComment(k.Ident)) k.Ident else (if(k.Ident = '') k.Value else k.Ident + '=' + k.Value)))
+      if (i < self.FSections.High()) and not _IsComment(s.Name) then Result.Add('')
+
+  @override
+  func UpdateFile()
+    var list := self.AsStrings()
+    list.WriteBOM := self.FWriteBOM
+    if self.FFileName != '' then
+      var dir := ExtractFilePath(self.FFileName)
+      if (dir != '') and not ForceDirectories(dir) then
+        raise new EInOutError(Format('Could not create directory "%s"', [dir]))
+      list.SaveToFile(self.FFileName, self.FEncoding)
+    elif self.FStream != nil then
+      self.FStream.Size := 0
+      list.SaveToStream(self.FStream, self.FEncoding)
+    self.FDirty := False
+  func MaybeUpdate()
+    self.FDirty := True
+    if not self.FCacheUpdates then self.UpdateFile()
+
+  func Find(section: String): Int
+    for (var i := 0; i <= self.FSections.Len()-1; i += 1) do
+      var name := self.FSections[i].Name
+      if (name = section) or (not self.CaseSensitive and SameText(name, section)) then return i
+    Result := -1
+  func Unquoted(s: String): String
+    var n := s.Len()
+    if self.StripQuotes and (n > 1) and (s[0] in ['"', #39]) and (s[0] = s[n-1]) then return s.Slice(1, n - 1)
+    Result := s
+
+  @override
+  func SectionExists(section: String): Bool
+    var i := self.Find(section)
+    Result := (i >= 0) and not self.FSections[i].Empty()
+  @override
+  func ReadString(section, ident, default_: String): String
+    Result := default_
+    var i := self.Find(section)
+    if i < 0 then return default_
+    var k := self.FSections[i].IndexOf(ident, self.CaseSensitive)
+    if k >= 0 then Result := self.Unquoted(self.FSections[i].Keys[k].Value)
+  @override
+  func WriteString(section, ident, value: String)
+    if (section != '') and (ident != '') then
+      var i := self.Find(section)
+      if i < 0 then
+        i := self.FSections.Len()
+        self.FSections.Append(new TIniFileSection(section))
+      var k := self.FSections[i].IndexOf(ident, self.CaseSensitive)
+      if k < 0 then
+        self.FSections[i].Keys.Append(new TIniFileKey(ident, value))
+      else
+        self.FSections[i].Keys[k].Value := value
+    self.MaybeUpdate()
+  @override
+  func ReadSection(section: String; strings: TStrings)
+    strings.BeginUpdate()
+    strings.Clear()
+    var i := self.Find(section)
+    if i >= 0 then
+      for var k in self.FSections[i].Keys do
+        if not _IsComment(k.Ident) then strings.Add(k.Ident)
+    strings.EndUpdate()
+  func ReadSectionRaw(section: String; strings: TStrings)
+    strings.BeginUpdate()
+    strings.Clear()
+    var i := self.Find(section)
+    if i >= 0 then
+      for var k in self.FSections[i].Keys do
+        strings.Add((if(k.Ident != '') k.Ident + '=' + k.Value else k.Value))
+    strings.EndUpdate()
+  @override
+  func ReadSections(strings: TStrings)
+    strings.BeginUpdate()
+    strings.Clear()
+    for var s in self.FSections do
+      if not _IsComment(s.Name) then strings.Add(s.Name)
+    strings.EndUpdate()
+  @override
+  func ReadSectionValues(section: String; strings: TStrings; options: TSectionValuesOptions)
+    strings.BeginUpdate()
+    strings.Clear()
+    var i := self.Find(section)
+    if i >= 0 then
+      for var k in self.FSections[i].Keys do
+        var value := (if(svoIncludeQuotes in options) k.Value else self.Unquoted(k.Value))
+        if _IsComment(k.Ident) then
+          if svoIncludeComments in options then strings.Add(k.Ident)
+        elif k.Ident != '' then
+          strings.Add(k.Ident + '=' + value)
+        elif svoIncludeInvalid in options then
+          strings.Add(value)
+    strings.EndUpdate()
+  @override
+  func EraseSection(section: String)
+    var i := self.Find(section)
+    if i >= 0 then
+      self.FSections.Delete(i)
+      self.MaybeUpdate()
+  @override
+  func DeleteKey(section, ident: String)
+    var i := self.Find(section)
+    if i < 0 then return
+    var k := self.FSections[i].IndexOf(ident, self.CaseSensitive)
+    if k >= 0 then
+      self.FSections[i].Keys.Delete(k)
+      self.MaybeUpdate()
+
+  property Stream(): TStream
+    Result := self.FStream
+  property CacheUpdates(): Bool
+    Result := self.FCacheUpdates
+  property CacheUpdates(v: Bool)
+    if self.FCacheUpdates and not v and self.FDirty then self.UpdateFile()
+    self.FCacheUpdates := v
+  property WriteBOM(): Bool
+    Result := self.FWriteBOM
+  property WriteBOM(v: Bool)
+    self.FWriteBOM := v
+
+// writes when it is told to, and at the end
+type TMemIniFile = class(TIniFile)
+  @override
+  constructor Create(fileName: String; options: TIniFileOptions = [])
+    self.Init(fileName, options)
+    self.ReadIniValues()
+    self.FCacheUpdates := True
+  func Clear()
+    self.FSections.SetLen(0)
+  func GetStrings(list: TStrings)
+    list.AddStrings(self.AsStrings())
+  func SetStrings(list: TStrings)
+    self.FillSections(list)
+  func Rename(fileName: String; reload: Bool)
+    self.FFileName := fileName
+    if reload then self.ReadIniValues()
+
+
+
+implementation
+
+func _IsComment(s: String): Bool
+  Result := (s != '') and (s[0] = ';')

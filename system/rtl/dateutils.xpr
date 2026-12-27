@@ -1,0 +1,1153 @@
+(*
+  FPC's DateUtils, in Express. A date and time is a number of days since
+  1899-12-30, its fraction the time of day; for a day before that the fraction
+  still counts forward (-1.25 is 6 o'clock on 1899-12-29). Sums and differences
+  are made in milliseconds on one line of time, _Ms and _FromMs.
+*)
+unit DateUtils
+
+interface
+{$scopedenums off}
+{$hints off}
+uses SysUtils, Math, Types
+
+const _DAY_MS: Int64 := 86400000 // (so that a product with it is 64-bit on every platform)
+const DaysPerWeek: Int32 := 7
+const WeeksPerFortnight: Int32 := 2
+const MonthsPerYear: Int32 := 12
+const YearsPerDecade: Int32 := 10
+const YearsPerCentury: Int32 := 100
+const YearsPerMillennium: Int32 := 1000
+
+// ISO: a week starts on Monday
+const DayMonday: Int32 := 1
+const DayTuesday: Int32 := 2
+const DayWednesday: Int32 := 3
+const DayThursday: Int32 := 4
+const DayFriday: Int32 := 5
+const DaySaturday: Int32 := 6
+const DaySunday: Int32 := 7
+
+const MonthJanuary: Int32 := 1
+const MonthFebruary: Int32 := 2
+const MonthMarch: Int32 := 3
+const MonthApril: Int32 := 4
+const MonthMay: Int32 := 5
+const MonthJune: Int32 := 6
+const MonthJuly: Int32 := 7
+const MonthAugust: Int32 := 8
+const MonthSeptember: Int32 := 9
+const MonthOctober: Int32 := 10
+const MonthNovember: Int32 := 11
+const MonthDecember: Int32 := 12
+
+const OneHour: Double := 1.0 / 24.0
+const OneMinute: Double := 1.0 / 1440.0
+const OneSecond: Double := 1.0 / 86400.0
+const OneMillisecond: Double := 1.0 / 86400000.0
+const DaysPerYear: array[Bool] of UInt16 := [365, 366]
+const RecodeLeaveFieldAsIs: Int32 := 65535
+var ApproxDaysPerMonth: Double := 30.4375
+var ApproxDaysPerYear: Double := 365.25
+
+// -- the line of time ------------------------------------------------------------------
+func DateOf(d: Double): Double
+func TimeOf(d: Double): Double
+
+// -- what is there -----------------------------------------------------------------------
+func IsInLeapYear(d: Double): Bool
+func IsPM(d: Double): Bool
+func IsAM(d: Double): Bool
+func IsValidDate(year, month, day: UInt16): Bool
+func IsValidTime(hour, minute, second, msec: UInt16): Bool
+func IsValidDateTime(year, month, day, hour, minute, second, msec: UInt16): Bool
+func IsValidDateDay(year, dayOfYear: UInt16): Bool
+func IsValidDateWeek(year, week, dayOfWeek: UInt16): Bool
+func IsValidDateMonthWeek(year, month, week, dayOfWeek: UInt16): Bool
+func WeeksInYear(d: Double): UInt16
+func WeeksInAYear(year: UInt16): UInt16
+func DaysInYear(d: Double): UInt16
+func DaysInAYear(year: UInt16): UInt16
+func DaysInMonth(d: Double): UInt16
+func DaysInAMonth(year, month: UInt16): UInt16
+func Today(): Double
+func Yesterday(): Double
+func Tomorrow(): Double
+func IsToday(d: Double): Bool
+func IsSameDay(d, basis: Double): Bool
+func IsSameMonth(d, basis: Double): Bool
+func PreviousDayOfWeek(dayOfWeek: UInt16): UInt16
+
+// -- a part of it ---------------------------------------------------------------------------
+func YearOf(d: Double): UInt16
+func MonthOf(d: Double): UInt16
+func DayOf(d: Double): UInt16
+func WeekOf(d: Double): UInt16
+func HourOf(d: Double): UInt16
+func MinuteOf(d: Double): UInt16
+func SecondOf(d: Double): UInt16
+func MilliSecondOf(d: Double): UInt16
+
+// -- start and end ----------------------------------------------------------------------------
+func StartOfTheYear(d: Double): Double
+func EndOfTheYear(d: Double): Double
+func StartOfAYear(year: UInt16): Double
+func EndOfAYear(year: UInt16): Double
+func StartOfTheMonth(d: Double): Double
+func EndOfTheMonth(d: Double): Double
+func StartOfAMonth(year, month: UInt16): Double
+func EndOfAMonth(year, month: UInt16): Double
+func StartOfTheWeek(d: Double): Double
+func EndOfTheWeek(d: Double): Double
+func StartOfAWeek(year, week: UInt16; dayOfWeek: UInt16 = 1): Double
+func EndOfAWeek(year, week: UInt16; dayOfWeek: UInt16 = 7): Double
+func StartOfTheDay(d: Double): Double
+func EndOfTheDay(d: Double): Double
+func StartOfADay(year, month, day: UInt16): Double
+func StartOfADay(year, dayOfYear: UInt16): Double
+func EndOfADay(year, month, day: UInt16): Double
+func EndOfADay(year, dayOfYear: UInt16): Double
+
+// -- a part of a larger one: counted from 0, and days, weeks and months from 1 ----------------------
+func MonthOfTheYear(d: Double): UInt16
+func WeekOfTheYear(d: Double): UInt16
+func WeekOfTheYear(d: Double; ref year: UInt16): UInt16
+func WeekOfTheMonth(d: Double): UInt16
+func WeekOfTheMonth(d: Double; ref year, month: UInt16): UInt16
+func DayOfTheYear(d: Double): UInt16
+func DayOfTheMonth(d: Double): UInt16
+func DayOfTheWeek(d: Double): UInt16
+func HourOfTheYear(d: Double): UInt16
+func MinuteOfTheYear(d: Double): UInt32
+func SecondOfTheYear(d: Double): UInt32
+func MilliSecondOfTheYear(d: Double): Int64
+func HourOfTheMonth(d: Double): UInt16
+func MinuteOfTheMonth(d: Double): UInt16
+func SecondOfTheMonth(d: Double): UInt32
+func MilliSecondOfTheMonth(d: Double): UInt32
+func HourOfTheWeek(d: Double): UInt16
+func MinuteOfTheWeek(d: Double): UInt16
+func SecondOfTheWeek(d: Double): UInt32
+func MilliSecondOfTheWeek(d: Double): UInt32
+func HourOfTheDay(d: Double): UInt16
+func MinuteOfTheDay(d: Double): UInt16
+func SecondOfTheDay(d: Double): UInt32
+func MilliSecondOfTheDay(d: Double): UInt32
+func MinuteOfTheHour(d: Double): UInt16
+func SecondOfTheHour(d: Double): UInt16
+func MilliSecondOfTheHour(d: Double): UInt32
+func SecondOfTheMinute(d: Double): UInt16
+func MilliSecondOfTheMinute(d: Double): UInt32
+func MilliSecondOfTheSecond(d: Double): UInt16
+
+// -- how far apart -----------------------------------------------------------------------------------
+func WithinPastYears(now_, then_: Double; count: Int32): Bool
+func WithinPastMonths(now_, then_: Double; count: Int32): Bool
+func WithinPastWeeks(now_, then_: Double; count: Int32): Bool
+func WithinPastDays(now_, then_: Double; count: Int32): Bool
+func WithinPastHours(now_, then_: Double; count: Int64): Bool
+func WithinPastMinutes(now_, then_: Double; count: Int64): Bool
+func WithinPastSeconds(now_, then_: Double; count: Int64): Bool
+func WithinPastMilliSeconds(now_, then_: Double; count: Int64): Bool
+func YearsBetween(now_, then_: Double; exact: Bool = False): Int32
+func MonthsBetween(now_, then_: Double; exact: Bool = False): Int32
+func WeeksBetween(now_, then_: Double): Int32
+func DaysBetween(now_, then_: Double): Int32
+func HoursBetween(now_, then_: Double): Int64
+func MinutesBetween(now_, then_: Double): Int64
+func SecondsBetween(now_, then_: Double): Int64
+func MilliSecondsBetween(now_, then_: Double): Int64
+func PeriodBetween(now_, then_: Double; ref years, months, days: UInt16)
+func YearSpan(now_, then_: Double): Double
+func MonthSpan(now_, then_: Double): Double
+func WeekSpan(now_, then_: Double): Double
+func DaySpan(now_, then_: Double): Double
+func HourSpan(now_, then_: Double): Double
+func MinuteSpan(now_, then_: Double): Double
+func SecondSpan(now_, then_: Double): Double
+func MilliSecondSpan(now_, then_: Double): Double
+
+// -- later and earlier -----------------------------------------------------------------------------------
+func IncYear(d: Double; count: Int32 = 1): Double
+func IncWeek(d: Double; count: Int32 = 1): Double
+func IncDay(d: Double; count: Int32 = 1): Double
+func IncHour(d: Double; count: Int64 = 1): Double
+func IncMinute(d: Double; count: Int64 = 1): Double
+func IncSecond(d: Double; count: Int64 = 1): Double
+func IncMilliSecond(d: Double; count: Int64 = 1): Double
+
+// -- encode and decode --------------------------------------------------------------------------------------
+func EncodeDateTime(year, month, day, hour, minute, second, msec: UInt16): Double
+func DecodeDateTime(d: Double; ref year, month, day, hour, minute, second, msec: UInt16)
+func TryEncodeDateTime(year, month, day, hour, minute, second, msec: UInt16; ref d: Double): Bool
+func EncodeDateWeek(year, week: UInt16; dayOfWeek: UInt16 = 1): Double
+func DecodeDateWeek(d: Double; ref year, week, dayOfWeek: UInt16)
+func TryEncodeDateWeek(year, week: UInt16; ref d: Double; dayOfWeek: UInt16 = 1): Bool
+func EncodeDateDay(year, dayOfYear: UInt16): Double
+func DecodeDateDay(d: Double; ref year, dayOfYear: UInt16)
+func TryEncodeDateDay(year, dayOfYear: UInt16; ref d: Double): Bool
+func EncodeDateMonthWeek(year, month, week, dayOfWeek: UInt16): Double
+func DecodeDateMonthWeek(d: Double; ref year, month, week, dayOfWeek: UInt16)
+func TryEncodeDateMonthWeek(year, month, week, dayOfWeek: UInt16; ref d: Double): Bool
+func TryEncodeTimeInterval(hour, minute, second, msec: UInt16; ref time: Double): Bool
+func EncodeTimeInterval(hour, minute, second, msec: UInt16): Double
+
+// -- one field in place of another; 65535 leaves it ----------------------------------------------------------
+func RecodeDateTime(d: Double; year, month, day, hour, minute, second, msec: UInt16): Double
+func TryRecodeDateTime(d: Double; year, month, day, hour, minute, second, msec: UInt16; ref res: Double): Bool
+func RecodeYear(d: Double; v: UInt16): Double
+func RecodeMonth(d: Double; v: UInt16): Double
+func RecodeDay(d: Double; v: UInt16): Double
+func RecodeHour(d: Double; v: UInt16): Double
+func RecodeMinute(d: Double; v: UInt16): Double
+func RecodeSecond(d: Double; v: UInt16): Double
+func RecodeMilliSecond(d: Double; v: UInt16): Double
+func RecodeDate(d: Double; year, month, day: UInt16): Double
+func RecodeTime(d: Double; hour, minute, second, msec: UInt16): Double
+
+// -- compare ----------------------------------------------------------------------------------------------------
+func CompareDateTime(a, b: Double): Int32
+func CompareDate(a, b: Double): Int32
+func CompareTime(a, b: Double): Int32
+func SameDateTime(a, b: Double): Bool
+func SameDate(a, b: Double): Bool
+func SameTime(a, b: Double): Bool
+func DateTimeInRange(d, first, last: Double; inclusive: Bool = True): Bool
+func DateInRange(d, first, last: Double; inclusive: Bool = True): Bool
+func TimeInRange(d, first, last: Double; inclusive: Bool = True): Bool
+
+// -- the second Tuesday of a month ----------------------------------------------------------------------------------
+func NthDayOfWeek(d: Double): UInt16
+func DecodeDayOfWeekInMonth(d: Double; ref year, month, nth, dayOfWeek: UInt16)
+func EncodeDayOfWeekInMonth(year, month, nth, dayOfWeek: UInt16): Double
+func TryEncodeDayOfWeekInMonth(year, month, nth, dayOfWeek: UInt16; ref d: Double): Bool
+
+// -- errors --------------------------------------------------------------------------------------------------------------
+func InvalidDateTimeError(year, month, day, hour, minute, second, msec: UInt16; base: Double = 0)
+func InvalidDateWeekError(year, week, dayOfWeek: UInt16)
+func InvalidDateDayError(year, dayOfYear: UInt16)
+func InvalidDateMonthWeekError(year, month, week, dayOfWeek: UInt16)
+func InvalidDayOfWeekInMonthError(year, month, nth, dayOfWeek: UInt16)
+
+// -- other calendars and clocks ----------------------------------------------------------------------------------------------
+func DateTimeToJulianDate(d: Double): Double
+func JulianDateToDateTime(julian: Double): Double
+func TryJulianDateToDateTime(julian: Double; ref d: Double): Bool
+func DateTimeToModifiedJulianDate(d: Double): Double
+func ModifiedJulianDateToDateTime(julian: Double): Double
+func TryModifiedJulianDateToDateTime(julian: Double; ref d: Double): Bool
+func DateTimeToUnix(d: Double; inputIsUTC: Bool = True): Int64
+func UnixToDateTime(v: Int64; returnUTC: Bool = True): Double
+func UnixTimeStampToMac(v: Int64): Int64
+func MacTimeStampToUnix(v: Int64): Int64
+func DateTimeToMac(d: Double): Int64
+func MacToDateTime(v: Int64): Double
+func DateTimeToDosDateTime(d: Double): Int32
+func DosDateTimeToDateTime(v: Int32): Double
+func UniversalTimeToLocal(ut: Double): Double
+func UniversalTimeToLocal(ut: Double; offset: Int32): Double
+func LocalTimeToUniversal(lt: Double): Double
+func LocalTimeToUniversal(lt: Double; offset: Int32): Double
+
+// -- ISO 8601: 2024-02-29T12:30:05.123+01:00 --------------------------------------------------------------------------------------
+func TryISOStrToDate(s: String; ref d: Double): Bool
+func TryISOStrToTime(s: String; ref time: Double): Bool
+func TryISOStrToDateTime(s: String; ref d: Double): Bool
+func TryISOTZStrToTZOffset(tz: String; ref offset: Int32): Bool
+func DateToISO8601(d: Double; inputIsUTC: Bool = True): String
+func TryISO8601ToDate(s: String; ref d: Double; returnUTC: Bool = True): Bool
+func ISO8601ToDate(s: String; returnUTC: Bool = True): Double
+func ISO8601ToDateDef(s: String; returnUTC: Bool; def: Double): Double
+func ISO8601ToDateDef(s: String; def: Double; returnUTC: Bool = True): Double
+
+// -- text to a date by a pattern, the inverse of FormatDateTime ------------------------------------------------------------------------
+func ScanDateTime(pattern, s: String; fmt: TFormatSettings; startPos: Int32 = 1): Double
+func ScanDateTime(pattern, s: String; startPos: Int32 = 1): Double
+
+implementation
+
+// -- the line of time ------------------------------------------------------------------
+func _Ms(d: Double): Int64
+  Result := Trunc(d) * 86400000 + Round(Abs(Frac(d)) * 86400000.0)
+
+func _FromMs(ms: Int64): Double
+  var time := ms % 86400000
+  if time < 0 then time += 86400000
+  var days := (ms - time) div 86400000
+  if days < 0 then return Double(days) - Double(time) / 86400000.0
+  Result := Double(days) + Double(time) / 86400000.0
+
+// a - b in days
+func _Diff(a, b: Double): Double
+  Result := Double(_Ms(a) - _Ms(b)) / 86400000.0
+
+func _Between(a, b: Double; unit_: Int64): Int64
+  Result := Abs(_Ms(a) - _Ms(b)) div unit_
+
+func DateOf(d: Double): Double
+  Result := Double(Trunc(d))
+
+func TimeOf(d: Double): Double
+  Result := Abs(Frac(d))
+
+// -- what is there -----------------------------------------------------------------------
+func IsInLeapYear(d: Double): Bool
+  Result := IsLeapYear(YearOf(d))
+
+func IsPM(d: Double): Bool
+  Result := HourOf(d) >= 12
+
+func IsAM(d: Double): Bool
+  Result := HourOf(d) < 12
+
+func IsValidDate(year, month, day: UInt16): Bool
+  Result := (year >= 1) and (year <= 9999) and (month >= 1) and (month <= 12) and (day >= 1) and (day <= DaysInAMonth(year, month))
+
+func IsValidTime(hour, minute, second, msec: UInt16): Bool
+  if (hour = 24) and (minute = 0) and (second = 0) and (msec = 0) then return True
+  Result := (hour < 24) and (minute < 60) and (second < 60) and (msec < 1000)
+
+func IsValidDateTime(year, month, day, hour, minute, second, msec: UInt16): Bool
+  Result := IsValidDate(year, month, day) and IsValidTime(hour, minute, second, msec)
+
+func IsValidDateDay(year, dayOfYear: UInt16): Bool
+  Result := (year >= 1) and (year <= 9999) and (dayOfYear >= 1) and (dayOfYear <= DaysInAYear(year))
+
+func IsValidDateWeek(year, week, dayOfWeek: UInt16): Bool
+  Result := (year >= 1) and (year <= 9999) and (dayOfWeek >= 1) and (dayOfWeek <= 7) and (week >= 1) and (week <= WeeksInAYear(year))
+
+func IsValidDateMonthWeek(year, month, week, dayOfWeek: UInt16): Bool
+  Result := (year >= 1) and (year <= 9999) and (month >= 1) and (month <= 12) and (week >= 1) and (week <= 5) and (dayOfWeek >= 1) and (dayOfWeek <= 7)
+
+func WeeksInYear(d: Double): UInt16
+  Result := WeeksInAYear(YearOf(d))
+
+// 53 when the year starts or ends on a Thursday
+func WeeksInAYear(year: UInt16): UInt16
+  Result := (if((DayOfTheWeek(StartOfAYear(year)) = 4) or (DayOfTheWeek(EndOfAYear(year)) = 4)) 53 else 52)
+
+func DaysInYear(d: Double): UInt16
+  Result := DaysInAYear(YearOf(d))
+
+func DaysInAYear(year: UInt16): UInt16
+  Result := (if(IsLeapYear(year)) 366 else 365)
+
+func DaysInMonth(d: Double): UInt16
+  Result := DaysInAMonth(YearOf(d), MonthOf(d))
+
+func DaysInAMonth(year, month: UInt16): UInt16
+  switch month of
+    case 2: Result := (if(IsLeapYear(year)) 29 else 28)
+    case 4, 6, 9, 11: Result := 30
+    else
+      Result := 31
+
+func Today(): Double
+  Result := Date()
+
+func Yesterday(): Double
+  Result := Date() - 1
+
+func Tomorrow(): Double
+  Result := Date() + 1
+
+func IsToday(d: Double): Bool
+  Result := IsSameDay(d, Date())
+
+func IsSameDay(d, basis: Double): Bool
+  Result := Trunc(d) = Trunc(basis)
+
+func IsSameMonth(d, basis: Double): Bool
+  Result := (YearOf(d) = YearOf(basis)) and (MonthOf(d) = MonthOf(basis))
+
+func PreviousDayOfWeek(dayOfWeek: UInt16): UInt16
+  if not (dayOfWeek in [1..7]) then raise new EConvertError(Format('%d is not a valid day of the week', [dayOfWeek]))
+  Result := (if(dayOfWeek = 1) 7 else dayOfWeek - 1)
+
+// -- a part of it ---------------------------------------------------------------------------
+func YearOf(d: Double): UInt16
+  var y, m, x: UInt16
+  DecodeDate(d, y, m, x)
+  Result := y
+
+func MonthOf(d: Double): UInt16
+  var y, m, x: UInt16
+  DecodeDate(d, y, m, x)
+  Result := m
+
+func DayOf(d: Double): UInt16
+  var y, m, x: UInt16
+  DecodeDate(d, y, m, x)
+  Result := x
+
+func WeekOf(d: Double): UInt16
+  Result := WeekOfTheYear(d)
+
+func HourOf(d: Double): UInt16
+  Result := HourOfTheDay(d)
+
+func MinuteOf(d: Double): UInt16
+  Result := MinuteOfTheHour(d)
+
+func SecondOf(d: Double): UInt16
+  Result := SecondOfTheMinute(d)
+
+func MilliSecondOf(d: Double): UInt16
+  Result := MilliSecondOfTheSecond(d)
+
+// -- start and end ----------------------------------------------------------------------------
+func _Last(d: Double): Double
+  Result := _FromMs(_Ms(Double(Trunc(d))) + 86399999)
+
+func StartOfTheYear(d: Double): Double
+  Result := EncodeDate(YearOf(d), 1, 1)
+
+func EndOfTheYear(d: Double): Double
+  Result := EndOfAYear(YearOf(d))
+
+func StartOfAYear(year: UInt16): Double
+  Result := EncodeDate(year, 1, 1)
+
+func EndOfAYear(year: UInt16): Double
+  Result := _Last(EncodeDate(year, 12, 31))
+
+func StartOfTheMonth(d: Double): Double
+  Result := EncodeDate(YearOf(d), MonthOf(d), 1)
+
+func EndOfTheMonth(d: Double): Double
+  Result := EndOfAMonth(YearOf(d), MonthOf(d))
+
+func StartOfAMonth(year, month: UInt16): Double
+  Result := EncodeDate(year, month, 1)
+
+func EndOfAMonth(year, month: UInt16): Double
+  Result := _Last(EncodeDate(year, month, DaysInAMonth(year, month)))
+
+func StartOfTheWeek(d: Double): Double
+  Result := Double(Trunc(d) - DayOfTheWeek(d) + 1)
+
+func EndOfTheWeek(d: Double): Double
+  Result := _Last(StartOfTheWeek(d) + 6)
+
+func StartOfAWeek(year, week: UInt16; dayOfWeek: UInt16): Double
+  Result := EncodeDateWeek(year, week, dayOfWeek)
+
+func EndOfAWeek(year, week: UInt16; dayOfWeek: UInt16): Double
+  Result := _Last(EncodeDateWeek(year, week, dayOfWeek))
+
+func StartOfTheDay(d: Double): Double
+  Result := Double(Trunc(d))
+
+func EndOfTheDay(d: Double): Double
+  Result := _Last(d)
+
+func StartOfADay(year, month, day: UInt16): Double
+  Result := EncodeDate(year, month, day)
+
+func StartOfADay(year, dayOfYear: UInt16): Double
+  Result := EncodeDateDay(year, dayOfYear)
+
+func EndOfADay(year, month, day: UInt16): Double
+  Result := _Last(EncodeDate(year, month, day))
+
+func EndOfADay(year, dayOfYear: UInt16): Double
+  Result := _Last(EncodeDateDay(year, dayOfYear))
+
+// -- a part of a larger one: counted from 0, and days, weeks and months from 1 ----------------------
+func MonthOfTheYear(d: Double): UInt16
+  Result := MonthOf(d)
+
+func WeekOfTheYear(d: Double): UInt16
+  var year, week, day: UInt16
+  DecodeDateWeek(d, year, week, day)
+  Result := week
+
+func WeekOfTheYear(d: Double; ref year: UInt16): UInt16
+  var day: UInt16
+  var week: UInt16
+  DecodeDateWeek(d, year, week, day)
+  Result := week
+
+func WeekOfTheMonth(d: Double): UInt16
+  var year, month: UInt16
+  Result := WeekOfTheMonth(d, year, month)
+
+func WeekOfTheMonth(d: Double; ref year, month: UInt16): UInt16
+  var week, day: UInt16
+  DecodeDateMonthWeek(d, year, month, week, day)
+  Result := week
+
+func DayOfTheYear(d: Double): UInt16
+  Result := UInt16(Trunc(d) - Trunc(StartOfTheYear(d)) + 1)
+
+func DayOfTheMonth(d: Double): UInt16
+  Result := DayOf(d)
+
+func DayOfTheWeek(d: Double): UInt16
+  var n := (Trunc(d) - 2) % 7
+  if n < 0 then n += 7
+  Result := UInt16(n + 1)
+
+func _MsOfDay(d: Double): Int64
+  Result := Round(Abs(Frac(d)) * 86400000.0) % 86400000
+
+func HourOfTheYear(d: Double): UInt16
+  Result := UInt16(((DayOfTheYear(d) - 1) * _DAY_MS + _MsOfDay(d)) div 3600000)
+
+func MinuteOfTheYear(d: Double): UInt32
+  Result := UInt32(((DayOfTheYear(d) - 1) * _DAY_MS + _MsOfDay(d)) div 60000)
+
+func SecondOfTheYear(d: Double): UInt32
+  Result := UInt32(((DayOfTheYear(d) - 1) * _DAY_MS + _MsOfDay(d)) div 1000)
+
+func MilliSecondOfTheYear(d: Double): Int64
+  Result := ((DayOfTheYear(d) - 1) * _DAY_MS + _MsOfDay(d))
+
+func HourOfTheMonth(d: Double): UInt16
+  Result := UInt16(((DayOf(d) - 1) * _DAY_MS + _MsOfDay(d)) div 3600000)
+
+func MinuteOfTheMonth(d: Double): UInt16
+  Result := UInt16(((DayOf(d) - 1) * _DAY_MS + _MsOfDay(d)) div 60000)
+
+func SecondOfTheMonth(d: Double): UInt32
+  Result := UInt32(((DayOf(d) - 1) * _DAY_MS + _MsOfDay(d)) div 1000)
+
+func MilliSecondOfTheMonth(d: Double): UInt32
+  Result := UInt32(((DayOf(d) - 1) * _DAY_MS + _MsOfDay(d)))
+
+func HourOfTheWeek(d: Double): UInt16
+  Result := UInt16(((DayOfTheWeek(d) - 1) * _DAY_MS + _MsOfDay(d)) div 3600000)
+
+func MinuteOfTheWeek(d: Double): UInt16
+  Result := UInt16(((DayOfTheWeek(d) - 1) * _DAY_MS + _MsOfDay(d)) div 60000)
+
+func SecondOfTheWeek(d: Double): UInt32
+  Result := UInt32(((DayOfTheWeek(d) - 1) * _DAY_MS + _MsOfDay(d)) div 1000)
+
+func MilliSecondOfTheWeek(d: Double): UInt32
+  Result := UInt32(((DayOfTheWeek(d) - 1) * _DAY_MS + _MsOfDay(d)))
+
+func HourOfTheDay(d: Double): UInt16
+  Result := UInt16(_MsOfDay(d) div 3600000)
+
+func MinuteOfTheDay(d: Double): UInt16
+  Result := UInt16(_MsOfDay(d) div 60000)
+
+func SecondOfTheDay(d: Double): UInt32
+  Result := UInt32(_MsOfDay(d) div 1000)
+
+func MilliSecondOfTheDay(d: Double): UInt32
+  Result := UInt32(_MsOfDay(d))
+
+func MinuteOfTheHour(d: Double): UInt16
+  Result := UInt16(_MsOfDay(d) % 3600000 div 60000)
+
+func SecondOfTheHour(d: Double): UInt16
+  Result := UInt16(_MsOfDay(d) % 3600000 div 1000)
+
+func MilliSecondOfTheHour(d: Double): UInt32
+  Result := UInt32(_MsOfDay(d) % 3600000)
+
+func SecondOfTheMinute(d: Double): UInt16
+  Result := UInt16(_MsOfDay(d) % 60000 div 1000)
+
+func MilliSecondOfTheMinute(d: Double): UInt32
+  Result := UInt32(_MsOfDay(d) % 60000)
+
+func MilliSecondOfTheSecond(d: Double): UInt16
+  Result := UInt16(_MsOfDay(d) % 1000)
+
+// -- how far apart -----------------------------------------------------------------------------------
+func WithinPastYears(now_, then_: Double; count: Int32): Bool
+  Result := YearsBetween(now_, then_) <= count
+
+func WithinPastMonths(now_, then_: Double; count: Int32): Bool
+  Result := MonthsBetween(now_, then_) <= count
+
+func WithinPastWeeks(now_, then_: Double; count: Int32): Bool
+  Result := WeeksBetween(now_, then_) <= count
+
+func WithinPastDays(now_, then_: Double; count: Int32): Bool
+  Result := DaysBetween(now_, then_) <= count
+
+func WithinPastHours(now_, then_: Double; count: Int64): Bool
+  Result := HoursBetween(now_, then_) <= count
+
+func WithinPastMinutes(now_, then_: Double; count: Int64): Bool
+  Result := MinutesBetween(now_, then_) <= count
+
+func WithinPastSeconds(now_, then_: Double; count: Int64): Bool
+  Result := SecondsBetween(now_, then_) <= count
+
+func WithinPastMilliSeconds(now_, then_: Double; count: Int64): Bool
+  Result := MilliSecondsBetween(now_, then_) <= count
+
+func YearsBetween(now_, then_: Double; exact: Bool): Int32
+  if not exact then return Int32(Trunc((Abs(_Diff(now_, then_)) + OneMillisecond / 2) / ApproxDaysPerYear))
+  var y, m, d: UInt16
+  PeriodBetween(now_, then_, y, m, d)
+  Result := y
+
+func MonthsBetween(now_, then_: Double; exact: Bool): Int32
+  if not exact then return Int32(Trunc((Abs(_Diff(now_, then_)) + OneMillisecond / 2) / ApproxDaysPerMonth))
+  var y, m, d: UInt16
+  PeriodBetween(now_, then_, y, m, d)
+  Result := Int32(y) * 12 + m
+
+func WeeksBetween(now_, then_: Double): Int32
+  Result := Int32(_Between(now_, then_, 604800000))
+
+func DaysBetween(now_, then_: Double): Int32
+  Result := Int32(_Between(now_, then_, 86400000))
+
+func HoursBetween(now_, then_: Double): Int64
+  Result := _Between(now_, then_, 3600000)
+
+func MinutesBetween(now_, then_: Double): Int64
+  Result := _Between(now_, then_, 60000)
+
+func SecondsBetween(now_, then_: Double): Int64
+  Result := _Between(now_, then_, 1000)
+
+func MilliSecondsBetween(now_, then_: Double): Int64
+  Result := _Between(now_, then_, 1)
+
+// whole years, then whole months, then days
+func PeriodBetween(now_, then_: Double; ref years, months, days: UInt16)
+  var from_ := now_
+  var to_ := then_
+  if from_ > to_ then
+    from_ := then_
+    to_   := now_
+  var n := (Int32(YearOf(to_)) - YearOf(from_)) * 12 + MonthOf(to_) - MonthOf(from_)
+  if DayOf(to_) < DayOf(from_) then n -= 1
+  years  := UInt16(n div 12)
+  months := UInt16(n % 12)
+  days   := UInt16(Trunc(to_) - Trunc(IncMonth(from_, n)))
+
+func YearSpan(now_, then_: Double): Double
+  Result := Abs(_Diff(now_, then_)) / ApproxDaysPerYear
+
+func MonthSpan(now_, then_: Double): Double
+  Result := Abs(_Diff(now_, then_)) / ApproxDaysPerMonth
+
+func WeekSpan(now_, then_: Double): Double
+  Result := Abs(_Diff(now_, then_)) / 7
+
+func DaySpan(now_, then_: Double): Double
+  Result := Abs(_Diff(now_, then_))
+
+func HourSpan(now_, then_: Double): Double
+  Result := Double(Abs(_Ms(now_) - _Ms(then_))) / 3600000.0
+
+func MinuteSpan(now_, then_: Double): Double
+  Result := Double(Abs(_Ms(now_) - _Ms(then_))) / 60000.0
+
+func SecondSpan(now_, then_: Double): Double
+  Result := Double(Abs(_Ms(now_) - _Ms(then_))) / 1000.0
+
+func MilliSecondSpan(now_, then_: Double): Double
+  Result := Double(Abs(_Ms(now_) - _Ms(then_)))
+
+// -- later and earlier -----------------------------------------------------------------------------------
+func IncYear(d: Double; count: Int32): Double
+  Result := IncMonth(d, count * 12)
+
+func IncWeek(d: Double; count: Int32): Double
+  Result := _FromMs(_Ms(d) + Int64(count) * 604800000)
+
+func IncDay(d: Double; count: Int32): Double
+  Result := _FromMs(_Ms(d) + Int64(count) * 86400000)
+
+func IncHour(d: Double; count: Int64): Double
+  Result := _FromMs(_Ms(d) + count * 3600000)
+
+func IncMinute(d: Double; count: Int64): Double
+  Result := _FromMs(_Ms(d) + count * 60000)
+
+func IncSecond(d: Double; count: Int64): Double
+  Result := _FromMs(_Ms(d) + count * 1000)
+
+func IncMilliSecond(d: Double; count: Int64): Double
+  Result := _FromMs(_Ms(d) + count)
+
+// -- encode and decode --------------------------------------------------------------------------------------
+func EncodeDateTime(year, month, day, hour, minute, second, msec: UInt16): Double
+  if not TryEncodeDateTime(year, month, day, hour, minute, second, msec, Result) then
+    InvalidDateTimeError(year, month, day, hour, minute, second, msec)
+
+func DecodeDateTime(d: Double; ref year, month, day, hour, minute, second, msec: UInt16)
+  DecodeDate(d, year, month, day)
+  DecodeTime(d, hour, minute, second, msec)
+
+func TryEncodeDateTime(year, month, day, hour, minute, second, msec: UInt16; ref d: Double): Bool
+  var time: Double
+  d := 0.0
+  if not (TryEncodeDate(year, month, day, d) and TryEncodeTime(hour, minute, second, msec, time)) then return False
+  d := ComposeDateTime(d, time)
+  Result := True
+
+func EncodeDateWeek(year, week: UInt16; dayOfWeek: UInt16): Double
+  if not TryEncodeDateWeek(year, week, Result, dayOfWeek) then InvalidDateWeekError(year, week, dayOfWeek)
+
+// a week belongs to the year that its Thursday is in
+func DecodeDateWeek(d: Double; ref year, week, dayOfWeek: UInt16)
+  dayOfWeek := DayOfTheWeek(d)
+  var thursday := Double(Trunc(d) + 4 - dayOfWeek)
+  year := YearOf(thursday)
+  week := UInt16((DayOfTheYear(thursday) - 1) div 7 + 1)
+
+func TryEncodeDateWeek(year, week: UInt16; ref d: Double; dayOfWeek: UInt16): Bool
+  if not IsValidDateWeek(year, week, dayOfWeek) then return False
+  // the week with January 4th is the first
+  d := StartOfTheWeek(EncodeDate(year, 1, 4)) + (week - 1) * 7 + dayOfWeek - 1
+  Result := True
+
+func EncodeDateDay(year, dayOfYear: UInt16): Double
+  if not TryEncodeDateDay(year, dayOfYear, Result) then InvalidDateDayError(year, dayOfYear)
+
+func DecodeDateDay(d: Double; ref year, dayOfYear: UInt16)
+  year      := YearOf(d)
+  dayOfYear := DayOfTheYear(d)
+
+func TryEncodeDateDay(year, dayOfYear: UInt16; ref d: Double): Bool
+  if not IsValidDateDay(year, dayOfYear) then return False
+  d := EncodeDate(year, 1, 1) + dayOfYear - 1
+  Result := True
+
+func EncodeDateMonthWeek(year, month, week, dayOfWeek: UInt16): Double
+  if not TryEncodeDateMonthWeek(year, month, week, dayOfWeek, Result) then InvalidDateMonthWeekError(year, month, week, dayOfWeek)
+
+// a week belongs to the month that its Thursday is in
+func DecodeDateMonthWeek(d: Double; ref year, month, week, dayOfWeek: UInt16)
+  dayOfWeek := DayOfTheWeek(d)
+  var thursday := Double(Trunc(d) + 4 - dayOfWeek)
+  year  := YearOf(thursday)
+  month := MonthOf(thursday)
+  week  := UInt16((DayOf(thursday) - 1) div 7 + 1)
+
+func TryEncodeDateMonthWeek(year, month, week, dayOfWeek: UInt16; ref d: Double): Bool
+  if not IsValidDateMonthWeek(year, month, week, dayOfWeek) then return False
+  d := StartOfTheWeek(EncodeDate(year, month, 4)) + (week - 1) * 7 + dayOfWeek - 1
+  Result := True
+
+func TryEncodeTimeInterval(hour, minute, second, msec: UInt16; ref time: Double): Bool
+  Result := (minute < 60) and (second < 60) and (msec < 1000)
+  if Result then time := Double(Int64(hour) * 3600000 + Int64(minute) * 60000 + Int64(second) * 1000 + msec) / 86400000.0
+
+func EncodeTimeInterval(hour, minute, second, msec: UInt16): Double
+  if not TryEncodeTimeInterval(hour, minute, second, msec, Result) then
+    raise new EConvertError(Format('%d:%d:%d.%d is not a valid time specification', [hour, minute, second, msec]))
+
+// -- one field in place of another; 65535 leaves it ----------------------------------------------------------
+func RecodeDateTime(d: Double; year, month, day, hour, minute, second, msec: UInt16): Double
+  if not TryRecodeDateTime(d, year, month, day, hour, minute, second, msec, Result) then
+    InvalidDateTimeError(year, month, day, hour, minute, second, msec, d)
+
+func TryRecodeDateTime(d: Double; year, month, day, hour, minute, second, msec: UInt16; ref res: Double): Bool
+  var y, m, x, h, n, s, z: UInt16
+  DecodeDateTime(d, y, m, x, h, n, s, z)
+  if year != 65535 then y := year
+  if month != 65535 then m := month
+  if day != 65535 then x := day
+  if hour != 65535 then h := hour
+  if minute != 65535 then n := minute
+  if second != 65535 then s := second
+  if msec != 65535 then z := msec
+  Result := TryEncodeDateTime(y, m, x, h, n, s, z, res)
+
+func RecodeYear(d: Double; v: UInt16): Double
+  Result := RecodeDateTime(d, v, 65535, 65535, 65535, 65535, 65535, 65535)
+
+func RecodeMonth(d: Double; v: UInt16): Double
+  Result := RecodeDateTime(d, 65535, v, 65535, 65535, 65535, 65535, 65535)
+
+func RecodeDay(d: Double; v: UInt16): Double
+  Result := RecodeDateTime(d, 65535, 65535, v, 65535, 65535, 65535, 65535)
+
+func RecodeHour(d: Double; v: UInt16): Double
+  Result := RecodeDateTime(d, 65535, 65535, 65535, v, 65535, 65535, 65535)
+
+func RecodeMinute(d: Double; v: UInt16): Double
+  Result := RecodeDateTime(d, 65535, 65535, 65535, 65535, v, 65535, 65535)
+
+func RecodeSecond(d: Double; v: UInt16): Double
+  Result := RecodeDateTime(d, 65535, 65535, 65535, 65535, 65535, v, 65535)
+
+func RecodeMilliSecond(d: Double; v: UInt16): Double
+  Result := RecodeDateTime(d, 65535, 65535, 65535, 65535, 65535, 65535, v)
+
+func RecodeDate(d: Double; year, month, day: UInt16): Double
+  Result := RecodeDateTime(d, year, month, day, 65535, 65535, 65535, 65535)
+
+func RecodeTime(d: Double; hour, minute, second, msec: UInt16): Double
+  Result := RecodeDateTime(d, 65535, 65535, 65535, hour, minute, second, msec)
+
+// -- compare ----------------------------------------------------------------------------------------------------
+func CompareDateTime(a, b: Double): Int32
+  Result := Sign(_Ms(a) - _Ms(b))
+
+func CompareDate(a, b: Double): Int32
+  Result := Sign(Trunc(a) - Trunc(b))
+
+func CompareTime(a, b: Double): Int32
+  Result := Sign(_MsOfDay(a) - _MsOfDay(b))
+
+func SameDateTime(a, b: Double): Bool
+  Result := CompareDateTime(a, b) = 0
+
+func SameDate(a, b: Double): Bool
+  Result := Trunc(a) = Trunc(b)
+
+func SameTime(a, b: Double): Bool
+  Result := CompareTime(a, b) = 0
+
+func _InRange(fromStart, toEnd: Int32; inclusive: Bool): Bool
+  if inclusive then return (fromStart >= 0) and (toEnd >= 0)
+  Result := (fromStart > 0) and (toEnd > 0)
+
+func DateTimeInRange(d, first, last: Double; inclusive: Bool): Bool
+  Result := _InRange(CompareDateTime(d, first), CompareDateTime(last, d), inclusive)
+
+func DateInRange(d, first, last: Double; inclusive: Bool): Bool
+  Result := _InRange(CompareDate(d, first), CompareDate(last, d), inclusive)
+
+func TimeInRange(d, first, last: Double; inclusive: Bool): Bool
+  Result := _InRange(CompareTime(d, first), CompareTime(last, d), inclusive)
+
+// -- the second Tuesday of a month ----------------------------------------------------------------------------------
+func NthDayOfWeek(d: Double): UInt16
+  Result := UInt16((DayOf(d) - 1) div 7 + 1)
+
+func DecodeDayOfWeekInMonth(d: Double; ref year, month, nth, dayOfWeek: UInt16)
+  var day: UInt16
+  DecodeDate(d, year, month, day)
+  nth       := UInt16((day - 1) div 7 + 1)
+  dayOfWeek := DayOfTheWeek(d)
+
+func EncodeDayOfWeekInMonth(year, month, nth, dayOfWeek: UInt16): Double
+  if not TryEncodeDayOfWeekInMonth(year, month, nth, dayOfWeek, Result) then InvalidDayOfWeekInMonthError(year, month, nth, dayOfWeek)
+
+func TryEncodeDayOfWeekInMonth(year, month, nth, dayOfWeek: UInt16; ref d: Double): Bool
+  if not IsValidDate(year, month, 1) or not (nth in [1..5]) or not (dayOfWeek in [1..7]) then return False
+  var first := DayOfTheWeek(EncodeDate(year, month, 1))
+  var day := 1 + (dayOfWeek - first + 7) % 7 + 7 * (nth - 1)
+  if day > DaysInAMonth(year, month) then return False
+  d := EncodeDate(year, month, 1) + day - 1
+  Result := True
+
+// -- errors --------------------------------------------------------------------------------------------------------------
+func InvalidDateTimeError(year, month, day, hour, minute, second, msec: UInt16; base: Double)
+  var y, m, x, h, n, s, z: UInt16
+  DecodeDateTime(base, y, m, x, h, n, s, z)
+  if year != 65535 then y := year
+  if month != 65535 then m := month
+  if day != 65535 then x := day
+  if hour != 65535 then h := hour
+  if minute != 65535 then n := minute
+  if second != 65535 then s := second
+  if msec != 65535 then z := msec
+  raise new EConvertError(Format('Invalid date/timestamp : "%.4d-%.2d-%.2d %.2d:%.2d:%.2d.%.3d"', [y, m, x, h, n, s, z]))
+
+func InvalidDateWeekError(year, week, dayOfWeek: UInt16)
+  raise new EConvertError(Format('%d %d %d is not a valid dateweek', [year, week, dayOfWeek]))
+
+func InvalidDateDayError(year, dayOfYear: UInt16)
+  raise new EConvertError(Format('Year %d does not have a day number %d', [year, dayOfYear]))
+
+func InvalidDateMonthWeekError(year, month, week, dayOfWeek: UInt16)
+  raise new EConvertError(Format('Year %d, month %d, Week %d and day %d is not a valid date.', [year, month, week, dayOfWeek]))
+
+func InvalidDayOfWeekInMonthError(year, month, nth, dayOfWeek: UInt16)
+  raise new EConvertError(Format('Year %d Month %d NDow %d DOW %d is not a valid date', [year, month, nth, dayOfWeek]))
+
+// -- other calendars and clocks ----------------------------------------------------------------------------------------------
+// Julian day 2415018.5 is 1899-12-30
+func DateTimeToJulianDate(d: Double): Double
+  Result := Double(Trunc(d)) + Frac(d) + 2415018.5
+
+func JulianDateToDateTime(julian: Double): Double
+  if not TryJulianDateToDateTime(julian, Result) then raise new EConvertError(Format('%f Julian cannot be represented as a DateTime', [julian]))
+
+func TryJulianDateToDateTime(julian: Double; ref d: Double): Bool
+  d := julian - 2415018.5
+  Result := (d >= -693593) and (d < 2958466)
+
+func DateTimeToModifiedJulianDate(d: Double): Double
+  Result := DateTimeToJulianDate(d) - 2400000.5
+
+func ModifiedJulianDateToDateTime(julian: Double): Double
+  Result := JulianDateToDateTime(julian + 2400000.5)
+
+func TryModifiedJulianDateToDateTime(julian: Double; ref d: Double): Bool
+  Result := TryJulianDateToDateTime(julian + 2400000.5, d)
+
+func DateTimeToUnix(d: Double; inputIsUTC: Bool): Int64
+  if not inputIsUTC then d := IncMinute(d, GetLocalTimeOffset())
+  var ms := _Ms(d) - 25569 * _DAY_MS
+  Result := (ms - (ms % 1000 + 1000) % 1000) div 1000
+
+func UnixToDateTime(v: Int64; returnUTC: Bool): Double
+  Result := _FromMs(25569 * _DAY_MS + v * 1000)
+  if not returnUTC then Result := IncMinute(Result, -GetLocalTimeOffset())
+
+// the clock of old Macs starts in 1904
+func UnixTimeStampToMac(v: Int64): Int64
+  Result := v + 24107 * 86400
+
+func MacTimeStampToUnix(v: Int64): Int64
+  Result := v - 24107 * 86400
+
+func DateTimeToMac(d: Double): Int64
+  Result := UnixTimeStampToMac(DateTimeToUnix(d))
+
+func MacToDateTime(v: Int64): Double
+  Result := UnixToDateTime(MacTimeStampToUnix(v))
+
+// bits: 7 of the year from 1980, 4 month, 5 day, 5 hour, 6 minute, 5 of seconds div 2
+func DateTimeToDosDateTime(d: Double): Int32
+  var y, m, x, h, n, s, z: UInt16
+  DecodeDateTime(d, y, m, x, h, n, s, z)
+  var day := ((Int64(y) - 1980) * 16 + m) * 32 + x
+  Result := Int32(day * 65536 + (Int64(h) * 64 + n) * 32 + s div 2)
+
+func DosDateTimeToDateTime(v: Int32): Double
+  var n := Int64(UInt32(v))
+  Result := EncodeDateTime(UInt16(n div 33554432 + 1980), UInt16(n div 2097152 % 16), UInt16(n div 65536 % 32),
+    UInt16(n div 2048 % 32), UInt16(n div 32 % 64), UInt16(n % 32 * 2), 0)
+
+// offsets are in minutes, east of UTC is positive
+func UniversalTimeToLocal(ut: Double): Double
+  Result := UniversalTimeToLocal(ut, -GetLocalTimeOffset())
+
+func UniversalTimeToLocal(ut: Double; offset: Int32): Double
+  Result := IncMinute(ut, offset)
+
+func LocalTimeToUniversal(lt: Double): Double
+  Result := LocalTimeToUniversal(lt, -GetLocalTimeOffset())
+
+func LocalTimeToUniversal(lt: Double; offset: Int32): Double
+  Result := IncMinute(lt, -offset)
+
+// -- ISO 8601: 2024-02-29T12:30:05.123+01:00 --------------------------------------------------------------------------------------
+// the text's digits at the places of the pattern's letter; -1 if one is no digit
+func _Digits(s, pattern: String; c: Char): Int32
+  Result := 0
+  for (var i := 0; i <= pattern.Len()-1; i += 1) do
+    if pattern[i] = c then
+      if not (s[i] in ['0'..'9']) then return -1
+      Result := Result * 10 + Int32(Ord(s[i])) - 48
+
+func TryISOStrToDate(s: String; ref d: Double): Bool
+  d := 0.0
+  var pattern := (if(s.Len() = 8) 'yyyymmdd' else 'yyyy-mm-dd')
+  if s.Len() != pattern.Len() then return False
+  var y := _Digits(s, pattern, 'y')
+  var m := _Digits(s, pattern, 'm')
+  var x := _Digits(s, pattern, 'd')
+  if (y < 0) or (m < 0) or (x < 0) then return False
+  Result := TryEncodeDate(UInt16(y), UInt16(m), UInt16(x), d)
+
+func TryISOStrToTime(s: String; ref time: Double): Bool
+  time := 0.0
+  // a time zone at the end is read, but not used
+  for (var i := 1; i <= s.Len()-1; i += 1) do
+    if s[i] in ['Z', '+', '-'] then
+      var offset: Int32
+      if not TryISOTZStrToTZOffset(s.Slice(i), offset) then return False
+      s := s.Slice(0, i)
+      break
+  for var pattern in ['hh', 'hhnn', 'hh:nn', 'hhnnss', 'hh:nn:ss', 'hhnnss.zzz', 'hh:nn:ss.zzz'] do
+    if s.Len() = pattern.Len() then
+      for (var i := 0; i <= s.Len()-1; i += 1) do
+        if (pattern[i] in [':', '.']) and (s[i] != pattern[i]) then return False
+      var h := _Digits(s, pattern, 'h')
+      var n := _Digits(s, pattern, 'n')
+      var x := _Digits(s, pattern, 's')
+      var z := _Digits(s, pattern, 'z')
+      if (h < 0) or (n < 0) or (x < 0) or (z < 0) then return False
+      return TryEncodeTime(UInt16(h), UInt16(n), UInt16(x), UInt16(z), time)
+  Result := False
+
+func TryISOStrToDateTime(s: String; ref d: Double): Bool
+  d := 0.0
+  for var i in [10, 8] do
+    if (s.Len() > i + 1) and (s[i] in [' ', 'T']) then
+      var day: Double
+      var time: Double
+      if not (TryISOStrToDate(s.Slice(0, i), day) and TryISOStrToTime(s.Slice(i + 1), time)) then return False
+      d := ComposeDateTime(day, time)
+      return True
+  Result := False
+
+// minutes to add for UTC: -60 for +01:00
+func TryISOTZStrToTZOffset(tz: String; ref offset: Int32): Bool
+  offset := 0
+  if (tz = '') or (tz = 'Z') then return True
+  if not (tz[0] in ['+', '-']) then return False
+  for var pattern in ['+hh', '+hhnn', '+hh:nn'] do
+    if tz.Len() = pattern.Len() then
+      var h := _Digits(tz, pattern, 'h')
+      var n := _Digits(tz, pattern, 'n')
+      if (h < 0) or (n < 0) then return False
+      offset := h * 60 + n
+      if tz[0] = '+' then offset := -offset
+      return True
+  Result := False
+
+func DateToISO8601(d: Double; inputIsUTC: Bool): String
+  Result := FormatDateTime('yyyy"-"mm"-"dd"T"hh":"nn":"ss"."zzz', d)
+  var offset := GetLocalTimeOffset()
+  if inputIsUTC or (offset = 0) then return Result + 'Z'
+  Result += (if(offset > 0) '-' else '+')
+  Result += Format('%.2d:%.2d', [Abs(offset) div 60, Abs(offset) % 60])
+
+func TryISO8601ToDate(s: String; ref d: Double; returnUTC: Bool): Bool
+  d := 0.0
+  if not TryISOStrToDateTime(s, d) then return False
+  // the zone starts after the time's first letters
+  for (var i := 11; i <= s.Len()-1; i += 1) do
+    if s[i] in ['Z', '+', '-'] then
+      var offset: Int32
+      TryISOTZStrToTZOffset(s.Slice(i), offset)
+      d := IncMinute(d, offset)
+      break
+  if not returnUTC then d := IncMinute(d, -GetLocalTimeOffset())
+  Result := True
+
+func ISO8601ToDate(s: String; returnUTC: Bool): Double
+  if not TryISO8601ToDate(s, Result, returnUTC) then raise new EConvertError(Format('Invalid date/timestamp : "%s"', [s]))
+
+func ISO8601ToDateDef(s: String; returnUTC: Bool; def: Double): Double
+  if not TryISO8601ToDate(s, Result, returnUTC) then Result := def
+
+func ISO8601ToDateDef(s: String; def: Double; returnUTC: Bool): Double
+  if not TryISO8601ToDate(s, Result, returnUTC) then Result := def
+
+// -- text to a date by a pattern, the inverse of FormatDateTime ------------------------------------------------------------------------
+type
+  _TScan = record
+    S: String
+    Idx: Int
+    Year: Int32
+    Month: Int32
+    Day: Int32
+    Ms: Int64
+
+func _ScanError(text: String)
+  raise new EConvertError(text)
+
+func _TScan.Number(most: Int; c: Char): Int32
+  Result := 0
+  var start := self.Idx
+  while (self.Idx < self.S.Len()) and (self.Idx - start < most) and (self.S[self.Idx] in ['0'..'9']) do
+    Result := Result * 10 + Int32(Ord(self.S[self.Idx])) - 48
+    self.Idx += 1
+  if self.Idx = start then _ScanError(Format('Pattern mismatch char "%s" at position %d.', [LowerCase(c), start + 1]))
+
+// which of the names is next, from 1
+func _TScan.Name(names: array of String; patternAt: Int): Int32
+  var rest := self.S.Slice(self.Idx)
+  for (var i := 0; i <= names.Len()-1; i += 1) do
+    if (names[i] != '') and AnsiSameText(rest.Slice(0, Min(names[i].Len(), rest.Len())), names[i]) then
+      self.Idx += names[i].Len()
+      return Int32(i) + 1
+  _ScanError(Format("Can't match any allowed value at pattern position %d, string position %d.", [patternAt + 1, self.Idx + 1]))
+  Result := 0
+
+func _TScan.Same(c: Char; patternAt: Int)
+  if (self.Idx >= self.S.Len()) or (self.S[self.Idx] != c) then
+    var got := (if(self.Idx < self.S.Len()) self.S.Slice(self.Idx, self.Idx + 1) else '')
+    _ScanError(Format('Mismatch char "%s" <> "%s" at pattern position %d, string position %d.', [got, c, patternAt + 1, self.Idx + 1]))
+  self.Idx += 1
+
+func _TScan.Scan(pattern: String; fmt: TFormatSettings; offset: Int)
+  var i := 0
+  var quote := #0
+  var last := ' '
+  while (i < pattern.Len()) and (self.Idx < self.S.Len()) do
+    var c := UpCase(pattern[i])
+    if quote != #0 then
+      if c = quote then
+        quote := #0
+      else
+        self.Same(pattern[i], offset + i)
+      i += 1
+      continue
+
+    var n := 1
+    while (i + n < pattern.Len()) and (UpCase(pattern[i+n]) = c) do n += 1
+    if not (c in ['D', 'Y', 'M', 'T', 'H', 'N', 'S', 'Z']) then n := 1
+    if (c = 'M') and (last = 'H') then c := 'N'
+    switch c of
+      case 'H': self.Ms += Int64(self.Number(2, c)) * 3600000
+      case 'N': self.Ms += Int64(self.Number(2, c)) * 60000
+      case 'S': self.Ms += Int64(self.Number(2, c)) * 1000
+      case 'Z': self.Ms += self.Number(3, c)
+      case 'Y':
+        if n > 2 then
+          self.Year := self.Number(n, c)
+        else
+          self.Year := self.Number(2, c)
+          var pivot := Int32(YearOf(Now())) - fmt.TwoDigitYearCenturyWindow
+          self.Year += pivot div 100 * 100
+          if (fmt.TwoDigitYearCenturyWindow > 0) and (self.Year < pivot) then self.Year += 100
+      case 'M':
+        switch n of
+          case 1, 2: self.Month := self.Number(2, c)
+          case 3: self.Month := self.Name(_Names(fmt.ShortMonthNames), offset + i)
+          case 4: self.Month := self.Name(_Names(fmt.LongMonthNames), offset + i)
+      case 'D':
+        switch n of
+          case 1, 2: self.Day := self.Number(2, c)
+          case 3: self.Day := self.Name(_Names(fmt.ShortDayNames), offset + i)
+          case 4: self.Day := self.Name(_Names(fmt.LongDayNames), offset + i)
+          case 5: self.Scan(fmt.ShortDateFormat, fmt, offset + i)
+          case 6: self.Scan(fmt.LongDateFormat, fmt, offset + i)
+      case 'T': self.Scan((if(n = 1) fmt.ShortTimeFormat else fmt.LongTimeFormat), fmt, offset + i)
+      case 'C':
+        self.Scan(fmt.ShortDateFormat, fmt, offset + i)
+        self.Scan(fmt.LongTimeFormat, fmt, offset + i)
+      case 'A':
+        var rest := UpperCase(pattern.Slice(i))
+        if rest.StartsWith('AM/PM') then
+          n := 5
+          if self.Name(['AM', 'PM'], offset + i) = 2 then self.Ms += 43200000
+        elif rest.StartsWith('A/P') then
+          n := 3
+          if self.Name(['A', 'P'], offset + i) = 2 then self.Ms += 43200000
+        elif rest.StartsWith('AMPM') then
+          n := 4
+          if self.Name([fmt.TimeAMString, fmt.TimePMString], offset + i) = 2 then self.Ms += 43200000
+        else
+          self.Same(pattern[i], offset + i)
+      case '/': self.Same(fmt.DateSeparator, offset + i)
+      case ':':
+        self.Same(fmt.TimeSeparator, offset + i)
+        c := last // hh:mm
+      case #39, '"': quote := c
+      case '?': self.Idx += 1
+      case #9:
+        while (self.Idx < self.S.Len()) and (self.S[self.Idx] in [' ', #13, #10]) do self.Idx += 1
+      else
+        self.Same(pattern[i], offset + i)
+    last := c
+    i += n
+  // white space at the end can be left out
+  if (i < pattern.Len()) and not (pattern[pattern.Len()-1] in [#9, '"']) then
+    _ScanError(Format("Couldn't match entire pattern string. Input too short at pattern position %d.", [offset + i + 1]))
+
+func _Names<T>(names: T): array of String
+  for var name in names do Result.Append(name)
+
+func ScanDateTime(pattern, s: String; fmt: TFormatSettings; startPos: Int32): Double
+  var scan: _TScan
+  scan.S  := s
+  scan.Idx := startPos - 1
+  scan.Scan(pattern, fmt, 0)
+  Result := Double(scan.Ms) / 86400000.0
+  if (scan.Year > 0) and (scan.Month > 0) and (scan.Day > 0) then
+    Result += EncodeDate(UInt16(scan.Year), UInt16(scan.Month), UInt16(scan.Day))
+
+func ScanDateTime(pattern, s: String; startPos: Int32): Double
+  Result := ScanDateTime(pattern, s, DefaultFormatSettings, startPos)

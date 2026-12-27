@@ -1,0 +1,96 @@
+(*
+  FPC's SyncObjs, in Express: locks and events as objects.
+*)
+unit SyncObjs
+
+interface
+{$scopedenums off}
+{$hints off}
+uses SysUtils
+
+type
+  TWaitResult = enum(wrSignaled, wrTimeout, wrAbandoned, wrError)
+  PSecurityAttributes = Pointer
+  TEventHandle        = Pointer
+
+type ESyncObjectException    = class(Exception)
+type ELockException          = class(ESyncObjectException)
+type ELockRecursionException = class(ESyncObjectException)
+
+type _TLock = system::TCriticalSection
+
+type TSynchroObject = class
+  @virtual
+  func Acquire()
+    pass
+  @virtual
+  func Release()
+    pass
+
+type TCriticalSection = class(TSynchroObject)
+  var FLock: _TLock
+  constructor Create()
+    self.FLock := self.FLock.Create()
+  func Free()
+    self.FLock.Destroy()
+  @override
+  func Acquire()
+    self.FLock.Lock()
+  @override
+  func Release()
+    self.FLock.Unlock()
+  func Enter()
+    self.Acquire()
+  func Leave()
+    self.Release()
+  func TryEnter(): Bool
+    Result := self.FLock.TryLock()
+
+type THandleObject = class(TSynchroObject)
+  var FLastError: Int32
+  property LastError(): Int32
+    Result := self.FLastError
+
+type TEventObject = class(THandleObject)
+  var FLock: _TLock
+  var FSet: Bool
+  var FManualReset: Bool
+  constructor Create(attributes: Pointer; manualReset, initialState: Bool; name: String)
+    self.Init(manualReset, initialState)
+  constructor Create(manualReset: Bool = True; initialState: Bool = False)
+    self.Init(manualReset, initialState)
+  func Init(manualReset, initialState: Bool)
+    self.FLock := self.FLock.Create()
+    self.FManualReset := manualReset
+    self.FSet         := initialState
+  func Free()
+    self.FLock.Destroy()
+  func SetEvent()
+    self.FLock.Lock()
+    self.FSet := True
+    self.FLock.Unlock()
+  func ResetEvent()
+    self.FLock.Lock()
+    self.FSet := False
+    self.FLock.Unlock()
+  // one that is not reset by hand lets a single waiter through
+  func Taken(): Bool
+    self.FLock.Lock()
+    Result := self.FSet
+    if Result and not self.FManualReset then self.FSet := False
+    self.FLock.Unlock()
+  func WaitFor(timeout: UInt32 = 4294967295): TWaitResult
+    var start := GetTickCount64()
+    while not self.Taken() do
+      if (timeout != INFINITE) and (GetTickCount64() - start >= UInt64(timeout)) then return wrTimeout
+      Sleep(1)
+    Result := wrSignaled
+  property ManualReset(): Bool
+    Result := self.FManualReset
+type TEvent       = TEventObject
+type TSimpleEvent = class(TEventObject)
+const INFINITE: UInt32 := 4294967295
+
+
+
+implementation

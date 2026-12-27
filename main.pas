@@ -15,6 +15,7 @@ uses
   xpr.Types,
   xpr.Express,
   xpr.nativebench,
+  xpr.PascalTokenizer,
   xpr.Bytecode
   {$IFDEF WINDOWS}
   ,Windows  // UTF-8
@@ -73,7 +74,6 @@ begin
 
   // these are added here for now to test selfhosting readyness
   Script.Context.LibrarySearchPaths.Add('compiler/');
-  Script.Context.LibrarySearchPaths.Add('tests/selfhost/rtl');
   Script.Context.LibrarySearchPaths.Add('compiler/includes');
   Script.Context.LibrarySearchPaths.Add('compiler/imports');
   Script.Context.LibrarySearchPaths.Add('compiler/ffi');
@@ -222,6 +222,7 @@ begin
   WriteLn('  -u <dir>, -u<dir>, -Fu<dir>, --unit-path=<dir>');
   WriteLn('             also look for imported units / `uses` units in <dir>;');
   WriteLn('             repeat it, or give several separated by ''', PathSeparator, '''');
+  WriteLn('  -d<name>   define <name> for {$IFDEF} in Pascal source (-dFPC for source written for FPC)');
   WriteLn('  --unit-cache=<dir>');
   WriteLn('             keep imported units compiled in <dir>, and read them from there');
   WriteLn('             for as long as their source stays the same');
@@ -264,6 +265,11 @@ begin
       AddSearchPathList(Copy(Arg, 4, MaxInt))
     else if Arg.StartsWith('-u') then
       AddSearchPathList(Copy(Arg, 3, MaxInt))
+    else if Arg.StartsWith('-d') and (Length(Arg) > 2) then
+    begin
+      SetLength(PascalDefines, Length(PascalDefines) + 1);
+      PascalDefines[High(PascalDefines)] := Copy(Arg, 3, MaxInt);
+    end
     else if Arg = '-p' then
       PascalMode := True
     else if (Arg = '-h') or (Arg = '--help') then

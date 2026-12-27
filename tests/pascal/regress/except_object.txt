@@ -1,0 +1,9 @@
+none
+log a
+EConvertError
+a
+none
+True
+log b
+fin
+other

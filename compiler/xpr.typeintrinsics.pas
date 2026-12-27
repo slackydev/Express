@@ -1159,7 +1159,7 @@ begin
     begin
       RecType := SelfType as XType_Record;
       for i := 0 to RecType.FieldTypes.High do
-        if RecType.FieldTypes.Data[i].IsManagedType(FContext) then
+        if RecType.FieldTypes.Data[i].IsManagedType(FContext) and not RecType.IsOverlaid(i) then
           Body.List += MethodCall(
             XTree_Field.Create(SelfId(), Id(RecType.FieldNames.Data[i]), FContext, FDocPos),
             'Collect', []);

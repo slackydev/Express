@@ -62,6 +62,13 @@ type
     function Compile(Dest: TXprVar; Flags: TCompilerFlags=[]): TXprVar; override;
   end;
 
+  (* TypeInfo(T): what there is to know of a type at runtime (a PTypeInfo) *)
+  XTree_TypeInfo = class(XTree_Invoke)
+    function TheCall(): XTree_Invoke;
+    function ResType(): XType; override;
+    function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+  end;
+
   XTree_ThreadSpawn = class(XTree_Invoke)
     function ResType(): XType; override;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
@@ -346,6 +353,113 @@ begin
 end;
 
 
+// TypeInfo(T) is a call of __typeinfo (system/pascal.xpr), which makes the
+// record of a type once and finds it again after that
+function XTree_TypeInfo.TheCall(): XTree_Invoke;
+var
+  T: XType;
+  Kind, Names, Name: string;
+  Lo, Hi: Int64;
+  i: Int32;
+  Item: XTree_Node;
+
+  function Num(Value: Int64): XTree_Node;
+  begin
+    Result := XTree_Int.Create(IntToStr(Value), FContext, FDocPos);
+  end;
+
+begin
+  if Length(Args) <> 1 then
+    ctx.RaiseException('TypeInfo expects exactly one type', FDocPos);
+  T := Args[0].ResType();
+  Name := '';
+  if (Args[0] is XTree_Identifier) and (ctx.GetType(XTree_Identifier(Args[0]).Name) <> nil) then
+  begin
+    Name := XTree_Identifier(Args[0]).Name;
+    T := ctx.GetType(Name);
+  end;
+  if T = nil then ctx.RaiseException('TypeInfo expects a type', FDocPos);
+
+  Lo := 0; Hi := 0; Names := '';
+  Item := XTree_Pointer.Create('nil', FContext, FDocPos);
+  if T is XType_Enum then
+  begin
+    Kind := 'tkEnumeration';
+    for i := 0 to High(XType_Enum(T).MemberNames) do
+    begin
+      if i > 0 then Names += ',';
+      Names += XType_Enum(T).MemberNames[i] + '=' + IntToStr(XType_Enum(T).MemberValues[i]);
+      if (i = 0) or (XType_Enum(T).MemberValues[i] < Lo) then Lo := XType_Enum(T).MemberValues[i];
+      if (i = 0) or (XType_Enum(T).MemberValues[i] > Hi) then Hi := XType_Enum(T).MemberValues[i];
+    end;
+  end
+  else if T is XType_Set then
+  begin
+    Kind := 'tkSet';
+    Lo := XType_Set(T).Lo;
+    Hi := XType_Set(T).Hi;
+    if XType_Set(T).ElemType <> nil then
+    begin
+      Item.Free;
+      Item := XTree_TypeInfo.Create(nil, [XTree_VarStub.Create(TXprVar.Create(XType_Set(T).ElemType), FContext, FDocPos)], FContext, FDocPos);
+    end;
+  end
+  else if T is XType_ClassRef then Kind := 'tkClassRef'
+  else if T is XType_Class then
+  begin
+    Kind := 'tkClass';
+    if XType_Class(T).IsInterface then Kind := 'tkInterface';
+  end
+  else if T is XType_Lambda then Kind := 'tkMethod'
+  else if T is XType_StaticArray then
+  begin
+    Kind := 'tkArray';
+    Lo := XType_StaticArray(T).Lo;
+    Hi := XType_StaticArray(T).Hi;
+  end
+  else
+    case T.BaseType of
+      xtBool:                     begin Kind := 'tkBool'; Hi := 1; end;
+      xtAnsiChar:                 begin Kind := 'tkChar'; Hi := 255; end;
+      xtUnicodeChar:              begin Kind := 'tkWChar'; Hi := 65535; end;
+      xtInt8..xtInt32:            begin Kind := 'tkInteger'; Hi := (Int64(1) shl (T.Size() * 8 - 1)) - 1; Lo := -Hi - 1; end;
+      xtUInt8..xtUInt32:          begin Kind := 'tkInteger'; Hi := (Int64(1) shl (T.Size() * 8)) - 1; end;
+      xtInt64:                    begin Kind := 'tkInt64'; Lo := Low(Int64); Hi := High(Int64); end;
+      xtUInt64:                   begin Kind := 'tkQWord'; Hi := High(Int64); end;
+      xtSingle, xtDouble:         Kind := 'tkFloat';
+      xtAnsiString:               Kind := 'tkAString';
+      xtUnicodeString:            Kind := 'tkUString';
+      xtPointer:                  Kind := 'tkPointer';
+      xtRecord:                   if XprCase(T.Name) = 'variant' then Kind := 'tkVariant' else Kind := 'tkRecord';
+      xtArray:                    Kind := 'tkDynArray';
+      xtMethod, xtExternalMethod: Kind := 'tkProcVar';
+    else
+      Kind := 'tkUnknown';
+    end;
+
+  if Name = '' then Name := T.DeclAs;
+  if Name = '' then Name := T.Name;
+  if Name = '' then Name := T.ToString();
+  Result := XTree_Invoke.Create(XTree_Identifier.Create('__typeinfo', FContext, FDocPos),
+    [XTree_String.Create(Kind, FContext, FDocPos), XTree_String.Create(Name, FContext, FDocPos), Num(T.Size()),
+     Num(Lo), Num(Hi), XTree_String.Create(Names, FContext, FDocPos), Item], FContext, FDocPos);
+end;
+
+function XTree_TypeInfo.ResType(): XType;
+begin
+  if FResType = nil then
+  begin
+    FResType := ctx.GetType('PTypeInfo');
+    if FResType = nil then ctx.RaiseException('TypeInfo is not available here: it is in system/pascal.xpr', FDocPos);
+  end;
+  Result := inherited;
+end;
+
+function XTree_TypeInfo.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+begin
+  Result := TheCall().Compile(Dest, Flags);
+end;
+
 function XTree_ThreadSpawn.ResType(): XType;
 begin
   Result := ctx.GetType(xtInt64); // returns thread handle
@@ -533,6 +647,7 @@ end;
 initialization
   MagicMethods := TGenericMethods.Create(@HashStr);
   MagicMethods['sizeof']   := XTree_Node(XTree_SizeOf.Create(nil,[],nil,NoDocPos));
+  MagicMethods['typeinfo'] := XTree_Node(XTree_TypeInfo.Create(nil,[],nil,NoDocPos));
   MagicMethods['addr']     := XTree_Node(XTree_Addr.Create(nil,[],nil,NoDocPos));
   MagicMethods['default']  := XTree_Node(XTree_Default.Create(nil,[],nil,NoDocPos));
   MagicMethods['threadspawn'] := XTree_Node(XTree_ThreadSpawn.Create(nil, [], nil, NoDocPos));
@@ -542,6 +657,7 @@ initialization
 
 finalization
   MagicMethods['sizeof'].FContext := nil;
+  MagicMethods['typeinfo'].FContext := nil;
   MagicMethods['addr'].FContext := nil;
   MagicMethods['default'].FContext := nil;
   MagicMethods['threadspawn'].FContext := nil;
@@ -549,6 +665,7 @@ finalization
   MagicMethods['assert'].FContext := nil;
 
   MagicMethods['sizeof'].Free();
+  MagicMethods['typeinfo'].Free();
   MagicMethods['addr'].Free();
   MagicMethods['default'].Free();
   MagicMethods['threadspawn'].Free();

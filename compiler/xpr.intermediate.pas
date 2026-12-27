@@ -39,6 +39,7 @@ type
     icNEW,
     icRELEASE,
     icDYNCAST,
+    icCLASSREF,
     icIS,
     // Function frame allocation
     icNEWFRAME,

@@ -1,0 +1,225 @@
+(*
+  FPC's TypInfo, in Express: what TypeInfo(T) gives, the names of enums and the
+  text of sets.
+
+  A class has no table of its published properties here, so none is ever found:
+  GetPropInfo gives nil and IsPublishedProp False, and to read or write one by
+  its name is an EPropertyError.
+*)
+unit TypInfo
+
+interface
+{$scopedenums off}
+{$hints off}
+uses SysUtils, Variants
+
+type
+  TTypeKinds = set of TTypeKind
+  PTypeData  = PTypeInfo
+  TTypeData  = TTypeInfo
+  PPTypeInfo = ^PTypeInfo
+  TOrdType   = enum(otSByte, otUByte, otSWord, otUWord, otSLong, otULong, otSQWord, otUQWord)
+  TFloatType = enum(ftSingle, ftDouble, ftExtended, ftComp, ftCurr)
+  TPropInfo  = record
+    PropType: PTypeInfo
+    Name: String
+    Index: Int32
+    Default: Int32
+    NameIndex: Int32
+  PPropInfo  = ^TPropInfo
+  TPropList  = array [0..65535] of PPropInfo
+  PPropList  = ^TPropList
+
+type EPropertyError = class(Exception)
+type EPropertyConvertError = class(Exception)
+const tkString: TTypeKind := tkSString
+const tkProcedure: TTypeKind := tkProcVar
+const tkAny: TTypeKinds := [tkUnknown..tkPointer]
+const tkMethods: TTypeKinds := [tkMethod]
+const tkProperties: TTypeKinds := tkAny - tkMethods - [tkUnknown]
+const BooleanIdents: array of String := ['False', 'True']
+const DotSep: String := '.'
+
+// -- what a type is ---------------------------------------------------------
+func GetTypeData(info: PTypeInfo): PTypeData
+property TTypeInfo.OrdType(): TOrdType
+property TTypeInfo.FloatType(): TFloatType
+property TTypeInfo.BaseType(): PTypeInfo
+
+// -- enums ----------------------------------------------------------------------
+func GetEnumName(info: PTypeInfo; value: Int): String
+func GetEnumValue(info: PTypeInfo; name: String): Int32
+func GetEnumNameCount(info: PTypeInfo): Int
+
+// -- sets ---------------------------------------------------------------------------
+func SetToString(info: PTypeInfo; value: Pointer; brackets: Bool): String
+func SetToString(info: PTypeInfo; value: Int32; brackets: Bool = False): String
+func StringToSet(info: PTypeInfo; text: String): Int32
+func StringToSet(info: PTypeInfo; text: String; value: Pointer)
+
+// -- published properties: there are none --------------------------------------------------
+func GetPropInfo(info: PTypeInfo; name: String): PPropInfo
+func GetPropInfo(info: PTypeInfo; name: String; kinds: TTypeKinds): PPropInfo
+func GetPropInfo(instance: TObject; name: String): PPropInfo
+func GetPropInfo(instance: TObject; name: String; kinds: TTypeKinds): PPropInfo
+func FindPropInfo(instance: TObject; name: String): PPropInfo
+func IsPublishedProp(instance: TObject; name: String): Bool
+func PropIsType(instance: TObject; name: String; kind: TTypeKind): Bool
+func PropType(instance: TObject; name: String): TTypeKind
+func GetPropList(info: PTypeInfo; kinds: TTypeKinds; list: PPropList; sorted: Bool = True): Int32
+func GetPropList(info: PTypeInfo; ref list: PPropList): Int
+func GetPropList(instance: TObject; ref list: PPropList): Int
+func GetOrdProp(instance: TObject; name: String): Int64
+func SetOrdProp(instance: TObject; name: String; value: Int64)
+func GetStrProp(instance: TObject; name: String): String
+func SetStrProp(instance: TObject; name, value: String)
+func GetEnumProp(instance: TObject; name: String): String
+func SetEnumProp(instance: TObject; name, value: String)
+func GetFloatProp(instance: TObject; name: String): Double
+func SetFloatProp(instance: TObject; name: String; value: Double)
+func GetObjectProp(instance: TObject; name: String): TObject
+func SetObjectProp(instance: TObject; name: String; value: TObject)
+
+implementation
+
+// -- what a type is ---------------------------------------------------------
+func GetTypeData(info: PTypeInfo): PTypeData
+  Result := info
+
+property TTypeInfo.OrdType(): TOrdType
+  var k := (if(self.Size = 8) 6 else (if(self.Size = 4) 4 else (if(self.Size = 2) 2 else 0)))
+  Result := TOrdType(k + (if(self.MinValue < 0) 0 else 1))
+
+property TTypeInfo.FloatType(): TFloatType
+  Result := (if(self.Size = 4) ftSingle else ftDouble)
+
+property TTypeInfo.BaseType(): PTypeInfo
+  Result := PTypeInfo(Addr(self))
+
+// -- enums ----------------------------------------------------------------------
+// (Boolean and the integer types have names as well: True, 12)
+func GetEnumName(info: PTypeInfo; value: Int): String
+  Result := ''
+  if info = nil then return ''
+  if info^.Kind = tkBool then return (if(value = 0) 'False' else 'True')
+  if info^.Kind = tkInteger then return IntToStr(value)
+  for (var i := 0; i <= info^.Values.Len()-1; i += 1) do
+    if info^.Values[i] = value then return info^.Names[i]
+
+// the value of a name in any case, or -1
+func GetEnumValue(info: PTypeInfo; name: String): Int32
+  Result := -1
+  if (info = nil) or (name = '') then return -1
+  if info^.Kind = tkBool then
+    if SameText(name, 'False') then return 0
+    if SameText(name, 'True') then return 1
+    return -1
+  if info^.Kind = tkInteger then return Int32(StrToIntDef(name, -1))
+  for (var i := 0; i <= info^.Names.Len()-1; i += 1) do
+    if SameText(info^.Names[i], name) then return Int32(info^.Values[i])
+
+func GetEnumNameCount(info: PTypeInfo): Int
+  if info = nil then return 0
+  Result := (if(info^.Kind = tkBool) 2 else info^.Names.Len())
+
+// -- sets ---------------------------------------------------------------------------
+func SetToString(info: PTypeInfo; value: Pointer; brackets: Bool): String
+  Result := ''
+  var item := PTypeInfo((if(info^.Kind = tkSet) info^.CompType else Pointer(info)))
+  for (var i := 0; i <= info^.Size * 8 - 1; i += 1) do
+    if (PByte(value)[i div 8] and (1 shl (i % 8))) != 0 then
+      var name := GetEnumName(item, i)
+      if name = '' then name := IntToStr(i)
+      Result += (if(Result = '') '' else ',') + name
+  if brackets then Result := '[' + Result + ']'
+
+func SetToString(info: PTypeInfo; value: Int32; brackets: Bool): String
+  Result := ''
+  var item := PTypeInfo((if(info^.Kind = tkSet) info^.CompType else Pointer(info)))
+  for (var i := 0; i <= 31; i += 1) do
+    if (value and Int32(1 shl i)) != 0 then
+      var name := GetEnumName(item, i)
+      if name = '' then name := IntToStr(i)
+      Result += (if(Result = '') '' else ',') + name
+  if brackets then Result := '[' + Result + ']'
+
+func _SetNames(text: String): array of String
+  var name := ''
+  for var c in text + ',' do
+    if c in ['a'..'z', 'A'..'Z', '0'..'9', '_'] then
+      name += c
+    elif name != '' then
+      Result.Append(name)
+      name := ''
+
+func _SetItem(info: PTypeInfo; name: String): Int
+  var item := PTypeInfo((if(info^.Kind = tkSet) info^.CompType else Pointer(info)))
+  Result := GetEnumValue(item, name)
+  if Result < 0 then raise new EPropertyError(Format('Unknown enumeration value: "%s"', [name]))
+
+func StringToSet(info: PTypeInfo; text: String): Int32
+  Result := 0
+  for var name in _SetNames(text) do Result := Result or Int32(1 shl _SetItem(info, name))
+
+func StringToSet(info: PTypeInfo; text: String; value: Pointer)
+  FillChar(PByte(value)^, info^.Size, 0)
+  for var name in _SetNames(text) do
+    var i := _SetItem(info, name)
+    PByte(value)[i div 8] := UInt8(PByte(value)[i div 8] or (1 shl (i % 8)))
+
+// -- published properties: there are none --------------------------------------------------
+func GetPropInfo(info: PTypeInfo; name: String): PPropInfo
+  Result := nil
+func GetPropInfo(info: PTypeInfo; name: String; kinds: TTypeKinds): PPropInfo
+  Result := nil
+func GetPropInfo(instance: TObject; name: String): PPropInfo
+  Result := nil
+func GetPropInfo(instance: TObject; name: String; kinds: TTypeKinds): PPropInfo
+  Result := nil
+func FindPropInfo(instance: TObject; name: String): PPropInfo
+  Result := nil
+  _NoProperty(name)
+func IsPublishedProp(instance: TObject; name: String): Bool
+  Result := False
+func PropIsType(instance: TObject; name: String; kind: TTypeKind): Bool
+  Result := False
+func PropType(instance: TObject; name: String): TTypeKind
+  Result := tkUnknown
+  _NoProperty(name)
+func GetPropList(info: PTypeInfo; kinds: TTypeKinds; list: PPropList; sorted: Bool): Int32
+  Result := 0
+func GetPropList(info: PTypeInfo; ref list: PPropList): Int
+  list   := nil
+  Result := 0
+func GetPropList(instance: TObject; ref list: PPropList): Int
+  list   := nil
+  Result := 0
+
+func _NoProperty(name: String)
+  raise new EPropertyError(Format('Unknown property: "%s"', [name]))
+
+func GetOrdProp(instance: TObject; name: String): Int64
+  Result := 0
+  _NoProperty(name)
+func SetOrdProp(instance: TObject; name: String; value: Int64)
+  _NoProperty(name)
+func GetStrProp(instance: TObject; name: String): String
+  Result := ''
+  _NoProperty(name)
+func SetStrProp(instance: TObject; name, value: String)
+  _NoProperty(name)
+func GetEnumProp(instance: TObject; name: String): String
+  Result := ''
+  _NoProperty(name)
+func SetEnumProp(instance: TObject; name, value: String)
+  _NoProperty(name)
+func GetFloatProp(instance: TObject; name: String): Double
+  Result := 0
+  _NoProperty(name)
+func SetFloatProp(instance: TObject; name: String; value: Double)
+  _NoProperty(name)
+func GetObjectProp(instance: TObject; name: String): TObject
+  Result := nil
+  _NoProperty(name)
+func SetObjectProp(instance: TObject; name: String; value: TObject)
+  _NoProperty(name)
