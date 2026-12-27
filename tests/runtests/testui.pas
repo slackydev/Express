@@ -183,6 +183,7 @@ begin
   end;
   {$ENDIF}
   RunFile('test_ui_window.xpr');
+  RunFile('test_ui_program.xpr');
 
   for i := 0 to High(STOPS) do
   begin

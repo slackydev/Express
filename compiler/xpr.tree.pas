@@ -6890,6 +6890,8 @@ begin
   {$IFDEF DEBUGGING_TREE}WriteLn('Delayed @ ', Self.ClassName(), ', Name: ', name);{$ENDIF}
   if FullyCompiled then Exit(NullResVar);
   tryExceptPatch := -1;
+  // of a method that stands outside of its class it was only a name until now
+  if SelfType <> nil then ctx.ResolveToFinalType(SelfType);
 
   Self.PushCompilerSetting();
   ctx.OpenSection(skFunction, Self.UnitID);

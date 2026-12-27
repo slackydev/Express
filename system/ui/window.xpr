@@ -717,6 +717,12 @@ func Clipboard(): String
   return s
 
 func Clipboard(s: String)
+  // Windows takes a text up to the first zero, and some programs write those
+  if Chr(0) in s then
+    var kept := ''
+    for var c in s do
+      if Ord(c) != 0 then kept += c
+    s := kept
   SyncUI(lambda()
     ref _looping, _clipboard
     _clipboard := s

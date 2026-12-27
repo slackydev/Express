@@ -1,0 +1,13 @@
+// A program that is run for its output can have windows. The host of this script
+// runs a script that it is given, so that is what runs here
+import 'system/ui.xpr' as *
+
+var up_lines: array of String
+var up := Program_(ThisProgram(), ['../units/window_shown.xpr'])
+up.OnLine(lambda(s: String)
+  up_lines.Append(s))
+up.Execute()
+if not ('it is seen' in up_lines) then
+  for var s in up_lines do print s
+  raise new Exception('test_ui_program: a program that was run does not show its window')
+print 'passed: a program that was run shows its window'

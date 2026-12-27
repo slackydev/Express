@@ -320,6 +320,55 @@ Alt and click sets more carets, Ctrl+D the next one at the same word.
 Ctrl with the wheel, or with + and -, changes the size of the text, and Ctrl+0 takes it back. `ed.Zoom := 2` does it from the program,
 and `OnZoom(f)` tells, for more editors that go together. A `Log` can do it as well.
 
+### What an IDE needs
+
+Each of these is off until you ask for it:
+
+```pascal
+var win := Window('Code', 900, 600)
+var ed := Editor(ReadFile('examples/pi.xpr')).Language(ExpressLanguage()).Gutter('numbers folds signs')
+ed.HighlightSelection()          // what is selected is marked wherever else it is
+ed.Declarations()                // hints, calls and F12, from the text itself
+ed.Guides().StickyLines(3)       // how deep a block is, and what it is inside of, at the top
+ed.Minimap().Overview()          // the whole text, small, and where marks are, next to the scrollbar
+ed.ShowSpaces().RulerAt(100).ShowTips()
+ed.ChangesFrom(ReadFile('examples/pi.xpr')) // the margin shows what is not as it was
+ed.OnMenu(lambda(word: String; p: TPos): array of TCommand
+  return [Command('Look up ' + word, 'Ctrl+J', lambda()
+    print word)])
+ed.OnComplete(lambda(before: String): array of TSuggestion
+  return [Suggest('print', 'code'), Snippet('for', 'for var {1:x} in {2:list} do')])
+win.Content(ed)
+```
+
+| | |
+|---|---|
+| `OnHint(f)` | what a tip says while the mouse is over a word. `f` gets the word and its place |
+| `OnCall(f)` | how the routine is declared whose parameters are typed now. The current one is bold. Ctrl+Shift+Space opens it |
+| `OnGo(f)` | F12, and Ctrl and a click on a word. Alt+Left goes back |
+| `OnMenu(f)` | commands for the word, or for what is selected, in the menu of the text |
+| `OnFix(f)` | the menu that Ctrl+. opens: ways to correct what is there |
+| `Snippet(name, body)` | a suggestion with places to fill in. Tab goes to the next one, and `{0}` is the end. `ed.PutSnippet(body)` does it from the program |
+| `ed.Offer(text)` | grey text behind the caret that Tab takes |
+| `ed.Note(line, text)` | a note behind a line, which is not in the text. `Unmark('note')` takes all away |
+| `ed.SelectAllSame()` | a caret at each place of the selection: Ctrl+Shift+L |
+
+`Declarations` goes by how the lines look, in this text only: it takes the nearest declaration of that name. A program that
+knows more, from a compiler for example, gives its own `OnHint`, `OnCall` and `OnGo`.
+Alt and Shift with the mouse selects a block of columns.
+
+```pascal
+var win := Window('Code', 900, 600)
+var view := SideBySide('one', 'two', ExpressLanguage())  // two texts, and what is different
+win.Content(view)
+win.CommandPalette()             // Ctrl+Shift+P or F1 finds any command of the menus by its name
+var files := ['main.xpr', 'text.xpr']
+Palette('Go to file', files, lambda(i: Int)
+  print files[i]).Open(win)
+```
+
+`view.NextChange()` goes from one difference to the next, and `CompareTexts(old, new)` returns them without a window.
+
 The text itself is `ed.Document`. Two editors can show the same one: `second.Document := first.Document`.
 
 ## Drawing and images

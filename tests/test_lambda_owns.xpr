@@ -262,4 +262,18 @@ OwnSmash(5)
 Assert(ownList[0](1) = 6, 'a variable of a block')
 Assert(ownList[0](1) = 7, 'again')
 
+// a method that stands outside of its class holds its object too
+type TOwnThing = class
+  var N: Int
+func TOwnThing.Later(): lambda(): Int
+  return lambda(): Int
+    return self.N
+func OwnThing(n: Int): lambda(): Int
+  var t := new TOwnThing()
+  t.N := n
+  return t.Later()
+var ownLater := OwnThing(7)
+OwnSmash(5)
+Assert(ownLater() = 7, 'the object of a method outside of its class')
+
 print 'lambdas own OK'

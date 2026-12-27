@@ -136,8 +136,6 @@ begin
   GetConsoleScreenBufferInfo(hConsole, consoleInfo);
   old := consoleInfo.wAttributes;
   {$ENDIF}
-  Text += #0;
-
   newpos := 1;
   repeat
     oldpos := newpos;
@@ -147,7 +145,7 @@ begin
     {$IFDEF WINDOWS}
     SetConsoleTextAttribute(hConsole, attr.id);
     {$ENDIF}
-  until newpos >= Length(Text);
+  until newpos > Length(Text);
   {$IFDEF WINDOWS}
   SetConsoleTextAttribute(hConsole, old);
   {$ENDIF}

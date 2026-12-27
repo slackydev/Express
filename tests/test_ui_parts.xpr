@@ -214,6 +214,9 @@ func pt_text()
   win.Key('Ctrl+A')
   win.Key('Ctrl+X')
   pt_check((secret.Text = 'abc') and (Clipboard() != 'abc'), 'a secret can not be copied')
+  // Windows takes a text up to the first zero
+  Clipboard('one' + Chr(0) + Chr(10) + 'two' + Chr(0))
+  pt_check(Clipboard() = 'one' + Chr(10) + 'two', 'all lines are copied, without the zeros in them')
   pt_check(memo.Height > field.Height, 'a memo goes on in the next row')
 
 func pt_editor()
@@ -249,6 +252,169 @@ func pt_editor()
 func T.TypeHere<T>(s: String): T
   self.Insert(s)
   return self
+
+func pt_code()
+  var win := Window('Code', 700, 300)
+  var text := '// Adds two' + NL + 'func Add(a, b: Int; name: String): Int' + NL + '  var total := a + b // total' + NL
+  text += '  if a > b then' + NL + '    total += 1' + NL + '  return total' + NL + NL + 'print Add(1, 2, "x")' + NL
+  var ed := Editor(text).Language(ExpressLanguage()).Gutter('signs numbers folds')
+  win.Content(ed)
+  win.Render(1)
+  win.Click(ed)
+
+  ed.Select([2, 6], [2, 11])
+  pt_check(ed.SameIn(4).Len() = 0, 'other places of the selection only if that is asked for')
+  ed.HighlightSelection()
+  pt_check((ed.SameIn(4) = [4]) and (ed.SameIn(2) = [24]), 'where else the selection is')
+  ed.Select([2, 0], [2, 2])
+  pt_check(ed.SameIn(4).Len() = 0, 'not for spaces')
+  ed.Select([2, 6], [2, 11])
+  ed.SelectAllSame()
+  pt_check(ed.Carets.Len() = 4, 'a caret at all of them')
+
+  var b := ed.CaretBox([7, 8])
+  ed.GoTo_(7, 6)
+  pt_check(ed.TipAt(b.x, b.y + 4) = '', 'no hint without somebody who knows')
+  ed.Declarations()
+  pt_check(ed.TipAt(b.x, b.y + 4) = 'func Add(a, b: Int; name: String): Int' + NL + 'Adds two', 'a hint for the word under the mouse')
+  pt_check(ed.TipAt(b.x + 300, b.y + 4) = '', 'and none next to it')
+  win.Key('F12')
+  pt_check((ed.Caret.line = 1) and (ed.Selected = 'Add'), 'F12 goes to where it is declared')
+  win.Key('Alt+Left')
+  pt_check((ed.Caret.line = 7) and (ed.Caret.col = 6), 'and Alt+Left back')
+  ed.OnHint(lambda(word: String; p: TPos): String
+    return word + ' ' + p.line.ToStr() + ' ' + p.col.ToStr())
+  pt_check(ed.TipAt(b.x, b.y + 4) = 'Add 7 6', 'the program says it')
+
+  ed.GoTo_(8, 0)
+  win.TypeText('Add(')
+  pt_check((ed.CallPart = 0) and (ed.CallText[0..9] = 'func Add('), 'the parameters of a call')
+  win.TypeText('F(1, 2), ')
+  pt_check(ed.CallPart = 1, 'the second one')
+  win.Key('Escape')
+  pt_check(ed.CallPart = -1, 'Escape closes it')
+  win.Key('Ctrl+Shift+Space')
+  pt_check(ed.CallPart = 1, 'keys open it')
+  win.TypeText('1)')
+  pt_check(ed.CallPart = -1, 'and behind the ) it is gone')
+
+  var got := ''
+  ed.OnMenu(lambda(word: String; p: TPos): array of TCommand
+    return [Command('Find ' + word, 'Ctrl+J', lambda()
+      got := word)])
+  ed.GoTo_(5, 10)
+  pt_check(ed.MenuAt(0, 0)[0].Title = 'Find total', 'a menu for the word at the caret')
+  win.Key('Ctrl+J')
+  pt_check(got = 'total', 'with keys')
+  ed.OnFix(lambda(word: String; p: TPos): array of TCommand
+    return [Command('Correct it', '', lambda()
+      got := 'correct')])
+  win.Key('Ctrl+.')
+  win.Key('Down')
+  win.Key('Enter')
+  pt_check(got = 'correct', 'ways to correct it')
+
+  ed.Text := '  '
+  ed.GoTo_(0, 2)
+  ed.PutSnippet('for var {1:i} in {2:list} do' + NL + '  print {1}, {3}' + NL + '{0}')
+  pt_check((ed.Carets.Len() = 2) and (ed.Document.Lines[1] = '    print i, '), 'a snippet, indented as the line is')
+  win.TypeText('k')
+  win.Key('Tab')
+  pt_check((ed.Selected = 'list') and (ed.Document.Lines[1] = '    print k, '), 'the same place twice, and then the next one')
+  win.TypeText('all')
+  win.Key('Tab')
+  win.TypeText('z')
+  win.Key('Tab')
+  win.TypeText('end')
+  pt_check(ed.Text = '  for var k in all do' + NL + '    print k, z' + NL + '  end', 'to the end of it')
+  ed.Text := ''
+  ed.PutSnippet('a$$' + '{1:b}c$$' + '0')
+  pt_check((ed.Text = 'abc') and (ed.Selected = 'b'), 'written as in VS Code')
+  ed.EndSnippet()
+  ed.OnComplete(lambda(before: String): array of TSuggestion
+    return [Snippet('proc', 'func {1:Name}()')])
+  ed.Text := ''
+  win.TypeText('pr')
+  win.Key('Enter')
+  pt_check((ed.Text = 'func Name()') and (ed.Selected = 'Name'), 'a snippet from the list')
+
+  ed.Text := 'a'
+  ed.GoTo_(0, 1)
+  ed.Offer('bc')
+  pt_check((ed.Offered = 'bc') and (ed.Text = 'a'), 'text that is only offered')
+  win.Key('Tab')
+  pt_check(ed.Text = 'abc', 'Tab takes it')
+  ed.Offer('d')
+  win.Key('Left')
+  pt_check(ed.Offered = '', 'it goes when the caret moves')
+
+  var long := ''
+  for(var i := 0; i < 40; i += 1) do long += text
+  ed.Text := long
+  ed.Guides().StickyLines().Minimap().Overview().ShowSpaces().RulerAt(40).ShowTips()
+  ed.Note(1, 'by nobody')
+  ed.Mark('error-mark', 2, 2, 5, 'wrong')
+  ed.ChangesFrom(long[12..long.Len()] + 'x')
+  win.Render(1)
+  ed.ScrollTo(0, ed.Heights.Top(2))
+  pt_check(ed.Heads = [1], 'the block that one is in stays at the top')
+  ed.GoTo_(120)
+  ed.GoTo_(116)
+  win.Render(1)
+  pt_check(ed.CaretBox(ed.Caret).y >= ed.View.y + ed.Heads.Len() * ed.LineHeight - 1, 'the caret is not behind it')
+
+func pt_compare()
+  var list := CompareTexts('a' + NL + 'b' + NL + 'c' + NL + 'd', 'a' + NL + 'x' + NL + 'c' + NL + 'd' + NL + 'e')
+  pt_check((list.Len() = 2) and (list[0].OldStart = 1) and (list[0].NewCount = 1) and (list[1].NewStart = 4) and (list[1].OldCount = 0), 'what is different')
+  pt_check(CompareTexts('a', 'a').Len() = 0, 'nothing is')
+  // from the differences the new text has to come out again
+  var seed := 7
+  for(var round := 0; round < 60; round += 1) do
+    var a, b, made: array of String
+    for(var i := 0; i < 30; i += 1) do
+      seed := (seed * 1103515245 + 12345) and $7FFFFFFF
+      if (seed shr 8) % 4 != 0 then a.Append(((seed shr 12) % 5).ToStr())
+      if (seed shr 16) % 4 != 0 then b.Append(((seed shr 12) % 5).ToStr())
+    var at_ := 0
+    for var d in CompareLines(a, b) do
+      made += a[at_..d.OldStart]
+      made += b[d.NewStart..d.NewStart + d.NewCount]
+      at_ := d.OldStart + d.OldCount
+    made += a[at_..a.Len()]
+    pt_check(made = b, 'differences of round ' + round.ToStr())
+  var win := Window('Compare', 700, 300)
+  var view := SideBySide('a' + NL + 'one' + NL + 'b', 'a' + NL + 'b' + NL + 'c')
+  win.Content(view)
+  win.Render(1)
+  pt_check((view.Count = 2) and (view.Old.Document.Count = 4) and (view.New_.Document.Count = 4), 'equal lines are next to each other')
+  view.NextChange()
+  view.NextChange()
+  pt_check(view.New_.Caret.line = 3, 'the next difference')
+
+func pt_palette()
+  var win := Window('Palette', 600, 400)
+  var ran := ''
+  win.Menu([SubMenu('File', [Command('Open', 'Ctrl+O', lambda()
+    ran += 'o')]), SubMenu('View', [Command('Zoom in', lambda()
+    ran += 'z')])]).CommandPalette()
+  var ed := Editor('x')
+  win.Content(ed)
+  win.Render(1)
+  win.Click(ed)
+  win.Key('Ctrl+Shift+P')
+  win.TypeText('zo')
+  win.Key('Enter')
+  pt_check((ran = 'z') and ed.Has(EState.Focus), 'a command is found by its name, and the keyboard goes back')
+  win.Key('F1')
+  win.Key('Escape')
+  pt_check((ran = 'z') and (TStage(win.Inside).Popups.Len() = 0), 'Escape closes it')
+  var picked := -1
+  var p := Palette('File', ['main.xpr', 'lib/text.xpr', 'text.md'], lambda(i: Int)
+    picked := i).Open(win)
+  win.TypeText('text xpr')
+  pt_check(p.Count = 1, 'each word has to be there')
+  win.Key('Enter')
+  pt_check(picked = 1, 'the number is that of the whole list')
 
 // -- menus and dialogs ---------------------------------------------------------------
 
@@ -623,6 +789,9 @@ pt_zoom()
 pt_heights()
 pt_text()
 pt_editor()
+pt_code()
+pt_compare()
+pt_palette()
 pt_menus()
 pt_lists()
 pt_trees()
