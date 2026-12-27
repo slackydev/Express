@@ -7,8 +7,10 @@ uses
   cthreads,
   {$ENDIF}
   SysUtils,
+  Math,
   xpr.Utils,
   xpr.Types,
+  xpr.Bytecode,
   xpr.Express,
   testunitcache,
   testffi,
@@ -16,6 +18,28 @@ uses
   testui,
   testselfhost,
   testlape;
+
+// The bytecode of the test that failed: of the file, not one of the system
+// library, that is nearest to where the error was raised
+procedure PrintBytecode(Script: TExpress);
+var
+  i, pc: PtrInt;
+  Doc, Failed: string;
+begin
+  Failed := '';
+  for i := 0 to Min(Script.VM.ErrorTraceCount, Length(Script.VM.ErrorTrace)) - 1 do
+  begin
+    pc := (PtrUInt(Script.VM.ErrorTrace[i]) - PtrUInt(@Script.BC.Code.Data[0])) div SizeOf(TBytecodeInstruction);
+    if (pc < 0) or (pc > Script.BC.Docpos.High) then Continue;
+    Doc := Script.BC.Docpos.Data[pc].Document;
+    if Pos('/system/', '/' + StringReplace(Doc, '\', '/', [rfReplaceAll])) > 0 then Continue;
+    Failed := Doc;
+    Break;
+  end;
+  if Failed = '' then Exit;
+  WriteLn('---- Bytecode of ', Failed, ', which failed ----');
+  WriteLn(Script.BC.ToString(False, Failed));
+end;
 
 // CacheDir: where compiled units are kept, '' to compile all from source
 procedure RunScript(const FileName: string; const CacheDir: string = '');
@@ -26,19 +50,22 @@ begin
   Script.Context.LibrarySearchPaths.Add('../../');
   Script.UnitCacheDir := CacheDir;
   Script.CompileFile(FileName);
-  if CacheDir = '' then
-    WriteLn(Script.BC.ToString())
-  else
+  if CacheDir <> '' then
     WriteLn('Units compiled: ', Script.UnitCache.Built, ', read from their files: ', Script.UnitCache.Loaded);
   try
     Script.Run();
-    if Script.VM.UnhandledError then ExitCode := 1;
+    if Script.VM.UnhandledError then
+    begin
+      ExitCode := 1;
+      PrintBytecode(Script);
+    end;
   except
     on E: Exception do
     begin
       WriteLn(E.ToString);
       DumpExceptionBacktrace(Output);
       ExitCode := 1;
+      PrintBytecode(Script);
     end;
   end;
   Script.Free();

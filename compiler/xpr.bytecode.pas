@@ -232,7 +232,7 @@ type
     function Add(OP: TBytecodeInstruction; Pos: TDocPos): Int32;
     function Delete(Index: Int32): TBytecodeInstruction;
 
-    function ToString(Colorize: Boolean = False): string;
+    function ToString(Colorize: Boolean = False; const Document: string = ''): string;
   end;
   PBytecode = ^TBytecode;
 
@@ -341,7 +341,8 @@ begin
 end;
 
 
-function TBytecode.ToString(Colorize: Boolean = False): string;
+// Document: only what was compiled from that file, '' for all of it
+function TBytecode.ToString(Colorize: Boolean = False; const Document: string = ''): string;
 var
   i, j: Integer;
   this: TBytecodeInstruction;
@@ -352,6 +353,7 @@ begin
   Result := '';
   for i := 0 to Code.High do
   begin
+    if (Document <> '') and (DocPos.Data[i].Document <> Document) then continue;
     this := Code.Data[i];
 
     if (this.Code = bcNOOP) and (this.nArgs = 1) and (this.Args[0].BaseType = xtString) then
