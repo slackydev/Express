@@ -4987,6 +4987,31 @@ begin
   if FromType.Equals(ToType) then
     Exit(0);
 
+  // --- Pascal's sized booleans and short strings ---
+  if (FromType is XType_WideBool) or (ToType is XType_WideBool) then
+  begin
+    if ((FromType is XType_WideBool) or (FromType.BaseType = xtBool)) and
+       ((ToType is XType_WideBool) or (ToType.BaseType = xtBool)) then
+    begin
+      if ToType.Size() >= FromType.Size() then Exit(10 + ToType.Size() - FromType.Size());
+      Exit(20 + FromType.Size() - ToType.Size());
+    end;
+    Exit(Autocast());
+  end;
+  if (FromType is XType_ShortString) or (ToType is XType_ShortString) then
+  begin
+    if ToType is XType_ShortString then
+    begin
+      if FromType is XType_ShortString then Exit(10);
+      if FromType.BaseType = xtAnsiString then Exit(70);
+      if FromType is XType_Char then Exit(80);
+      Exit(-1);
+    end;
+    if ToType.BaseType = xtAnsiString then Exit(20);
+    if ToType.BaseType = xtUnicodeString then Exit(30);
+    Exit(Autocast());
+  end;
+
   // --- String conversions ---
   if (FromType is XType_String) or (ToType is XType_String) then
   begin
@@ -6383,6 +6408,12 @@ begin
   AddType(BT2S(xtAnsiString), XType_String.Create(self.GetType(xtAnsiChar)), True);
   AddType(BT2S(xtUnicodeString), XType_String.Create(self.GetType(xtUnicodeChar)), True);
 
+  AddType('ByteBool',    XType_WideBool.Create(xtInt8), True);
+  AddType('WordBool',    XType_WideBool.Create(xtInt16), True);
+  AddType('LongBool',    XType_WideBool.Create(xtInt32), True);
+  AddType('QWordBool',   XType_WideBool.Create(xtInt64), True);
+  AddType('ShortString', XType_ShortString.Create(self.GetType(xtAnsiChar), 255), True);
+
   (* alias and system specific *)
   AddType('Int',    self.GetType(xtInt));
   AddType('Float',  self.GetType(xtDouble));
@@ -6677,11 +6708,13 @@ begin
         // (in Pascal a type has what it declares, not Express's s.Default and s.Pop)
         found := Self.ResolveMethod(Name, [], typ, nil, [], DocPos, nil, False,
                                     FSettings.PascalInts and IsIntrinsicName(Name)) <> NullVar
-      // Pascal: what a with subject has hides the variables around it
-      else if FSettings.PascalInts and (not WithStack.Data[i].Implicit) and (typ is XType_Class) then
+      // Pascal: what a with subject has hides the variables around it, and what
+      // Self has, inherited or not, the variables and routines outside the class
+      else if FSettings.PascalInts and (typ is XType_Class) then
       begin
         M := Self.ResolveMethod(Name, [], typ, nil, [], DocPos);
-        found := (M.VarType is XType_Method) and (XType_Method(M.VarType).AccessStyle = mtRead) and
+        found := (M.VarType is XType_Method) and
+                 (WithStack.Data[i].Implicit or (XType_Method(M.VarType).AccessStyle = mtRead)) and
                  (Length(XType_Method(M.VarType).Params) > 0) and (XType_Method(M.VarType).Params[0] is XType_Class);
       end;
     end;

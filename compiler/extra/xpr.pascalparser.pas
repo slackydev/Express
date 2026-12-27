@@ -337,15 +337,11 @@ begin
   Alias('word',      ctx.GetType(xtUInt16));
   Alias('byte',      ctx.GetType(xtUInt8));
   Alias('boolean',   ctx.GetType(xtBool));
-  Alias('shortstring', ctx.GetType(xtAnsiString));
   Alias('dword',     ctx.GetType(xtUInt32));
   Alias('qword',     ctx.GetType(xtUInt64));
   Alias('extended',  ctx.GetType(xtDouble));
   Alias('real',      ctx.GetType(xtDouble));
   Alias('currency',  ctx.GetType(xtDouble));   // Lape: fixed point; close enough
-  Alias('longbool',  ctx.GetType(xtBool));
-  Alias('wordbool',  ctx.GetType(xtBool));
-  Alias('bytebool',  ctx.GetType(xtBool));
   // Pascal strings here are UTF-8 AnsiStrings; the wide kinds name the same type
   Alias('widestring',    ctx.GetType(xtAnsiString));
   Alias('unicodestring', ctx.GetType(xtAnsiString));
@@ -2270,6 +2266,8 @@ var
   DefaultVar: TXprVar;
   Inner: XType;
   MayUntype: Boolean;
+  Room: XTree_Node;
+  MaxLen: Int64;
 
   // The default of a procedure type's parameter: a constant, as there is no
   // routine it could be a variable of
@@ -2574,11 +2572,23 @@ begin
     if (Current.Token = tkLT) or (FLape and (Current.Token = tkLPARENTHESES)) then
       Exit(SpecializeNamed(PlainName(TypeName), DocPos));
 
-    // 'string[N]' - treat as plain string
-    if (XprCase(PlainName(TypeName)) = 'string') and (Current.Token = tkLSQUARE) then
+    // string[N], a short string
+    if (XprCase(PlainName(TypeName)) = 'string') and NextIf(tkLSQUARE) then
     begin
-      while Current.Token <> tkRSQUARE do Next();
-      Next(); // consume ']'
+      Room := ParseExpression();
+      Consume(tkRSQUARE);
+      MaxLen := 0;
+      if TryConstInt(Room, MaxLen) and ((MaxLen < 1) or (MaxLen > 255)) then
+        FContext.RaiseException('The length of a short string is 1 to 255', DocPos);
+      Result := XType_ShortString.Create(FContext.GetType(xtAnsiChar), MaxLen);
+      if MaxLen = 0 then
+      begin
+        // string[N] of another unit's N: the compiler fills it in
+        XType_ShortString(Result).LoExpr := Pointer(XTree_Int.Create('0', FContext, DocPos));
+        XType_ShortString(Result).HiExpr := Pointer(Room);
+      end;
+      FContext.AddManagedType(Result);
+      Exit;
     end;
 
     Result := FContext.GetType(TypeName);

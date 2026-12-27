@@ -1,0 +1,16 @@
+True
+text 4
+a va
+True-1
+a va| a va|4
+True A VA a va 2 -1
+boxe boxe True True False
+a bo a bo 4  
+on
+one;two!;onet; x;yyyy; 3
+102030 z 9
+a
+43 True True 42!a True
+1234 1234 True
+True True False 7
+True True

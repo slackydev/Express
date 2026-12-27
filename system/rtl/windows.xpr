@@ -23,8 +23,8 @@ type
   ULONG      = UInt32
   LPVOID     = Pointer
   SIZE_T     = UInt
-  BOOL       = Bool
-  WINBOOL    = Bool
+  BOOL       = LongBool
+  WINBOOL    = LongBool
   PDWORD     = ^DWORD
   LPDWORD    = ^DWORD
 

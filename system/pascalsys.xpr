@@ -26,8 +26,7 @@ type
   CodePtrInt    = Int
   CodePtrUInt   = UInt
   TDynArrayIndex = Int
-  QWordBool     = Bool
-  PQWordBool    = ^Bool
+  PQWordBool    = ^QWordBool
   PBoolean8     = ^Bool
   PBoolean16    = ^Bool
   PBoolean32    = ^Bool
