@@ -59,7 +59,7 @@ func HeavyWork(n: Int)
 - Operator overloading `operator := (x: Int; y:TMyClass)`
 - Familiar generics `func Swap<T>(ref x,y: T)`
 - Foreign function interface (FFI)
-- Windows and drawing on Windows, Linux and macOS: `system/ui.xpr`, the beginning of a [toolkit](docs/ui-design.md)
+- Windows and drawing on Windows, Linux and macOS: `system/ui.xpr`, a [toolkit](docs/ui.md) with an editor, lists, tables, docking, images and charts
 - `{$ifdef WINDOWS}`, `{$ifndef ..}`, `{$else}` and `{$endif}`, with FPC's names for the platforms
 - Simple embedding API for FPC host applications
 - And much more that you are used to from Pascal.
@@ -467,9 +467,11 @@ win.OnPaint(lambda(c: TCanvas)
 win.Run()     // until it is closed. win.Start() lets the script go on beside it
 ```
 
-A longer one is `examples/window.xpr`, and how it is made up is in [docs/ui-design.md](docs/ui-design.md). It needs
-nothing on Windows and macOS (ARM64), and X11, cairo and Pango on Linux. The part for macOS has not
-run on a Mac yet.
+[The guide](docs/ui.md) goes through the controls, styles, threads and drawing. Larger programs are
+`examples/simba.xpr`, `paint.xpr` and `chat.xpr`. It needs nothing on Windows and macOS (ARM64), and X11,
+cairo and Pango on Linux. The part for macOS has not run on a Mac yet.
+
+![An editor for scripts](docs/pictures/simba.png)
 
 ---
 

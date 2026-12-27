@@ -1,0 +1,513 @@
+(*
+  Where controls go: rows, columns, grids, and one that scrolls.
+
+    Column([
+      Row([Text('Name').Style('title'), Spacer(), Button('Edit')]),
+      Grid(2, [
+        Text('Volume'), Slider(0, 100, 50),
+        Text('Pan'),    Slider(-1, 1, 0)
+      ])
+    ])
+
+  A control is as large as what is in it. In a row Grow has it take what is left,
+  and Slider and the like do so by themselves. In a column all but buttons and the
+  like are as wide as the column, and Grow is about the height.
+*)
+unit UILayout
+
+interface
+{$hints off}
+import 'system/ui/widget.xpr' as *
+{$jit max}
+
+type
+  TBox = class(TWidget)
+    constructor Create(kind: String; kids: array of TWidget)
+      inherited(kind)
+      self.Fill := True
+      self.Role := 'group'
+      for var k in kids do self.Add(k)
+
+    // Is there something in it that takes the width that is left? Then so does this
+    @override
+    func TakesWidth(): Bool
+      if self.Wide then return True
+      for var k in self.Kids do
+        if k.Visible and (k.Greedy or ((k.GrowBy > 0) and (self is TRow))) then return True
+      return False
+
+    func Count(): Int
+      for var k in self.Kids do
+        if k.Visible then Result += 1
+
+  TRow = class(TBox)
+    constructor Create(kids: array of TWidget)
+      inherited('row', kids)
+
+    // How wide each one is if there is this much room
+    func Widths(room: Double): array of Double
+      room -= Max(0, self.Count() - 1) * self.Look.Gap
+      return ShareOut(self.Kids, room)
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      var widths := self.Widths(maxWidth)
+      for(var i := 0; i < self.Kids.Len(); i += 1) do
+        var k := self.Kids[i]
+        if not k.Visible then continue
+        // one that grows asks for no more than it needs
+        var w := widths[i]
+        if k.GrowBy > 0 then w := Min(w, k.Wants(maxWidth).x)
+        Result.x += w
+        Result.y := Max(Result.y, k.Wants(widths[i]).y)
+      Result.x += Max(0, self.Count() - 1) * self.Look.Gap
+
+    @override
+    func Arrange()
+      var r := self.Inner
+      var widths := self.Widths(r.w)
+      for(var i := 0; i < self.Kids.Len(); i += 1) do
+        var k := self.Kids[i]
+        if not k.Visible then continue
+        var h := k.Wants(widths[i]).y
+        var y := r.y
+        switch self.Look.Align of
+          case EAlign.Center: y += Floor((r.h - h) / 2)
+          case EAlign.Finish: y += r.h - h
+          case EAlign.Stretch: h := Max(k.Look.MinHeight, Min(k.Look.MaxHeight, r.h))
+        if k.Wide and (k.GrowBy > 0) and k.Clips then // a list or an editor
+          y := r.y
+          h := r.h
+        k.Place(r.x, y, widths[i], h)
+        r.x += widths[i] + self.Look.Gap
+
+  TColumn = class(TBox)
+    constructor Create(kids: array of TWidget)
+      inherited('column', kids)
+
+    // A height in the style is stronger: editors and lists grow by themselves
+    func Grows(k: TWidget): Bool
+      return (k.GrowBy > 0) and (k.Look.Height < 0)
+
+    func WidthOf(k: TWidget; room: Double): Double
+      if (self.Look.Align in [EAlign.None, EAlign.Stretch]) and k.Fill and (k.Look.Width < 0) and (room < ENDLESS) then
+        return Max(k.Look.MinWidth, Min(k.Look.MaxWidth, room))
+      return Min(room, k.Wants(room).x)
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      for var k in self.Kids do
+        if not k.Visible then continue
+        Result.x := Max(Result.x, k.Wants(maxWidth).x)
+        Result.y += k.Wants(self.WidthOf(k, maxWidth)).y
+      Result.y += Max(0, self.Count() - 1) * self.Look.Gap
+
+    @override
+    func Arrange()
+      var r := self.Inner
+      var gap := self.Look.Gap
+      // what is left over for those that grow
+      var left := r.h - Max(0, self.Count() - 1) * gap
+      var shares := 0.0
+      for var k in self.Kids do
+        if k.Visible then
+          if self.Grows(k) then shares += k.GrowBy
+          else                 left -= k.Wants(self.WidthOf(k, r.w)).y
+      for var k in self.Kids do
+        if not k.Visible then continue
+        var w := self.WidthOf(k, r.w)
+        var h := if(self.Grows(k)) Max(k.Look.MinHeight, left * k.GrowBy / shares) else k.Wants(w).y
+        var x := r.x
+        switch self.Look.Align of
+          case EAlign.Center: x += Floor((r.w - w) / 2)
+          case EAlign.Finish: x += r.w - w
+        k.Place(x, r.y, w, h)
+        r.y += h + gap
+
+  // Rows of so many columns. A column is as wide as its widest, and those with a
+  // control that grows share what is left
+  TGrid = class(TBox)
+    var Columns: Int
+
+    constructor Create(columns: Int; kids: array of TWidget)
+      inherited('grid', kids)
+      self.Columns := Max(1, columns)
+
+    func Widths(room: Double): array of Double
+      var grow: array of Double
+      Result.SetLen(self.Columns)
+      grow.SetLen(self.Columns)
+      room -= (self.Columns - 1) * self.Look.Gap
+      for(var i := 0; i < self.Kids.Len(); i += 1) do
+        var k := self.Kids[i]
+        if not k.Visible then continue
+        var c := i % self.Columns
+        Result[c] := Max(Result[c], k.Wants(room).x)
+        grow[c]   := Max(grow[c], if((k.GrowBy = 0) and k.Greedy) 1.0 else k.GrowBy)
+      if room >= ENDLESS then return
+      var fixed, shares: Double
+      for(var c := 0; c < self.Columns; c += 1) do
+        if grow[c] > 0 then shares += grow[c]
+        else                fixed += Result[c]
+      if fixed > room then
+        Squeeze(Result, grow, room)
+        fixed := room
+      for(var c := 0; c < self.Columns; c += 1) do
+        if grow[c] > 0 then Result[c] := (room - fixed) * grow[c] / shares
+
+    func WidthOf(k: TWidget; w: Double): Double
+      if (k.Fill or k.Greedy) and (k.Look.Width < 0) then return Max(k.Look.MinWidth, Min(k.Look.MaxWidth, w))
+      return Min(w, k.Wants(w).x)
+
+    // Puts them there, or only finds the height
+    func Lay(r: TRect; place: Bool): Double
+      var widths := self.Widths(r.w)
+      var gap := self.Look.Gap
+      for(var i := 0; i < self.Kids.Len(); i += self.Columns) do
+        var n := Min(self.Columns, self.Kids.Len() - i)
+        var h := 0.0
+        for(var c := 0; c < n; c += 1) do
+          if self.Kids[i + c].Visible then h := Max(h, self.Kids[i + c].Wants(self.WidthOf(self.Kids[i + c], widths[c])).y)
+        if h = 0 then continue
+        if place then
+          var x := r.x
+          for(var c := 0; c < n; c += 1) do
+            var k := self.Kids[i + c]
+            var w := self.WidthOf(k, widths[c])
+            var kh := k.Wants(w).y
+            if k.Visible then k.Place(x, r.y + Result + (if(self.Look.Align = EAlign.Center) Floor((h - kh) / 2) else 0.0), w, kh)
+            x += widths[c] + gap
+        Result += h + gap
+      Result := Max(0.0, Result - gap)
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      for var w in self.Widths(ENDLESS) do Result.x += w
+      Result.x := Min(maxWidth, Result.x + (self.Columns - 1) * self.Look.Gap)
+      Result.y := self.Lay([0.0, 0.0, maxWidth, 0.0], False)
+
+    @override
+    func Arrange()
+      self.Lay(self.Inner, True)
+
+  // One on top of the other, the last one in front
+  TStack = class(TBox)
+    constructor Create(kids: array of TWidget)
+      inherited('stack', kids)
+
+    @override
+    func Arrange()
+      var r := self.Inner
+      for var k in self.Kids do
+        if not k.Visible then continue
+        var size := k.Wants(r.w)
+        var x := r.x
+        var y := r.y
+        if k.Fill then
+          size := [r.w, r.h]
+        else
+          switch self.Look.Align of
+            case EAlign.Center:
+              x += Floor((r.w - size.x) / 2)
+              y += Floor((r.h - size.y) / 2)
+            case EAlign.Finish:
+              x += r.w - size.x
+              y += r.h - size.y
+        k.Place(x, y, size.x, size.y)
+
+  // Goes on in the next line when one is full
+  TWrap = class(TBox)
+    constructor Create(kids: array of TWidget)
+      inherited('wrap', kids)
+
+    func Lay(r: TRect; place: Bool): TPoint
+      var gap := self.Look.Gap
+      var x, y, h: Double
+      for var k in self.Kids do
+        if not k.Visible then continue
+        var size := k.Wants(r.w)
+        size.x := Min(size.x, r.w)
+        if (x > 0) and (x + size.x > r.w) then
+          y += h + gap
+          x := 0
+          h := 0
+        if place then k.Place(r.x + x, r.y + y, size.x, size.y)
+        Result.x := Max(Result.x, x + size.x)
+        x += size.x + gap
+        h := Max(h, size.y)
+      Result.y := y + h
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      return self.Lay([0.0, 0.0, maxWidth, 0.0], False)
+
+    @override
+    func Arrange()
+      self.Lay(self.Inner, True)
+
+  // The part of a scrollbar that moves
+  TThumb = class(TWidget)
+    var FGrab: Double
+    var Sideways: Bool
+
+    constructor Create(sideways: Bool = False)
+      inherited('scrollbar-thumb')
+      self.Role     := 'scrollbar'
+      self.Sideways := sideways
+
+    @override
+    func Input(e: TInputEvent)
+      var s := TScroller(self.Parent)
+      if (e.Kind = EEvent.MouseDown) and (e.Button = EButton.Left) then
+        self.FGrab := if(self.Sideways) e.Pos.x else e.Pos.y
+        e.Handled  := True
+      elif (e.Kind = EEvent.MouseMove) and self.Has(EState.Active) then
+        s.Drag(self, (if(self.Sideways) e.Pos.x else e.Pos.y) - self.FGrab)
+        e.Handled := True
+
+  // What scrolls: Scroll, a list, an editor. A class of it says how large it is
+  // inside with Extent, and moves by itself
+  TScroller = class(TWidget)
+    private var FBar, FBarX: TThumb
+    var ExtentX, ExtentY: Double     // the size of what is in it
+    var ScrollX, ScrollY: Double     // how far it is scrolled. Set it with ScrollTo
+    var BarX: Bool                   // it can go sideways
+    var Margin: Double               // left of what scrolls: line numbers
+    var Header: Double               // above what scrolls: the titles of a table
+
+    @override
+    constructor Create(kind: String)
+      inherited(kind)
+      self.Fill   := True
+      self.GrowBy := 1
+      self.Clips  := True
+      self.FBar   := new TThumb()
+      self.FBarX  := new TThumb(True)
+      self.Add(self.FBar)
+      self.Add(self.FBarX)
+      self.FBar.Visible  := False
+      self.FBarX.Visible := False
+
+    // The part that is seen: without the scrollbar
+    property View(): TRect
+      Result := self.Inner
+      Result.x += self.Margin
+      Result.w := Max(0.0, Result.w - self.Margin)
+      Result.y += self.Header
+      Result.h := Max(0.0, Result.h - self.Header)
+
+    // It was scrolled
+    @virtual
+    func Moved()
+      pass
+
+    func Extent(w, h: Double)
+      self.ExtentX := w
+      self.ExtentY := h
+      self.ScrollTo(self.ScrollX, self.ScrollY)
+
+    func ScrollTo(x, y: Double)
+      var v := self.View
+      x := Max(0.0, Min(self.ExtentX - v.w, x))
+      y := Max(0.0, Min(self.ExtentY - v.h, y))
+      var same := (x = self.ScrollX) and (y = self.ScrollY)
+      self.ScrollX := x
+      self.ScrollY := y
+      if not same then self.Moved()
+      self.PlaceBars()
+      if not same then self.Repaint()
+
+    func ScrollBy(x, y: Double)
+      self.ScrollTo(self.ScrollX + x, self.ScrollY + y)
+
+    func PlaceBars()
+      var v := self.View
+      var size := Max(3.0, self.FBar.Look.Width)
+      var show := self.ExtentY > v.h + 0.5
+      if self.FBar.Visible != show then self.FBar.SetVisible(show)
+      if show then
+        var h := Max(28.0, v.h * v.h / self.ExtentY)
+        self.FBar.Place(self.Box.w - size - 3 - self.Shift.x,
+          v.y + (v.h - h) * self.ScrollY / (self.ExtentY - v.h) - self.Shift.y, size, h)
+      show := self.BarX and (self.ExtentX > v.w + 0.5)
+      if self.FBarX.Visible != show then self.FBarX.SetVisible(show)
+      if show then
+        var w := Max(28.0, v.w * v.w / self.ExtentX)
+        self.FBarX.Place(v.x + (v.w - w) * self.ScrollX / (self.ExtentX - v.w) - self.Shift.x,
+          self.Box.h - size - 3 - self.Shift.y, w, size)
+
+    func Drag(bar: TThumb; by: Double)
+      var v := self.View
+      if bar.Sideways then
+        self.ScrollTo(self.ScrollX + by * (self.ExtentX - v.w) / Max(1.0, v.w - bar.Width), self.ScrollY)
+      else
+        self.ScrollTo(self.ScrollX, self.ScrollY + by * (self.ExtentY - v.h) / Max(1.0, v.h - bar.Height))
+
+    // Has it move just as far as it takes to see this part, which is in the units
+    // of what is inside
+    func Show(x, y, w, h: Double)
+      var v := self.View
+      var sx := self.ScrollX
+      var sy := self.ScrollY
+      if x + w > sx + v.w then sx := x + w - v.w
+      if x < sx then sx := x
+      if y + h > sy + v.h then sy := y + h - v.h
+      if y < sy then sy := y
+      self.ScrollTo(sx, sy)
+
+    // The wheel, and the keys for scrolling if nothing in it used them
+    func ScrollInput(e: TInputEvent)
+      var x := self.ScrollX
+      var y := self.ScrollY
+      var page := Max(20.0, self.View.h - 30)
+      if e.Kind = EEvent.Wheel then
+        if e.Shift and (e.DeltaX = 0) then self.ScrollBy(-e.Delta * 60, 0)
+        else                               self.ScrollBy(e.DeltaX * 60, -e.Delta * 60)
+      elif e.Kind = EEvent.KeyDown then
+        switch e.Keys of
+          case 'PageUp':   self.ScrollBy(0, -page)
+          case 'PageDown': self.ScrollBy(0, page)
+          case 'Home', 'Ctrl+Home': self.ScrollTo(0, 0)
+          case 'End', 'Ctrl+End':   self.ScrollTo(0, self.ExtentY)
+          case 'Up':       self.ScrollBy(0, -40)
+          case 'Down':     self.ScrollBy(0, 40)
+      // at its end the one around it goes on
+      if (x != self.ScrollX) or (y != self.ScrollY) then e.Handled := True
+
+    @override
+    func Input(e: TInputEvent)
+      self.ScrollInput(e)
+
+  // Scrolls one control up and down
+  TScroll = class(TScroller)
+    var Content: TWidget
+
+    constructor Create(content: TWidget)
+      inherited('scroll')
+      self.Content := content
+      self.Insert(0, content)
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      return self.Content.Wants(maxWidth)
+
+    @override
+    func Arrange()
+      var v := self.Inner
+      var w := v.w
+      var h := self.Content.Wants(w).y
+      if h > v.h then
+        w -= 12 // next to the scrollbar
+        h := self.Content.Wants(w).y
+      self.Content.Place(v.x, v.y, w, Max(h, v.h))
+      self.Extent(v.w, h)
+
+    @override
+    func Moved()
+      self.Shift := [0.0, -self.ScrollY]
+
+    @override
+    func Uncover(r: TRect)
+      self.Show(0, r.y - 8, 0, r.h + 16)
+
+  TSpacer = class(TWidget)
+    constructor Create()
+      inherited('spacer')
+      self.GrowBy := 1
+
+func Row(kids: array of TWidget): TRow
+func Column(kids: array of TWidget): TColumn
+func Grid(columns: Int; kids: array of TWidget): TGrid
+func Stack(kids: array of TWidget): TStack
+func Wrap(kids: array of TWidget): TWrap
+func Scroll(content: TWidget): TScroll
+// Takes the room that is left, so that what comes after it is at the end
+func Spacer(): TSpacer
+// (inside) the widths of controls next to each other
+func ShareOut(ref kids: array of TWidget; room: Double): array of Double
+func Squeeze(ref widths, grow: array of Double; room: Double)
+
+implementation
+{$hints off}
+{$jit max}
+
+const RIGID: Double := -1 // instead of a share: the width is given, and stays
+
+func Row(kids: array of TWidget): TRow
+  return new TRow(kids)
+func Column(kids: array of TWidget): TColumn
+  return new TColumn(kids)
+func Grid(columns: Int; kids: array of TWidget): TGrid
+  return new TGrid(columns, kids)
+func Stack(kids: array of TWidget): TStack
+  return new TStack(kids)
+func Wrap(kids: array of TWidget): TWrap
+  return new TWrap(kids)
+func Scroll(content: TWidget): TScroll
+  return new TScroll(content)
+func Spacer(): TSpacer
+  return new TSpacer()
+
+// Has the ones that don't grow fit into room: the widest give way first
+func Squeeze(ref widths, grow: array of Double; room: Double)
+  var limit := 0.0
+  var left  := room
+  for(var i := 0; i < widths.Len(); i += 1) do
+    if grow[i] = RIGID then left -= widths[i]
+  left := Max(0.0, left)
+  var done: array of Bool
+  done.SetLen(widths.Len())
+  while True do
+    var n := 0
+    for(var i := 0; i < widths.Len(); i += 1) do
+      if (grow[i] = 0) and not done[i] then n += 1
+    if n = 0 then return
+    limit := left / n
+    var changed := False
+    for(var i := 0; i < widths.Len(); i += 1) do
+      if (grow[i] = 0) and (not done[i]) and (widths[i] <= limit) then
+        done[i] := True
+        left    -= widths[i]
+        changed := True
+    if not changed then break
+  for(var i := 0; i < widths.Len(); i += 1) do
+    if (grow[i] = 0) and not done[i] then widths[i] := limit
+
+func ShareOut(ref kids: array of TWidget; room: Double): array of Double
+  var grow: array of Double
+  var used, shares: Double
+  for var k in kids do
+    var share := if((k.GrowBy = 0) and k.Greedy) 1.0 else k.GrowBy
+    if not k.Visible then
+      Result.Append(0.0)
+      grow.Append(0.0)
+    elif (share > 0) and (room < ENDLESS / 2) then
+      Result.Append(0.0)
+      grow.Append(share)
+      shares += share
+    else
+      Result.Append(k.Wants(Max(0.0, room)).x)
+      grow.Append(if(k.Look.Width >= 0) RIGID else 0.0)
+      used += Result[Result.High()]
+  if used > room then
+    Squeeze(Result, grow, room)
+    used := 0
+    for(var i := 0; i < kids.Len(); i += 1) do
+      if grow[i] <= 0 then used += Result[i]
+  // one that needs more than its share gets it, and the others have less
+  while shares > 0 do
+    var again := False
+    for(var i := 0; i < kids.Len(); i += 1) do
+      if grow[i] > 0 then
+        Result[i] := Max(0.0, (room - used) * grow[i] / shares)
+        var look := kids[i].Look
+        var least := if(look.Width >= 0) look.Width else look.MinWidth
+        var most  := if(look.Width >= 0) look.Width else look.MaxWidth
+        if (Result[i] < least) or (Result[i] > most) then
+          Result[i] := Max(least, Min(most, Result[i]))
+          used   += Result[i]
+          shares -= grow[i]
+          grow[i] := 0
+          again   := True
+          break
+    if not again then break

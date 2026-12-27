@@ -1,0 +1,389 @@
+(*
+  The basic controls: Text, Button, Check and Slider, and a Group to put them in.
+
+    Button('Save').Style('primary').OnClick(addr(self.Save))
+    Check('Dark theme', True).OnChange(lambda(yes: Bool)
+      UseTheme(if(yes) 'dark' else 'light'))
+    Slider(0, 100, 50).Step(5).OnChange(lambda(value: Double)
+      self.volume := value)
+*)
+unit UIControls
+
+interface
+{$hints off}
+import 'system/ui/layout.xpr' as *
+import 'system/ui/icons.xpr' as *
+{$jit max}
+
+type
+  // Text to read. It goes on in the next line when there is no room, or ends in …
+  // with `wrap: false`
+  TText = class(TWidget)
+    private var FText: String
+    private var FLines: array of String
+    private var FFor: Double      // the width that FLines are for
+    private var FLook2: Pointer   // and the look and the scale
+    private var FScale: Double
+
+    constructor Create(s: String; kind: String = 'text')
+      inherited(kind)
+      self.Role  := 'text'
+      self.FText := s
+      self.Title := s
+      self.Fill  := True
+
+    property Text(): String
+      var s: String
+      self.Ask(lambda()
+        s := self.FText)
+      return s
+
+    property Text(s: String)
+      self.Change(lambda()
+        if s != self.FText then
+          self.FText := s
+          self.Title := s
+          self.FFor  := -1
+          self.Relayout())
+
+    func LinesFor(width: Double): array of String
+      if (self.FFor != width) or (self.FLook2 != Pointer(self.Look)) or (self.FScale != self.PixelScale) or (self.FLines.Len() = 0) then
+        self.FLines := BreakLines(self, self.FText, width)
+        self.FFor   := width
+        self.FLook2 := Pointer(self.Look)
+        self.FScale := self.PixelScale
+      return self.FLines
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      var lines := self.LinesFor(maxWidth)
+      for var line in lines do Result.x := Max(Result.x, Ceil(self.TextSize(line).w))
+      Result.x := Min(Result.x, maxWidth)
+      Result.y := lines.Len() * self.LineHeight
+
+    @override
+    func Paint(c: TCanvas)
+      var r := self.Inner
+      var lines := self.LinesFor(r.w)
+      for(var i := 0; i < lines.Len(); i += 1) do
+        self.PaintLine(c, lines[i], r.x, r.y + i * self.LineHeight, r.w)
+
+  TButton = class(TWidget)
+    private var FCaption, FIcon: String
+
+    @override
+    constructor Create(caption: String)
+      inherited('button')
+      self.Focusable := True
+      self.Caption   := caption
+
+    // One that does what the command does, with its title, icon and tooltip
+    constructor Create(cmd: TCommand)
+      inherited('button')
+      self.Focusable := True
+      self.Command   := cmd
+      self.CommandChanged()
+
+    @override
+    func CommandChanged()
+      if self.Command = nil then return
+      self.Caption := self.Command.Title
+      self.FIcon   := self.Command.IconName
+      self.Enabled := self.Command.Enabled
+      self.SetState(EState.Checked, self.Command.Checked)
+
+    // Only the icon is seen. The caption is said by the tooltip
+    func IconOnly(): TButton
+      self.SetStyle('icon', True)
+      return self
+
+    func Icon(name: String): TButton
+      self.Change(lambda()
+        self.FIcon := name
+        self.Relayout())
+      return self
+
+    @override
+    func TipAt(x, y: Double): String
+      if self.TipText != '' then return self.TipText
+      if (self.Command != nil) and (self.Command.Tip != '') then return self.Command.Tip
+      if (self.Command != nil) and (self.Command.Keys != '') then return self.FCaption + ' (' + ShowKeys(self.Command.Keys) + ')'
+      return if(self.HasStyle('icon')) self.FCaption else ''
+
+    @override
+    func Input(e: TInputEvent)
+      if (e.Kind = EEvent.Click) and (self.Command != nil) and not self.Clickable then
+        e.Handled := True
+        self.Command.Run()
+
+    property Caption(): String
+      var s: String
+      self.Ask(lambda()
+        s := self.FCaption)
+      return s
+
+    property Caption(s: String)
+      self.Change(lambda()
+        self.FCaption := s
+        self.Title    := s
+        self.Relayout())
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      if self.HasStyle('icon') or (self.FCaption = '') then return [16.0, Max(16.0, self.LineHeight)]
+      return [Ceil(self.TextSize(self.FCaption).w) + (if(self.FIcon != '') 22 else 0), self.LineHeight]
+
+    @override
+    func Paint(c: TCanvas)
+      var r := self.Inner
+      if self.FIcon != '' then
+        if self.HasStyle('icon') or (self.FCaption = '') then
+          DrawIcon(c, self.FIcon, r.x + (r.w - 16) / 2, r.y + (r.h - 16) / 2, 16, self.Shown.Color)
+          return
+        // the two together are in the middle
+        var free := Max(0.0, r.w - 22 - Ceil(self.TextSize(self.FCaption).w))
+        if self.Look.Align != EAlign.Start then r.x += Floor(free / 2)
+        DrawIcon(c, self.FIcon, r.x, r.y + (r.h - 16) / 2, 16, self.Shown.Color)
+        r.x += 22
+        r.w -= 22 + free
+      self.PaintLine(c, self.FCaption, r.x, r.y + Floor((r.h - self.LineHeight) / 2), r.w)
+
+  // A box to tick, with a text next to it
+  TCheck = class(TBox)
+    private var FChecked: Bool
+    private var FMark, FText: TWidget
+    private var FChange: TBoolProc
+
+    constructor Create(text: String; checked: Bool)
+      inherited('check', [])
+      self.Focusable := True
+      self.Fill      := False
+      self.Role      := 'check'
+      self.Title     := text
+      self.FMark     := new TCheckMark()
+      self.Add(self.FMark)
+      if text != '' then
+        self.FText := new TText(text)
+        self.Add(self.FText)
+      self.Checked := checked
+
+    func OnChange(f: TBoolProc): TCheck
+      self.Change(lambda()
+        self.FChange := f)
+      return self
+
+    property Checked(): Bool
+      return self.FChecked
+
+    property Checked(yes: Bool)
+      self.Change(lambda()
+        self.FChecked := yes
+        self.State    := if(yes) 'on' else 'off'
+        self.SetState(EState.Checked, yes)
+        self.FMark.SetState(EState.Checked, yes))
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      var mark := self.FMark.Wants(maxWidth)
+      if self.FText = nil then return mark
+      var text := self.FText.Wants(Max(0.0, maxWidth - mark.x - self.Look.Gap))
+      return [mark.x + self.Look.Gap + text.x, Max(mark.y, text.y)]
+
+    @override
+    func Arrange()
+      var r := self.Inner
+      var mark := self.FMark.Wants(r.w)
+      self.FMark.Place(r.x, r.y + Floor((r.h - mark.y) / 2), mark.x, mark.y)
+      if self.FText != nil then
+        var x := mark.x + self.Look.Gap
+        var h := self.FText.Wants(r.w - x).y
+        self.FText.Place(r.x + x, r.y + Floor((r.h - h) / 2), r.w - x, h)
+
+    @override
+    func Input(e: TInputEvent)
+      if e.Kind = EEvent.Click then
+        self.Checked := not self.FChecked
+        e.Handled    := True
+        if self.FChange != nil then self.FChange(self.FChecked)
+
+    @override
+    func Forget()
+      self.FChange := nil
+
+  TCheckMark = class(TWidget)
+    constructor Create()
+      inherited('check-box')
+
+    @override
+    func Paint(c: TCanvas)
+      if not self.Has(EState.Checked) then return
+      var w := self.Width
+      var h := self.Height
+      c.Path(new TPath().MoveTo(w * 0.25, h * 0.52).LineTo(w * 0.43, h * 0.70).LineTo(w * 0.76, h * 0.32),
+             NO_COLOR, self.Shown.Color, 2)
+
+  // A number between two others, by the mouse, the wheel and the arrow keys
+  TSlider = class(TWidget)
+    private var FMin, FMax, FStep, FValue, FBefore: Double
+    private var FChange: TNumberProc
+    private var FTrack, FBar, FThumb: TWidget
+    private var FGrab: Double
+
+    constructor Create(least, most, value: Double)
+      inherited('slider')
+      self.Focusable := True
+      self.Fill      := True
+      self.Wide      := True
+      self.FMin      := least
+      self.FMax      := Max(least, most)
+      self.FTrack    := new TWidget('slider-track')
+      self.FBar      := new TWidget('slider-fill')
+      self.FThumb    := new TWidget('slider-thumb')
+      self.Add(self.FTrack)
+      self.Add(self.FBar)
+      self.Add(self.FThumb)
+      self.Value     := value
+
+    // The values are so far apart, counted from the smallest
+    func Step(step: Double): TSlider
+      self.Change(lambda()
+        self.FStep := step
+        self.Move(self.FValue, False))
+      return self
+
+    // Runs with every value while the user moves it
+    func OnChange(f: TNumberProc): TSlider
+      self.Change(lambda()
+        self.FChange := f)
+      return self
+
+    property Value(): Double
+      return self.FValue
+
+    property Value(x: Double)
+      self.Change(lambda()
+        self.Move(x, False))
+
+    func Move(x: Double; tell: Bool)
+      if self.FStep > 0 then x := self.FMin + Round((x - self.FMin) / self.FStep) * self.FStep
+      x := Max(self.FMin, Min(self.FMax, x))
+      if x = self.FValue then return
+      self.FValue := x
+      self.State  := ShortNumber(x)
+      if self.Kids.Len() > 0 then self.Arrange()
+      self.Repaint()
+      if tell and (self.FChange != nil) then self.FChange(x)
+
+    @override
+    func Describe(s: TSpoken)
+      inherited(s)
+      s.HasNumber := True
+      s.Number    := self.FValue
+      s.Least     := self.FMin
+      s.Most      := self.FMax
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      return [Min(180.0, maxWidth), self.FThumb.Wants(maxWidth).y]
+
+    @override
+    func Arrange()
+      var r := self.Inner
+      var thumb := self.FThumb.Wants(r.w)
+      var track := self.FTrack.Wants(r.w)
+      var part := if(self.FMax > self.FMin) (self.FValue - self.FMin) / (self.FMax - self.FMin) else 0.0
+      var x := part * (r.w - thumb.x)
+      var y := r.y + Floor((r.h - track.y) / 2)
+      self.FTrack.Place(r.x, y, r.w, track.y)
+      self.FBar.Place(r.x, y, x + thumb.x / 2, track.y)
+      self.FThumb.Place(r.x + x, r.y + Floor((r.h - thumb.y) / 2), thumb.x, thumb.y)
+
+    func MoveTo(x: Double)
+      var r := self.Inner
+      var room := Max(1.0, r.w - self.FThumb.Width)
+      self.Move(self.FMin + (x - self.FGrab - r.x) / room * (self.FMax - self.FMin), True)
+
+    @override
+    func Input(e: TInputEvent)
+      var step := if(self.FStep > 0) self.FStep else (self.FMax - self.FMin) / 100
+      e.Handled := True
+      if (e.Kind = EEvent.MouseDown) and (e.Button = EButton.Left) then
+        self.FBefore := self.FValue
+        var thumb := self.FThumb.Box
+        if (e.Pos.x >= thumb.x) and (e.Pos.x < thumb.x + thumb.w) then
+          self.FGrab := e.Pos.x - thumb.x
+        else
+          self.FGrab := thumb.w / 2
+          self.MoveTo(e.Pos.x)
+      elif (e.Kind = EEvent.MouseMove) and self.Has(EState.Active) then
+        self.MoveTo(e.Pos.x)
+      elif (e.Kind = EEvent.Wheel) and self.Focused then
+        self.Move(self.FValue + e.Delta * step, True)
+      elif e.Kind = EEvent.KeyDown then
+        switch e.Keys of
+          case 'Left', 'Down': self.Move(self.FValue - step, True)
+          case 'Right', 'Up':  self.Move(self.FValue + step, True)
+          case 'PageDown':     self.Move(self.FValue - step * 10, True)
+          case 'PageUp':       self.Move(self.FValue + step * 10, True)
+          case 'Home':         self.Move(self.FMin, True)
+          case 'End':          self.Move(self.FMax, True)
+          case 'Escape':
+            if self.Has(EState.Active) then self.Move(self.FBefore, True)
+          else                 e.Handled := False
+      else
+        e.Handled := False
+
+    @override
+    func Forget()
+      self.FChange := nil
+
+func Text(s: String): TText
+func Button(caption: String): TButton
+func Button(cmd: TCommand): TButton
+// With an icon and no text. The tip says what it does
+func IconButton(icon: String; tip: String = ''): TButton
+func Check(text: String; checked: Bool = False): TCheck
+func Slider(least, most, value: Double): TSlider
+// A card with a title, and its controls in a column
+func Group(title: String; kids: array of TWidget): TColumn
+// A thin line between two parts
+func Divider(): TWidget
+
+// 3 for 3.0 and 0.25 for 0.25
+func ShortNumber(x: Double): String
+
+implementation
+{$hints off}
+{$jit max}
+
+func Text(s: String): TText
+  return new TText(s)
+func Button(caption: String): TButton
+  return new TButton(caption)
+func Button(cmd: TCommand): TButton
+  return new TButton(cmd)
+func IconButton(icon: String; tip: String = ''): TButton
+  Result := new TButton(tip).Icon(icon).IconOnly()
+  Result.TipText := tip
+func Check(text: String; checked: Bool = False): TCheck
+  return new TCheck(text, checked)
+func Slider(least, most, value: Double): TSlider
+  return new TSlider(least, most, value)
+func Divider(): TWidget
+  Result := new TWidget('line')
+  Result.Fill := True
+
+func Group(title: String; kids: array of TWidget): TColumn
+  Result := new TColumn([])
+  Result.SetKind('group')
+  Result.Title := title
+  if title != '' then Result.Add(new TText(title, 'group-title'))
+  for var k in kids do Result.Add(k)
+
+func ShortNumber(x: Double): String
+  var n := Round(Abs(x) * 1000)
+  if n % 1000 = 0 then return (if((x < 0) and (n > 0)) '-' else '') + (n div 1000).ToStr()
+  var part := (1000 + n % 1000).ToStr()
+  var last := part.Len()
+  while part[last - 1] in ['0'] do last -= 1
+  return (if(x < 0) '-' else '') + (n div 1000).ToStr() + '.' + part[1..last]

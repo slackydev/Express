@@ -1,0 +1,122 @@
+(*
+  An icon beside the clock, for a program that goes on without a window.
+
+    var tray := TrayIcon('chat', 'Harbour', [
+      Command('Open', addr(win.Show)),
+      Command('Quit', addr(win.Close))
+    ])
+    tray.OnClick(addr(win.Show))
+    win.OnClose(lambda(): Bool
+      win.Hide()
+      return False) // the button of the frame hides it only
+
+  It needs the loop of a window, open or hidden, and it goes away with the last one.
+  Not every desktop of Linux has a place for it: GNOME needs an extension. Shown
+  tells it. Message works without the icon too.
+*)
+unit UITray
+
+interface
+{$hints off}
+import 'system/ui/popup.xpr' as *
+import 'system/ui/icons.xpr' as *
+import 'system/ui/program.xpr' as *
+{$jit max}
+
+type
+  TTrayIcon = class(TTrayOwner)
+    var Commands: array of TCommand // its menu, for the right button
+    private var FNative: TNativeTray
+    private var FPicture: TImage
+    private var FTip: String
+    private var FClick: TUIJob
+
+    constructor Create(picture: TImage; tip: String; commands: array of TCommand)
+      self.Commands := commands
+      self.FPicture := picture
+      self.FTip     := tip
+      OnLoop(lambda()
+        self.FNative := NewNativeTray(self, self.FTip, self.FPicture.Sync()))
+
+    // The left button. Without it that one opens the menu too
+    func OnClick(f: TUIJob): TTrayIcon
+      self.FClick := f
+      return self
+
+    // False if this desktop has no place for it, and before the first window is open
+    property Shown(): Bool
+      return IsLooping() and (self.FNative != nil) and self.FNative.Shown()
+
+    func Picture(p: TImage)
+      self.FPicture := p
+      SyncUI(lambda()
+        if IsLooping() and (self.FNative != nil) then self.FNative.SetImage(p.Sync()))
+
+    // Such as the number of new messages
+    func Tip(text: String)
+      self.FTip := text
+      SyncUI(lambda()
+        if IsLooping() and (self.FNative != nil) then self.FNative.SetTip(text))
+
+    // The desktop shows it for a while, in its own way
+    func Message(title, text: String)
+      {$ifdef WINDOWS}
+      SyncUI(lambda()
+        if IsLooping() and (self.FNative != nil) then self.FNative.Message(title, text))
+      {$else}
+      Notify(title, text)
+      {$endif}
+
+    func Close()
+      SyncUI(lambda()
+        if IsLooping() and (self.FNative != nil) then self.FNative.Close()
+        self.FNative := nil)
+
+    // A menu needs a window that has the keyboard: when it loses it, the menu closes
+    func OpenMenu(x, y: Double)
+      if self.Commands.Len() = 0 then return
+      var win := Window('', 2, 2).OwnFrame().SeeThrough().OnTop()
+      win.PlaceAt(x, y)
+      var root := Stack([])
+      win.Content(root)
+      win.Start()
+      var menu := PopupMenu(root, self.Commands, 0, 0)
+      menu.OnShut := lambda()
+        win.Close()
+
+    @override
+    func NativeTray(button: EButton; x, y: Double)
+      if (button = EButton.Left) and (self.FClick != nil) then GuardUI(self.FClick)
+      elif button != EButton.Middle then self.OpenMenu(x, y)
+
+func TrayIcon(picture: TImage; tip: String; commands: array of TCommand): TTrayIcon
+func TrayIcon(icon, tip: String; commands: array of TCommand): TTrayIcon
+
+// An icon of the theme as a picture
+func IconImage(name: String; size: Int; color: TColor): TImage
+
+// A message of the desktop. On Windows it needs a TrayIcon, which has Message
+func Notify(title, text: String)
+
+implementation
+{$hints off}
+{$jit max}
+
+func TrayIcon(picture: TImage; tip: String; commands: array of TCommand): TTrayIcon
+  return new TTrayIcon(picture, tip, commands)
+
+func TrayIcon(icon, tip: String; commands: array of TCommand): TTrayIcon
+  return new TTrayIcon(IconImage(icon, 32, $4C8DFF), tip, commands)
+
+func IconImage(name: String; size: Int; color: TColor): TImage
+  Result := new TImage(size, size)
+  DrawIcon(Result.Canvas, name, 0, 0, size, color)
+
+func Notify(title, text: String)
+  {$ifdef DARWIN}
+  // as arguments, so that nothing in the text is taken for a command
+  Program_('/usr/bin/osascript', ['-e', 'on run argv', '-e', 'display notification (item 2 of argv) with title (item 1 of argv)', '-e', 'end run', title, text]).Start()
+  {$endif}
+  {$ifdef LINUX}
+  Program_('notify-send', ['--', title, text]).Start()
+  {$endif}

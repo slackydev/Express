@@ -1,0 +1,598 @@
+(*
+  Text with more than one look in it: bold, links, code, and controls between the
+  words. It can be selected and copied.
+
+    RichText('Hello **you**, see [the site](https://example.com) or `print 1`')
+      .OnLink(lambda(url: String)
+        OpenLink(url))
+
+    var t := new TRichText()
+    t.Write('Done in ', 'muted').Write('3 s', 'strong')
+    t.Put(Button('Again'))
+
+  The marks: **bold**, *italic*, ~~struck~~, `code`, [title](link), and at the start
+  of a line # for a title, - for a list, > for a quote. Lines between ``` are code.
+  A backslash before a mark makes it a plain character. The names of the looks are
+  those of a theme: .strong, .emphasis, .struck, .code, .link, and what you pass
+*)
+unit UIRich
+
+interface
+{$hints off}
+import 'system/ui/text.xpr' as *
+{$jit max}
+
+type
+  // A part that looks the same all along
+  TRichSpan = class
+    var Text, Names, Link: String
+    var Control: TWidget
+
+  TRichLine = class
+    var Kind: String       // '', head, head-small, bullet, quote, code-block
+    var Mark: String       // before it: a bullet, or 1.
+    var Spans: array of TRichSpan
+
+  // What is painted: a part of a line of the screen
+  TRichPiece = class
+    var Text: String
+    var Look: TLook
+    var Span: TRichSpan
+    var X, Y, W, H, Ascent: Double
+    var From: Int          // where it starts in the whole text
+
+  TRichRow = class
+    var Y, H: Double
+    var Pieces: array of TRichPiece
+
+  TRichBox = class
+    var y, h, x: Double
+    var look: TLook
+    var kind, mark: String
+
+    constructor Create(y, h, x: Double; look: TLook; kind, mark: String)
+      self.y := y
+      self.h := h
+      self.x := x
+      self.look := look
+      self.kind := kind
+      self.mark := mark
+
+  TRichText = class(TWidget)
+    var Lines: array of TRichLine
+    private var FRows: array of TRichRow
+    private var FBoxes: array of TRichBox
+    private var FPlain: String
+    private var FFor, FWidth, FHeight, FScale: Double
+    private var FTheme: Pointer
+    private var FA, FB: Int            // what is selected
+    private var FDragged: Bool
+    private var FOver: TRichSpan
+    private var FLink: TTextProc
+
+    @override
+    constructor Create(marked: String = '')
+      inherited('rich-text')
+      self.Focusable := True
+      self.ByMouse   := True
+      self.Fill      := True
+      self.FFor      := -1
+      if marked != '' then self.Marked := marked
+
+    // -- what is in it --------------------------------------------------------------
+
+    property Marked(s: String)
+      self.Change(lambda()
+        self.Clear()
+        self.Lines := ReadMarks(s)
+        self.Anew())
+
+    // More text, with names of the theme for its look
+    func Write(s: String; names: String = ''): TRichText
+      self.Change(lambda()
+        var parts := SplitLines(s)
+        for(var i := 0; i < parts.Len(); i += 1) do
+          if (i > 0) or (self.Lines.Len() = 0) then self.Lines.Append(new TRichLine())
+          if parts[i] != '' then
+            var span := new TRichSpan()
+            span.Text  := parts[i]
+            span.Names := names
+            self.Lines[self.Lines.High()].Spans.Append(span)
+        self.Anew())
+      return self
+
+    // A control in the middle of the text
+    func Put(w: TWidget): TRichText
+      self.Change(lambda()
+        if self.Lines.Len() = 0 then self.Lines.Append(new TRichLine())
+        var span := new TRichSpan()
+        span.Control := w
+        self.Lines[self.Lines.High()].Spans.Append(span)
+        self.Add(w)
+        self.Anew())
+      return self
+
+    func OnLink(f: TTextProc): TRichText
+      self.FLink := f
+      return self
+
+    func Anew()
+      self.FFor := -1
+      self.FA   := 0
+      self.FB   := 0
+      self.Relayout()
+
+    // The text without the marks
+    @override
+    func Describe(s: TSpoken)
+      s.Name := self.Plain
+
+    property Plain(): String
+      if self.FFor < 0 then self.Lay(1e6)
+      return self.FPlain
+
+    property Selection(): String
+      if self.FA = self.FB then return ''
+      return self.FPlain[Min(self.FA, self.FB)..Max(self.FA, self.FB)]
+
+    func SelectAll()
+      self.FA := 0
+      self.FB := self.FPlain.Len()
+      self.Repaint()
+
+    // -- layout ----------------------------------------------------------------------
+
+    func Lay(width: Double)
+      if (self.FFor = width) and (self.FTheme = Pointer(self.Look)) and (self.FScale = self.PixelScale) then return
+      self.FFor   := width
+      self.FTheme := Pointer(self.Look)
+      self.FScale := self.PixelScale
+      self.FRows  := []
+      self.FBoxes := []
+      self.FPlain := ''
+      self.FWidth := 0
+      var y := 0.0
+      for(var i := 0; i < self.Lines.Len(); i += 1) do
+        var line := self.Lines[i]
+        var look := NamesLook(self, line.Kind)
+        var boxed := (line.Kind = 'quote') or (line.Kind = 'code-block')
+        var goesOn := boxed and (i > 0) and (self.Lines[i - 1].Kind = line.Kind)
+        var top := y
+        if boxed and not goesOn then y += look.PadTop + (if(i > 0) 4 else 0)
+        var left := if(boxed) look.PadLeft else 0.0
+        if line.Mark != '' then left += 20
+        var row := self.FRows.Len()
+        y := self.LayLine(line, look, left, width - (if(boxed) look.PadRight else 0.0), y)
+        if boxed then
+          if goesOn then
+            var last := self.FBoxes[self.FBoxes.High()]
+            last.h := y - last.y + look.PadBottom
+          else
+            var from := top + (if(i > 0) 4.0 else 0.0)
+            self.FBoxes.Append(new TRichBox(from, y - from + look.PadBottom, 0, look, line.Kind, ''))
+          if (i = self.Lines.High()) or (self.Lines[i + 1].Kind != line.Kind) then y += look.PadBottom + (if(i < self.Lines.High()) 4 else 0)
+        elif line.Mark != '' then
+          var pieces := self.FRows[row].Pieces
+          var markY := top
+          if pieces.Len() > 0 then
+            markY := pieces[0].Y + pieces[0].Ascent - MeasureText('x', look.Font, self.FScale).ascent
+          self.FBoxes.Append(new TRichBox(markY, 0, left - 20, look, 'mark', line.Mark))
+        if i < self.Lines.High() then self.FPlain += Chr(10)
+      self.FHeight := y
+
+    // One line of the text, as many rows as it takes. Returns where the next starts
+    func LayLine(line: TRichLine; look: TLook; left, width, y: Double): Double
+      var row := new TRichRow()
+      var x := left
+      var plainLook := look
+      for var span in line.Spans do
+        if span.Control != nil then
+          var size := span.Control.Wants(Max(20.0, width - left))
+          if (x + size.x > width) and (row.Pieces.Len() > 0) then
+            y := self.EndRow(row, y, plainLook)
+            row := new TRichRow()
+            x := left
+          var p := new TRichPiece()
+          p.Span := span
+          p.Look := plainLook
+          p.X := x
+          p.W := size.x
+          p.H := size.y
+          p.Ascent := size.y * 0.5 + MeasureText('x', plainLook.Font, self.FScale).ascent * 0.36
+          p.From := self.FPlain.Len()
+          row.Pieces.Append(p)
+          x += size.x
+          continue
+        var names := span.Names
+        if span.Link != '' then names := 'link ' + names
+        var own := if(names = '') look else NamesLook(self, line.Kind + ' ' + names)
+        var rest := span.Text
+        x += own.PadLeft
+        while rest != '' do
+          var n := self.Room(rest, own.Font, width - x, row.Pieces.Len() = 0)
+          if n = 0 then // no word of it fits here any more
+            y := self.EndRow(row, y, plainLook)
+            row := new TRichRow()
+            x := left
+            continue
+          var p := new TRichPiece()
+          p.Text := rest[0..n]
+          p.Look := own
+          p.Span := span
+          p.X    := x
+          var size := MeasureText(p.Text, own.Font, self.FScale)
+          p.W      := size.w
+          p.H      := size.h
+          p.Ascent := size.ascent
+          p.From   := self.FPlain.Len()
+          self.FPlain += p.Text
+          row.Pieces.Append(p)
+          x += size.w
+          rest := rest[n..rest.Len()]
+          if rest != '' then
+            y := self.EndRow(row, y, plainLook)
+            row := new TRichRow()
+            x := left
+        x += own.PadRight
+      return self.EndRow(row, y, plainLook)
+
+    // So much of s goes into this width, up to the end of a word. A word that is
+    // wider than a whole row is cut
+    func Room(s: String; font: TFont; width: Double; first: Bool): Int
+      if (not self.Look.Wrap) or (MeasureText(s, font, self.FScale).w <= width) then return s.Len()
+      var i := 0
+      while i < s.Len() do
+        var till := i
+        while (till < s.Len()) and not (s[till] in [' ']) do till += 1
+        if MeasureText(s[0..till], font, self.FScale).w > width then break
+        while (till < s.Len()) and (s[till] in [' ']) do till += 1
+        Result := till
+        i := till
+      if (Result > 0) or not first then return
+      while Result < s.Len() do
+        var next := NextChar(s, Result)
+        if (Result > 0) and (MeasureText(s[0..next], font, self.FScale).w > width) then return
+        Result := next
+
+    func EndRow(row: TRichRow; y: Double; look: TLook): Double
+      var up, down: Double
+      var size := MeasureText('x', look.Font, self.FScale)
+      up   := size.ascent
+      down := size.h - size.ascent
+      for var p in row.Pieces do
+        up   := Max(up, p.Ascent)
+        down := Max(down, p.H - p.Ascent)
+        self.FWidth := Max(self.FWidth, p.X + p.W + p.Look.PadRight)
+      var more := Max(0.0, size.h * (look.LineHeight - 1))
+      row.Y := y
+      row.H := Ceil(up + down + more)
+      for var p in row.Pieces do p.Y := Round(y + more / 2 + up - p.Ascent)
+      self.FRows.Append(row)
+      return y + row.H
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      self.Lay(maxWidth)
+      return [Min(maxWidth, Ceil(self.FWidth)), self.FHeight]
+
+    @override
+    func Arrange()
+      var r := self.Inner
+      self.Lay(r.w)
+      for var row in self.FRows do
+        for var p in row.Pieces do
+          if p.Span.Control != nil then p.Span.Control.Place(r.x + p.X, r.y + p.Y, p.W, p.H)
+
+    // -- painting ---------------------------------------------------------------------
+
+    @override
+    func Paint(c: TCanvas)
+      var r := self.Inner
+      self.Lay(r.w)
+      for var b in self.FBoxes do
+        if b.kind = 'mark' then
+          c.Text(r.x + b.x + 4, r.y + b.y, b.mark, b.look.Color, b.look.Font)
+        else
+          if Opacity(b.look.Back) > 0 then c.RoundRect(r.x, r.y + b.y, r.w, b.h, b.look.Radius, b.look.Back)
+          if b.look.Edge[3] > 0 then c.RoundRect(r.x, r.y + b.y, b.look.Edge[3], b.h, b.look.Edge[3] / 2, b.look.EdgeColor[3])
+      var a := Min(self.FA, self.FB)
+      var z := Max(self.FA, self.FB)
+      for var row in self.FRows do
+        if not c.Sees(r.x, r.y + row.Y, r.w, row.H) then continue
+        for var p in row.Pieces do
+          if p.Span.Control != nil then continue
+          var look := p.Look
+          var x := r.x + p.X
+          var y := r.y + p.Y
+          if (Opacity(look.Back) > 0) and (p.Span.Names != '') then
+            c.RoundRect(x - look.PadLeft, y - look.PadTop, p.W + look.PadLeft + look.PadRight, p.H + look.PadTop + look.PadBottom, look.Radius, look.Back)
+          if (z > p.From) and (a < p.From + p.Text.Len()) then
+            var x1 := self.XOf(p, a)
+            var x2 := self.XOf(p, z)
+            c.Rect(x + x1, r.y + row.Y, x2 - x1, row.H, self.Color('selection'))
+          c.Text(x, y, p.Text, look.Color, look.Font)
+          if look.Underline or ((p.Span.Link != '') and (Pointer(p.Span) = Pointer(self.FOver))) then
+            c.Rect(x, Round(y + p.Ascent + 2), p.W, 1, look.Color)
+          if look.Strike then c.Rect(x, Round(y + p.Ascent * 0.7), p.W, 1, look.Color)
+
+    func XOf(p: TRichPiece; at_: Int): Double
+      var n := Max(0, Min(p.Text.Len(), at_ - p.From))
+      if n = 0 then return 0.0
+      if n = p.Text.Len() then return p.W
+      return MeasureText(p.Text[0..n], p.Look.Font, self.FScale).w
+
+    // -- input --------------------------------------------------------------------------
+
+    // The place in the text that is nearest, and what is right there
+    func At_(q: TPoint; ref span: TRichSpan): Int
+      var r := self.Inner
+      span := nil
+      var x := q.x - r.x
+      var y := q.y - r.y
+      for(var i := 0; i < self.FRows.Len(); i += 1) do
+        var row := self.FRows[i]
+        if (y >= row.Y + row.H) and (i < self.FRows.High()) then continue
+        for var p in row.Pieces do
+          Result := p.From + p.Text.Len()
+          if x >= p.X + p.W then continue
+          if x < p.X then return p.From
+          if y < row.Y + row.H then span := p.Span
+          var from := 0
+          while from < p.Text.Len() do
+            var next := NextChar(p.Text, from)
+            if (self.XOf(p, p.From + from) + self.XOf(p, p.From + next)) / 2 > x - p.X then break
+            from := next
+          return p.From + from
+        return
+
+    @override
+    func Input(e: TInputEvent)
+      var span: TRichSpan
+      switch e.Kind of
+        case EEvent.MouseMove:
+          var at_ := self.At_(e.Pos, span)
+          if self.Has(EState.Active) then
+            if at_ != self.FB then
+              self.FB := at_
+              self.FDragged := True
+              self.Repaint()
+            e.Handled := True
+          elif Pointer(span) != Pointer(self.FOver) then
+            self.FOver := span
+            self.CursorIs(if((span != nil) and (span.Link != '')) 'pointer' else '')
+            self.Repaint()
+        case EEvent.MouseLeave:
+          self.FOver := nil
+          self.CursorIs('')
+          self.Repaint()
+        case EEvent.MouseDown:
+          if e.Button != EButton.Left then return
+          var at_ := self.At_(e.Pos, span)
+          e.Handled := True
+          self.FDragged := e.Clicks > 1
+          self.FB := at_
+          if not e.Shift then self.FA := at_
+          if e.Clicks = 2 then
+            while (self.FA > 0) and IsWordPart(self.FPlain, self.FA - 1) do self.FA -= 1
+            while (self.FB < self.FPlain.Len()) and IsWordPart(self.FPlain, self.FB) do self.FB += 1
+          elif e.Clicks > 2 then self.SelectAll()
+          self.Repaint()
+        case EEvent.MouseUp:
+          if (e.Button != EButton.Left) or self.FDragged then return
+          self.At_(e.Pos, span)
+          if (span != nil) and (span.Link != '') then
+            if self.FLink != nil then self.FLink(span.Link)
+            else                      OpenLink(span.Link)
+        case EEvent.KeyDown:
+          if (e.Shortcut = 'Ctrl+C') and (self.FA != self.FB) then
+            Clipboard(self.Selection)
+            e.Handled := True
+          elif e.Shortcut = 'Ctrl+A' then
+            self.SelectAll()
+            e.Handled := True
+        case EEvent.Blur:
+          self.FA := self.FB
+          self.Repaint()
+
+    @override
+    func MenuAt(x, y: Double): array of TCommand
+      Result := inherited(x, y)
+      if Result.Len() > 0 then return
+      if self.FA != self.FB then
+        Result.Append(Command('Copy', lambda()
+          Clipboard(self.Selection)))
+      var span: TRichSpan
+      self.At_([x, y], span)
+      if (span != nil) and (span.Link != '') then
+        var url := span.Link
+        Result.Append(Command('Copy the link', lambda()
+          Clipboard(url)))
+
+    @override
+    func Forget()
+      inherited()
+      self.FLink := nil
+
+func RichText(marked: String = ''): TRichText
+// Names of a theme with a space between, as one look in this control
+func NamesLook(w: TWidget; names: String): TLook
+func ReadMarks(s: String): array of TRichLine
+// Shows a web page or writes a mail, in the program that the user has for it.
+// Only http, https and mailto: a link in a message can not start something else
+func OpenLink(url: String)
+
+implementation
+{$hints off}
+{$jit max}
+import 'system/ui/program.xpr' as *
+
+func RichText(marked: String = ''): TRichText
+  return new TRichText(marked)
+
+func OpenLink(url: String)
+  var low := Lowercase(url)
+  var ok := False
+  for var start in ['http://', 'https://', 'mailto:'] do
+    if (low.Len() > start.Len()) and (low[0..start.Len()] = start) then ok := True
+  for(var i := 0; i < url.Len(); i += 1) do
+    if (Ord(url[i]) <= 32) or (Ord(url[i]) = 34) then ok := False
+  if not ok then raise new Exception('OpenLink takes a http, https or mailto address, and not ' + url)
+  {$ifdef WINDOWS}
+  Program_('rundll32.exe', ['url.dll,FileProtocolHandler', url]).Start()
+  {$else}
+  {$ifdef DARWIN}
+  Program_('/usr/bin/open', [url]).Start()
+  {$else}
+  Program_('xdg-open', [url]).Start()
+  {$endif}
+  {$endif}
+
+type TNamesLook = class
+  var Names: String
+  var Inherits: Int
+  var Look: TLook
+
+type TNamesTable = specialize TDictionary<String, TNamesLook>
+
+var _looks: TNamesTable
+var _looksTheme: Int
+
+func NamesLook(w: TWidget; names: String): TLook
+  ref _looks, _looksTheme
+  var around := w.Look
+  if names = '' then return around
+  if (_looks = nil) or (_looksTheme != ThemeNumber()) then
+    _looks := new TNamesTable()
+    _looksTheme := ThemeNumber()
+  var key := around.InheritId.ToStr() + ' ' + names
+  var n: TNamesLook
+  if _looks.TryGetValue(key, n) then return n.Look
+  var s := new TWidget('span')
+  s.Style(names)
+  s.FUp := Pointer(w)
+  n := new TNamesLook()
+  n.Look := CurrentTheme().Look(s, around, if(w.Stage = nil) CurrentTheme().Holding(1e6, 1e6) else w.Stage.Holding)
+  s.FUp := nil
+  _looks.Add(key, n)
+  return n.Look
+
+func StartsWith(s, part: String; at_: Int = 0): Bool
+  if at_ + part.Len() > s.Len() then return False
+  for(var i := 0; i < part.Len(); i += 1) do
+    if s[at_ + i] != part[i] then return False
+  return True
+
+func FindIn(s, part: String; from: Int): Int
+  for(var i := from; i + part.Len() <= s.Len(); i += 1) do
+    if s[i] = part[0] then
+      if StartsWith(s, part, i) then return i
+  return -1
+
+// where a mark that was opened is closed: not after a space, and not at once
+func Closing(s, mark: String; from: Int): Int
+  var i := FindIn(s, mark, from + 1)
+  while i > 0 do
+    if (mark = '*') and StartsWith(s, '**', i) then i := FindIn(s, mark, i + 2) // of something in it
+    elif s[i - 1] in [' ', '\'] then                i := FindIn(s, mark, i + 1)
+    else break
+  return i
+
+func Spans(s, names, link: String; ref list: array of TRichSpan)
+  var plain := ''
+  var put := lambda()
+    if plain != '' then
+      var span := new TRichSpan()
+      span.Text  := plain
+      span.Names := names
+      span.Link  := link
+      list.Append(span)
+      plain := ''
+  var i := 0
+  while i < s.Len() do
+    var ch := s[i]
+    if (ch in ['\']) and (i + 1 < s.Len()) and (s[i + 1] in ['*', '_', '`', '~', '[', '\', '#', '>', '-']) then
+      plain += s[i + 1]
+      i += 2
+      continue
+    if ch in ['`'] then
+      var till := FindIn(s, '`', i + 1)
+      if till > i + 1 then
+        put()
+        var span := new TRichSpan()
+        span.Text  := s[i + 1..till]
+        span.Names := (names + ' code')
+        span.Link  := link
+        list.Append(span)
+        i := till + 1
+        continue
+    if ch in ['*', '~'] then
+      var found := False
+      for var m in ['**', '~~', '*'] do
+        if StartsWith(s, m, i) and (i + m.Len() < s.Len()) and not (s[i + m.Len()] in [' ']) then
+          var till := Closing(s, m, i + m.Len())
+          if till > 0 then
+            put()
+            var more := if(m = '**') 'strong' else if(m = '*') 'emphasis' else 'struck'
+            Spans(s[i + m.Len()..till], names + ' ' + more, link, list)
+            i := till + m.Len()
+            found := True
+            break
+      if found then continue
+    if (ch in ['[']) and (link = '') then
+      var mid := FindIn(s, '](', i)
+      if mid > 0 then
+        var till := FindIn(s, ')', mid)
+        if till > 0 then
+          put()
+          Spans(s[i + 1..mid], names, s[mid + 2..till], list)
+          i := till + 1
+          continue
+    if (ch in ['h']) and (link = '') and (StartsWith(s, 'http://', i) or StartsWith(s, 'https://', i)) then
+      put()
+      var till := i
+      while (till < s.Len()) and not (s[till] in [' ', ')', ',', Chr(34), '<', '>']) do till += 1
+      while s[till - 1] in ['.', '!', '?', ':', ';'] do till -= 1
+      var span := new TRichSpan()
+      span.Text  := s[i..till]
+      span.Names := names
+      span.Link  := span.Text
+      list.Append(span)
+      i := till
+      continue
+    plain += ch
+    i += 1
+  put()
+
+func ReadMarks(s: String): array of TRichLine
+  var code := False
+  for var text in SplitLines(s) do
+    if StartsWith(text, '```') then
+      code := not code
+      continue
+    var line := new TRichLine()
+    Result.Append(line)
+    if code then
+      line.Kind := 'code-block'
+      var span := new TRichSpan()
+      span.Text := text
+      if text != '' then line.Spans.Append(span)
+      continue
+    if StartsWith(text, '## ') then
+      line.Kind := 'heading'
+      text := text[3..text.Len()]
+    elif StartsWith(text, '# ') then
+      line.Kind := 'title'
+      text := text[2..text.Len()]
+    elif StartsWith(text, '> ') then
+      line.Kind := 'quote'
+      text := text[2..text.Len()]
+    elif StartsWith(text, '- ') or StartsWith(text, '* ') then
+      line.Mark := '•'
+      text := text[2..text.Len()]
+    else
+      var n := 0
+      while (n < text.Len()) and (text[n] in ['0'..'9']) do n += 1
+      if (n > 0) and (n < 4) and StartsWith(text, '. ', n) then
+        line.Mark := text[0..n + 1]
+        text := text[n + 2..text.Len()]
+    Spans(text, '', '', line.Spans)

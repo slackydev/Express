@@ -1,0 +1,542 @@
+(*
+  Image files, and pictures in a window.
+
+    var img := LoadImage('photo.jpg')         // png, jpg, gif, bmp, tif, ..
+    img.Canvas.Text(10, 10, 'Hello', $FFFFFF)
+    img.Save('photo.png')
+
+    Picture('photo.jpg').Fit('cover').Css('height: 200; radius: 8')
+
+  A Picture loads in the background, and only once for all that show it. GIF files
+  move. What can be read depends on the system for the other kinds.
+*)
+unit UIImage
+
+interface
+{$hints off}
+import 'system/ui/job.xpr' as *
+import 'system/ui/icons.xpr' as *
+{$jit max}
+
+type
+  // A GIF file: its pictures, each with the time it is shown
+  TAnimation = class
+    var Frames: array of TImage
+    var Times: array of Double      // milliseconds
+    var Total: Double
+
+    func FrameAt(ms: Double): TImage
+      if self.Frames.Len() = 0 then return nil
+      if self.Total <= 0 then return self.Frames[0]
+      ms := ms - Floor(ms / self.Total) * self.Total
+      for(var i := 0; i < self.Frames.Len(); i += 1) do
+        if ms < self.Times[i] then return self.Frames[i]
+        ms -= self.Times[i]
+      return self.Frames[0]
+
+    // until the next picture
+    func Left(ms: Double): Double
+      ms := ms - Floor(ms / self.Total) * self.Total
+      for var t in self.Times do
+        if ms < t then return t - ms
+        ms -= t
+      return 10
+
+  // A file that a Picture shows. All that show the same one share it
+  TPictureFile = class
+    var Path: String
+    var Image: TImage
+    var Moving: TAnimation
+    var Failed: String
+    var Used: Double                // when it was asked for the last time
+    var Waiting: array of TUIJob
+    var Ready: Bool
+
+    property Size(): Int
+      if self.Image != nil then Result := self.Image.Width * self.Image.Height * 4
+      if self.Moving != nil then Result := Result * self.Moving.Frames.Len()
+
+  TPicture = class(TWidget)
+    private var FImage: TImage
+    private var FFile: TPictureFile
+    private var FFit: String
+    private var FStart: Double
+    private var FSource: String
+
+    constructor Create()
+      inherited('picture')
+      self.Role := 'image'
+      self.FFit := 'contain'
+
+    // 'contain' shows all of it, 'cover' fills the room, 'stretch' does both, and
+    // 'none' keeps its size
+    func Fit(how: String): TPicture
+      self.FFit := how
+      self.Repaint()
+      return self
+
+    property Image(): TImage
+      if (self.FFile != nil) and (self.FFile.Moving != nil) then return self.FFile.Moving.FrameAt(UITime() - self.FStart)
+      return self.FImage
+
+    property Image(img: TImage)
+      self.Change(lambda()
+        self.FFile   := nil
+        self.FSource := ''
+        self.FImage  := img
+        self.Relayout())
+
+    property Source(): String
+      return self.FSource
+
+    // The path of a file. It is there some moments later
+    property Source(path: String)
+      self.Change(lambda()
+        self.FSource := path
+        self.FImage  := nil
+        self.FStart  := UITime()
+        self.FFile   := PictureFile(path, lambda()
+          if self.FSource = path then
+            self.FImage := self.FFile.Image
+            self.Relayout())
+        if self.FFile.Ready then self.FImage := self.FFile.Image
+        self.Relayout())
+
+    // '' as long as nothing went wrong
+    property Error(): String
+      return if(self.FFile != nil) self.FFile.Failed else ''
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      if self.FImage = nil then return [Min(32.0, maxWidth), 32]
+      var w := Double(self.FImage.Width)
+      var h := Double(self.FImage.Height)
+      if w > maxWidth then
+        h := h * maxWidth / w
+        w := maxWidth
+      return [w, h]
+
+    @override
+    func Paint(c: TCanvas)
+      var r := self.Inner
+      var img := self.Image
+      if img = nil then
+        if (self.FFile != nil) and self.FFile.Ready then
+          DrawIcon(c, 'image', r.x + (r.w - 20) / 2, r.y + (r.h - 20) / 2, 20, self.Color('muted'))
+        return
+      DrawFit(c, img, r.x, r.y, r.w, r.h, self.FFit, self.Look.Radius)
+      if (self.FFile != nil) and (self.FFile.Moving != nil) and (self.FFile.Moving.Frames.Len() > 1) then
+        // (nothing asks for the next one while it is not painted: out of view it rests)
+        self.After(self.FFile.Moving.Left(UITime() - self.FStart), lambda()
+          self.Repaint())
+
+// Reads an image file. Raises an exception if there is none, or if it is of no kind
+// that is known. Any thread
+func LoadImage(path: String): TImage
+// The same from what was in the file
+func ImageFrom(bytes: String): TImage
+func LoadAnimation(path: String): TAnimation
+func AnimationFrom(bytes: String): TAnimation
+
+// The kind comes from the name: .png, .jpg
+func TImage.Save(path: String)
+// The contents of a file: 'png' or 'jpg'
+func TImage.Encode(kind: String): String
+// w by h pixels of the memory at data. The format is the order of the bytes: 'bgra',
+// 'rgba', 'bgr', 'rgb', 'bgrx', 'rgbx' or 'gray'. row is the length of a row, if there is
+// something between them
+func ImageFromRaw(data: Pointer; w, h: Int; format: String = 'bgra'; row: Int = 0): TImage
+func TImage.ToRaw(format: String = 'bgra'): String
+// A copy, of all or of a part
+func TImage.Copy_(): TImage
+func TImage.Part(x, y, w, h: Int): TImage
+func TImage.Resized(w, h: Int): TImage
+
+func Picture(img: TImage): TPicture
+func Picture(path: String): TPicture
+
+// An image in a rectangle, as TPicture.Fit says
+func DrawFit(c: TCanvas; img: TImage; x, y, w, h: Double; fit: String; radius: Double = 0)
+
+// A picture behind what is in a control
+func T.BackImage<T>(img: TImage; fit: String = 'cover'): T
+  var t := TWidget(self)
+  t.Change(lambda()
+    t.BackArt := new TBackArt()
+    t.BackArt.Image := img
+    t.BackArt.Path  := '*'
+    t.BackArt.Fit   := fit
+    t.Repaint())
+  return self
+
+// (inside) the file, which may still be on its way
+func PictureFile(path: String; ready: TUIJob): TPictureFile
+// All that loaded files may take together, in megabytes. 256 if nobody says
+func PictureCache(megabytes: Int)
+
+implementation
+{$hints off}
+{$jit max}
+
+func ImageFrom(bytes: String): TImage
+  return new TImage(NativeDecode(bytes))
+
+func LoadImage(path: String): TImage
+  if not FileExists(path) then raise new Exception('There is no file ' + path)
+  try
+    Result := ImageFrom(ReadFile(path))
+  except on e: Exception do
+    raise new Exception(path + ': ' + e.Message)
+
+func TImage.Encode(kind: String): String
+  kind := Lowercase(kind)
+  if (kind = 'jpg') or (kind = '.jpg') or (kind = '.jpeg') then kind := 'jpeg'
+  if kind = '.png' then kind := 'png'
+  if (kind != 'png') and (kind != 'jpeg') then raise new Exception('Images are written as png or jpg, not as ' + kind)
+  return NativeEncode(self.Sync(), kind)
+
+func TImage.Save(path: String)
+  var i := path.Len()
+  while (i > 0) and (Ord(path[i - 1]) != 46) do i -= 1
+  WriteFile(path, self.Encode(path[i..path.Len()]))
+
+func ImageFromRaw(data: Pointer; w, h: Int; format: String = 'bgra'; row: Int = 0): TImage
+  var n := format.Len()
+  if format = 'gray' then n := 1
+  if not (format in ['bgra', 'rgba', 'bgr', 'rgb', 'bgrx', 'rgbx', 'gray']) then raise new Exception('No pixels are like ' + format)
+  if row = 0 then row := w * n
+  var pixels := NewPixels(w, h)
+  pixels.Flush()
+  var r := if(format[0] = Char(114)) 0 else 2
+  var g := 1
+  var b := 2 - r
+  if n = 1 then
+    r := 0
+    g := 0
+    b := 0
+  var clear := (format = 'bgra') or (format = 'rgba')
+  for(var y := 0; y < h; y += 1) do
+    var p: ^UInt8  := data + y * row
+    var q: ^UInt32 := pixels.Data + y * w * 4
+    if clear then
+      for(var x := 0; x < w; x += 1) do
+        var a := UInt32((p + 3)^)
+        q^ := (a shl 24) or ((UInt32((p + r)^) * a + 127) div 255 shl 16) or ((UInt32((p + g)^) * a + 127) div 255 shl 8) or ((UInt32((p + b)^) * a + 127) div 255)
+        p := p + 4
+        q := q + 4
+    else
+      for(var x := 0; x < w; x += 1) do
+        q^ := $FF000000 or (UInt32((p + r)^) shl 16) or (UInt32((p + g)^) shl 8) or UInt32((p + b)^)
+        p := p + n
+        q := q + 4
+  pixels.Flush()
+  return new TImage(pixels)
+
+func TImage.ToRaw(format: String = 'bgra'): String
+  if not (format in ['bgra', 'rgba', 'bgr', 'rgb', 'bgrx', 'rgbx']) then raise new Exception('No pixels are like ' + format)
+  var n := format.Len()
+  var r := if(format[0] = Char(114)) 0 else 2
+  var count := self.Width * self.Height
+  Result.SetLen(count * n)
+  var q: ^UInt32 := self.Sync().Data
+  var p: ^UInt8  := Pointer(addr(Result[0]))
+  for(var i := 0; i < count; i += 1) do
+    var v := q^
+    var a := v shr 24
+    var red   := (v shr 16) and 255
+    var green := (v shr 8) and 255
+    var blue  := v and 255
+    if (a > 0) and (a < 255) and (n = 4) then
+      red   := Min(UInt32(255), (red * 255 + a div 2) div a)
+      green := Min(UInt32(255), (green * 255 + a div 2) div a)
+      blue  := Min(UInt32(255), (blue * 255 + a div 2) div a)
+    (p + r)^ := red
+    (p + 1)^ := green
+    (p + (2 - r))^ := blue
+    if n = 4 then (p + 3)^ := a
+    p := p + n
+    q := q + 4
+
+func TImage.Part(x, y, w, h: Int): TImage
+  var left := Max(0, x)
+  var right := Min(self.Width, x + w)
+  Result := new TImage(w, h)
+  if right <= left then return
+  var from := self.Sync().Data
+  var to_  := Result.Sync().Data
+  for(var i := Max(0, y); i < Min(self.Height, y + h); i += 1) do
+    Memmove(from + (i * self.Width + left) * 4, to_ + ((i - y) * w + left - x) * 4, (right - left) * 4)
+  Result.Sync()
+
+func TImage.Copy_(): TImage
+  return self.Part(0, 0, self.Width, self.Height)
+
+func TImage.Resized(w, h: Int): TImage
+  var pixels := NewPixels(Max(1, w), Max(1, h))
+  var c := new TCanvas(pixels.Surface, 1, 0, 0, pixels.Width, pixels.Height)
+  c.Draw(self, 0, 0, pixels.Width, pixels.Height)
+  return new TImage(pixels)
+
+func DrawFit(c: TCanvas; img: TImage; x, y, w, h: Double; fit: String; radius: Double = 0)
+  var iw := Double(img.Width)
+  var ih := Double(img.Height)
+  if (w <= 0) or (h <= 0) then return
+  switch fit of
+    case 'stretch': c.DrawPart(img, 0, 0, iw, ih, x, y, w, h, radius)
+    case 'cover':
+      var s := Max(w / iw, h / ih)
+      c.DrawPart(img, (iw - w / s) / 2, (ih - h / s) / 2, w / s, h / s, x, y, w, h, radius)
+    case 'none':
+      var pw := Min(iw, w)
+      var ph := Min(ih, h)
+      c.DrawPart(img, (iw - pw) / 2, (ih - ph) / 2, pw, ph, x + (w - pw) / 2, y + (h - ph) / 2, pw, ph, radius)
+    case 'tile':
+      c.Save()
+      c.Clip(x, y, w, h)
+      for(var ty := y; ty < y + h; ty += ih) do
+        for(var tx := x; tx < x + w; tx += iw) do
+          if c.Sees(tx, ty, iw, ih) then c.Draw(img, tx, ty)
+      c.Restore()
+    else
+      var s := Min(w / iw, h / ih)
+      c.DrawPart(img, 0, 0, iw, ih, x + (w - iw * s) / 2, y + (h - ih * s) / 2, iw * s, ih * s, radius)
+
+func Picture(img: TImage): TPicture
+  Result := new TPicture()
+  Result.Image := img
+
+func Picture(path: String): TPicture
+  Result := new TPicture()
+  Result.Source := path
+
+// -- the files of pictures ----------------------------------------------------------
+
+var _files: array of TPictureFile
+var _most: Int := 256 * 1024 * 1024
+
+type TLoadPicture = class(TJob)
+  var File: TPictureFile
+
+  @override
+  func Execute()
+    if not FileExists(self.File.Path) then raise new Exception('There is no file ' + self.File.Path)
+    var bytes := ReadFile(self.File.Path)
+    if (bytes.Len() > 6) and (bytes[0..3] = 'GIF') then
+      self.File.Moving := AnimationFrom(bytes)
+      self.File.Image  := self.File.Moving.Frames[0]
+    else
+      self.File.Image := ImageFrom(bytes)
+      self.File.Image.Halved(20) // here, and not when it is painted
+
+func PictureCache(megabytes: Int)
+  ref _most
+  _most := megabytes * 1024 * 1024
+
+func PictureFile(path: String; ready: TUIJob): TPictureFile
+  ref _files, _most
+  var all := 0
+  var oldest := -1
+  for(var i := 0; i < _files.Len(); i += 1) do
+    if _files[i].Path = path then
+      _files[i].Used := UITime()
+      if not _files[i].Ready then _files[i].Waiting.Append(ready)
+      return _files[i]
+    all += _files[i].Size
+    if _files[i].Ready and ((oldest < 0) or (_files[i].Used < _files[oldest].Used)) then oldest := i
+  if (all > _most) and (oldest >= 0) then _files.Delete(oldest)
+  var f := new TPictureFile()
+  f.Path := path
+  f.Used := UITime()
+  f.Waiting.Append(ready)
+  _files.Append(f)
+  var job := new TLoadPicture()
+  job.File := f
+  var over := lambda()
+    f.Ready := True
+    if job.Error != nil then f.Failed := job.Error.Message
+    var list := f.Waiting
+    f.Waiting := []
+    for var w in list do w()
+  job.OnDone(over).OnError(over).Start()
+  return f
+
+// -- GIF ---------------------------------------------------------------------------
+
+type
+  TGifReader = class
+    var Bytes: String
+    var Spot: Int
+
+    func Next(): Int
+      if self.Spot >= self.Bytes.Len() then raise new Exception('The GIF file ends too early')
+      Result := Ord(self.Bytes[self.Spot])
+      self.Spot += 1
+
+    func Word(): Int
+      Result := self.Next()
+      Result += self.Next() * 256
+
+    func Colors(count: Int): array of UInt32
+      for(var i := 0; i < count; i += 1) do
+        var r := self.Next()
+        var g := self.Next()
+        Result.Append(UInt32($FF000000 or (r shl 16) or (g shl 8) or self.Next()))
+
+    func Skip()
+      while True do
+        var n := self.Next()
+        if n = 0 then return
+        self.Spot += n
+
+    // The numbers of the colours of a picture
+    func Unpack(count: Int): array of UInt8
+      var bits := self.Next()
+      var data: String
+      while True do
+        var n := self.Next()
+        if n = 0 then break
+        data += self.Bytes[self.Spot..Min(self.Bytes.Len(), self.Spot + n)]
+        self.Spot += n
+      Result.SetLen(count)
+      var clear := 1 shl bits
+      var before: array[0..4095] of Int32
+      var last:   array[0..4095] of UInt8
+      var stack:  array[0..4096] of UInt8
+      for(var i := 0; i < clear; i += 1) do last[i] := i
+      var size := bits + 1
+      var next := clear + 2
+      var old  := -1
+      var first := 0
+      var have := 0
+      var buffer := 0
+      var out_ := 0
+      var i := 0
+      while out_ < count do
+        while (have < size) and (i < data.Len()) do
+          buffer := buffer or (Ord(data[i]) shl have)
+          have += 8
+          i += 1
+        if have < size then return
+        var code := buffer and ((1 shl size) - 1)
+        buffer := buffer shr size
+        have -= size
+        if code = clear then
+          size := bits + 1
+          next := clear + 2
+          old  := -1
+          continue
+        if code = clear + 1 then return
+        if old < 0 then
+          if code >= clear then return
+          Result[out_] := code
+          out_ += 1
+          old   := code
+          first := code
+          continue
+        var n := 0
+        var c := code
+        if code >= next then
+          stack[0] := first
+          n := 1
+          c := old
+        while c >= clear do
+          stack[n] := last[c]
+          n += 1
+          c := before[c]
+        first := c
+        stack[n] := first
+        while (n >= 0) and (out_ < count) do
+          Result[out_] := stack[n]
+          out_ += 1
+          n -= 1
+        if next < 4096 then
+          before[next] := old
+          last[next]   := first
+          next += 1
+          if (next = (1 shl size)) and (size < 12) then size += 1
+        old := code
+
+func AnimationFrom(bytes: String): TAnimation
+  Result := new TAnimation()
+  var r := new TGifReader()
+  r.Bytes := bytes
+  if (bytes.Len() < 13) or (bytes[0..3] != 'GIF') then raise new Exception('This is not a GIF file')
+  r.Spot := 6
+  var w := r.Word()
+  var h := r.Word()
+  var flags := r.Next()
+  r.Spot += 2
+  var all: array of UInt32
+  if flags >= 128 then all := r.Colors(2 shl (flags and 7))
+  var now := new TImage(Max(1, w), Max(1, h))
+  var keep: TImage
+  var time := 100
+  var clear := -1
+  var after := 0
+  while r.Spot < bytes.Len() do
+    var kind := r.Next()
+    if kind = $3B then break
+    if kind = $21 then
+      if r.Next() = $F9 then
+        r.Next()
+        flags := r.Next()
+        time  := r.Word() * 10
+        if time < 20 then time := 100 // as browsers do
+        clear := r.Next()
+        if (flags and 1) = 0 then clear := -1
+        after := (flags shr 2) and 7
+      r.Skip()
+      continue
+    if kind != $2C then break
+    var left := r.Word()
+    var top  := r.Word()
+    var pw   := r.Word()
+    var ph   := r.Word()
+    flags := r.Next()
+    var colors := if(flags >= 128) r.Colors(2 shl (flags and 7)) else all
+    if (pw < 1) or (ph < 1) then break
+    var from := r.Unpack(pw * ph)
+    if after = 3 then keep := now.Copy_()
+    var pixels := now.Sync()
+    var laced := (flags and 64) != 0
+    var line  := 0
+    var step  := if(laced) 8 else 1
+    var start := 0
+    for(var y := 0; y < ph; y += 1) do
+      while laced and (line >= ph) do
+        start := if(step = 8) (if(start = 0) 4 else 2) else 1
+        step  := if(start = 4) 8 else if(start = 2) 4 else 2
+        line  := start
+      if (top + line < h) then
+        var q: ^UInt32 := pixels.Data + ((top + line) * w + left) * 4
+        for(var x := 0; x < Min(pw, w - left); x += 1) do
+          var i := Int(from[y * pw + x])
+          if (i != clear) and (i < colors.Len()) then q^ := colors[i]
+          q := q + 4
+      line += step
+    Result.Frames.Append(now.Copy_())
+    Result.Times.Append(time)
+    Result.Total += time
+    if after = 2 then
+      for(var y := top; y < Min(h, top + ph); y += 1) do
+        var q: ^UInt32 := pixels.Data + (y * w + left) * 4
+        for(var x := 0; x < Min(pw, w - left); x += 1) do
+          q^ := 0
+          q := q + 4
+    elif (after = 3) and (keep != nil) then
+      now := keep
+    clear := -1
+    after := 0
+  if Result.Frames.Len() = 0 then raise new Exception('There is no picture in the GIF file')
+
+func LoadAnimation(path: String): TAnimation
+  return AnimationFrom(ReadFile(path))
+
+initialization
+  PaintArtImage := lambda(w: TWidget; c: TCanvas; art: TBackArt; width, height, radius: Double)
+    var img := art.Image
+    if img = nil then
+      var f := PictureFile(art.Path, lambda()
+        w.Repaint())
+      img := f.Image
+    if img != nil then DrawFit(c, img, 0, 0, width, height, art.Fit, radius)

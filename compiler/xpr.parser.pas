@@ -57,6 +57,7 @@ type
     FInFunction:Int32;
     FStopAtIn: Boolean;
     FInLambda:  Int32; // lambdas around this place whose block a `)` may end
+    FStatement: Int32; // the indent of the statement that is read now, or -1
     FLambdaEnd: Int32; // the token after the block of the last lambda
     // In a unit: the column its section words (interface, ...) start at, so
     // a block ends at the next section; -1 elsewhere.
@@ -266,6 +267,7 @@ begin
   FStopAtIn    := False;
   FLambdaEnd   := -1;
   FInLambda    := 0;
+  FStatement   := -1;
   FSectionIndent := -1;
   FLineInsenstive.Init([False]);
 end;
@@ -614,7 +616,7 @@ function TParser.ParseBlock(ParentIndent: Int32; EndSym:TTokenKindSet=[]): XNode
 var
   blockIndent:  Int32;
   stmt:         XTree_Node;
-  initialPos:   Int32;
+  initialPos, outer: Int32;
 begin
   SetLength(Result, 0);
   // f(lambda() ...): the `)` of the call ends the blocks in the lambda as well
@@ -645,7 +647,10 @@ begin
       RaiseException('Inconsistent indentation: unexpected dedent inside block');
 
     initialPos := FPos;
+    outer      := FStatement;
+    FStatement := CurrentIndent();
     stmt       := ParseStatement();
+    FStatement := outer;
 
     // Two statements on one line need a `;` between them: `print q q` was
     // read as `print q` and the second q dropped.
@@ -1826,6 +1831,11 @@ begin
 
   // (`@static func ...` on one line too: the body is indented past the line)
   myIndent := LineStartIndent(myLine);
+  // a.Do(lambda() ..   : the line of the second one starts in the block of the
+  //   x()).Then(lambda()    first, and its own is indented past the statement
+  if isLambda and (FStatement >= 0) and (FStatement < myIndent) and (FLambdaEnd >= 0) and
+     (FTokenizer.Tokens[FLambdaEnd].DocPos.Line = myLine) then
+    myIndent := FStatement;
 
   TypeMethod := nil;
   if not isLambda then

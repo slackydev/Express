@@ -6,6 +6,7 @@
 unit UIBase
 
 interface
+{$hints off}
 
 type
   // $1E1F22: red, green and blue as in a web page. The byte above them is how
@@ -18,7 +19,11 @@ type
   TRect = record
     x, y, w, h: Double
 
-  EEvent = enum(MouseMove, MouseDown, MouseUp, MouseLeave, Wheel, KeyDown, KeyUp, Text, Focus, Blur, Resize)
+  EEvent = enum(MouseMove, MouseDown, MouseUp, MouseLeave, Wheel, KeyDown, KeyUp, Text, Focus, Blur, Resize, Click, Drop)
+  // What a window is for. A popup takes no keyboard, a tool floats above its owner, and
+  // an overlay is above all other programs
+  EWindowKind  = enum(Normal, Popup, Tool, Overlay)
+  EWindowState = enum(Normal, Maximized, Minimized, FullScreen)
   EButton = enum(None, Left, Middle, Right, Back, Forward)
 
 const NO_COLOR: UInt32 := $FF000000
@@ -36,6 +41,9 @@ type
     var Text: String      // what was typed
     var Shift, Ctrl, Alt, Meta: Bool // Meta is Cmd on a Mac, or the Windows key
     var Repeated: Bool    // a key that is held down
+    var Pressure: Double  // of a pen: 0 to 1. With a mouse it is 1
+    var IsPen: Bool
+    var Files: array of String // of Drop: what was dropped here from another program
     var Handled: Bool
 
     // 'Ctrl+Shift+S'
@@ -47,6 +55,20 @@ type
       if self.Meta and (self.Key != 'Meta') then Result += 'Meta+'
       if self.Key.Len() = 1 then Result += Uppercase(self.Key)
       else                       Result += self.Key
+
+    // The same on all systems: Cmd on a Mac is Ctrl here, and Alt with an arrow,
+    // which goes by words there, is Ctrl with it
+    property Shortcut(): String
+      Result := self.Keys
+      {$ifdef DARWIN}
+      if self.Meta or (self.Alt and ((self.Key = 'Left') or (self.Key = 'Right') or (self.Key = 'Backspace') or (self.Key = 'Delete'))) then
+        Result := if(self.Shift) 'Ctrl+Shift+' else 'Ctrl+'
+        Result += if(self.Key.Len() = 1) Uppercase(self.Key) else self.Key
+        if self.Meta and (self.Key = 'Left') then Result := if(self.Shift) 'Shift+Home' else 'Home'
+        if self.Meta and (self.Key = 'Right') then Result := if(self.Shift) 'Shift+End' else 'End'
+        if self.Meta and (self.Key = 'Up') then Result := if(self.Shift) 'Ctrl+Shift+Home' else 'Ctrl+Home'
+        if self.Meta and (self.Key = 'Down') then Result := if(self.Shift) 'Ctrl+Shift+End' else 'Ctrl+End'
+      {$endif}
 
   // The font of a text. The size is in logical units
   TFont = class
@@ -103,9 +125,10 @@ type
     @virtual
     func Stroke(ref steps: array of Double; color: TColor; width: Double)
       pass
-    // pixels of 32 bits, blue first, multiplied by their alpha
+    // pixels of 32 bits, blue first, multiplied by their alpha. A row is so many
+    // bytes long. With steps only what is inside of that outline is drawn
     @virtual
-    func Draw(data: Pointer; iw, ih: Int; x, y, w, h: Double; smooth: Bool)
+    func Draw(data: Pointer; iw, ih, row: Int; x, y, w, h: Double; smooth: Bool; ref steps: array of Double)
       pass
     // x, y is the top left of the line
     @virtual
@@ -136,6 +159,22 @@ type
     @virtual
     func Sync(): TPixels
       return nil
+    // the same at half the size k times, or nil if there is none
+    @virtual
+    func Halved(k: Int): TPixels
+      return nil
+
+  // How a window is made
+  TWindowStyle = class
+    var Kind: EWindowKind
+    var OwnFrame: Bool      // without the frame of the system: the program draws one
+    var OnTop: Bool         // above all others
+    var ClicksPass: Bool    // the mouse goes to what is behind it
+    var SeeThrough: Bool    // where nothing is painted one sees what is behind it
+    var Fixed: Bool         // the user can't change its size
+    var Owner: TNativeWindow
+    var Placed: Bool        // at X, Y of the screen, in pixels: its inside
+    var X, Y: Double
 
   // A window as the system has it. It is only used in the UI thread
   TNativeWindow = class
@@ -144,19 +183,111 @@ type
     @virtual
     func Show()
       pass
+    // still open, but not on the screen. Show brings it back
+    @virtual
+    func Hide()
+      pass
     @virtual
     func Close()
       pass
     @virtual
     func SetTitle(s: String)
       pass
+    // arrow, pointer, text, cross, move, wait, resize-x, resize-y, resize-nw, resize-ne, none
+    @virtual
+    func SetCursor(name: String)
+      pass
+    // the top left of its inside on the screen, in pixels
+    @virtual
+    func Spot(): TPoint
+      return [0.0, 0.0]
+    @virtual
+    func MoveTo(x, y: Double)
+      pass
+    @virtual
+    func Resize(w, h: Double)
+      pass
+    @virtual
+    func State(): EWindowState
+      return EWindowState.Normal
+    @virtual
+    func SetState(s: EWindowState)
+      pass
+    // the system moves or resizes it with the mouse from now on, as if the user had
+    // taken its frame. The edges are n, s, e, w and nw, ne, sw, se. '' moves it
+    @virtual
+    func StartDrag(edge: String)
+      pass
+    // the screen that it is on, without the bars of the desktop, in pixels
+    @virtual
+    func Desk(): TRect
+      return [0.0, 0.0, 1e6, 1e6]
+    // a screen reader is there. As long as it is not, nobody asks what it would say
+    @virtual
+    func Listens(): Bool
+      return False
+    // the keyboard is at another control, or it says something else now
+    @virtual
+    func Speaks(s: TSpoken; moved: Bool)
+      pass
+    // where the user types, in pixels: the window of an input method goes there
+    @virtual
+    func TextAt(x, y, h: Double)
+      pass
     // has the owner paint this area, in pixels, before it returns
     @virtual
     func Paint(x, y, w, h: Double)
       pass
 
+  // An icon beside the clock
+  TNativeTray = class
+    // False: this desktop has no place for it
+    @virtual
+    func Shown(): Bool
+      return False
+    @virtual
+    func SetImage(p: TPixels)
+      pass
+    @virtual
+    func SetTip(s: String)
+      pass
+    // a message from the program, outside of its windows
+    @virtual
+    func Message(title, text: String)
+      pass
+    @virtual
+    func Close()
+      pass
+
+  TTrayOwner = class
+    // it was clicked. x and y are pixels of the screen
+    @virtual
+    func NativeTray(button: EButton; x, y: Double)
+      pass
+
+  // What a screen reader is told of a control. The role is one of button, check, switch,
+  // radio, slider, input, editor, select, list, row, tree, table, tab, menu-item, menu,
+  // dialog, text, image, progress, chart
+  TSpoken = class
+    var Id: Int            // the same as long as the control exists
+    var Role: String
+    var Name, Value, Hint: String
+    var Box: TRect         // on the screen, in pixels
+    var Focusable, Focused, Off, Checks, Checked, Selects, Selected, ReadOnly, Lines, Secret: Bool
+    var Caret: Int         // of a text, in bytes of the value. -1: there is none
+    var HasNumber: Bool
+    var Number, Least, Most: Double
+
   // Who a native window reports to
   TWindowOwner = class
+    // all that a screen reader can read, in order
+    @virtual
+    func NativeSpoken(): array of TSpoken
+      return []
+    // the user has the screen reader press it, or go there
+    @virtual
+    func NativePress(id: Int; focusOnly: Bool)
+      pass
     @virtual
     func NativePaint(s: TSurface; x, y, w, h: Double)
       pass
@@ -167,6 +298,10 @@ type
     // the size or the scale is another one
     @virtual
     func NativeResize()
+      pass
+    // it is maximized now, or on another place
+    @virtual
+    func NativeState()
       pass
     // the user wants to close it. It is not closed yet
     @virtual
@@ -182,6 +317,7 @@ func Opacity(color: TColor): Double
 func Mix(a, b: TColor; part: Double): TColor
 
 implementation
+{$hints off}
 
 func RGB(r, g, b: Int): TColor
   Result := TColor((Min(255, Max(0, r)) shl 16) or (Min(255, Max(0, g)) shl 8) or Min(255, Max(0, b)))

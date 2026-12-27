@@ -117,5 +117,11 @@ import 'tests/test_utf16.xpr'
 print 'Running test_ifdef:'
 import 'tests/test_ifdef.xpr'
 
+print 'Running test_later_class:'
+import 'tests/test_later_class.xpr'
+
+print 'Running test_generic_child:'
+import 'tests/test_generic_child.xpr'
+
 print 'Running test_constobject:'
 import 'tests/test_constobject.xpr'

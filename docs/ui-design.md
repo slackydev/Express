@@ -1,9 +1,9 @@
 # Forms for Express: design
 
-A toolkit for desktop windows, written in Express, as `system/ui.xpr`. Steps 0 and 1 of the
-[build order](#8-build-order) are built: a window, a canvas and the loop, see
-[What step 1 has](#what-step-1-has). This says what the whole should be, what Express needs first, and
-in which order to build it.
+A toolkit for desktop windows, written in Express, as `system/ui.xpr`. Every step of the
+[build order](#8-build-order) is built, but for a run on a Mac. How to use it is in [the guide](ui.md).
+This says why it is made as it is, what Express needed first, and
+in which order it was built.
 
 **The yardstick.** Three programs should be comfortable to write with it: a small
 Simba, a small paint program and a small Discord. Between them they need text, canvas
@@ -525,7 +525,7 @@ the layout.
 ### Accessibility and keyboard
 
 Every control has a role, a name and a value from the start, and can be used from the keyboard in the
-order of the tree. Telling screen readers comes later, but needs nothing new in the controls then.
+order of the tree. Screen readers get it by AT-SPI on Linux, IAccessible on Windows and NSAccessibility on macOS.
 
 ### Finding out what is wrong
 
@@ -637,14 +637,20 @@ macOS are done together from step 1, because a layer made for one system alone g
 |---|---|---|
 | **0** (done) | F1 to F6, and F9 | their scripts pass and are in the tests; F9 still has to run on a Mac |
 | **1** (done, but for a run on a Mac) | Window, canvas, loop, `Run`/`Start`/`Sync`/`Post`, timers, scale, drawing without a screen | A window redraws at 60 Hz while the main body calculates, and uses no CPU when idle. |
-| **2** | Widget, layout, style with live reload, inspector, `Text`, `Button`, `Check`, `Slider`, both themes | A settings form looks good without any style of its own. |
-| **3** | Text engine, `Input`, `Editor` with highlighter, marks, undo and input methods | A file of 100,000 lines scrolls and types without a hitch. |
-| **4** | Popups, menus, commands, shortcuts, tooltips, dialogs, jobs (with F4) | Completion in the editor; right click everywhere. |
-| **5** | List engine, tree, tabs, dock, log, `FileTree`, `FileBrowser` | **Mini Simba** is comfortable to use. |
-| **6** | Overlay and tool windows, images, `Canvas`, tiles, pen, tear-off panels | **Paint** zooms a 50-megapixel image smoothly. A status box floats over a client. |
-| **7** | Rich text, rows of different heights, motion, custom frame, tray | **Chat** scrolls up through 100,000 messages without a jump. |
-| **8** | Table, charts, `World` | A table of a million rows sorts and edits. |
-| **9** | Native Wayland, screen readers | |
+| **2** (done) | Widget, layout, style with live reload, inspector, `Text`, `Button`, `Check`, `Slider`, both themes | A settings form looks good without any style of its own. |
+| **3** (done) | Text engine, `Input`, `Editor` with highlighter, marks, undo and input methods | A file of 100,000 lines scrolls and types without a hitch. |
+| **4** (done) | Popups, menus, commands, shortcuts, tooltips, dialogs, jobs (with F4) | Completion in the editor; right click everywhere. |
+| **5** (done) | List engine, tree, tabs, dock, log, `FileTree`, `FileBrowser` | **Mini Simba** is comfortable to use. |
+| **6** (done) | Overlay and tool windows, images, `Canvas`, tiles, pen, tear-off panels | **Paint** zooms a 50-megapixel image smoothly. A status box floats over a client. |
+| **7** (done) | Rich text, rows of different heights, motion, custom frame, tray | **Chat** scrolls up through 100,000 messages without a jump. |
+| **8** (done) | Table, charts, `World` | A table of a million rows sorts and edits. |
+| **9** (done, but for native Wayland) | Screen readers | A program that reads by the interface of the system finds, presses and focuses every control. |
+
+**Done means tried on Linux, 64 and 32-bit, and on Windows under Wine.** The part for macOS is written for all of the
+steps and checked against the compiler, but has not run on a Mac.
+
+**There is no layer for Wayland itself.** Such a window can't be placed by its program, can't stay above others, and has
+no icon beside the clock, so it would do less than the X11 one does through XWayland, which was tried.
 
 **The editor comes early on purpose.** It uses text, scrolling, popups, style and speed at once. If it feels
 good, the rest is easier.
@@ -693,6 +699,10 @@ On x64 Linux in a cloud machine, so the times are a rough guide.
 | Step 1: wake-ups and CPU time in 5 seconds of an idle window | none |
 | Step 1: `Sync` from the main body | 0.04 ms, 0.25 ms under Wine |
 | Step 1: from `Stop` of the host to the end of a script with an idle window | 3 ms |
+| Step 3: a key or a step of the wheel in 66,000 lines of code | less than 5 ms |
+| Step 7: a step of the wheel in a chat of 100,000 messages | 6 ms |
+| Step 8: the first paint of a chart of a million points | 20 ms |
+| Starting a script that imports all of `system/ui.xpr` | 2.3 s, 1.3 s with the unit cache |
 
 The test window has its own thread, a locked queue and a wake-up, as in section 5. It is `forms/spike` in the
 project's files, and the mock with the three sample programs is `forms/mock`.

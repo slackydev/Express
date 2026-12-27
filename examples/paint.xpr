@@ -1,0 +1,255 @@
+// A small paint program. An image of 50 megapixels zooms and paints as quickly as a
+// small one: only what is seen is drawn, and only what was touched is kept for undo
+import 'system/ui.xpr' as *
+{$jit max}
+
+const TILE := 256
+
+type
+  // A tile of the image as it was before
+  TKept = class
+    var X, Y: Int
+    var Image: TImage
+
+  TStep = class
+    var Tiles: array of TKept
+
+// The brush: how much of the colour each pixel of a round spot gets, from 0 to 256.
+// It gets softer to its edge
+var brush: array of Int
+var brushRadius, brushHard, brushAlpha: Double
+
+func MakeBrush(radius, hard, alpha: Double)
+  ref brush, brushRadius, brushHard, brushAlpha
+  if (radius = brushRadius) and (hard = brushHard) and (alpha = brushAlpha) then return
+  brushRadius := radius
+  brushHard   := hard
+  brushAlpha  := alpha
+  var half := Ceil(radius)
+  var soft := Max(1.0, radius * (1 - hard))
+  brush.SetLen((2 * half + 1) * (2 * half + 1))
+  for(var y := -half; y <= half; y += 1) do
+    for(var x := -half; x <= half; x += 1) do
+      var a := (radius + 0.5 - Sqrt(x * x + y * y)) / soft
+      brush[(y + half) * (2 * half + 1) + x + half] := Round(256 * alpha * Max(0.0, Min(1.0, a)))
+
+// One dab of it
+func Dab(img: TImage; mx, my: Int; color: TColor; erase: Bool)
+  ref brush, brushRadius
+  var half   := Ceil(brushRadius)
+  var left   := Max(0, mx - half)
+  var right  := Min(img.Width - 1, mx + half)
+  var top    := Max(0, my - half)
+  var bottom := Min(img.Height - 1, my + half)
+  if right < left then return
+  // two of the four parts of a pixel at a time
+  var even := Int(color) and $FF00FF
+  var odd  := if(erase) 0 else ((Int(color) shr 8) and $FF) or $FF0000
+  if erase then even := 0
+  var data  := img.Data
+  var width := img.Width
+  var mask  := brush
+  for(var y := top; y <= bottom; y += 1) do
+    var p: ^UInt32 := data + (y * width + left) * 4
+    var i := (y - my + half) * (2 * half + 1) + left - mx + half
+    for(var x := left; x <= right; x += 1) do
+      var a := mask[i]
+      if a > 0 then
+        var v := Int(p^)
+        var e := (((v and $FF00FF) * (256 - a) + even * a) shr 8) and $FF00FF
+        var o := (((v shr 8) and $FF00FF) * (256 - a) + odd * a) and $FF00FF00
+        p^ := UInt32(e or o)
+      p := p + 4
+      i += 1
+
+type
+  TPaint = class
+    var win: TWindow
+    var view: TImageView
+    var tool: TRadio
+    var size, soft, alpha: TSlider
+    var color: TColorField
+    var status: TText
+    var undos, redos: array of TStep
+    var now: TStep
+    var undo, redo: TCommand
+    var path: String
+    var left: Double              // of the way to the next dab
+
+    constructor Create()
+      self.undo := Command('Undo', 'Ctrl+Z', addr(self.DoUndo)).Icon('undo').Disabled()
+      self.redo := Command('Redo', 'Ctrl+Shift+Z', addr(self.DoRedo)).Icon('redo').Disabled()
+      self.view := Canvas(new TImage(1200, 800)).OnDraw(addr(self.Draw))
+      self.view.OnPaintAbove(addr(self.Ring)).OnView(addr(self.ShowStatus))
+      self.tool   := Radio(['Brush', 'Eraser', 'Pick a colour'], 0)
+      self.size   := Slider(1, 200, 24)
+      self.soft   := Slider(0, 1, 0.3)
+      self.alpha  := Slider(0.02, 1, 1)
+      self.color  := ColorField($4C8DFF)
+      self.status := Text('').Style('muted')
+      self.win := Window('Paint', 1100, 740)
+      self.win.Menu([
+        SubMenu('File', [
+          Command('New ..', 'Ctrl+N', addr(self.DoNew)),
+          Command('Open ..', 'Ctrl+O', addr(self.DoOpen)),
+          Command('Save as ..', 'Ctrl+S', addr(self.DoSave))
+        ]),
+        SubMenu('Edit', [self.undo, self.redo]),
+        SubMenu('View', [
+          Command('All of it', '', addr(self.view.ShowAll)),
+          Command('Real size', '', lambda()
+            self.view.Zoom := 1)
+        ])
+      ])
+      self.win.Content(Column([
+        Dock().Left('Brush', Column([
+            self.tool, Divider(),
+            Text('Size').Style('muted'), self.size,
+            Text('Softness').Style('muted'), self.soft,
+            Text('Opacity').Style('muted'), self.alpha,
+            Divider(), Row([Text('Colour'), Spacer(), self.color])
+          ]).Css('pad: 10'), 210).Center(self.view).Grow(),
+        Row([self.status, Spacer(), Text('The wheel zooms, Space or the middle button moves').Style('muted')]).Style('toolbar')
+      ]).Style('full'))
+      self.Fill(self.view.Image)
+
+    func Fill(img: TImage)
+      img.Canvas.Rect(0, 0, img.Width, img.Height, $FFFFFF)
+      img.Touched()
+
+    // -- painting -----------------------------------------------------------------
+
+    func Draw(p: TPenPoint)
+      if p.Kind = EPen.Hover then
+        self.view.Repaint()
+        return
+      var img := self.view.Image
+      if self.tool.Selected = 2 then
+        if p.Kind != EPen.Up then
+          var c := img.Pixels[Floor(p.X), Floor(p.Y)]
+          if c != NO_COLOR then self.color.Value := c
+        return
+      if p.Kind = EPen.Down then
+        self.now := new TStep()
+        self.left := 0
+      if p.Kind = EPen.Up then
+        self.undos.Append(self.now)
+        if self.undos.Len() > 100 then self.undos.Delete(0)
+        self.redos := []
+        self.now   := nil
+        self.ShowUndo()
+        return
+      // a dab every so often on the way from the last point
+      var radius := Max(0.5, self.size.Value / 2 * p.Pressure)
+      var dx := p.X - p.FromX
+      var dy := p.Y - p.FromY
+      var way  := Sqrt(dx * dx + dy * dy)
+      var step := Max(0.5, radius / 4)
+      var x0 := Min(p.X, p.FromX) - radius - 1
+      var y0 := Min(p.Y, p.FromY) - radius - 1
+      var w := Abs(dx) + 2 * radius + 2
+      var h := Abs(dy) + 2 * radius + 2
+      self.Keep(x0, y0, w, h)
+      var spot := self.left
+      // (dabs lie on each other, so each has less of the colour)
+      var a := if(self.alpha.Value >= 1) 1.0 else 1 - Power(1 - self.alpha.Value, 0.25)
+      MakeBrush(radius, 1 - self.soft.Value, a)
+      while spot <= way do
+        var part := if(way > 0) spot / way else 0.0
+        Dab(img, Floor(p.FromX + dx * part), Floor(p.FromY + dy * part), self.color.Value, self.tool.Selected = 1)
+        spot += step
+      self.left := spot - way
+      self.view.Changed_(x0, y0, w, h)
+      self.view.Repaint()
+
+    // Keeps the tiles that are about to change, once for each stroke
+    func Keep(x, y, w, h: Double)
+      var img := self.view.Image
+      for(var ty := Max(0, Floor(y / TILE)); (ty * TILE < y + h) and (ty * TILE < img.Height); ty += 1) do
+        for(var tx := Max(0, Floor(x / TILE)); (tx * TILE < x + w) and (tx * TILE < img.Width); tx += 1) do
+          var there := False
+          for var k in self.now.Tiles do
+            if (k.X = tx * TILE) and (k.Y = ty * TILE) then there := True
+          if there then continue
+          var k := new TKept()
+          k.X := tx * TILE
+          k.Y := ty * TILE
+          k.Image := img.Part(k.X, k.Y, Min(TILE, img.Width - k.X), Min(TILE, img.Height - k.Y))
+          self.now.Tiles.Append(k)
+
+    // Puts the tiles back, and keeps what was there in their place
+    func Swap(s: TStep)
+      var img := self.view.Image
+      for var k in s.Tiles do
+        var w := k.Image.Width
+        var h := k.Image.Height
+        var was := img.Part(k.X, k.Y, w, h)
+        for(var i := 0; i < h; i += 1) do
+          Memmove(k.Image.Data + i * w * 4, img.Data + ((k.Y + i) * img.Width + k.X) * 4, w * 4)
+        k.Image := was
+        self.view.Changed_(k.X, k.Y, w, h)
+
+    func DoUndo()
+      var s := self.undos.Pop()
+      self.Swap(s)
+      self.redos.Append(s)
+      self.ShowUndo()
+
+    func DoRedo()
+      var s := self.redos.Pop()
+      self.Swap(s)
+      self.undos.Append(s)
+      self.ShowUndo()
+
+    func ShowUndo()
+      self.undo.Enabled := self.undos.Len() > 0
+      self.redo.Enabled := self.redos.Len() > 0
+
+    // The size of the brush, around the mouse
+    func Ring(c: TCanvas)
+      if not self.view.Has(EState.Hover) or (self.tool.Selected = 2) then return
+      var m := self.view.Mouse
+      var r := self.size.Value / 2 * self.view.Zoom
+      c.Circle(m.x, m.y, r + 0.5, NO_COLOR, $000000, 1)
+      c.Circle(m.x, m.y, Max(0.5, r - 0.5), NO_COLOR, $FFFFFF, 1)
+
+    // -- files --------------------------------------------------------------------------
+
+    func Show(img: TImage; name: String)
+      self.view.Image := img
+      self.undos := []
+      self.redos := []
+      self.win.Title := name + ' - Paint'
+      self.ShowUndo()
+      self.ShowStatus()
+
+    func ShowStatus()
+      var img := self.view.Image
+      self.status.Text := ShortNumber(img.Width) + ' x ' + ShortNumber(img.Height) + ',  ' + ShortNumber(Round(self.view.Zoom * 100)) + '%'
+
+    func DoNew()
+      var w := Number(1, 20000, 8660)
+      var h := Number(1, 20000, 5773)
+      Dialog('A new image', Grid(2, [Text('Width'), w, Text('Height'), h]), ['Cancel', 'Create']).OnDone(lambda(answer: String)
+        if answer != 'Create' then return
+        var img := new TImage(Round(w.Value), Round(h.Value))
+        self.Fill(img)
+        self.Show(img, 'New')).Open(self.win)
+
+    func DoOpen()
+      var path := OpenFile('Open an image', 'Images|*.png;*.jpg;*.jpeg;*.bmp;*.gif|All files|*')
+      if path = '' then return
+      var img: TImage
+      Job(lambda(job: TJob)
+        img := LoadImage(path)
+        img.Halved(20)).OnDone(lambda()
+        self.Show(img, NameOfFile(path))).Start()
+
+    func DoSave()
+      var path := SaveFile('Save the image', 'PNG|*.png|JPEG|*.jpg')
+      if path = '' then return
+      self.view.Image.Save(path)
+      self.win.Toast('Saved ' + NameOfFile(path), 'done')
+
+var paint := new TPaint()
+paint.win.Run()

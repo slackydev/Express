@@ -1,0 +1,294 @@
+(*
+  Files and folders, as the file controls need them.
+*)
+unit UIDisk
+
+interface
+{$hints off}
+{$jit max}
+
+type
+  TFileInfo = class
+    var Name, Path: String
+    var IsFolder, IsHidden: Bool
+    var Size: Int64
+    var Time: Int64          // see FileDate
+
+{$ifdef WINDOWS}
+const SLASH: String := '\'
+{$else}
+const SLASH: String := '/'
+{$endif}
+
+// What is in a folder: folders first, by name. An empty list if it can't be read
+func ListFolder(path: String; hidden: Bool = False): array of TFileInfo
+func FolderExists(path: String): Bool
+func JoinPath(folder, name: String): String
+// '/a/b' or 'C:\a', and not 'a/b'
+func IsFullPath(path: String): Bool
+// 'a/b' of 'a/b/c.txt', 'c.txt' and '.txt'
+func FolderOf(path: String): String
+func NameOfFile(path: String): String
+func ExtensionOf(path: String): String
+func HomeFolder(): String
+// Home, Desktop, .. and the drives, as far as they are there: name, path, icon
+func UsualPlaces(): array of array of String
+// '2026-12-27 14:05'
+func FileDate(age: Int64): String
+// '1.4 MB'
+func SizeText(bytes: Int64): String
+// Does the name fit '*.png;*.jpg'? '' and '*' fit all
+func FitsMask(name, mask: String): Bool
+// a2 comes before a10, and a big letter is as good as a small one
+func NaturalOrder(a, b: String): Int
+// An icon for a file, by its extension
+func IconOfFile(name: String): String
+func MakeFolder(path: String): Bool
+func RenameFile(old, new_: String): Bool
+// A file or an empty folder. It is gone, not in a bin
+func EraseFile(path: String): Bool
+
+// The time in a file that tells if the folder or file is another one now
+func AgeOf(path: String): Int64
+
+implementation
+{$hints off}
+{$jit max}
+
+func IsSlash(c: Char): Bool
+  {$ifdef WINDOWS}
+  return (Ord(c) = 92) or (Ord(c) = 47)
+  {$else}
+  return Ord(c) = 47
+  {$endif}
+
+func JoinPath(folder, name: String): String
+  if (folder = '') or IsSlash(folder[folder.High()]) then return folder + name
+  return folder + SLASH + name
+
+func NameStart(path: String): Int
+  Result := path.Len()
+  while (Result > 0) and not IsSlash(path[Result - 1]) do Result -= 1
+
+func FolderOf(path: String): String
+  while (path.Len() > 1) and IsSlash(path[path.High()]) do path := path[0..path.High()]
+  var i := NameStart(path)
+  if i = 0 then return ''
+  if i > 1 then
+    {$ifdef WINDOWS}
+    if not ((i = 3) and (Ord(path[1]) = 58)) then i -= 1
+    {$else}
+    i -= 1
+    {$endif}
+  return path[0..i]
+
+func NameOfFile(path: String): String
+  return path[NameStart(path)..path.Len()]
+
+func ExtensionOf(path: String): String
+  var from := NameStart(path)
+  for(var i := path.High(); i > from; i -= 1) do
+    if Ord(path[i]) = 46 then return Lowercase(path[i..path.Len()])
+  return ''
+
+func FolderExists(path: String): Bool
+  if path = '' then return False
+  var list := system::__ListDir(JoinPath(path, '*'))
+  return list != ''
+
+func AgeOf(path: String): Int64
+  return system::__FileAge(path)
+
+func ListFolder(path: String; hidden: Bool = False): array of TFileInfo
+  // name, attributes, size and age, each with a zero after it
+  var list := system::__ListDir(JoinPath(path, '*'))
+  var part := 0
+  var start := 0
+  var now := new TFileInfo()
+  for(var i := 0; i < list.Len(); i += 1) do
+    if Ord(list[i]) != 0 then continue
+    var s := list[start..i]
+    start := i + 1
+    switch part of
+      case 0: now.Name := s
+      case 1:
+        var attr := StrToInt(s, 0)
+        now.IsFolder := (attr and 16) != 0
+        now.IsHidden := ((attr and 2) != 0) or ((now.Name != '') and (Ord(now.Name[0]) = 46))
+      case 2: now.Size := StrToInt(s, 0)
+      case 3: now.Time := StrToInt(s, 0)
+    part += 1
+    if part < 4 then continue
+    part := 0
+    now.Path := JoinPath(path, now.Name)
+    if (now.Name != '.') and (now.Name != '..') and (now.Name != '') and (hidden or not now.IsHidden) then Result.Append(now)
+    now := new TFileInfo()
+  SortFiles(Result, 0, Result.High())
+
+func FileOrder(a, b: TFileInfo): Int
+  if a.IsFolder != b.IsFolder then return if(a.IsFolder) -1 else 1
+  return NaturalOrder(a.Name, b.Name)
+
+func SortFiles(ref list: array of TFileInfo; low, high: Int)
+  while low < high do
+    var i := low
+    var j := high
+    var mid := list[(low + high) div 2]
+    while i <= j do
+      while FileOrder(list[i], mid) < 0 do i += 1
+      while FileOrder(list[j], mid) > 0 do j -= 1
+      if i <= j then
+        var t := list[i]
+        list[i] := list[j]
+        list[j] := t
+        i += 1
+        j -= 1
+    if j - low < high - i then
+      SortFiles(list, low, j)
+      low := i
+    else
+      SortFiles(list, i, high)
+      high := j
+
+func NaturalOrder(a, b: String): Int
+  var i, k := 0
+  while (i < a.Len()) and (k < b.Len()) do
+    if (a[i] in ['0'..'9']) and (b[k] in ['0'..'9']) then
+      while (i < a.High()) and (Ord(a[i]) = 48) and (a[i + 1] in ['0'..'9']) do i += 1
+      while (k < b.High()) and (Ord(b[k]) = 48) and (b[k + 1] in ['0'..'9']) do k += 1
+      var ei := i
+      var ek := k
+      while (ei < a.Len()) and (a[ei] in ['0'..'9']) do ei += 1
+      while (ek < b.Len()) and (b[ek] in ['0'..'9']) do ek += 1
+      if ei - i != ek - k then return if(ei - i < ek - k) -1 else 1
+      while i < ei do
+        if a[i] != b[k] then return if(Ord(a[i]) < Ord(b[k])) -1 else 1
+        i += 1
+        k += 1
+      continue
+    var x := Ord(a[i])
+    var y := Ord(b[k])
+    if (x >= 65) and (x <= 90) then x += 32
+    if (y >= 65) and (y <= 90) then y += 32
+    if x != y then return if(x < y) -1 else 1
+    i += 1
+    k += 1
+  if a.Len() - i != b.Len() - k then return if(a.Len() - i < b.Len() - k) -1 else 1
+  return 0
+
+func HomeFolder(): String
+  {$ifdef WINDOWS}
+  return system::__GetEnv('USERPROFILE')
+  {$else}
+  Result := system::__GetEnv('HOME')
+  if Result = '' then Result := '/'
+  {$endif}
+
+func UsualPlaces(): array of array of String
+  var home := HomeFolder()
+  Result.Append(['Home', home, 'home'])
+  var names := ['Desktop', 'Documents', 'Downloads', 'Pictures']
+  var icons := ['grid', 'file', 'download', 'image']
+  for(var i := 0; i < 4; i += 1) do
+    var path := JoinPath(home, names[i])
+    if FolderExists(path) then Result.Append([names[i], path, icons[i]])
+  {$ifdef WINDOWS}
+  for(var c := 65; c <= 90; c += 1) do
+    var path := Chr(c) + ':\'
+    if system::__DiskSize(c - 64) > 0 then Result.Append([Chr(c) + ':', path, 'layers'])
+  {$else}
+  Result.Append(['Computer', '/', 'layers'])
+  {$ifdef DARWIN}
+  if FolderExists('/Volumes') then Result.Append(['Volumes', '/Volumes', 'layers'])
+  {$else}
+  if FolderExists('/media') then Result.Append(['Media', '/media', 'layers'])
+  {$endif}
+  {$endif}
+
+func Two(n: Int): String
+  return (if(n < 10) '0' else '') + n.ToStr()
+
+func FileDate(age: Int64): String
+  if age <= 0 then return ''
+  var d := system::__FileDateToDateTime(age) // days since 30 December 1899
+  var days := Floor(d)
+  var minutes := Round((d - days) * 1440)
+  if minutes >= 1440 then minutes := 1439
+  // civil from days
+  var z := Round(days) - 25569 + 719468
+  var era := z div 146097
+  var doe := z - era * 146097
+  var yoe := (doe - doe div 1460 + doe div 36524 - doe div 146096) div 365
+  var doy := doe - (365 * yoe + yoe div 4 - yoe div 100)
+  var mp := (5 * doy + 2) div 153
+  var day := doy - (153 * mp + 2) div 5 + 1
+  var month := if(mp < 10) mp + 3 else mp - 9
+  var year := yoe + era * 400 + (if(month <= 2) 1 else 0)
+  return year.ToStr() + '-' + Two(month) + '-' + Two(day) + ' ' + Two(minutes div 60) + ':' + Two(minutes % 60)
+
+func SizeText(bytes: Int64): String
+  if bytes < 1024 then return bytes.ToStr() + ' B'
+  var x := Double(bytes)
+  var units := ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
+  var i := 0
+  while (x >= 1023.95) and (i < 5) do
+    x := x / 1024
+    i += 1
+  if x >= 99.95 then return Round(x).ToStr() + ' ' + units[i]
+  var n := Round(x * 10)
+  return (n div 10).ToStr() + (if(n % 10 != 0) '.' + (n % 10).ToStr() else '') + ' ' + units[i]
+
+func Fits(s, mask: String): Bool
+  var i, k, star, back := 0
+  star := -1
+  while i < s.Len() do
+    if (k < mask.Len()) and (Ord(mask[k]) = 42) then
+      star := k
+      back := i
+      k += 1
+    elif (k < mask.Len()) and ((Ord(mask[k]) = 63) or (mask[k] = s[i])) then
+      i += 1
+      k += 1
+    elif star >= 0 then
+      back += 1
+      i := back
+      k := star + 1
+    else
+      return False
+  while (k < mask.Len()) and (Ord(mask[k]) = 42) do k += 1
+  return k = mask.Len()
+
+func FitsMask(name, mask: String): Bool
+  if (mask = '') or (mask = '*') or (mask = '*.*') then return True
+  name := Lowercase(name)
+  mask := Lowercase(mask)
+  var start := 0
+  for(var i := 0; i <= mask.Len(); i += 1) do
+    if (i = mask.Len()) or (Ord(mask[i]) = 59) then
+      if Fits(name, mask[start..i]) then return True
+      start := i + 1
+  return False
+
+func IconOfFile(name: String): String
+  switch ExtensionOf(name) of
+    case '.xpr', '.pas', '.pp', '.inc', '.lpr', '.simba', '.py', '.js', '.ts', '.c', '.h', '.cpp', '.html', '.css', '.json', '.xml': return 'code'
+    case '.png', '.jpg', '.jpeg', '.bmp', '.gif', '.webp', '.svg', '.ico', '.tif', '.tiff': return 'image'
+    case '.wav', '.mp3', '.ogg', '.flac': return 'volume'
+    case '.zip', '.gz', '.7z', '.rar', '.tar': return 'layers'
+    case '.sh', '.bat', '.exe', '.cmd': return 'terminal'
+    case '.csv', '.xlsx': return 'table'
+  return 'file'
+
+func MakeFolder(path: String): Bool
+  return system::__CreateDir(path)
+
+func RenameFile(old, new_: String): Bool
+  return system::__RenameFile(old, new_)
+
+func EraseFile(path: String): Bool
+  if FolderExists(path) then return system::__RemoveDir(path)
+  return system::DeleteFile(path)
+
+func IsFullPath(path: String): Bool
+  if path = '' then return False
+  return IsSlash(path[0]) or ((path.Len() > 2) and (Ord(path[1]) = 58) and IsSlash(path[2]))

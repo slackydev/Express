@@ -1,0 +1,526 @@
+(*
+  What opens above a window: menus, dialogs and short messages.
+
+    win.Menu([SubMenu('File', [open, save, Separator(), quit])])
+    list.ContextMenu([copy, delete])
+    if Confirm('Delete it?') then ..
+
+  A dialog waits for the answer while the windows go on. Any thread can ask.
+*)
+unit UIPopup
+
+interface
+{$hints off}
+import 'system/ui/text.xpr' as *
+import 'system/ui/controls.xpr' as *
+{$jit max}
+
+type
+  TMenuItem = class(TWidget)
+    var Cmd: TCommand
+    private var FArea: TWidget
+
+    constructor Create(cmd: TCommand)
+      inherited(if(cmd.IsLine) 'menu-line' else 'menu-item')
+      self.Cmd     := cmd
+      self.Title   := cmd.Title
+      self.State   := if(cmd.Checked) 'on' else ''
+      self.Enabled := cmd.Enabled and not cmd.IsLine
+      self.Fill    := True
+      self.FArea   := new TWidget('menu-keys')
+      self.Add(self.FArea)
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      if self.Cmd.IsLine then return [0.0, 0.0]
+      var w := 22 + Ceil(self.TextSize(self.Cmd.Title).w) + 24
+      if self.Cmd.IsMenu then w += 12
+      elif self.Cmd.Keys != '' then w += 12 + Ceil(self.FArea.TextSize(ShowKeys(self.Cmd.Keys)).w)
+      return [w, self.LineHeight]
+
+    @override
+    func Paint(c: TCanvas)
+      var r := self.Inner
+      if self.Cmd.IsLine then
+        c.Rect(0, Floor(self.Height / 2), self.Width, 1, self.Color('line'))
+        return
+      var color := self.Shown.Color
+      var mid := r.y + (r.h - 16) / 2
+      if self.Cmd.Checked then             DrawIcon(c, 'check', r.x - 1, mid, 16, color)
+      elif self.Cmd.IconName != '' then    DrawIcon(c, self.Cmd.IconName, r.x - 1, mid, 16, color)
+      self.PaintLine(c, self.Cmd.Title, r.x + 22, r.y, r.w - 22)
+      if self.Cmd.IsMenu then
+        DrawIcon(c, 'right', r.x + r.w - 12, mid + 2, 12, color)
+      elif self.Cmd.Keys != '' then
+        var keys := ShowKeys(self.Cmd.Keys)
+        var look := self.FArea.Look
+        c.Text(r.x + r.w - self.FArea.TextSize(keys).w, r.y + 1, keys, if(self.Has(EState.Selected)) color else look.Color, look.Font)
+
+  TMenuView = class(TPopup)
+    var Rows: array of TMenuItem
+    var Now: Int            // the selected one, or -1
+    var OnSide: TSideProc   // Left and Right in a menu of the bar: -1 or 1
+    private var FOpen: Int  // the item whose submenu is open
+    private var FWait: TTimer
+    private var FMouse: TPoint
+    private var FColumn: TColumn
+
+    constructor Create(items: array of TCommand)
+      inherited('menu', [])
+      self.Now   := -1
+      self.FOpen := -1
+      self.FMouse := [-1.0, -1.0]
+      var col := new TColumn([])
+      for var c in items do
+        var item := new TMenuItem(c)
+        self.Rows.Append(item)
+        col.Add(item)
+      col.Css('gap: 0')
+      self.FColumn := col
+      self.Add(Scroll(col))
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      Result := self.FColumn.Wants(maxWidth)
+      Result.x := Max(Result.x, 150.0)
+
+    func Select(i: Int)
+      if i = self.Now then return
+      if self.Now >= 0 then self.Rows[self.Now].SetState(EState.Selected, False)
+      self.Now := i
+      if i >= 0 then
+        self.Rows[i].SetState(EState.Selected, True)
+        self.Rows[i].Reveal()
+
+    @override
+    func SpokenPart(): TWidget
+      return if(self.Now >= 0) self.Rows[self.Now] else self
+
+    func Step(from, by: Int)
+      var i := from
+      for(var n := 0; n < self.Rows.Len(); n += 1) do
+        i := (i + by + self.Rows.Len()) % self.Rows.Len()
+        if self.Rows[i].Enabled then
+          self.Select(i)
+          return
+
+    func Choose(i: Int; byKeys: Bool)
+      if (i < 0) or not self.Rows[i].Enabled then return
+      var cmd := self.Rows[i].Cmd
+      if cmd.IsMenu then
+        self.OpenSub(i, byKeys)
+        return
+      var main := self.Stage.Main()
+      // all menus close, then it runs
+      while (main.Popups.Len() > 0) and (main.Popups[main.Popups.High()] is TMenuView) do main.Shut(main.Popups[main.Popups.High()])
+      cmd.Run()
+
+    func OpenSub(i: Int; byKeys: Bool)
+      if self.FOpen = i then return
+      self.ShutSub()
+      if (i < 0) or not (self.Rows[i].Cmd.IsMenu and self.Rows[i].Enabled) then return
+      var row := self.Rows[i]
+      var sub := new TMenuView(row.Cmd.Contents())
+      var o := row.Origin
+      sub.Side   := ESide.RightOf
+      sub.Anchor := [o.x - 2, o.y - 6, row.Width + 4, row.Height]
+      self.FOpen := i
+      sub.OnShut := lambda()
+        self.FOpen := -1
+      self.Stage.Open(sub)
+      if byKeys then sub.Step(-1, 1)
+
+    // closes what was opened from here
+    func ShutSub()
+      if self.FOpen < 0 then return
+      var main := self.Stage.Main()
+      for(var i := 0; i < main.Popups.High(); i += 1) do
+        if Pointer(main.Popups[i]) = Pointer(self) then
+          main.Shut(main.Popups[i + 1])
+          return
+
+    func RowAt(p: TPoint): Int
+      var o := self.Origin
+      for(var i := 0; i < self.Rows.Len(); i += 1) do
+        var r := self.Rows[i].Origin
+        if (p.y + o.y >= r.y) and (p.y + o.y < r.y + self.Rows[i].Height) then return i
+      return -1
+
+    @override
+    func Input(e: TInputEvent)
+      switch e.Kind of
+        case EEvent.MouseMove:
+          e.Handled := True
+          if (e.Pos.x = self.FMouse.x) and (e.Pos.y = self.FMouse.y) then return
+          self.FMouse := e.Pos
+          var i := self.RowAt(e.Pos)
+          if (i >= 0) and not self.Rows[i].Enabled then i := -1
+          if i = self.Now then return
+          self.Select(i)
+          if self.FWait != nil then self.FWait.Stop()
+          if i >= 0 then
+            self.FWait := self.After(180, lambda()
+              if self.Now = i then
+                if self.FOpen != i then self.ShutSub()
+                self.OpenSub(i, False))
+        case EEvent.MouseLeave:
+          if self.FOpen >= 0 then self.Select(self.FOpen)
+          else                    self.Select(-1)
+        case EEvent.MouseDown:
+          e.Handled := True
+        case EEvent.MouseUp:
+          e.Handled := True
+          self.Choose(self.RowAt(e.Pos), False)
+        case EEvent.Text, EEvent.KeyUp:
+          e.Handled := True
+        case EEvent.KeyDown:
+          e.Handled := True
+          switch e.Key of
+            case 'Down':  self.Step(self.Now, 1)
+            case 'Up':    self.Step(if(self.Now < 0) 0 else self.Now, -1)
+            case 'Home':  self.Step(-1, 1)
+            case 'End':   self.Step(0, -1)
+            case 'Enter', 'Space': self.Choose(self.Now, True)
+            case 'Right':
+              if (self.Now >= 0) and self.Rows[self.Now].Cmd.IsMenu then self.OpenSub(self.Now, True)
+              elif self.OnSide != nil then self.OnSide(1)
+              else e.Handled := False
+            case 'Left':
+              if self.OnSide != nil then       self.OnSide(-1)
+              elif self.Side = ESide.RightOf then self.Shut()
+            case 'Escape': self.Shut()
+            else
+              if e.Key.Len() = 1 then self.Jump(e.Key)
+
+    // to the next one that starts with this letter
+    func Jump(key: String)
+      for(var n := 1; n <= self.Rows.Len(); n += 1) do
+        var i := (Max(self.Now, 0) + n - (if(self.Now < 0) 1 else 0)) % self.Rows.Len()
+        var title := self.Rows[i].Cmd.Title
+        if self.Rows[i].Enabled and (title != '') and (Lowercase(title[0..1]) = Lowercase(key)) then
+          self.Select(i)
+          return
+
+    @override
+    func Forget()
+      inherited()
+      self.OnSide := nil
+
+  TSideProc = lambda(Int)
+
+  // The bar with the menus at the top of a window
+  TMenuBar = class(TRow)
+    private var FMenus: array of TCommand
+    private var FOpen: Int
+    private var FView: TMenuView
+
+    constructor Create(menus: array of TCommand)
+      inherited([])
+      self.SetKind('menu-bar')
+      self.FMenus := menus
+      self.FOpen  := -1
+      for(var i := 0; i < menus.Len(); i += 1) do
+        self.Add(new TMenuTitle(menus[i].Title, i))
+
+    func Open(i: Int; byKeys: Bool = False)
+      if i = self.FOpen then return
+      if self.FView != nil then self.FView.Shut()
+      var title := self.Kids[i]
+      var view := new TMenuView(self.FMenus[i].Contents())
+      var o := title.Origin
+      view.By     := title
+      view.Anchor := [o.x, o.y, title.Width, title.Height + 2]
+      view.OnSide := lambda(by: Int)
+        self.Open((i + by + self.Kids.Len()) % self.Kids.Len(), True)
+      view.OnShut := lambda()
+        title.SetState(EState.Checked, False)
+        self.FOpen := -1
+        self.FView := nil
+      self.FOpen := i
+      self.FView := view
+      title.SetState(EState.Checked, True)
+      self.Stage.Open(view)
+      if byKeys then view.Step(-1, 1)
+
+    func Hovers(i: Int)
+      if (self.FOpen >= 0) and (self.FOpen != i) then self.Open(i)
+
+    func Toggle(i: Int)
+      if self.FOpen = i then self.FView.Shut()
+      else                   self.Open(i)
+
+    // F10 comes here, from wherever the keyboard is
+    @override
+    func Input(e: TInputEvent)
+      if (e.Keys = 'F10') and (e.Kind = EEvent.KeyDown) and (self.FMenus.Len() > 0) then
+        e.Handled := True
+        self.Open(0, True)
+
+    @override
+    func Forget()
+      self.FView := nil
+
+  TMenuTitle = class(TWidget)
+    var Index: Int
+
+    constructor Create(title: String; index: Int)
+      inherited('menu-title')
+      self.Title := title
+      self.Index := index
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      return [Ceil(self.TextSize(self.Title).w), self.LineHeight]
+
+    @override
+    func Paint(c: TCanvas)
+      var r := self.Inner
+      self.PaintLine(c, self.Title, r.x, r.y, r.w + 1)
+
+    @override
+    func Input(e: TInputEvent)
+      var bar := TMenuBar(self.Parent)
+      if e.Kind = EEvent.MouseMove then bar.Hovers(self.Index)
+      elif (e.Kind = EEvent.MouseDown) and (e.Button = EButton.Left) then
+        e.Handled := True
+        bar.Toggle(self.Index)
+
+  // A box in the middle of a window, with buttons. What it returns is the caption
+  // of the button, or '' if the user closed it
+  TDialog = class(TColumn)
+    private var FDone: TTextProc
+    private var FAnswer: String
+    private var FButtons: array of TButton
+    private var FOver: Bool
+    private var FBack: TBackdrop
+    var Caption: String
+
+    // The last button is the one for Enter, and one that is called Cancel for Escape
+    constructor Create(title: String; content: TWidget; buttons: array of String)
+      inherited([])
+      self.SetKind('dialog')
+      self.Role    := 'dialog'
+      self.Title   := title
+      self.Caption := title
+      if title != '' then self.Add(Text(title).Style('dialog-title'))
+      if content != nil then self.Add(content)
+      if buttons.Len() = 0 then return
+      var row := Row([Spacer()])
+      row.SetKind('dialog-buttons')
+      for(var i := 0; i < buttons.Len(); i += 1) do row.Add(self.MakeButton(buttons[i], i = buttons.High()))
+      self.Add(row)
+
+    func MakeButton(caption: String; main: Bool): TButton
+      Result := Button(caption).OnClick(lambda()
+        self.Close(caption))
+      if main then Result.Style('primary')
+      self.FButtons.Append(Result)
+
+    func OnDone(f: TTextProc): TDialog
+      self.FDone := f
+      return self
+
+    // '' until it is closed
+    property Answer(): String
+      return self.FAnswer
+
+    property IsOver(): Bool
+      return self.FOver
+
+    // Shows it in this window and returns at once
+    func Open(win: TWindow): TDialog
+      self.FOver := False
+      win.Sync(lambda()
+        self.FBack := new TBackdrop(self)
+        self.FBack.OnShut := lambda()
+          self.Finish('')
+        TStage(win.Inside).Open(self.FBack)
+        self.FirstFocus())
+      return self
+
+    // A dialog without a field to fill in has its keyboard on the main button
+    @virtual
+    func FirstFocus()
+      var now := self.Stage.Focused
+      if (self.FButtons.Len() > 0) and ((now = nil) or (now is TButton)) then
+        self.Stage.Focus(self.FButtons[self.FButtons.High()], True)
+
+    func Close(answer: String = '')
+      self.FAnswer := answer
+      if self.FBack != nil then self.FBack.Shut()
+      else                      self.Finish(answer)
+
+    func Finish(answer: String)
+      if self.FOver then return
+      self.FOver := True
+      self.FBack := nil
+      if self.FDone != nil then self.FDone(self.FAnswer)
+
+    // Shows it and waits for the answer
+    func Show(): String
+      var over := new TSignal(True)
+      var win: TWindow
+      SyncUI(lambda()
+        win := ActiveWindow()
+        if (win = nil) or not (win.Inside is TStage) then
+          win := nil
+          return
+        var before := self.FDone
+        self.FDone := lambda(s: String)
+          if before != nil then before(s)
+          over.Signal()
+        self.Open(win))
+      if win = nil then
+        self.ShowAlone()
+      elif IsUIThread() then
+        LoopUntil(lambda(): Bool
+          return self.FOver)
+      else
+        over.Wait()
+      return self.FAnswer
+
+    // without a window to show it in, it is one
+    func ShowAlone()
+      var size := self.Wants(720)
+      var win := Window(if(self.Caption != '') self.Caption else 'Express', size.x, size.y)
+      win.Content(self)
+      var before := self.FDone
+      self.FDone := lambda(s: String)
+        if before != nil then before(s)
+        win.Close()
+      self.Css('border: 0; radius: 0; shadow: none')
+      win.Run()
+      self.FOver := True
+
+    @override
+    func Input(e: TInputEvent)
+      if e.Kind = EEvent.MouseDown then
+        e.Handled := True
+      elif e.Kind = EEvent.KeyDown then
+        if e.Key = 'Escape' then
+          e.Handled := True
+          self.Close('')
+        elif (e.Key = 'Enter') and (self.FButtons.Len() > 0) and not (self.Stage.Focused is TButton) then
+          var last := self.FButtons[self.FButtons.High()]
+          e.Handled := True
+          if last.Enabled then last.ClickIt()
+
+    // The button with this caption
+    func ButtonOf(caption: String): TButton
+      for var b in self.FButtons do
+        if b.Caption = caption then return b
+      return nil
+
+    @override
+    func Forget()
+      self.FBack := nil
+
+  TToast = class(TRow)
+    @override
+    func Input(e: TInputEvent)
+      if e.Kind = EEvent.MouseDown then
+        e.Handled := True
+        if self.Parent != nil then self.Parent.Remove(self)
+
+  TToasts = class(TPopup)
+    constructor Create()
+      inherited('toasts', [Column([])])
+      self.Side    := ESide.Corner
+      self.Passive := True
+
+    func Say(s, kind: String; ms: Double)
+      var t := new TToast([])
+      t.SetKind('toast')
+      if kind != '' then
+        t.SetStyle(kind, True)
+        if HasIcon(kind) then t.Add(Icon(kind))
+      t.Add(Text(s))
+      self.Kids[0].Add(t)
+      t.After(ms, lambda()
+        if t.Parent != nil then t.Parent.Remove(t))
+      t.Animate(160, lambda(part: Double)
+        t.SetCss('opacity: ' + ShortNumber(part)))
+
+func Dialog(title: String; content: TWidget; buttons: array of String): TDialog
+
+// These wait for the answer. They work without a window too
+func Alert(text: String; title: String = '')
+func Confirm(text: String; yes: String = 'OK'; no: String = 'Cancel'): Bool
+// The caption of the button, or ''. The last one is the one for Enter
+func Choose(text: String; buttons: array of String): String
+// A line of text. False if the user closed it
+func Prompt(text: String; ref answer: String): Bool
+
+// The menus at the top of the window. The keys of all their commands work in it
+func TWindow.Menu(menus: array of TCommand): TWindow
+// Commands whose keys work in this window, without a menu
+func TWindow.Shortcuts(commands: array of TCommand): TWindow
+// A message in the corner that goes away by itself. The kind is a name of the
+// theme and of an icon: 'done', 'warning', 'error', 'info'
+func TWindow.Toast(text: String; kind: String = ''; ms: Double = 4000)
+
+// (inside) opens a menu at a place in the window of w
+func PopupMenu(w: TWidget; items: array of TCommand; x, y: Double): TMenuView
+
+implementation
+{$hints off}
+{$jit max}
+
+func Dialog(title: String; content: TWidget; buttons: array of String): TDialog
+  return new TDialog(title, content, buttons)
+
+func Alert(text: String; title: String = '')
+  Dialog(title, Text(text), ['OK']).Show()
+
+func Confirm(text: String; yes: String = 'OK'; no: String = 'Cancel'): Bool
+  return Dialog('', Text(text), [no, yes]).Show() = yes
+
+func Choose(text: String; buttons: array of String): String
+  return Dialog('', Text(text), buttons).Show()
+
+func Prompt(text: String; ref answer: String): Bool
+  var field := Input(answer)
+  field.SelectAll()
+  if Dialog('', Column([Text(text), field]), ['Cancel', 'OK']).Show() != 'OK' then return False
+  answer := field.Text
+  return True
+
+func StageOf(win: TWindow): TStage
+  if not (win.Inside is TStage) then win.Content(Stack([])) // the menu came first
+  return TStage(win.Inside)
+
+func TWindow.Menu(menus: array of TCommand): TWindow
+  self.Sync(lambda()
+    var stage := StageOf(self)
+    if stage.Root.Bar != nil then stage.Root.Remove(stage.Root.Bar)
+    stage.Commands := menus
+    stage.Root.Bar := new TMenuBar(menus)
+    stage.Root.Insert(1, stage.Root.Bar))
+  return self
+
+func TWindow.Shortcuts(commands: array of TCommand): TWindow
+  self.Sync(lambda()
+    StageOf(self).Commands += commands)
+  return self
+
+func TWindow.Toast(text: String; kind: String = ''; ms: Double = 4000)
+  self.Post(lambda()
+    var root := StageOf(self).Root
+    if root = nil then return
+    var box: TToasts
+    for var k in root.Kids do
+      if k is TToasts then box := TToasts(k)
+    if box = nil then
+      box := new TToasts()
+      root.Add(box)
+    box.Say(text, kind, ms))
+
+func PopupMenu(w: TWidget; items: array of TCommand; x, y: Double): TMenuView
+  Result := new TMenuView(items)
+  Result.Side   := ESide.Point
+  Result.Anchor := [x, y, 0.0, 0.0]
+  w.Stage.Open(Result)
+
+initialization
+  OpenMenuAt := lambda(w: TWidget; items: array of TCommand; x, y: Double)
+    PopupMenu(w, items, x, y)

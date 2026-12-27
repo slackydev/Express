@@ -9,20 +9,29 @@
 unit UINative
 
 interface
+{$hints off}
 import 'system/ui/base.xpr' as *
 
 // See linux.xpr: every layer has these
-func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double): TNativeWindow
+func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double; style: TWindowStyle): TNativeWindow
+func NewNativeTray(owner: TTrayOwner; tip: String; p: TPixels): TNativeTray
 func NewPixels(w, h: Int): TPixels
+// an image file, and the other way: kind is 'png' or 'jpeg'
+func NativeDecode(bytes: String): TPixels
+func NativeEncode(p: TPixels; kind: String): String
 func NativeTextSize(s: String; font: TFont; scale: Double): TTextSize
 func NativeOpen()
 func NativeClose()
 func NativeEvents()
 func NativeWait(milliseconds: Int)
 func NativeWake()
+// the text in the clipboard
+func NativeClipboard(): String
+func NativeClipboard(s: String)
 var NativeStep: lambda()
 
 implementation
+{$hints off}
 import 'system/atomics.xpr' as *
 {$jit max}
 
@@ -92,6 +101,20 @@ func GetDouble(o, sel: Pointer): Double; cdecl
 func GetPoint(o, sel: Pointer): TPoint; cdecl
 @native('/usr/lib/libobjc.A.dylib::objc_msgSend')
 func GetRect(o, sel: Pointer): TRect; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func GetRectR(o, sel: Pointer; r: TRect): TRect; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func GetBoolP(o, sel, a: Pointer): UInt8; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func GetSingle(o, sel: Pointer): Single; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgRB(o, sel: Pointer; r: TRect; show: UInt8): Pointer; cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgSpoken(o, sel, role: Pointer; r: TRect; label, parent: Pointer): Pointer; cdecl
+@native('/System/Library/Frameworks/AppKit.framework/AppKit::NSAccessibilityPostNotification')
+func NSAccessibilityPostNotification(o, name: Pointer); cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgPoint(o, sel: Pointer; p: TPoint): Pointer; cdecl
 
 func Sel(s: String): Pointer
   return sel_registerName(Pointer(s))
@@ -147,6 +170,8 @@ func CGContextSetFillColor(c, parts: Pointer); cdecl
 func CGContextSetStrokeColor(c, parts: Pointer); cdecl
 @native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextSetLineWidth')
 func CGContextSetLineWidth(c: Pointer; w: Double); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextClearRect')
+func CGContextClearRect(c: Pointer; r: TRect); cdecl
 @native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextFillRect')
 func CGContextFillRect(c: Pointer; r: TRect); cdecl
 @native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextBeginPath')
@@ -161,6 +186,8 @@ func CGContextAddCurveToPoint(c: Pointer; x1, y1, x2, y2, x, y: Double); cdecl
 func CGContextClosePath(c: Pointer); cdecl
 @native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextFillPath')
 func CGContextFillPath(c: Pointer); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextClip')
+func CGContextClip(c: Pointer); cdecl
 @native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextStrokePath')
 func CGContextStrokePath(c: Pointer); cdecl
 @native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextSetAlpha')
@@ -235,7 +262,12 @@ func TextStyle(font: TFont; scale: Double): Pointer
     else weight := 0.62
     f := Msg(MsgDD(ClassOf('NSFont'), Sel('systemFontOfSize:weight:'), size, weight), Sel('retain'))
   else
-    f := CTFontCreateWithName(NSText(font.Family), size, nil)
+    var family := font.Family
+    switch Lowercase(family) of // the names that a web page has for them
+      case 'monospace':  family := 'Menlo'
+      case 'serif':      family := 'Times New Roman'
+      case 'sans-serif': family := 'Helvetica Neue'
+    f := CTFontCreateWithName(NSText(family), size, nil)
   var traits: UInt32 := 0
   if font.Italic then traits := 1
   if (font.Family != '') and (font.Weight >= 600) then traits := traits or 2
@@ -351,12 +383,15 @@ type TQuartz = class(TSurface)
     CGContextStrokePath(self.c)
 
   @override
-  func Draw(data: Pointer; iw, ih: Int; x, y, w, h: Double; smooth: Bool)
+  func Draw(data: Pointer; iw, ih, row: Int; x, y, w, h: Double; smooth: Bool; ref steps: array of Double)
     ref _space
-    var bytes := CFDataCreate(nil, data, iw * ih * 4)
+    var bytes := CFDataCreate(nil, data, (ih - 1) * row + iw * 4)
     var from  := CGDataProviderCreateWithCFData(bytes)
-    var image := CGImageCreate(iw, ih, 8, 32, iw * 4, _space, BGRA, from, nil, if(smooth) UInt8(1) else UInt8(0), 0)
+    var image := CGImageCreate(iw, ih, 8, 32, row, _space, BGRA, from, nil, if(smooth) UInt8(1) else UInt8(0), 0)
     CGContextSaveGState(self.c)
+    if steps.Len() > 0 then
+      self.Outline(steps)
+      CGContextClip(self.c)
     CGContextSetInterpolationQuality(self.c, if(smooth) 3 else 1)
     // the first row of an image is the top one where y goes up
     CGContextTranslateCTM(self.c, x, y + h)
@@ -432,12 +467,87 @@ type TQuartzPixels = class(TPixels)
 func NewPixels(w, h: Int): TPixels
   return new TQuartzPixels(w, h)
 
+// -- image files, by ImageIO ------------------------------------------------------
+
+@native('/System/Library/Frameworks/ImageIO.framework/ImageIO::CGImageSourceCreateWithData')
+func CGImageSourceCreateWithData(data, options: Pointer): Pointer; cdecl
+@native('/System/Library/Frameworks/ImageIO.framework/ImageIO::CGImageSourceCreateImageAtIndex')
+func CGImageSourceCreateImageAtIndex(source: Pointer; i: Int; options: Pointer): Pointer; cdecl
+@native('/System/Library/Frameworks/ImageIO.framework/ImageIO::CGImageDestinationCreateWithData')
+func CGImageDestinationCreateWithData(data, kind: Pointer; n: Int; options: Pointer): Pointer; cdecl
+@native('/System/Library/Frameworks/ImageIO.framework/ImageIO::CGImageDestinationAddImage')
+func CGImageDestinationAddImage(d, image, options: Pointer); cdecl
+@native('/System/Library/Frameworks/ImageIO.framework/ImageIO::CGImageDestinationFinalize')
+func CGImageDestinationFinalize(d: Pointer): UInt8; cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGImageGetWidth')
+func CGImageGetWidth(image: Pointer): Int; cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGImageGetHeight')
+func CGImageGetHeight(image: Pointer): Int; cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGBitmapContextCreateImage')
+func CGBitmapContextCreateImage(c: Pointer): Pointer; cdecl
+@native('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation::CFDataCreateMutable')
+func CFDataCreateMutable(allocator: Pointer; n: Int): Pointer; cdecl
+@native('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation::CFDataGetLength')
+func CFDataGetLength(data: Pointer): Int; cdecl
+@native('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation::CFDataGetBytePtr')
+func CFDataGetBytePtr(data: Pointer): Pointer; cdecl
+
+func NativeDecode(bytes: String): TPixels
+  var data   := CFDataCreate(nil, Pointer(bytes), bytes.Len())
+  var source := CGImageSourceCreateWithData(data, nil)
+  var image: Pointer
+  if source != nil then
+    image := CGImageSourceCreateImageAtIndex(source, 0, nil)
+    CFRelease(source)
+  CFRelease(data)
+  if image = nil then raise new Exception('This is not an image, or not one of a kind that is known here')
+  var w := CGImageGetWidth(image)
+  var h := CGImageGetHeight(image)
+  Result := NewPixels(w, h)
+  var c := TQuartzPixels(Result).context
+  // y goes down in it, and up in an image
+  CGContextSaveGState(c)
+  CGContextTranslateCTM(c, 0, h)
+  CGContextScaleCTM(c, 1, -1)
+  var r: TRect := [0.0, 0.0, Double(w), Double(h)]
+  CGContextDrawImage(c, r, image)
+  CGContextRestoreGState(c)
+  CFRelease(image)
+  Result.Flush()
+
+func NativeEncode(p: TPixels; kind: String): String
+  p.Flush()
+  var pool  := PoolPush()
+  var image := CGBitmapContextCreateImage(TQuartzPixels(p).context)
+  var data  := CFDataCreateMutable(nil, 0)
+  var to_   := CGImageDestinationCreateWithData(data, NSText('public.' + kind), 1, nil)
+  var ok    := False
+  if to_ != nil then
+    CGImageDestinationAddImage(to_, image, nil)
+    ok := CGImageDestinationFinalize(to_) != 0
+    CFRelease(to_)
+  CFRelease(image)
+  if ok then
+    Result.SetLen(CFDataGetLength(data))
+    Memmove(CFDataGetBytePtr(data), Pointer(addr(Result[0])), Result.Len())
+  CFRelease(data)
+  PoolPop(pool)
+  if not ok then raise new Exception('The image could not be written as ' + kind)
+
 // -- windows --------------------------------------------------------------------
 
 var _app, _viewClass: Pointer
 var _woken: Int32          // an xprWake is on its way
 var _resizing: Int         // AppKit runs a loop of its own
 var _flags: Int            // the modifier keys that are down
+var _spokenClass: Pointer  // what a screen reader gets for a control
+var _windowClass: Pointer  // a window without a frame that still gets the keyboard
+
+// y goes up on the screen, from the bottom of the first one
+func ScreenHeight(): Double
+  var screens := Msg(ClassOf('NSScreen'), Sel('screens'))
+  if GetInt(screens, Sel('count')) = 0 then return 0.0
+  return GetRect(MsgI(screens, Sel('objectAtIndex:'), 0), Sel('frame')).h
 
 func Step()
   ref NativeStep
@@ -486,11 +596,35 @@ func KeyName(code: Int): String
     case 57: return 'Caps_Lock'
   return ''
 
+const CURSORS: array of String = ['arrow', 'pointer', 'text', 'cross', 'move', 'wait', 'resize-x', 'resize-y', 'resize-nw', 'resize-ne']
+const CURSOR_NAMES: array of String = ['arrowCursor', 'pointingHandCursor', 'IBeamCursor', 'crosshairCursor', 'closedHandCursor',
+  'arrowCursor', 'resizeLeftRightCursor', 'resizeUpDownCursor', // there is none for waiting
+  '_windowResizeNorthWestSouthEastCursor', '_windowResizeNorthEastSouthWestCursor'] // (not in the documentation: asked for first)
+
+type TSpokenElement = class
+  var id: Int
+  var element: Pointer
+
+const SPOKEN_ROLES: array of String := ['button', 'check', 'switch', 'radio', 'slider', 'input', 'editor', 'log', 'select', 'list', 'row', 'tree', 'table', 'tab',
+  'menu-item', 'menu-title', 'dialog', 'text', 'rich-text', 'image', 'progress', 'chart', 'color-field']
+const SPOKEN_NAMES: array of String := ['AXButton', 'AXCheckBox', 'AXCheckBox', 'AXRadioButton', 'AXSlider', 'AXTextField', 'AXTextArea', 'AXTextArea', 'AXPopUpButton', 'AXList', 'AXStaticText', 'AXList', 'AXList', 'AXRadioButton',
+  'AXMenuItem', 'AXMenuItem', 'AXGroup', 'AXStaticText', 'AXStaticText', 'AXImage', 'AXProgressIndicator', 'AXImage', 'AXButton']
+
 type TCocoaWindow = class(TNativeWindow)
   var win, view: Pointer
   var timer: Pointer
   var owner: TWindowOwner
   var shown: Bool
+  var cursor: Pointer             // lives as long as the program
+  var hidden: Bool                // the cursor
+  var style: TWindowStyle
+  var now: EWindowState
+  var press: Pointer              // the event of the last press, for StartDrag
+  var edge: String                // that is dragged now
+  var edgeFrom: TPoint
+  var edgeFrame: TRect
+  var listens: Bool               // a screen reader asked for the controls
+  var heard: array of TSpokenElement
 
   @override
   func Paint(x, y, w, h: Double)
@@ -506,6 +640,9 @@ type TCocoaWindow = class(TNativeWindow)
     if (c = nil) or (self.owner = nil) then return
     var s := self.Scale
     CGContextSaveGState(c)
+    if self.style.SeeThrough then
+      var area: TRect := [x, y, w, h]
+      CGContextClearRect(c, area)
     CGContextScaleCTM(c, 1 / s, 1 / s)
     var q := new TQuartz(c)
     var l := Max(0.0, Floor(x * s))
@@ -516,12 +653,37 @@ type TCocoaWindow = class(TNativeWindow)
     q.Release()
     CGContextRestoreGState(c)
 
+  property Quiet(): Bool // it never takes the keyboard
+    return (self.style.Kind = EWindowKind.Popup) or (self.style.Kind = EWindowKind.Overlay)
+
   @override
   func Show()
     ref _app
     self.shown := True
+    if self.Quiet then
+      Msg(self.win, Sel('orderFrontRegardless'))
+      return
     MsgP(self.win, Sel('makeKeyAndOrderFront:'), nil)
     MsgI(_app, Sel('activateIgnoringOtherApps:'), 1)
+
+  @override
+  func Hide()
+    MsgP(self.win, Sel('orderOut:'), nil)
+
+  @override
+  func SetCursor(name: String)
+    ref CURSORS, CURSOR_NAMES
+    var pool := PoolPush()
+    for(var i := 0; i < CURSORS.Len(); i += 1) do
+      if CURSORS[i] = name then
+        var sel := Sel(CURSOR_NAMES[i])
+        if GetBoolP(ClassOf('NSCursor'), Sel('respondsToSelector:'), sel) = 0 then sel := Sel('crosshairCursor')
+        self.cursor := Msg(ClassOf('NSCursor'), sel)
+    if (name = 'none') != self.hidden then
+      self.hidden := name = 'none'
+      Msg(ClassOf('NSCursor'), Sel(if(self.hidden) 'hide' else 'unhide'))
+    if self.cursor != nil then Msg(self.cursor, Sel('set'))
+    PoolPop(pool)
 
   @override
   func SetTitle(s: String)
@@ -539,12 +701,180 @@ type TCocoaWindow = class(TNativeWindow)
     for(var i := _windows.High(); i >= 0; i -= 1) do
       if Pointer(_windows[i]) = Pointer(self) then _windows.Delete(i)
     self.Resizing(False)
+    if self.hidden then Msg(ClassOf('NSCursor'), Sel('unhide'))
+    if self.press != nil then Msg(self.press, Sel('autorelease'))
+    self.press := nil
     MsgP(w, Sel('setDelegate:'), nil)
+    for var h in self.heard do Msg(h.element, Sel('autorelease'))
+    self.heard := []
     MsgP(w, Sel('orderOut:'), nil)
     Msg(w, Sel('close'))
     // later: it may be in the middle of an event of this window
     Msg(w, Sel('autorelease'))
     Msg(self.view, Sel('autorelease'))
+
+  // -- for screen readers. AppKit asks for one object for each control, and wants the
+  // same one again the next time
+
+  @override
+  func Listens(): Bool
+    return self.listens
+
+  // The object for a control, with what it says now
+  func Element(s: TSpoken): Pointer
+    ref _spokenClass, SPOKEN_ROLES, SPOKEN_NAMES
+    var role := 'AXGroup'
+    for(var i := 0; i < SPOKEN_ROLES.Len(); i += 1) do
+      if SPOKEN_ROLES[i] = s.Role then role := SPOKEN_NAMES[i]
+    var r: TRect
+    r.x := s.Box.x / self.Scale
+    r.y := ScreenHeight() - (s.Box.y + s.Box.h) / self.Scale
+    r.w := s.Box.w / self.Scale
+    r.h := s.Box.h / self.Scale
+    var e: Pointer
+    for var h in self.heard do
+      if h.id = s.Id then e := h.element
+    if e = nil then
+      e := Msg(MsgSpoken(_spokenClass, Sel('accessibilityElementWithRole:frame:label:parent:'), NSText(role), r, NSText(s.Name), self.view), Sel('retain'))
+      var h := new TSpokenElement()
+      h.id      := s.Id
+      h.element := e
+      self.heard.Append(h)
+    else
+      MsgR(e, Sel('setAccessibilityFrame:'), r)
+      MsgP(e, Sel('setAccessibilityLabel:'), NSText(s.Name))
+    var value := NSText(if(s.Role in ['text', 'rich-text', 'row']) s.Name else s.Value)
+    if s.Checks then value := MsgI(ClassOf('NSNumber'), Sel('numberWithInteger:'), if(s.Checked) 1 else 0)
+    if s.HasNumber then value := MsgD(ClassOf('NSNumber'), Sel('numberWithDouble:'), s.Number)
+    MsgP(e, Sel('setAccessibilityValue:'), value)
+    MsgP(e, Sel('setAccessibilityHelp:'), NSText(s.Hint))
+    MsgI(e, Sel('setAccessibilityEnabled:'), if(s.Off) 0 else 1)
+    MsgI(e, Sel('setAccessibilityFocused:'), if(s.Focused) 1 else 0)
+    MsgI(e, Sel('setAccessibilitySelected:'), if(s.Selected) 1 else 0)
+    if s.Secret then MsgP(e, Sel('setAccessibilitySubrole:'), NSText('AXSecureTextField'))
+    return e
+
+  func Elements(): Pointer
+    self.listens := True
+    var list := Msg(ClassOf('NSMutableArray'), Sel('array'))
+    var kept: array of TSpokenElement
+    var all := self.owner.NativeSpoken()
+    for var s in all do MsgP(list, Sel('addObject:'), self.Element(s))
+    for var h in self.heard do // what is gone is let go of
+      var there := False
+      for var s in all do there := there or (s.Id = h.id)
+      if there then kept.Append(h)
+      else          Msg(h.element, Sel('autorelease'))
+    self.heard := kept
+    return list
+
+  @override
+  func Speaks(s: TSpoken; moved: Bool)
+    var pool := PoolPush()
+    NSAccessibilityPostNotification(self.Element(s), NSText(if(moved) 'AXFocusedUIElementChanged' else 'AXValueChanged'))
+    PoolPop(pool)
+
+  // -- its place, in pixels from the top left of the first screen
+
+  // The inside, as AppKit has it
+  func Inside(): TRect
+    return GetRectR(self.win, Sel('contentRectForFrameRect:'), GetRect(self.win, Sel('frame')))
+
+  @override
+  func Spot(): TPoint
+    if self.win = nil then return [0.0, 0.0]
+    var pool := PoolPush()
+    var r := self.Inside()
+    Result := [r.x * self.Scale, (ScreenHeight() - r.y - r.h) * self.Scale]
+    PoolPop(pool)
+
+  @override
+  func MoveTo(x, y: Double)
+    if self.win = nil then return
+    var pool  := PoolPush()
+    var frame := GetRect(self.win, Sel('frame'))
+    var r     := self.Inside()
+    var p: TPoint := [x / self.Scale - (r.x - frame.x), ScreenHeight() - y / self.Scale + (frame.y + frame.h - r.y - r.h)]
+    MsgPoint(self.win, Sel('setFrameTopLeftPoint:'), p)
+    PoolPop(pool)
+
+  @override
+  func Resize(w, h: Double)
+    if self.win = nil then return
+    var pool := PoolPush()
+    var at_  := self.Spot()
+    MsgDD(self.win, Sel('setContentSize:'), Max(1.0, w / self.Scale), Max(1.0, h / self.Scale))
+    self.MoveTo(at_.x, at_.y) // the top left stays, and not the bottom
+    PoolPop(pool)
+
+  @override
+  func Desk(): TRect
+    var pool   := PoolPush()
+    var screen := Msg(self.win, Sel('screen'))
+    if screen = nil then screen := Msg(ClassOf('NSScreen'), Sel('mainScreen'))
+    var r := GetRect(screen, Sel('visibleFrame'))
+    var s := self.Scale
+    Result := [r.x * s, (ScreenHeight() - r.y - r.h) * s, r.w * s, r.h * s]
+    PoolPop(pool)
+
+  @override
+  func State(): EWindowState
+    if self.win = nil then return EWindowState.Normal
+    if (GetInt(self.win, Sel('styleMask')) and $4000) != 0 then return EWindowState.FullScreen
+    if GetBool(self.win, Sel('isMiniaturized')) != 0 then return EWindowState.Minimized
+    if GetBool(self.win, Sel('isZoomed')) != 0 then return EWindowState.Maximized
+    return EWindowState.Normal
+
+  @override
+  func SetState(s: EWindowState)
+    if self.win = nil then return
+    var pool := PoolPush()
+    var now  := self.State()
+    if now != s then
+      if now = EWindowState.Minimized then    MsgP(self.win, Sel('deminiaturize:'), nil)
+      elif now = EWindowState.FullScreen then MsgP(self.win, Sel('toggleFullScreen:'), nil)
+      switch s of
+        case EWindowState.Minimized:  MsgP(self.win, Sel('miniaturize:'), nil)
+        case EWindowState.FullScreen: MsgP(self.win, Sel('toggleFullScreen:'), nil)
+        case EWindowState.Maximized, EWindowState.Normal:
+          if (self.State() = EWindowState.Maximized) != (s = EWindowState.Maximized) then MsgP(self.win, Sel('zoom:'), nil)
+    PoolPop(pool)
+    self.CheckState()
+
+  func CheckState()
+    var s := self.State()
+    if s = self.now then return
+    self.now := s
+    if self.owner != nil then self.owner.NativeState()
+
+  // Moving is done by the system. For an edge there is nothing in it: DragEdge does that
+  @override
+  func StartDrag(edge: String)
+    if self.win = nil then return
+    if edge = '' then
+      if self.press != nil then MsgP(self.win, Sel('performWindowDragWithEvent:'), self.press)
+      return
+    self.edge      := edge
+    self.edgeFrom  := GetPoint(ClassOf('NSEvent'), Sel('mouseLocation'))
+    self.edgeFrame := GetRect(self.win, Sel('frame'))
+
+  func DragEdge()
+    var p  := GetPoint(ClassOf('NSEvent'), Sel('mouseLocation'))
+    var dx := p.x - self.edgeFrom.x
+    var dy := p.y - self.edgeFrom.y
+    var r  := self.edgeFrame
+    for var c in self.edge do
+      if c in ['e'] then r.w := Max(120.0, r.w + dx)
+      if c in ['w'] then
+        var w := Max(120.0, r.w - dx)
+        r.x += r.w - w
+        r.w := w
+      if c in ['n'] then r.h := Max(60.0, r.h + dy)
+      if c in ['s'] then
+        var h := Max(60.0, r.h - dy)
+        r.y += r.h - h
+        r.h := h
+    MsgRB(self.win, Sel('setFrame:display:'), r, 1)
 
   // The size and the scale. True if one of them is new
   func Measure(): Bool
@@ -586,7 +916,19 @@ type TCocoaWindow = class(TNativeWindow)
     Result.Pos.y := self.Height - p.y * self.Scale
 
   func Mouse(kind: EEvent; event: Pointer)
+    if self.edge != '' then
+      if kind = EEvent.MouseMove then self.DragEdge()
+      if kind = EEvent.MouseUp then self.edge := ''
+      return
+    if kind = EEvent.MouseDown then
+      if self.press != nil then Msg(self.press, Sel('release'))
+      self.press := Msg(event, Sel('retain'))
     var e := self.PointerEvent(kind, event)
+    e.Pressure := 1
+    if GetInt(event, Sel('type')) in [1, 2, 6] then // of the left button: down, up, dragged
+      if GetWord(event, Sel('subtype')) = 1 then    // it comes from a pen
+        e.IsPen    := True
+        e.Pressure := GetSingle(event, Sel('pressure'))
     if kind != EEvent.MouseMove then
       switch GetInt(event, Sel('buttonNumber')) of
         case 0: e.Button := EButton.Left
@@ -641,6 +983,78 @@ type TCocoaWindow = class(TNativeWindow)
 
 var _windows: array of TCocoaWindow
 
+// -- the icon in the bar at the top ------------------------------------------------------
+
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgPDD(o, sel, a: Pointer; b, c: Double): Pointer; cdecl
+
+type TCocoaTray = class(TNativeTray)
+  var item, button: Pointer
+  var owner: TTrayOwner
+
+  @override
+  func Shown(): Bool
+    return self.item != nil
+
+  @override
+  func SetImage(p: TPixels)
+    p.Flush()
+    var pool  := PoolPush()
+    var image := CGBitmapContextCreateImage(TQuartzPixels(p).context)
+    var part  := 18.0 / Max(1, Max(p.Width, p.Height)) // points
+    var ns    := MsgPDD(Msg(ClassOf('NSImage'), Sel('alloc')), Sel('initWithCGImage:size:'), image, p.Width * part, p.Height * part)
+    MsgP(self.button, Sel('setImage:'), ns)
+    Msg(ns, Sel('release'))
+    CFRelease(image)
+    PoolPop(pool)
+
+  @override
+  func SetTip(s: String)
+    var pool := PoolPush()
+    MsgP(self.button, Sel('setToolTip:'), NSText(s))
+    PoolPop(pool)
+
+  @override
+  func Close()
+    ref _trays
+    for(var i := _trays.High(); i >= 0; i -= 1) do
+      if Pointer(_trays[i]) = Pointer(self) then _trays.Delete(i)
+    if self.item = nil then return
+    var pool := PoolPush()
+    MsgP(Msg(ClassOf('NSStatusBar'), Sel('systemStatusBar')), Sel('removeStatusItem:'), self.item)
+    Msg(self.item, Sel('release'))
+    PoolPop(pool)
+    self.item  := nil
+    self.owner := nil
+
+var _trays: array of TCocoaTray
+
+func NewNativeTray(owner: TTrayOwner; tip: String; p: TPixels): TNativeTray
+  ref _trays, _waker
+  var pool := PoolPush()
+  var x := new TCocoaTray()
+  x.owner  := owner
+  x.item   := Msg(MsgD(Msg(ClassOf('NSStatusBar'), Sel('systemStatusBar')), Sel('statusItemWithLength:'), -1), Sel('retain'))
+  x.button := Msg(x.item, Sel('button'))
+  MsgP(x.button, Sel('setTarget:'), _waker)
+  MsgP(x.button, Sel('setAction:'), Sel('xprTray:'))
+  MsgI(x.button, Sel('sendActionOn:'), 4 or 16) // when the left or the right button goes up
+  x.SetImage(p)
+  x.SetTip(tip)
+  _trays.Append(x)
+  PoolPop(pool)
+  return x
+
+func OnTray(o, sel, sender: Pointer); cdecl
+  ref _trays, _app
+  var right := GetInt(Msg(_app, Sel('currentEvent')), Sel('type')) = 4
+  var p := GetPoint(ClassOf('NSEvent'), Sel('mouseLocation'))
+  for var t in _trays do
+    if t.button = sender then
+      var s := GetDouble(Msg(ClassOf('NSScreen'), Sel('mainScreen')), Sel('backingScaleFactor'))
+      t.owner.NativeTray(if(right) EButton.Right else EButton.Left, p.x * s, (ScreenHeight() - p.y) * s)
+      return
+
 func WindowOf(view: Pointer): TCocoaWindow
   ref _windows
   for var w in _windows do
@@ -669,11 +1083,60 @@ func OnMouseUp(o, sel, event: Pointer); cdecl
 
 func OnMouseMove(o, sel, event: Pointer); cdecl
   var n := WindowOf(o)
-  if n != nil then n.Mouse(EEvent.MouseMove, event)
+  if n = nil then return
+  n.Mouse(EEvent.MouseMove, event)
+  // AppKit goes back to the arrow by itself now and then
+  if n.cursor != nil then Msg(n.cursor, Sel('set'))
 
 func OnMouseExit(o, sel, event: Pointer); cdecl
   var n := WindowOf(o)
   if n != nil then n.owner.NativeInput(n.PointerEvent(EEvent.MouseLeave, event))
+
+func OnOpaque(o, sel: Pointer): UInt8; cdecl
+  var n := WindowOf(o)
+  return if((n != nil) and n.style.SeeThrough) 0 else 1
+
+func OnSpokenKids(o, sel: Pointer): Pointer; cdecl
+  var n := WindowOf(o)
+  return if(n = nil) nil else n.Elements()
+
+func OnSpokenFocus(o, sel: Pointer): Pointer; cdecl
+  var n := WindowOf(o)
+  if n = nil then return nil
+  n.listens := True
+  for var s in n.owner.NativeSpoken() do
+    if s.Focused then return n.Element(s)
+  return o
+
+// The user has VoiceOver press it
+func OnSpokenPress(o, sel: Pointer): UInt8; cdecl
+  ref _windows
+  for var w in _windows do
+    for var h in w.heard do
+      if h.element = o then
+        w.owner.NativePress(h.id, False)
+        return 1
+  return 0
+
+func OnState(o, sel, note: Pointer); cdecl
+  var n := WindowOf(o)
+  if n != nil then n.CheckState()
+
+func OnDragEnter(o, sel, info: Pointer): Int; cdecl
+  return 1 // it can be copied here
+
+func OnDrop(o, sel, info: Pointer): UInt8; cdecl
+  var n := WindowOf(o)
+  if n = nil then return 0
+  var list := MsgP(Msg(info, Sel('draggingPasteboard')), Sel('propertyListForType:'), NSText('NSFilenamesPboardType'))
+  if list = nil then return 0
+  var e := new TInputEvent()
+  e.Kind := EEvent.Drop
+  var p := GetPoint(info, Sel('draggingLocation'))
+  e.Pos := [p.x * n.Scale, n.Height - p.y * n.Scale]
+  for(var i := 0; i < GetInt(list, Sel('count')); i += 1) do e.Files.Append(FromNS(MsgI(list, Sel('objectAtIndex:'), i)))
+  n.owner.NativeInput(e)
+  return 1
 
 func OnWheel(o, sel, event: Pointer); cdecl
   var n := WindowOf(o)
@@ -701,6 +1164,7 @@ func OnResized(o, sel, note: Pointer); cdecl
   var n := WindowOf(o)
   if n = nil then return
   if n.Measure() then n.owner.NativeResize()
+  n.CheckState()
   if _resizing > 0 then Step()
 
 func OnResizeStart(o, sel, note: Pointer); cdecl
@@ -743,14 +1207,14 @@ func AddMethod(name: String; f: Pointer; types: String)
 
 // (a host can have several scripts with windows, and a class stays)
 func MakeClass()
-  ref _viewClass
+  ref _viewClass, _windowClass, _spokenClass
   if _viewClass != nil then return
   var draw := addr(OnDraw)
   _viewClass := objc_allocateClassPair(ClassOf('NSView'), Pointer('XprView' + IntToHex(PtrUInt(Pointer(draw)), 16)), 0)
   if _viewClass = nil then raise new Exception('The class of the view is there already')
   AddMethod('drawRect:', draw, 'v@:{CGRect={CGPoint=dd}{CGSize=dd}}')
   AddMethod('isFlipped', addr(OnYes), 'B@:')
-  AddMethod('isOpaque', addr(OnYes), 'B@:')
+  AddMethod('isOpaque', addr(OnOpaque), 'B@:')
   AddMethod('acceptsFirstResponder', addr(OnYes), 'B@:')
   AddMethod('acceptsFirstMouse:', addr(OnFirstMouse), 'B@:@')
   for var name in ['mouseDown:', 'rightMouseDown:', 'otherMouseDown:'] do AddMethod(name, addr(OnMouseDown), 'v@:@')
@@ -770,18 +1234,73 @@ func MakeClass()
   AddMethod('windowDidBecomeKey:', addr(OnFocus), 'v@:@')
   AddMethod('windowDidResignKey:', addr(OnBlur), 'v@:@')
   AddMethod('xprTick:', addr(OnTick), 'v@:@')
+  AddMethod('xprTray:', addr(OnTray), 'v@:@')
   AddMethod('xprWake:', addr(OnWake), 'v@:@')
+  for var name in ['windowDidMiniaturize:', 'windowDidDeminiaturize:', 'windowDidEnterFullScreen:', 'windowDidExitFullScreen:'] do
+    AddMethod(name, addr(OnState), 'v@:@')
+  AddMethod('accessibilityChildren', addr(OnSpokenKids), '@@:')
+  AddMethod('accessibilityFocusedUIElement', addr(OnSpokenFocus), '@@:')
+  AddMethod('draggingEntered:', addr(OnDragEnter), 'Q@:@')
+  AddMethod('performDragOperation:', addr(OnDrop), 'B@:@')
   objc_registerClassPair(_viewClass)
 
-func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double): TNativeWindow
-  ref _viewClass, _windows
+  _spokenClass := objc_allocateClassPair(ClassOf('NSAccessibilityElement'), Pointer('XprSpoken' + IntToHex(PtrUInt(Pointer(draw)), 16)), 0)
+  class_addMethod(_spokenClass, Sel('accessibilityPerformPress'), addr(OnSpokenPress), Pointer('B@:'))
+  objc_registerClassPair(_spokenClass)
+
+  // AppKit gives the keyboard to windows with a title only, unless they say so
+  _windowClass := objc_allocateClassPair(ClassOf('NSWindow'), Pointer('XprWindow' + IntToHex(PtrUInt(Pointer(draw)), 16)), 0)
+  class_addMethod(_windowClass, Sel('canBecomeKeyWindow'), addr(OnYes), Pointer('B@:'))
+  class_addMethod(_windowClass, Sel('canBecomeMainWindow'), addr(OnYes), Pointer('B@:'))
+  objc_registerClassPair(_windowClass)
+
+// -- clipboard ------------------------------------------------------------------
+
+func NativeClipboard(s: String)
+  var pool  := PoolPush()
+  var board := Msg(ClassOf('NSPasteboard'), Sel('generalPasteboard'))
+  Msg(board, Sel('clearContents'))
+  MsgPP(board, Sel('setString:forType:'), NSText(s), NSText('public.utf8-plain-text'))
+  PoolPop(pool)
+
+func NativeClipboard(): String
+  var pool  := PoolPush()
+  var board := Msg(ClassOf('NSPasteboard'), Sel('generalPasteboard'))
+  Result := FromNS(MsgP(board, Sel('stringForType:'), NSText('public.utf8-plain-text')))
+  PoolPop(pool)
+
+func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double; style: TWindowStyle): TNativeWindow
+  ref _viewClass, _windowClass, _windows
   var pool := PoolPush()
   var x := new TCocoaWindow()
+  x.style := style
   var r: TRect := [0.0, 0.0, w, h]
   // titled, with buttons to close and minimize, and it can be resized
-  x.win := MsgWindow(Msg(ClassOf('NSWindow'), Sel('alloc')), Sel('initWithContentRect:styleMask:backing:defer:'), r, 15, 2, 0)
+  var mask := if(style.Fixed) 7 else 15
+  var kind := ClassOf('NSWindow')
+  if x.Quiet then
+    mask := 128 // a panel that does not make the program the active one
+    kind := ClassOf('NSPanel')
+  elif style.Kind = EWindowKind.Tool then
+    mask := (if(style.Fixed) 3 else 11) or 16 // a small title
+    kind := ClassOf('NSPanel')
+  if (style.OwnFrame or style.SeeThrough) and not x.Quiet then
+    mask := if(style.Fixed) 4 else 12
+    kind := _windowClass
+  x.win := MsgWindow(Msg(kind, Sel('alloc')), Sel('initWithContentRect:styleMask:backing:defer:'), r, mask, 2, 0)
   if x.win = nil then raise new Exception('macOS did not give a window')
   MsgI(x.win, Sel('setReleasedWhenClosed:'), 0)
+  if style.OnTop or (style.Kind = EWindowKind.Tool) then MsgI(x.win, Sel('setLevel:'), 3)
+  if style.Kind = EWindowKind.Popup then MsgI(x.win, Sel('setLevel:'), 101)
+  if style.Kind = EWindowKind.Overlay then
+    MsgI(x.win, Sel('setLevel:'), 1000)
+    MsgI(x.win, Sel('setCollectionBehavior:'), 1 or 256) // on all desktops, and over a program that fills the screen
+  if x.Quiet then MsgI(x.win, Sel('setHidesOnDeactivate:'), 0)
+  if style.ClicksPass then MsgI(x.win, Sel('setIgnoresMouseEvents:'), 1)
+  if style.SeeThrough then
+    MsgI(x.win, Sel('setOpaque:'), 0)
+    MsgP(x.win, Sel('setBackgroundColor:'), Msg(ClassOf('NSColor'), Sel('clearColor')))
+    MsgI(x.win, Sel('setHasShadow:'), 0)
   x.view := MsgR(Msg(_viewClass, Sel('alloc')), Sel('initWithFrame:'), r)
   MsgP(x.win, Sel('setContentView:'), x.view)
   x.SetTitle(title)
@@ -789,8 +1308,11 @@ func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double): TNativeW
   var area := MsgTrack(Msg(ClassOf('NSTrackingArea'), Sel('alloc')), Sel('initWithRect:options:owner:userInfo:'), r, $283, x.view, nil)
   MsgP(x.view, Sel('addTrackingArea:'), area)
   Msg(area, Sel('release'))
+  if not style.ClicksPass then
+    MsgP(x.view, Sel('registerForDraggedTypes:'), MsgP(ClassOf('NSArray'), Sel('arrayWithObject:'), NSText('NSFilenamesPboardType')))
   Msg(x.win, Sel('center'))
   x.Measure()
+  if style.Placed or x.Quiet then x.MoveTo(style.X, style.Y)
   x.owner := owner
   _windows.Append(x)
   MsgP(x.win, Sel('setDelegate:'), x.view)
@@ -820,9 +1342,10 @@ func NativeOpen()
   PoolPop(pool)
 
 func NativeClose()
-  ref _windows, _app
+  ref _windows, _app, _trays
   if _app = nil then return
   var pool := PoolPush()
+  while _trays.Len() > 0 do _trays[0].Close()
   while _windows.Len() > 0 do _windows[0].Close()
   NativeEvents() // has the last window leave the screen
   _app := nil
