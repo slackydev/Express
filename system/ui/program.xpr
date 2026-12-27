@@ -161,7 +161,7 @@ func RunProgram(p: TProgram)
   var folder: UnicodeString := p.Folder + Chr(0)
   var si: TStartInfo
   si.Size   := SizeOf(TStartInfo)
-  si.Flags  := $101             // STARTF_USESTDHANDLES, STARTF_USESHOWWINDOW
+  si.Flags  := $100             // STARTF_USESTDHANDLES. (With STARTF_USESHOWWINDOW its windows would be hidden)
   si.StdOut := w
   si.StdErr := w
   var pi: TProcessInfo
