@@ -7,6 +7,7 @@ unit UINative
 interface
 {$hints off}
 import 'system/ui/base.xpr' as *
+import 'system/ui/msaa.xpr' as *
 
 // See linux.xpr: every layer has these
 func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double; style: TWindowStyle): TNativeWindow
@@ -863,6 +864,7 @@ const WM_DROPFILES     := $0233
 const WM_POINTERUPDATE := $0245
 const WM_POINTERDOWN   := $0246
 const WM_TRAY          := $8001
+const WM_GETOBJECT     := $3D
 const WM_WAKE          := $8000
 
 type
@@ -950,6 +952,7 @@ const CURSOR_IDS: array of Int = [32512, 32649, 32513, 32515, 32646, 32514, 3264
 
 type TWin32Window = class(TNativeWindow)
   var wasShown: Bool
+  var speak: TSpeakWindow     // nil for what a screen reader does not see
   var hwnd: Pointer
   var owner: TWindowOwner
   var target: Pointer
@@ -1070,6 +1073,14 @@ type TWin32Window = class(TNativeWindow)
     self.wasShown := True
 
   @override
+  func Listens(): Bool
+    return (self.speak != nil) and self.speak.Listens
+
+  @override
+  func Speaks(s: TSpoken; moved: Bool)
+    if self.speak != nil then SpeakNews(self.speak, s, moved)
+
+  @override
   func Hide()
     ShowWindow(self.hwnd, 0)
 
@@ -1182,6 +1193,7 @@ type TWin32Window = class(TNativeWindow)
   func SetTitle(s: String)
     var u: UnicodeString := s + Chr(0)
     SetWindowTextW(self.hwnd, Pointer(u))
+    if self.speak != nil then self.speak.Title := s
 
   @override
   func TextAt(x, y, h: Double)
@@ -1210,6 +1222,8 @@ type TWin32Window = class(TNativeWindow)
     var h := self.hwnd
     self.hwnd  := nil
     self.owner := nil
+    if self.speak != nil then SpeakRemove(self.speak)
+    self.speak := nil
     for(var i := _windows.High(); i >= 0; i -= 1) do
       if Pointer(_windows[i]) = Pointer(self) then _windows.Delete(i)
     if not self.painting then
@@ -1361,6 +1375,10 @@ type TWin32Window = class(TNativeWindow)
       case WM_ENTERSIZEMOVE, WM_ENTERMENULOOP: self.Modal(True)
       case WM_EXITSIZEMOVE, WM_EXITMENULOOP:   self.Modal(False)
       case WM_TIMER: Step()
+      case WM_GETOBJECT:
+        if self.speak = nil then return False
+        self.answer := SpeakObject(self.speak, wp, lp)
+        return self.answer != 0
       case WM_SYSCOMMAND: // Alt alone would stop everything for a menu that is not there
         return ((wp and $FFF0) = $F100) and (lp = 0)
       case WM_SETCURSOR:
@@ -1639,6 +1657,9 @@ func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double; style: TW
   if style.Placed or free then x.MoveTo(style.X, style.Y)
   x.Measure()
   x.owner := owner
+  if (style.Kind = EWindowKind.Normal) or (style.Kind = EWindowKind.Tool) then
+    x.speak := SpeakAdd(owner, x.hwnd)
+    x.speak.Title := title
   if not style.ClicksPass then DragAcceptFiles(x.hwnd, 1)
   return x
 

@@ -1,0 +1,461 @@
+(*
+  Tells screen readers on Windows what is in the windows, by Microsoft Active
+  Accessibility: NVDA and JAWS read it, and Narrator through the bridge that
+  Windows has. The layer for Windows calls it, see windows.xpr.
+
+  A window is one COM object of the kind IAccessible, and what can be read in it are
+  its children, each known by a number. Nothing is kept here: each question of the
+  reader is answered from the controls. Until one asks, nothing is done at all.
+*)
+unit UIMsaa
+
+interface
+{$hints off}
+import 'system/ui/base.xpr' as *
+
+// a window that a reader asks for. nil once it is closed
+type TSpeakWindow = class
+  var Owner: TWindowOwner
+  var Hwnd: Pointer
+  var Title: String
+  var Listens: Bool
+  var Face: array[0..1] of Pointer // the COM object: its table, and its number
+
+func SpeakAdd(owner: TWindowOwner; hwnd: Pointer): TSpeakWindow
+func SpeakRemove(w: TSpeakWindow)
+// the answer to WM_GETOBJECT, or 0 if it is about something else
+func SpeakObject(w: TSpeakWindow; wp: PtrUInt; lp: PtrInt): PtrInt
+func SpeakNews(w: TSpeakWindow; s: TSpoken; moved: Bool)
+
+implementation
+{$hints off}
+
+@native('oleacc.dll::LresultFromObject')
+func LresultFromObject(iid: Pointer; wp: PtrUInt; obj: Pointer): PtrInt; stdcall
+@native('user32.dll::NotifyWinEvent')
+func NotifyWinEvent(event: UInt32; hwnd: Pointer; obj, child: Int32); stdcall
+@native('oleaut32.dll::SysAllocStringLen')
+func SysAllocStringLen(p: Pointer; n: UInt32): Pointer; stdcall
+@native('user32.dll::GetWindowRect')
+func GetWindowRect(hwnd, r: Pointer): Int32; stdcall
+@native('user32.dll::GetForegroundWindow')
+func GetForegroundWindow(): Pointer; stdcall
+
+type
+  TVariant = record
+    kind, r1, r2, r3: UInt16
+    a, b: Pointer
+  PVariant = ^TVariant
+  TGuid4   = array[0..3] of UInt32
+  PGuid4   = ^TGuid4
+  PPointer = ^Pointer
+  PInt32   = ^Int32
+  PText    = ^String
+
+const S_FALSE        := Int32(1)
+const E_NOTIMPL      := Int32(-2147467263)
+const E_NOINTERFACE  := Int32(-2147467262)
+const E_INVALIDARG   := Int32(-2147024809)
+const NO_MEMBER      := Int32(-2147352573)
+const NOT_CONNECTED  := Int32(-2147220995)
+
+var _windows: array of TSpeakWindow // by number. They stay: a reader can hold an object of a closed one
+var _table, _walkTable: array of Pointer
+
+func Which(o: Pointer): TSpeakWindow
+  ref _windows
+  var p := PPointer(o + SizeOf(Pointer))
+  return _windows[Int(p^)]
+
+func SetInt(v: Pointer; x: Int)
+  if v = nil then return
+  var p := PVariant(v)
+  p^.kind := 3
+  p^.a    := Pointer(PtrInt(x))
+
+func SetNone(v: Pointer)
+  if v != nil then PVariant(v)^.kind := 0
+
+func SetText(out_: Pointer; s: String): Int32
+  if out_ = nil then return E_INVALIDARG
+  var p := PPointer(out_)
+  p^ := nil
+  if s = '' then return S_FALSE
+  var u: UnicodeString := s
+  p^ := SysAllocStringLen(Pointer(u), UInt32(u.Len()))
+  return 0
+
+// nil: the window itself, or what is asked for is gone. good tells which
+func NodeOf(w: TSpeakWindow; id: Int; ref good: Int32): TSpoken
+  good := 0
+  if w.Owner = nil then
+    good := NOT_CONNECTED
+    return nil
+  if id = 0 then return nil
+  for var s in w.Owner.NativeSpoken() do
+    if s.Id = id then return s
+  good := E_INVALIDARG
+  return nil
+
+// -- IUnknown and IDispatch, which nobody uses of it
+
+func SameId(p: Pointer; a, b, c, d: UInt32): Bool
+  var g := PGuid4(p)^
+  return (g[0] = a) and (g[1] = b) and (g[2] = c) and (g[3] = d)
+
+func OnQuery(o, iid, out_: Pointer): Int32; stdcall
+  ref _table
+  var p := PPointer(out_)
+  p^ := nil
+  if SameId(iid, 0, 0, $C0, $46000000) or SameId(iid, $20400, 0, $C0, $46000000) or SameId(iid, $618736E0, $11CF3C3D, $AA000C81, $719B3800) then
+    p^ := o
+    return 0
+  if SameId(iid, $20404, 0, $C0, $46000000) then // IEnumVARIANT: the numbers of the children
+    p^ := NewWalk(o)
+    return 0
+  return E_NOINTERFACE
+
+// They are never given back: it is a few bytes for each window
+func OnCount(o: Pointer): UInt32; stdcall
+  return 1
+
+func OnTypeCount(o, n: Pointer): Int32; stdcall
+  PInt32(n)^ := 0
+  return 0
+
+func OnTypeInfo(o: Pointer; i, lcid: UInt32; out_: Pointer): Int32; stdcall
+  return E_NOTIMPL
+
+func OnNames(o, iid, names: Pointer; n, lcid: UInt32; ids: Pointer): Int32; stdcall
+  return E_NOTIMPL
+
+func OnInvoke(o: Pointer; id: Int32; iid: Pointer; lcid: UInt32; flags: UInt16; params, result_, info, wrong: Pointer): Int32; stdcall
+  return E_NOTIMPL
+
+// -- IAccessible
+
+func OnParent(o, out_: Pointer): Int32; stdcall
+  PPointer(out_)^ := nil
+  return S_FALSE
+
+func OnChildCount(o, n: Pointer): Int32; stdcall
+  var w := Which(o)
+  PInt32(n)^ := 0
+  if w.Owner = nil then return NOT_CONNECTED
+  PInt32(n)^ := Int32(w.Owner.NativeSpoken().Len())
+  return 0
+
+func DoChild(o: Pointer; id: Int; out_: Pointer): Int32
+  PPointer(out_)^ := nil
+  return S_FALSE // it is no object of its own
+
+func DoName(o: Pointer; id: Int; out_: Pointer): Int32
+  var w := Which(o)
+  var good: Int32
+  var s := NodeOf(w, id, good)
+  if good != 0 then return good
+  return SetText(out_, if(s = nil) w.Title else s.Name)
+
+func DoValue(o: Pointer; id: Int; out_: Pointer): Int32
+  var good: Int32
+  var s := NodeOf(Which(o), id, good)
+  if good != 0 then return good
+  return SetText(out_, if(s = nil) '' else s.Value)
+
+func DoHint(o: Pointer; id: Int; out_: Pointer): Int32
+  var good: Int32
+  var s := NodeOf(Which(o), id, good)
+  if good != 0 then return good
+  return SetText(out_, if(s = nil) '' else s.Hint)
+
+const ROLES: array of String := ['button', 'check', 'switch', 'radio', 'slider', 'input', 'editor', 'log', 'select', 'list', 'row', 'tree', 'table', 'tab',
+  'menu-item', 'menu-title', 'dialog', 'text', 'rich-text', 'image', 'progress', 'chart', 'color-field']
+const NUMBERS: array of Int := [43, 44, 44, 45, 51, 42, 42, 42, 46, 33, 34, 35, 24, 37,
+  12, 12, 18, 41, 41, 40, 48, 17, 43]
+
+func DoRole(o: Pointer; id: Int; out_: Pointer): Int32
+  ref ROLES, NUMBERS
+  var good: Int32
+  var s := NodeOf(Which(o), id, good)
+  SetNone(out_)
+  if good != 0 then return good
+  var role := if(s = nil) 10 else 20
+  if s != nil then
+    for(var i := 0; i < ROLES.Len(); i += 1) do
+      if ROLES[i] = s.Role then role := NUMBERS[i]
+  SetInt(out_, role)
+  return 0
+
+func DoState(o: Pointer; id: Int; out_: Pointer): Int32
+  var w := Which(o)
+  var good: Int32
+  var s := NodeOf(w, id, good)
+  SetNone(out_)
+  if good != 0 then return good
+  var bits := $100000
+  if s = nil then
+    if GetForegroundWindow() = w.Hwnd then bits := bits or 4
+  else
+    if not (s.Focusable or s.Selects) then bits := 0
+    if s.Off then      bits := bits or 1
+    if s.Selected then bits := bits or 2
+    if s.Focused then  bits := bits or 4
+    if s.Checked then  bits := bits or $10
+    if s.ReadOnly or (s.Role in ['text', 'rich-text']) then bits := bits or $40
+    if s.Selects then  bits := bits or $200000
+    if s.Secret then   bits := bits or $20000000
+  SetInt(out_, bits)
+  return 0
+
+func DoTopic(o, file: Pointer; id: Int; out_: Pointer): Int32
+  return NO_MEMBER
+
+func DoNothing(o: Pointer; id: Int; out_: Pointer): Int32
+  return SetText(out_, '')
+
+func OnFocus(o, out_: Pointer): Int32; stdcall
+  var w := Which(o)
+  SetNone(out_)
+  if w.Owner = nil then return NOT_CONNECTED
+  for var s in w.Owner.NativeSpoken() do
+    if s.Focused then
+      SetInt(out_, s.Id)
+      return 0
+  if GetForegroundWindow() != w.Hwnd then return S_FALSE
+  SetInt(out_, 0)
+  return 0
+
+func OnSelection(o, out_: Pointer): Int32; stdcall
+  SetNone(out_)
+  return S_FALSE
+
+func DoActionName(o: Pointer; id: Int; out_: Pointer): Int32
+  var good: Int32
+  var s := NodeOf(Which(o), id, good)
+  if good != 0 then return good
+  return SetText(out_, if((s = nil) or (s.Role in ['text', 'rich-text'])) '' else 'Press')
+
+func DoSelect(o: Pointer; flags: Int32; id: Int): Int32
+  var w := Which(o)
+  var good: Int32
+  var s := NodeOf(w, id, good)
+  if good != 0 then return good
+  if s != nil then w.Owner.NativePress(s.Id, (flags and 2) = 0) // 1 is the keyboard, 2 is to select it
+  return 0
+
+func DoLocation(o, x, y, cx, cy: Pointer; id: Int): Int32
+  var w := Which(o)
+  var good: Int32
+  var s := NodeOf(w, id, good)
+  if good != 0 then return good
+  if s = nil then
+    var r: array[0..3] of Int32
+    GetWindowRect(w.Hwnd, addr(r[0]))
+    PInt32(x)^  := r[0]
+    PInt32(y)^  := r[1]
+    PInt32(cx)^ := r[2] - r[0]
+    PInt32(cy)^ := r[3] - r[1]
+  else
+    PInt32(x)^  := Int32(Round(s.Box.x))
+    PInt32(y)^  := Int32(Round(s.Box.y))
+    PInt32(cx)^ := Int32(Round(s.Box.w))
+    PInt32(cy)^ := Int32(Round(s.Box.h))
+  return 0
+
+func DoNavigate(o: Pointer; where_: Int32; id: Int; out_: Pointer): Int32
+  var w := Which(o)
+  SetNone(out_)
+  if w.Owner = nil then return NOT_CONNECTED
+  var all := w.Owner.NativeSpoken()
+  var i := -1
+  if id = 0 then
+    if where_ = 7 then   i := 0             // the first
+    elif where_ = 8 then i := all.High()    // the last
+  else
+    for(var k := 0; k < all.Len(); k += 1) do
+      if all[k].Id = id then
+        if where_ in [2, 4, 5] then   i := k + 1 // down, right, next
+        elif where_ in [1, 3, 6] then i := k - 1
+  if (i < 0) or (i >= all.Len()) then return S_FALSE
+  SetInt(out_, all[i].Id)
+  return 0
+
+func OnHit(o: Pointer; x, y: Int32; out_: Pointer): Int32; stdcall
+  var w := Which(o)
+  SetNone(out_)
+  if w.Owner = nil then return NOT_CONNECTED
+  var found := 0
+  for var s in w.Owner.NativeSpoken() do
+    if (x >= s.Box.x) and (y >= s.Box.y) and (x < s.Box.x + s.Box.w) and (y < s.Box.y + s.Box.h) then found := s.Id
+  SetInt(out_, found)
+  return 0
+
+func DoAction(o: Pointer; id: Int): Int32
+  var w := Which(o)
+  var good: Int32
+  var s := NodeOf(w, id, good)
+  if good != 0 then return good
+  if s != nil then w.Owner.NativePress(s.Id, False)
+  return 0
+
+func DoPut(o: Pointer; id: Int; text: Pointer): Int32
+  return NO_MEMBER
+
+// A VARIANT that is handed over is a pointer to a copy on 64-bit, and four numbers on 32-bit
+{$ifdef CPU64}
+func ChildOf(v: Pointer): Int
+  var p := PVariant(v)
+  return if(p^.kind = 3) Int(Int32(PtrInt(p^.a) and $FFFFFFFF)) else 0
+
+func OnChild(o: Pointer; v: Pointer; out_: Pointer): Int32; stdcall => DoChild(o, ChildOf(v), out_)
+func OnName(o: Pointer; v: Pointer; out_: Pointer): Int32; stdcall => DoName(o, ChildOf(v), out_)
+func OnValue(o: Pointer; v: Pointer; out_: Pointer): Int32; stdcall => DoValue(o, ChildOf(v), out_)
+func OnHint(o: Pointer; v: Pointer; out_: Pointer): Int32; stdcall => DoHint(o, ChildOf(v), out_)
+func OnRole(o: Pointer; v: Pointer; out_: Pointer): Int32; stdcall => DoRole(o, ChildOf(v), out_)
+func OnState(o: Pointer; v: Pointer; out_: Pointer): Int32; stdcall => DoState(o, ChildOf(v), out_)
+func OnTopic(o, file: Pointer; v: Pointer; out_: Pointer): Int32; stdcall => DoTopic(o, file, ChildOf(v), out_)
+func OnNothing(o: Pointer; v: Pointer; out_: Pointer): Int32; stdcall => DoNothing(o, ChildOf(v), out_)
+func OnActionName(o: Pointer; v: Pointer; out_: Pointer): Int32; stdcall => DoActionName(o, ChildOf(v), out_)
+func OnSelect(o: Pointer; flags: Int32; v: Pointer): Int32; stdcall => DoSelect(o, flags, ChildOf(v))
+func OnLocation(o, x, y, cx, cy: Pointer; v: Pointer): Int32; stdcall => DoLocation(o, x, y, cx, cy, ChildOf(v))
+func OnNavigate(o: Pointer; where_: Int32; v: Pointer; out_: Pointer): Int32; stdcall => DoNavigate(o, where_, ChildOf(v), out_)
+func OnAction(o: Pointer; v: Pointer): Int32; stdcall => DoAction(o, ChildOf(v))
+func OnPut(o: Pointer; v: Pointer; text: Pointer): Int32; stdcall => DoPut(o, ChildOf(v), text)
+{$else}
+func OnChild(o: Pointer; v, r, id, r2: Int32; out_: Pointer): Int32; stdcall => DoChild(o, Int(id), out_)
+func OnName(o: Pointer; v, r, id, r2: Int32; out_: Pointer): Int32; stdcall => DoName(o, Int(id), out_)
+func OnValue(o: Pointer; v, r, id, r2: Int32; out_: Pointer): Int32; stdcall => DoValue(o, Int(id), out_)
+func OnHint(o: Pointer; v, r, id, r2: Int32; out_: Pointer): Int32; stdcall => DoHint(o, Int(id), out_)
+func OnRole(o: Pointer; v, r, id, r2: Int32; out_: Pointer): Int32; stdcall => DoRole(o, Int(id), out_)
+func OnState(o: Pointer; v, r, id, r2: Int32; out_: Pointer): Int32; stdcall => DoState(o, Int(id), out_)
+func OnTopic(o, file: Pointer; v, r, id, r2: Int32; out_: Pointer): Int32; stdcall => DoTopic(o, file, Int(id), out_)
+func OnNothing(o: Pointer; v, r, id, r2: Int32; out_: Pointer): Int32; stdcall => DoNothing(o, Int(id), out_)
+func OnActionName(o: Pointer; v, r, id, r2: Int32; out_: Pointer): Int32; stdcall => DoActionName(o, Int(id), out_)
+func OnSelect(o: Pointer; flags: Int32; v, r, id, r2: Int32): Int32; stdcall => DoSelect(o, flags, Int(id))
+func OnLocation(o, x, y, cx, cy: Pointer; v, r, id, r2: Int32): Int32; stdcall => DoLocation(o, x, y, cx, cy, Int(id))
+func OnNavigate(o: Pointer; where_: Int32; v, r, id, r2: Int32; out_: Pointer): Int32; stdcall => DoNavigate(o, where_, Int(id), out_)
+func OnAction(o: Pointer; v, r, id, r2: Int32): Int32; stdcall => DoAction(o, Int(id))
+func OnPut(o: Pointer; v, r, id, r2: Int32; text: Pointer): Int32; stdcall => DoPut(o, Int(id), text)
+{$endif}
+
+// -- IEnumVARIANT
+
+type TWalk = class
+  var Ids: array of Int
+  var Now: Int
+  var Uses: Int
+  var Window: Pointer // the object of it
+  var Face: array[0..1] of Pointer
+
+var _walks: array of TWalk
+var _freeWalks: array of Int
+
+func WalkOf(o: Pointer): TWalk
+  ref _walks
+  var p := PPointer(o + SizeOf(Pointer))
+  return _walks[Int(p^)]
+
+func NewWalk(o: Pointer): Pointer
+  ref _walks, _freeWalks, _walkTable
+  var k := new TWalk()
+  k.Window := o
+  k.Uses   := 1
+  var w := Which(o)
+  if w.Owner != nil then
+    for var s in w.Owner.NativeSpoken() do k.Ids.Append(s.Id)
+  var i := _walks.Len()
+  if _freeWalks.Len() > 0 then
+    i := _freeWalks.Pop()
+    _walks[i] := k
+  else
+    _walks.Append(k)
+  k.Face[0] := Pointer(_walkTable)
+  k.Face[1] := Pointer(PtrInt(i))
+  return addr(k.Face[0])
+
+func OnWalkQuery(o, iid, out_: Pointer): Int32; stdcall
+  if SameId(iid, 0, 0, $C0, $46000000) or SameId(iid, $20404, 0, $C0, $46000000) then
+    PPointer(out_)^ := o
+    WalkOf(o).Uses += 1
+    return 0
+  return OnQuery(WalkOf(o).Window, iid, out_)
+
+func OnWalkUse(o: Pointer): UInt32; stdcall
+  var k := WalkOf(o)
+  k.Uses += 1
+  return UInt32(k.Uses)
+
+func OnWalkLeave(o: Pointer): UInt32; stdcall
+  ref _walks, _freeWalks
+  var k := WalkOf(o)
+  k.Uses -= 1
+  Result := UInt32(k.Uses)
+  if k.Uses = 0 then
+    var i := Int(k.Face[1])
+    _freeWalks.Append(i)
+    _walks[i] := nil
+
+func OnWalkNext(o: Pointer; n: UInt32; list, got: Pointer): Int32; stdcall
+  var k := WalkOf(o)
+  var done := 0
+  while (done < Int(n)) and (k.Now < k.Ids.Len()) do
+    SetInt(list + done * SizeOf(TVariant), k.Ids[k.Now])
+    k.Now += 1
+    done  += 1
+  if got != nil then PInt32(got)^ := Int32(done)
+  return if(done = Int(n)) Int32(0) else S_FALSE
+
+func OnWalkSkip(o: Pointer; n: UInt32): Int32; stdcall
+  var k := WalkOf(o)
+  k.Now += Int(n)
+  return if(k.Now <= k.Ids.Len()) Int32(0) else S_FALSE
+
+func OnWalkReset(o: Pointer): Int32; stdcall
+  WalkOf(o).Now := 0
+  return 0
+
+func OnWalkClone(o, out_: Pointer): Int32; stdcall
+  PPointer(out_)^ := NewWalk(WalkOf(o).Window)
+  return 0
+
+// -- what the layer calls
+
+func SpeakAdd(owner: TWindowOwner; hwnd: Pointer): TSpeakWindow
+  ref _windows, _table, _walkTable
+  if _table.Len() = 0 then
+    _table := [
+      addr(OnQuery), addr(OnCount), addr(OnCount),
+      addr(OnTypeCount), addr(OnTypeInfo), addr(OnNames), addr(OnInvoke),
+      addr(OnParent), addr(OnChildCount), addr(OnChild), addr(OnName), addr(OnValue), addr(OnHint),
+      addr(OnRole), addr(OnState), addr(OnNothing), addr(OnTopic), addr(OnNothing),
+      addr(OnFocus), addr(OnSelection), addr(OnActionName), addr(OnSelect), addr(OnLocation),
+      addr(OnNavigate), addr(OnHit), addr(OnAction), addr(OnPut), addr(OnPut)]
+    _walkTable := [
+      addr(OnWalkQuery), addr(OnWalkUse), addr(OnWalkLeave),
+      addr(OnWalkNext), addr(OnWalkSkip), addr(OnWalkReset), addr(OnWalkClone)]
+  Result := new TSpeakWindow()
+  Result.Owner := owner
+  Result.Hwnd  := hwnd
+  Result.Face[0] := Pointer(_table)
+  Result.Face[1] := Pointer(PtrInt(_windows.Len()))
+  _windows.Append(Result)
+
+func SpeakRemove(w: TSpeakWindow)
+  w.Owner   := nil
+  w.Listens := False
+
+func SpeakObject(w: TSpeakWindow; wp: PtrUInt; lp: PtrInt): PtrInt
+  if Int32(lp and $FFFFFFFF) != -4 then return 0 // the inside of the window
+  w.Listens := True
+  var iid: array of UInt32 := [$618736E0, $11CF3C3D, $AA000C81, $719B3800]
+  return LresultFromObject(addr(iid[0]), wp, addr(w.Face[0]))
+
+func SpeakNews(w: TSpeakWindow; s: TSpoken; moved: Bool)
+  if moved then
+    NotifyWinEvent($8005, w.Hwnd, -4, Int32(s.Id))
+    if s.Selected then NotifyWinEvent($8006, w.Hwnd, -4, Int32(s.Id))
+  elif s.Checks then
+    NotifyWinEvent($800A, w.Hwnd, -4, Int32(s.Id))
+  else
+    NotifyWinEvent($800E, w.Hwnd, -4, Int32(s.Id))
+    if s.Caret < 0 then NotifyWinEvent($800C, w.Hwnd, -4, Int32(s.Id))
