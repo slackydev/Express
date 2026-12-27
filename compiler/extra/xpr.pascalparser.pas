@@ -70,6 +70,7 @@ type
     // the units this file uses (and its own name), in XprCase: `Unit.Name`
     // is that unit's Name
     FLape: Boolean;      // {$mode lape}
+    FDistinct: Boolean;  // the type just parsed is `type T` of a T that is not known yet
     FRealDiv: Boolean;   // a {$mode} is set: `/` of two integers is a floating point number
     FElseTaken: Boolean; // an `else` after this statement is of an if, case or except around it
     FExplicitSelf: Boolean; // {$explicitself on}, of Lape
@@ -1860,7 +1861,7 @@ var
   Doc: TDocPos;
   BaseType: XType;
   PtrType: XType_Pointer;
-  GenericType: XTree_TypeDecl;
+  GenericType, TypeDecl: XTree_TypeDecl;
   Nested: XNodeArray;
   ClassNode: XTree_Node;
   SetT: XType;
@@ -2041,6 +2042,7 @@ begin
       FPendingNames := nil;
       FLastRecordParent := '';
       FRecordName := TypeName;
+      FDistinct := False;
       BaseType := SameType(TypeName, ParseTypeDefinition());
       FRecordName := '';
       Result += FPendingTypes; FPendingTypes := nil;
@@ -2063,10 +2065,15 @@ begin
       FNamedTypes[High(FNamedTypes)].Name := XprCase(TypeName);
       FNamedTypes[High(FNamedTypes)].Local := FRoutineDepth > 0;
       FNamedTypes[High(FNamedTypes)].T    := BaseType;
+      // (it is not the type that it is made of)
+      if FDistinct then FNamedTypes[High(FNamedTypes)].T := NamedPlaceholder(TypeName);
       Result += FPendingSpecs; FPendingSpecs := nil;
       // messages name it, instead of listing its fields
       if (BaseType is XType_Record) and (BaseType.Name = '') then BaseType.Name := TypeName;
-      Result += XTree_TypeDecl.Create(TypeName, BaseType, FContext, Doc);
+      TypeDecl := XTree_TypeDecl.Create(TypeName, BaseType, FContext, Doc);
+      TypeDecl.Distinct := FDistinct;
+      FDistinct := False;
+      Result += TypeDecl;
       Result += FPendingProps; FPendingProps := nil;
     end;
 
@@ -2308,20 +2315,22 @@ var
 begin
   isPacked := False;
 
-  // Lape/Delphi strict alias:  TFoo = type Double.  A plain alias in Delphi code.
-  // In Lape it is a type of its own: TBar's methods are its as well, not the
-  // other way around, and not those of another `type TBar`.
-  if NextIf(tkKW_TYPE) and FLape then
+  // TFoo = type TBar is a type of its own: TBar's methods are its as well, not
+  // the other way around, and not those of another `type TBar`.
+  if NextIf(tkKW_TYPE) then
   begin
     Result := ResolveParseType(ParseTypeDefinition());
     if Result = nil then Exit;
-    PType := Result;
-    if (PType is XType_Array) and (PType.BaseType = xtArray) then        Result := XType_Array.Create(XType_Array(PType).ItemType)
-    else if (PType is XType_Pointer) and (PType.BaseType = xtPointer) then Result := XType_Pointer.Create(XType_Pointer(PType).ItemType)
-    else if (PType is XType_Integer) and (PType.BaseType in XprIntTypes) then Result := XType_Integer.Create(PType.BaseType)
-    else if PType is XType_Float then   Result := XType_Float.Create(PType.BaseType)
-    else Exit;
-    Result.StrictOf := PType;
+    // of another unit, that is not compiled yet: XTree_TypeDecl makes it then
+    if Result.BaseType = xtUnknown then
+    begin
+      FDistinct := True;
+      Exit;
+    end;
+    PType  := Result;
+    // (this parser knows its static arrays by their type)
+    if not (PType is XType_StaticArray) then Result := DistinctOf(PType);
+    if (Result = nil) or (Result = PType) then Exit(PType);
     FContext.AddManagedType(Result);
     Exit;
   end;

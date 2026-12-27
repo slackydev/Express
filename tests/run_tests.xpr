@@ -125,3 +125,6 @@ import 'tests/test_generic_child.xpr'
 
 print 'Running test_constobject:'
 import 'tests/test_constobject.xpr'
+
+print 'Running test_distinct_types:'
+import 'tests/test_distinct_types.xpr'

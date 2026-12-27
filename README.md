@@ -288,6 +288,30 @@ nums[2] := 70
 print nums.Sum().ToStr() // 100
 ```
 
+### Distinct types
+
+`type TPolygon = TPointArray` is another name for the same type. With `type` in front it is a
+type of its own, as in Pascal:
+
+```pascal
+type TPointArray = array of TPoint
+type TPolygon = type TPointArray
+
+func TPolygon.Area(): Double
+  ...
+
+func Draw(points: TPointArray)
+func Draw(shape: TPolygon)
+```
+
+- `TPolygon` has the methods of `TPointArray`. `TPointArray` does not have `Area`.
+- A method that both have is the one of the type the variable was declared with, and overloads
+  and generics tell the two apart.
+- One can be assigned to the other, and given for a parameter of it, without a cast.
+
+It can be made of a number, a character, a string, a pointer, an array or a record. Pascal code has it
+in every mode. There a static array stays another name.
+
 ### Lambdas
 
 A lambda shares the variables it uses with the function around it, and owns them: it can be

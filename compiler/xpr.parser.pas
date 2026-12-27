@@ -162,6 +162,7 @@ type
     function ParseClassDecl(ClassDeclName: string; ParentIndent: Int32;
                              ATypeParams: TStringArray = nil;
                              ATypeConstraints: TStringArray = nil): XTree_ClassDecl;
+    function AtDistinct(): Boolean;
     procedure NameType(Typ: XType; const Name: string);
     function EnumConstants(const Name: string; Typ: XType): XNodeArray;
     function ParseTypeDecl(): XTree_Node;
@@ -994,7 +995,7 @@ begin
           if ExplicitTypes[i].BaseType = xtUnknown then
             MangledName += '_' + ExplicitTypes[i].Name
           else
-            MangledName += '_' + ExplicitTypes[i].Hash();
+            MangledName += '_' + TypeArgKey(ExplicitTypes[i]);
         end;
 
         Result := FContext.GetType(XprCase(MangledName));
@@ -2156,6 +2157,13 @@ end;
 //
 // A type without a name gets that of its declaration, for messages. Not Pointer:
 // all share the one there is, and `nil` is of it.
+// type TPolygon = type TPointArray, at the second `type`
+function TParser.AtDistinct(): Boolean;
+begin
+  Result := (Current.Token = tkKW_TYPE) and not (Peek(1).Token in SEPARATORS + [tkUNKNOWN]);
+  if Result then Next();
+end;
+
 procedure TParser.NameType(Typ: XType; const Name: string);
 begin
   if (Typ.Name = '') and not ((Typ is XType_Pointer) and not (Typ is XType_Array) and (XType_Pointer(Typ).ItemType = nil)) then
@@ -2183,13 +2191,13 @@ var
   SourceName:  string;
   Typ:         XType;
   nodes:       XNodeArray;
-  _pos:        TDocPos;
+  _pos, DeclPos: TDocPos;
   TypeParams:  TStringArray;
   Constraints: TStringArray;
   TypeDecl:    XTree_TypeDecl;
   ExplicitTypes: XTypeArray;
   enumConst:   XTree_Node;
-  hasConsts:   Boolean;
+  hasConsts, Distinct: Boolean;
 begin
   _pos     := DocPos;
   myIndent := DocPos.Column;
@@ -2209,6 +2217,7 @@ begin
       if CurrentIndent() <= myIndent then break;
 
       declIndent := CurrentIndent();
+      DeclPos := DocPos;
       Name := Consume(tkIDENT, PostInc).Value;
 
       // Optional generic type params in block form: TMyClass<K, V> = class
@@ -2233,11 +2242,15 @@ begin
       end
       else
       begin
+        Distinct := AtDistinct();
+        if Distinct and (Length(TypeParams) > 0) then
+          RaiseException('A distinct type cannot have type parameters');
         SetInsesitive();
         Typ := ParseAddType('', True, Length(TypeParams) > 0, declIndent);
-        NameType(Typ, Name);
+        if not Distinct then NameType(Typ, Name);
         ResetInsesitive();
-        TypeDecl := XTree_TypeDecl.Create(Name, Typ, FContext, DocPos);
+        TypeDecl := XTree_TypeDecl.Create(Name, Typ, FContext, DeclPos);
+        TypeDecl.Distinct        := Distinct;
         TypeDecl.TypeParams      := TypeParams;
         TypeDecl.TypeConstraints := Constraints;
         nodes += TypeDecl;
@@ -2264,6 +2277,7 @@ begin
 
   // -- Single form: type TAlias = ... ----------------------------------------
   declIndent := CurrentIndent();
+  DeclPos := DocPos;
   Name := Consume(tkIDENT, PostInc).Value;
 
   // Optional generic type params: type TArray<T> = array of T
@@ -2288,11 +2302,15 @@ begin
   end
   else
   begin
+    Distinct := AtDistinct();
+    if Distinct and (Length(TypeParams) > 0) then
+      RaiseException('A distinct type cannot have type parameters');
     SetInsesitive();
     Typ := ParseAddType('', True, Length(TypeParams) > 0, myIndent);
-    NameType(Typ, Name);
+    if not Distinct then NameType(Typ, Name);
     ResetInsesitive();
-    TypeDecl := XTree_TypeDecl.Create(Name, Typ, FContext, DocPos);
+    TypeDecl := XTree_TypeDecl.Create(Name, Typ, FContext, DeclPos);
+    TypeDecl.Distinct        := Distinct;
     TypeDecl.TypeParams      := TypeParams;
     TypeDecl.TypeConstraints := Constraints;
     Result := TypeDecl;

@@ -1,0 +1,6 @@
+// a method of a distinct type is not one of the type it is made of
+type TA = array of Int
+type TB = type TA
+func TB.Own(): Int => 1
+var a: TA
+print a.Own()

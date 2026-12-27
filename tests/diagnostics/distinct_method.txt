@@ -1,0 +1,5 @@
+EXC: ExpressError: tests/diagnostics/distinct_method.xpr:6:9: error: No overload of `TA.Own` takes ()
+  6 | print a.Own()
+    |         ^~~
+  candidate: Own(): Int64
+--- stderr

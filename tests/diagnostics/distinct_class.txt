@@ -1,0 +1,4 @@
+EXC: ExpressError: tests/diagnostics/distinct_class.xpr:3:6: error: Cannot make a distinct type of `TA`: only of a number, a character, a string, a pointer, an array or a record
+  3 | type TB = type TA
+    |      ^~
+--- stderr
