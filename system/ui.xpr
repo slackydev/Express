@@ -91,7 +91,7 @@ type
     // window that one goes on meanwhile
     func Run()
       if not IsUIThread() then
-        if ClaimUI() then
+        if EnterUI(nil) then
           RunLoop(self, nil)
           StopHere()
           return
@@ -103,7 +103,7 @@ type
 
     // Shows the window and returns. It is closed when the script ends
     func Start()
-      if (not IsUIThread()) and ClaimUI() then
+      if (not IsUIThread()) and EnterUI(nil) then
         StartLoop(self)
       else
         self.Sync(addr(self.Open))
@@ -411,25 +411,24 @@ func NeedLoop()
 
 // -- calls from other threads ---------------------------------------------------
 
-// Makes this thread the UI thread, if there is none
-func ClaimUI(): Bool
-  ref _thread, _ending
+// Makes this thread the UI thread if there is none: True. Otherwise the call,
+// if it is not nil, is queued for the one that there is
+func EnterUI(call: TCall): Bool
+  ref _thread, _ending, _calls
   while True do
     LockUI()
     var free := _thread = 0
     var ending := _ending
-    if free then _thread := GetThreadID()
+    if free then
+      _thread := GetThreadID()
+    elif (not ending) and (call != nil) then
+      _calls.Append(call)
     UnlockUI()
     if free then return True
-    if not ending then return False
+    if not ending then
+      if call != nil then NativeWake()
+      return False
     Sleep(1) // a new display is opened when the last one is closed
-
-func AddCall(call: TCall)
-  ref _calls
-  LockUI()
-  _calls.Append(call)
-  UnlockUI()
-  NativeWake()
 
 func NextCall(): TCall
   ref _calls, _next
@@ -485,27 +484,27 @@ func RunHere(job: TUIJob)
 func SyncUI(job: TUIJob)
   if IsUIThread() then
     job()
-  elif ClaimUI() then
+    return
+  var call := new TCall()
+  call.job  := job
+  call.done := new TSignal()
+  if EnterUI(call) then
     RunHere(job)
   else
-    var call := new TCall()
-    call.job  := job
-    call.done := new TSignal()
-    AddCall(call)
-    // The loop runs all calls before it ends, unless it ended just now
-    while not call.done.Wait(1000) do
-      if ClaimUI() then RunHere(lambda()
-        RunCalls())
+    call.done.Wait()
     if call.error != nil then raise call.error
 
 func PostUI(job: TUIJob)
-  if (not IsUIThread()) and ClaimUI() then
-    RunHere(lambda()
-      Guard(job))
-    return
+  ref _calls
   var call := new TCall()
   call.job := job
-  AddCall(call)
+  if IsUIThread() then
+    LockUI()
+    _calls.Append(call)
+    UnlockUI()
+  elif EnterUI(call) then
+    RunHere(lambda()
+      Guard(job))
 
 // -- the loop -------------------------------------------------------------------
 
@@ -559,6 +558,14 @@ func StopHere()
   ref _never
   while __signal_wait(Pointer(_never), 0) < 0 do pass
 
+// True if all calls have run. Then no more are taken, until the display is closed
+func MayEnd(): Bool
+  ref _calls, _next, _ending
+  LockUI()
+  Result := _next = _calls.Len()
+  if Result then _ending := True
+  UnlockUI()
+
 // The loop of the UI thread. first is the window that it is for: it ends with
 // that one, or with the last one if Start made it. started tells Start that the
 // window is there
@@ -580,17 +587,19 @@ func RunLoop(first: TWindow; started: TCall)
         while first.IsOpen and Looping() do LoopOnce()
       else
         started.done.Signal()
-        while (_windows.Len() > 0) and Looping() do LoopOnce())
+        while Looping() do
+          LoopOnce()
+          if (_windows.Len() = 0) and MayEnd() then break)
   except on e: Exception do
     error := e
 
   // Not in a finally: the host's Stop leaves those out
   RunOnMainThread(lambda()
-    ref _windows, _ending, _looping
-    while _windows.Len() > 0 do _windows[0].Shut()
-    LockUI()
-    _ending := True
-    UnlockUI()
+    ref _windows, _looping
+    while True do
+      while _windows.Len() > 0 do _windows[0].Shut()
+      if MayEnd() then break
+      RunCalls()
     _looping   := False
     NativeStep := nil
     NativeClose()
