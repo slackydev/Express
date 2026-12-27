@@ -228,6 +228,10 @@ begin
     ctx.RaiseExceptionFmt('Cannot determine a default value for type `%s`.', [TargetType.ToString()], FDocPos);
   end;
 
+  // (LongBool: the number 0 in its place)
+  if TargetType is XType_WideBool then
+    TargetArgNode := XTree_TypeCast.Create(ctx.GetType(TargetType.BaseType), TargetArgNode, ctx, FDocPos);
+
   // For all simple (non-record) types, we now have a DefaultValueNode.
   // We emit a direct assignment to the target variable.
   with XTree_Assign.Create(op_Asgn, TargetArgNode, DefaultValueNode, ctx, FDocPos) do

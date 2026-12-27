@@ -76,7 +76,7 @@ uses
 
 const
   // Raise this when the format, or what the compiler puts in it, changes
-  UNIT_FILE_VERSION = 18;
+  UNIT_FILE_VERSION = 19;
   UNIT_FILE_MAGIC   = 'XPRUNIT';
   EXPORT_FILE_MAGIC = 'XPREXPORT';
   UNIT_FILE_EXT     = '.xpu';
@@ -227,7 +227,7 @@ type
   // What class of type an entry is
   ETypeKind = (tyPlain, tyNumeric, tyBool, tyChar, tyInteger, tyFloat, tyRecord,
                tyStaticArray, tySet, tyPointer, tyArray, tyString, tyMethod,
-               tyLambda, tyEnum, tyClass);
+               tyLambda, tyEnum, tyClass, tyWideBool, tyShortString);
 
   ETemplateKind = (tkFunction, tkTypeDecl, tkClassDecl);
 
@@ -574,11 +574,13 @@ begin
   else if T is XType_Array       then Result := tyArray
   else if T is XType_Pointer     then Result := tyPointer
   else if T is XType_Set         then Result := tySet
+  else if T is XType_ShortString then Result := tyShortString
   else if T is XType_StaticArray then Result := tyStaticArray
   else if T is XType_Record      then Result := tyRecord
   else if T is XType_Float       then Result := tyFloat
   else if T is XType_Char        then Result := tyChar
   else if T is XType_Bool        then Result := tyBool
+  else if T is XType_WideBool    then Result := tyWideBool
   else if T is XType_Integer     then Result := tyInteger
   else if T is XType_Numeric     then Result := tyNumeric
   else                                Result := tyPlain;
@@ -715,7 +717,7 @@ begin
         end;
       end;
 
-    tyStaticArray:
+    tyStaticArray, tyShortString:
       begin
         PutType(W, XType_StaticArray(T).ItemType);
         W.Put(XType_StaticArray(T).Lo);
@@ -979,7 +981,7 @@ begin
         if IsOpen(XType_Record(T).FieldTypes.Data[i], Depth + 1) then Exit(True);
     tyPointer:     Result := IsOpen(XType_Pointer(T).ItemType, Depth + 1);
     tyArray:       Result := IsOpen(XType_Array(T).ItemType, Depth + 1);
-    tyStaticArray: Result := IsOpen(XType_StaticArray(T).ItemType, Depth + 1);
+    tyStaticArray, tyShortString: Result := IsOpen(XType_StaticArray(T).ItemType, Depth + 1);
     tyMethod:
       begin
         Result := IsOpen(XType_Method(T).ReturnType, Depth + 1);
@@ -1844,7 +1846,7 @@ begin
         end;
       end;
 
-    tyStaticArray:
+    tyStaticArray, tyShortString:
       begin
         XType_StaticArray(T).ItemType := GetType(R);
         XType_StaticArray(T).Lo       := R.Get();
@@ -1983,6 +1985,8 @@ begin
     tyFloat:       Result := XType_Float.Create(BaseType);
     tyRecord:      Result := XType_Record.Create(NoNames, NoTypes);
     tyStaticArray: Result := XType_StaticArray.Create(nil, 0, 0);
+    tyShortString: Result := XType_ShortString.Create(nil, 0);
+    tyWideBool:    Result := XType_WideBool.Create(BaseType);
     tySet:         Result := XType_Set.Create(nil, nil, 0, 0, 0);
     tyPointer:     Result := XType_Pointer.Create(nil);
     tyArray:       Result := XType_Array.Create(nil);

@@ -1,0 +1,19 @@
+4 9 8 256 11
+abc abcdef 1234567 hai thirt 3 6 3
+3 0 8 ac
+abc 3 abcabc abcdefabcabcdefabc
+abc-abcdef 10
+True True True True True False
+xyz 3
+[] 0 True
+q1
+a.b.c.a.b.c.a.b.c.
+1,2,3,4,5,6,7,
+aBcfgh 6
+a123Bcfg 8
+a123 12 4 A
+<123> <123>x 5 <123><123> a123
+7 a name t 9 other
+hello! 6 short hello! short q number
+by pointer abc by pointer. 1234567a
+255 5

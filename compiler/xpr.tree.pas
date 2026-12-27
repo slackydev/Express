@@ -3144,6 +3144,7 @@ end;
 
 
 function HostRoutineValue(ctx: TCompilerContext; const V: TXprVar; DocPos: TDocPos): TXprVar; forward;
+function AsValue(Node: XTree_Node): XTree_Node; forward;
 procedure FitVariantLiteral(Node: XTree_Node; Target: XType); forward;
 
 function XTree_Identifier.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
@@ -3879,6 +3880,7 @@ begin
         begin
           // array of const: a TVarRec of each item, of its text when there is
           // none for a value of its type
+          if ArrayType.TakesAny() then Items[j] := AsValue(Items[j]);
           if ArrayType.TakesAny() and (Items[j].ResType() <> nil) and
              not Items[j].ResType().Equals(ArrayType.ItemType) then
           begin
@@ -3907,6 +3909,12 @@ begin
             ItemResult := Items[j].Compile(ItemResult, Flags);
           end else
             ItemResult := Items[j].Compile(NullResVar, Flags);
+          if (ArrayType.ItemType is XType_WideBool) or (ArrayType.ItemType is XType_ShortString) or
+             (ItemResult.VarType is XType_WideBool) or (ItemResult.VarType is XType_ShortString) then
+          begin
+            // (converted where it is stored)
+            ItemResult := ItemResult.IfRefDeref(ctx);
+          end else
           ItemResult := ctx.EmitUpcastIfNeeded(ItemResult.IfRefDeref(ctx), ArrayType.ItemType, False);
 
           if not ItemResult.VarType.IsManagedType(ctx) then
@@ -4063,8 +4071,10 @@ function IsCharArray(Node: XTree_Node): Boolean;
 var T: XType;
 begin
   Result := False;
-  if (Node = nil) or not Node.FSettings.PascalInts or (Node is XTree_InitializerList) or (Node is XTree_Const) then Exit;
+  if (Node = nil) or (Node is XTree_InitializerList) or (Node is XTree_Const) then Exit;
   T := SafeResType(Node);
+  if T is XType_ShortString then Exit(True);
+  if not Node.FSettings.PascalInts then Exit;
   Result := (T is XType_StaticArray) and (XType_StaticArray(T).ItemType <> nil) and
             (XType_StaticArray(T).ItemType.BaseType = xtAnsiChar);
 end;
@@ -4098,13 +4108,56 @@ begin
   Result.FSettings := Node.FSettings;
 end;
 
+// A routine of system/pascal.xpr for short strings: Place's address and the
+// characters it has room for, then Args
+function ShortStringCall(const Name: string; Place: XTree_Node; const Args: array of XTree_Node): XTree_Node;
+var
+  ctx: TCompilerContext;
+  All: XNodeArray;
+  i: Int32;
+begin
+  ctx := Place.FContext;
+  Result := XTree_UnaryOp.Create(op_Addr, Place, ctx, Place.FDocPos);
+  Result.FSettings := Place.FSettings;
+  Result := XTree_TypeCast.Create(ctx.GetType(xtPointer), Result, ctx, Place.FDocPos);
+  Result.FSettings := Place.FSettings;
+  All := [Result, XTree_Int.Create(IntToStr(XType_ShortString(Place.ResType()).Hi), ctx, Place.FDocPos)];
+  for i := 0 to High(Args) do All += [Args[i]];
+  Result := XTree_Invoke.Create(XTree_Identifier.Create(Name, ctx, Place.FDocPos), All, ctx, Place.FDocPos);
+  Result.FSettings := Place.FSettings;
+end;
+
 function CharArrayAsText(Node: XTree_Node): XTree_Node;
 var ctx: TCompilerContext;
 begin
   ctx := Node.FContext;
+  if Node.ResType() is XType_ShortString then
+  begin
+    Result := ShortStringCall('__shorttext', Node, []);
+    Exit;
+  end;
   Result := XTree_Invoke.Create(XTree_Identifier.Create('__charstext', ctx, Node.FDocPos),
     [CharArrayAsPChar(Node), XTree_Int.Create(IntToStr(XType_StaticArray(Node.ResType()).Count), ctx, Node.FDocPos)],
     ctx, Node.FDocPos);
+  Result.FSettings := Node.FSettings;
+end;
+
+// What a variable of Pascal's sized booleans and short strings is as a value: a
+// Bool, a String. Any other node is itself.
+function AsValue(Node: XTree_Node): XTree_Node;
+var
+  T: XType;
+  ctx: TCompilerContext;
+begin
+  Result := Node;
+  if (Node = nil) or (Node is XTree_Const) or (Node is XTree_InitializerList) then Exit;
+  T := TryResType(Node);
+  if T is XType_ShortString then Exit(CharArrayAsText(Node));
+  if not (T is XType_WideBool) then Exit;
+  ctx := Node.FContext;
+  Result := XTree_TypeCast.Create(ctx.GetType(T.BaseType), Node, ctx, Node.FDocPos);
+  Result.FSettings := Node.FSettings;
+  Result := XTree_BinaryOp.Create(op_NEQ, Result, XTree_Int.Create('0', ctx, Node.FDocPos), ctx, Node.FDocPos);
   Result.FSettings := Node.FSettings;
 end;
 
@@ -4142,9 +4195,62 @@ begin
     Result := XTree_Char.Create(XTree_String(Node).StrValue, Node.FContext, Node.FDocPos);
 end;
 
-// LV := RV, for sets of the same elements that are stored in another size
+// LV := RV, for sets of the same elements that are stored in another size, and
+// for Pascal's sized booleans and short strings
 function TryConvertSet(Node: XTree_Node; const LV, RV: TXprVar): Boolean;
+var
+  ctx: TCompilerContext;
+  Place, Value: XTree_Node;
+  Plain: TXprVar;
+
+  procedure Compile(What: XTree_Node);
+  begin
+    What.FSettings := Node.FSettings;
+    What.Compile(NullResVar, []);
+  end;
+
 begin
+  ctx := Node.FContext;
+  if (LV.VarType is XType_WideBool) or (RV.VarType is XType_WideBool) then
+  begin
+    if not ((LV.VarType is XType_WideBool) or (LV.VarType.BaseType = xtBool)) or
+       not ((RV.VarType is XType_WideBool) or (RV.VarType.BaseType = xtBool)) then Exit(False);
+    Value := XTree_VarStub.Create(RV, ctx, Node.FDocPos);
+    Value.FSettings := Node.FSettings;
+    Value := AsValue(Value);
+    Plain := LV;
+    if LV.VarType is XType_WideBool then
+    begin
+      // True is -1, all bits set
+      Plain.VarType := ctx.GetType(LV.VarType.BaseType);
+      Value := XTree_TypeCast.Create(Plain.VarType, Value, ctx, Node.FDocPos);
+      Value := XTree_BinaryOp.Create(op_SUB, XTree_Int.Create('0', ctx, Node.FDocPos), Value, ctx, Node.FDocPos);
+    end;
+    Compile(XTree_Assign.Create(op_Asgn, XTree_VarStub.Create(Plain, ctx, Node.FDocPos), Value, ctx, Node.FDocPos));
+    Exit(True);
+  end;
+
+  if (LV.VarType is XType_ShortString) or (RV.VarType is XType_ShortString) then
+  begin
+    Value := XTree_VarStub.Create(RV, ctx, Node.FDocPos);
+    Value.FSettings := Node.FSettings;
+    Value := AsValue(Value);
+    Place := XTree_VarStub.Create(LV, ctx, Node.FDocPos);
+    Place.FSettings := Node.FSettings;
+    if LV.VarType is XType_ShortString then
+    begin
+      if not (Value.ResType() is XType_String) and not (Value.ResType() is XType_Char) then Exit(False);
+      if Value.ResType().BaseType <> xtAnsiString then
+        Value := XTree_TypeCast.Create(ctx.GetType(xtAnsiString), Value, ctx, Node.FDocPos);
+      Compile(ShortStringCall('__shortset', Place, [Value]));
+    end
+    else if LV.VarType is XType_String then
+      Compile(XTree_Assign.Create(op_Asgn, Place, Value, ctx, Node.FDocPos))
+    else
+      Exit(False);
+    Exit(True);
+  end;
+
   Result := (LV.VarType is XType_Set) and XType_Set(LV.VarType).Converts(RV.VarType);
   if not Result then Exit;
   with XTree_Invoke.Create(XTree_Identifier.Create(SYSTEM_NS + '__setfrom__', Node.FContext, Node.FDocPos),
@@ -4494,6 +4600,8 @@ var
   SourceVar, Address: TXprVar;
   InstrCast: EIntermediate;
   IsReinterpretation: Boolean;
+  FromType: XType;
+  Place: XTree_Node;
 
   function TryAssignOverload(const LV, RV: TXprVar): Boolean;
   var
@@ -4571,6 +4679,57 @@ begin
   end;
 
   RetypeUntypedDeref();
+  // LongBool(b), Boolean(lb), LongInt(lb), LongBool(5), TName('text')
+  FromType := nil;
+  if not ((Expression is XTree_InitializerList) or (Expression is XTree_RangeList)) then FromType := Expression.ResType();
+  if (FromType <> nil) and not FromType.Equals(Self.ResType()) then
+  begin
+    if (Self.ResType().BaseType = xtBool) and (FromType is XType_WideBool) then
+    begin
+      Expression := AsValue(Expression);
+      FromType   := Expression.ResType();
+    end
+    else if (FromType is XType_WideBool) and (Self.ResType().BaseType in XprIntTypes) and not (Self.ResType() is XType_WideBool) and
+            (Self.ResType().BaseType <> FromType.BaseType) then
+    begin
+      Expression := XTree_TypeCast.Create(ctx.GetType(FromType.BaseType), Expression, ctx, Expression.FDocPos);
+      Expression.FSettings := Self.FSettings;
+      FromType := Expression.ResType();
+    end
+    else if (Self.ResType() is XType_WideBool) and (FromType.BaseType in XprIntTypes) and not (FromType is XType_WideBool) and
+            (Self.ResType().BaseType <> FromType.BaseType) then
+    begin
+      Expression := XTree_TypeCast.Create(ctx.GetType(Self.ResType().BaseType), Expression, ctx, Expression.FDocPos);
+      Expression.FSettings := Self.FSettings;
+      FromType := Expression.ResType();
+    end;
+    // ShortString(AVariant), LongBool(AVariant), Variant(AShortString)
+    if Self.ResType().ClassType = XType_Record then
+    begin
+      Expression := AsValue(Expression);
+      FromType   := Expression.ResType();
+    end
+    else if ((Self.ResType() is XType_ShortString) or (Self.ResType() is XType_WideBool)) and
+            (FromType.ClassType = XType_Record) then
+    begin
+      if Self.ResType() is XType_ShortString then Place := XTree_TypeCast.Create(ctx.GetType(xtAnsiString), Expression, ctx, Expression.FDocPos)
+      else                                        Place := XTree_TypeCast.Create(ctx.GetType(xtBool), Expression, ctx, Expression.FDocPos);
+      Expression := Place;
+      Expression.FSettings := Self.FSettings;
+      FromType := Expression.ResType();
+    end;
+    if ((Self.ResType() is XType_WideBool) and ((FromType is XType_WideBool) or (FromType.BaseType = xtBool))) or
+       ((Self.ResType() is XType_ShortString) and
+        ((FromType is XType_String) or (FromType is XType_Char) or IsCharArray(Expression) or IsPCharNode(Expression))) then
+    begin
+      Result := Dest;
+      if Result = NullResVar then Result := ctx.GetTempVar(Self.ResType());
+      Place := XTree_Assign.Create(op_Asgn, XTree_VarStub.Create(Result, ctx, FDocPos), Expression, ctx, FDocPos);
+      Place.FSettings := Self.FSettings;
+      Place.Compile(NullResVar, Flags);
+      Exit;
+    end;
+  end;
   // Integer(ASet), TASet(5): the bits, as the other type
   if ctx.CurrentSetting(Self.FSettings).PascalInts and
      not ((Expression is XTree_InitializerList) or (Expression is XTree_RangeList)) and
@@ -4811,6 +4970,9 @@ begin
     Result.VarType := Self.ResType();
     Exit;
   end;
+
+  // TName('text'): a copy of its own
+  if Self.ResType() is XType_ShortString then Exit(Self.Compile(NullResVar, []));
 
   // Record cast - allocate a temp and fill it via Compile (which now works correctly)
   if Self.ResType() is XType_Record then
@@ -5817,6 +5979,7 @@ begin
   else
     Result := Dest;
 
+  Condition := AsValue(Condition);
   boolVar := Condition.Compile(NullResVar, Flags);
   if not (boolVar.VarType.BaseType = xtBool) then
     ctx.RaiseExceptionFmt('If expression condition must be a boolean, got `%s`', [boolVar.VarType.ToString], Condition.FDocPos);
@@ -8525,6 +8688,15 @@ var
     Result := (Node is XTree_InitializerList) or (Node is XTree_RangeList);
   end;
 
+  // a text is cut to a short string, a Bool becomes the sized one
+  function Takes(Item, T: XType): Boolean;
+  begin
+    Result := Item.CanAssign(T) or
+              ((Item is XType_ShortString) and
+               ((T is XType_ShortString) or (T.BaseType in XprStringTypes + [xtAnsiChar]))) or
+              ((Item is XType_WideBool) and ((T is XType_WideBool) or (T.BaseType = xtBool)));
+  end;
+
   // every element of the list can be one of P's items
   function Fits(Node: XTree_Node; P: XType): Boolean;
   var k: Int32; Elems: XNodeArray; Item: XType;
@@ -8556,7 +8728,7 @@ var
         begin
           if not Fits(Elems[k], Item) then Exit;
         end
-        else if (Elems[k].ResType() = nil) or not Item.CanAssign(Elems[k].ResType()) then Exit;
+        else if (Elems[k].ResType() = nil) or not Takes(Item, Elems[k].ResType()) then Exit;
       Exit(True);
     end;
     // array of const: any items, each becomes a TVarRec
@@ -8581,7 +8753,7 @@ var
       begin
         if not XType_Set(P).ElemAccepts(Elems[k].ResType()) then Exit;
       end
-      else if not Item.CanAssign(Elems[k].ResType()) and
+      else if not Takes(Item, Elems[k].ResType()) and
               // an array of Variant: by its `operator :=`
               ((pass = 0) or not (Item is XType_Record) or
                (ctx.ResolveMethod(OperatorFuncName(op_Asgn), [Item, Elems[k].ResType()], nil, nil, [], FDocPos) = NullResVar)) then Exit;
@@ -8835,6 +9007,90 @@ function XTree_Invoke.StaticRewrite(): Boolean;
         Exit(True);
   end;
 
+  // Sized booleans and short strings: the built-in routines that change a short
+  // string do that in place, and the others take the value, a Bool or a String,
+  // as does a routine that has no parameter for the type itself.
+  function FitStoredArgs(const AName: string): Boolean;
+
+    // a routine of the name has a parameter k that is of T's kind, or untyped
+    function Taken(const AName: string; k: Int32; T: XType): Boolean;
+    var
+      List: TXprVarList;
+      M: XType_Method;
+      P: XType;
+      i: Int32;
+    begin
+      Result := False;
+      List := ctx.GetVarList(AName);
+      for i := 0 to List.High do
+      begin
+        M := MethodOf(List.Data[i].VarType);
+        if M = nil then Continue;
+        if k + Ord(M.TypeMethod) > High(M.Params) then Continue;
+        P := M.Params[k + Ord(M.TypeMethod)];
+        if (P <> nil) and ((P.ClassType = T.ClassType) or ctx.IsUntyped(P)) then Exit(True);
+      end;
+    end;
+
+  var
+    k: Int32;
+    Types: XTypeArray;
+    Stored: Boolean;
+    First: XType;
+  begin
+    Result := False;
+    if (SelfExpr <> nil) and not IsTypeName(ctx, SelfExpr) and (SafeResType(SelfExpr) is XType_ShortString) and
+       (ctx.ResolveMethod(AName, [], SafeResType(SelfExpr), nil, [], FDocPos, nil, True, True) = NullResVar) then
+      SelfExpr := AsValue(SelfExpr);
+    if SelfExpr <> nil then Exit;
+
+    Types  := nil;
+    Stored := False;
+    SetLength(Types, Length(Args));
+    for k := 0 to High(Args) do
+    begin
+      if not ((Args[k] is XTree_Identifier) and IsTypeName(ctx, Args[k])) then Types[k] := SafeResType(Args[k]);
+      if (Types[k] is XType_ShortString) or (Types[k] is XType_WideBool) then Stored := True;
+    end;
+    if not Stored or (CastType() <> nil) then Exit;
+
+    First := Types[0];
+    if First is XType_ShortString then
+      case AName of
+        'length', 'len':
+          if Length(Args) = 1 then
+            FStaticNode := XTree_TypeCast.Create(ctx.GetType(xtInt), XTree_Index.Create(
+              XTree_TypeCast.Create(ctx.GetType('PByte'), XTree_UnaryOp.Create(op_Addr, Args[0], ctx, FDocPos), ctx, FDocPos),
+              XTree_Int.Create('0', ctx, FDocPos), ctx, FDocPos), ctx, FDocPos);
+        'setlength', 'setlen':
+          if Length(Args) = 2 then FStaticNode := ShortStringCall('__shortsetlen', Args[0], [Args[1]]);
+        'delete', 'delete1':
+          if Length(Args) = 3 then FStaticNode := ShortStringCall('__shortdelete', Args[0], [Args[1], Args[2]]);
+      end;
+    if (AName = 'insert') or (AName = 'insert1') then
+      if (Length(Args) = 3) and (Types[1] is XType_ShortString) then
+        FStaticNode := ShortStringCall('__shortinsert', Args[1], [AsValue(Args[0]), Args[2]]);
+    if (AName = 'high') or (AName = 'low') then
+      if (Length(Args) = 1) and (First is XType_WideBool) then
+        FStaticNode := XTree_TypeCast.Create(First, XTree_Bool.Create(BoolToStr(AName = 'high', 'True', 'False'), ctx, FDocPos), ctx, FDocPos);
+    if FStaticNode <> nil then
+    begin
+      FStaticNode.FSettings := Self.FSettings;
+      Exit(True);
+    end;
+
+    case AName of
+      'high', 'low', 'ord', 'sizeof', 'addr', 'default', 'typeinfo', 'move', 'fillchar', 'fillbyte',
+      'initialize', 'finalize', 'swap': Exit;
+    end;
+    // (short strings count from 1, whatever strings do)
+    if (AName = 'copy') and (First is XType_ShortString) and (Length(Args) = 3) then
+      Method := XTree_Identifier.Create('copy1', ctx, Method.FDocPos);
+    for k := 0 to High(Args) do
+      if ((Types[k] is XType_ShortString) or (Types[k] is XType_WideBool)) and not Taken(XTree_Identifier(Method).Name, k, Types[k]) then
+        Args[k] := AsValue(Args[k]);
+  end;
+
 var
   Name: string;
   Target: XTree_Node;
@@ -8874,6 +9130,8 @@ begin
       FStaticNode.FSettings := Self.FSettings;
       Exit(True);
     end;
+
+    if FitStoredArgs(Name) then Exit(True);
 
     // TFoo.TItems(x): a cast to a type that is declared in TFoo
     if (SelfExpr is XTree_Identifier) and (Length(Args) = 1) and
@@ -8992,6 +9250,12 @@ begin
        (ctx.TryGetVar(XTree_Identifier(Args[0]).Name).VarType = nil) then
     begin
       ET := ctx.GetType(XTree_Identifier(Args[0]).Name);
+      if ET is XType_WideBool then
+      begin
+        FStaticNode := XTree_TypeCast.Create(ET, XTree_Bool.Create(BoolToStr(Name = 'high', 'True', 'False'), ctx, FDocPos), ctx, FDocPos);
+        FStaticNode.FSettings := Self.FSettings;
+        Exit(True);
+      end;
       if (ET <> nil) and (((ET.BaseType in XprIntTypes + [xtAnsiChar, xtUnicodeChar]) and not (ET is XType_Enum) and not (ET is XType_Pointer)) or (ET.SubOf <> nil)) then
       begin
         if ET.SubOf <> nil then
@@ -9126,6 +9390,7 @@ var
 
   function Changed(Arg: XTree_Node; ArraysAsText: Boolean): XTree_Node;
   begin
+    if SafeResType(Arg) is XType_ShortString then Exit(AsValue(Arg));
     if not Self.FSettings.PascalInts then
       Exit(XTree_Char.Create(XTree_String(Arg).StrValue, ctx, Arg.FDocPos));
     if IsCharArray(Arg) then
@@ -9893,6 +10158,8 @@ var
     stub0, stub1: XTree_VarStub;
   begin
     LV := ctx.GetTempVar(Expected);
+    if (Expected is XType_String) and (RV.VarType is XType_ShortString) then
+      Self.Emit(GetInstr(icFILL, [LV, Immediate(Expected.Size()), Immediate(0)]), FDocPos);
     if TryConvertSet(Self, LV, RV) then Exit(LV);
 
     // Undefined restype
@@ -10020,7 +10287,7 @@ var
 
       // a static array where `array of T` is expected: passed as that, in place
       if (FuncType.Params[paramIndex] is XType_Array) and
-         (SafeResType(resolvedArgs[i]) is XType_StaticArray) then
+         (SafeResType(resolvedArgs[i]) is XType_StaticArray) and not (SafeResType(resolvedArgs[i]) is XType_ShortString) then
         resolvedArgs[i] := XTree_StaticView.Create(resolvedArgs[i], ctx, resolvedArgs[i].FDocPos);
 
       FitVariantLiteral(resolvedArgs[i], FuncType.Params[paramIndex]);
@@ -11597,6 +11864,7 @@ begin
 
     // Compile the condition
     hwm := ctx.TempHighWater();
+    Self.Conditions[i] := AsValue(Self.Conditions[i]);
     boolVar := Self.Conditions[i].Compile(NullResVar, Flags);
     if boolVar = NullResVar then
       ctx.RaiseExceptionFmt('Condition at index %d did not compile to a valid result', [i], Self.Conditions[i].FDocPos);
@@ -12150,6 +12418,7 @@ begin
   // The 'continue' target is the beginning of the condition check.
   loopStart := ctx.CodeSize();
   hwm := ctx.TempHighWater();
+  Condition := AsValue(Condition);
   boolVar := Condition.Compile(NullResVar, Flags);
   if boolVar = NullResVar then
     ctx.RaiseException('While loop condition failed to compile', Condition.FDocPos);
@@ -12696,6 +12965,7 @@ begin
   if Condition <> nil then
   begin
     hwm := ctx.TempHighWater();
+    Condition := AsValue(Condition);
     boolVar := Condition.Compile(NullResVar, Flags);
     if boolVar = NullResVar then
       ctx.RaiseException('For loop condition failed to compile', Condition.FDocPos);
@@ -13027,6 +13297,7 @@ begin
       members[i] := XTree_Invoke.Create(Self.Collection.Copy(), [members[i]], ctx, FDocPos);
     Self.Collection := XTree_InitializerList.Create(members, ctx, Self.Collection.FDocPos);
   end;
+  Self.Collection := AsValue(Self.Collection);
   collectionType := Self.Collection.ResType();
 
   // a set is walked through its elements in order: s.ToArray()
@@ -13112,6 +13383,8 @@ begin
       nil, False, ctx, FDocPos
     );
     XTree_Invoke(highVarDecl.Expr).SelfExpr := XTree_Identifier.Create(colVarName, ctx, Self.Collection.FDocPos);
+    // (!i counts from 0, also where s[i] of the source counts from 1)
+    highVarDecl.Expr.FSettings.OneBasedStrings := False;
 
     // Entry: `var !i := 0`
     indexVarDecl := XTree_VarDecl.Create(
@@ -13286,6 +13559,7 @@ begin
   // The 'continue' target is the address of the condition check.
   continueTarget := ctx.CodeSize();
   hwm := ctx.TempHighWater();
+  Condition := AsValue(Condition);
   boolVar := Condition.Compile(NullResVar, Flags);
   if boolVar = NullResVar then
     ctx.RaiseException('Repeat..Until condition failed to compile', Condition.FDocPos);
@@ -13702,6 +13976,7 @@ begin
       Exit(FResType);
     end;
 
+    if OP in [op_NOT, op_INV] then Self.Left := AsValue(Self.Left);
     leftType := Self.Left.ResType();
     if leftType = nil then
       ctx.RaiseExceptionFmt('Left operand of unary operator has no resolved type', [OperatorToStr(OP)], Self.Left.FDocPos);
@@ -14326,6 +14601,9 @@ begin
         WordDiv := True;
       end;
     end;
+
+    Left  := AsValue(Left);
+    Right := AsValue(Right);
 
     // Pascal: an array of characters, compared or added as text
     if OP in [op_ADD, op_EQ, op_NEQ, op_LT, op_GT, op_LTE, op_GTE] then
@@ -15765,7 +16043,7 @@ begin
   end;
 
   // try to make the constant the same type as the value we are assigning to.
-  if (Right is XTree_Const) and (Left.ResType() <> nil) and (Right.ResType() <> nil) and (Left.ResType() <> Right.ResType()) then
+  if (Right is XTree_Const) and (Left.ResType() <> nil) and not (Left.ResType() is XType_WideBool) and (Right.ResType() <> nil) and (Left.ResType() <> Right.ResType()) then
     XTree_Const(Right).SetExpectedType(Left.ResType.BaseType);
 
   if not (Left is XTree_Destructure) then
@@ -15913,6 +16191,32 @@ begin
   begin
     Right := XTree_TypeCast.Create(Left.ResType(), Right, ctx, Right.FDocPos);
     Right.FSettings := Self.FSettings;
+  end;
+
+  // a Variant's operators know Bool and String
+  if (OP = op_Asgn) and not (Left is XTree_Destructure) and (Left.ResType() <> nil) and (Left.ResType().ClassType = XType_Record) then Right := AsValue(Right);
+  if (OP = op_Asgn) and not (Left is XTree_Destructure) and (Left.ResType() is XType_WideBool) and (Right.ResType() <> nil) and
+     (Right.ResType().ClassType = XType_Record) then
+  begin
+    Right := XTree_TypeCast.Create(ctx.GetType(xtBool), Right, ctx, Right.FDocPos);
+    Right.FSettings := Self.FSettings;
+  end;
+
+  if (OP = op_Asgn) and not (Left is XTree_Destructure) and (Left.ResType() is XType_ShortString) and (Right.ResType() <> nil) and
+     not Left.ResType().Equals(Right.ResType()) then
+  begin
+    if IsCharArray(Right) then
+      Right := CharArrayAsText(Right)
+    else if IsPCharNode(Right) or (Right.ResType().ClassType = XType_Record) or
+            (Right.ResType().BaseType in [xtAnsiChar, xtUnicodeChar, xtUnicodeString]) then
+    begin
+      Right := XTree_TypeCast.Create(ctx.GetType(xtAnsiString), Right, ctx, Right.FDocPos);
+      Right.FSettings := Self.FSettings;
+    end;
+    if Right.ResType().BaseType <> xtAnsiString then
+      ctx.RaiseExceptionFmt('Cannot assign `%s` to `%s`', [Right.ResType().ToString(), Left.ResType().ToString()], FDocPos);
+    ShortStringCall('__shortset', Left, [Right]).Compile(NullResVar, Flags);
+    Exit(NullResVar);
   end;
 
   if (OP = op_Asgn) and IsCharArray(Right) then
@@ -16424,6 +16728,7 @@ begin
           [], ctx, FDocPos),
         nil, False, ctx, FDocPos);
       XTree_Invoke(highVarDecl.Expr).SelfExpr := XTree_Identifier.Create(colVarName, ctx, Self.Collection.FDocPos);
+      highVarDecl.Expr.FSettings.OneBasedStrings := False;
       highVarDecl.FSettings := ctx.CurrentSetting(Self.FSettings);
       highVarDecl.Compile(NullResVar, Flags);
       highVarDecl.Free;
@@ -17211,6 +17516,7 @@ begin
   // plain unary node do the rest.
   if (FResType = nil) and (Self.OP = op_NOT) and (Self.Left <> nil) then
   begin
+    Self.Left := AsValue(Self.Left);
     leftType := Self.Left.ResType();
     if (leftType <> nil) and (leftType.BaseType in XprIntTypes) then
       Self.OP := op_INV;
@@ -17239,6 +17545,7 @@ end;
 function XTree_Truthy.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 var T: XType; Test: XTree_Node;
 begin
+  Expr := AsValue(Expr);
   T := Expr.ResType();
   if (T = nil) or (T.BaseType in XprBoolTypes) or not ((T.BaseType in XprIntTypes) or (T.BaseType = xtPointer)) then
     Exit(Expr.Compile(Dest, Flags)); // Bool, or let the consumer report the type
@@ -17973,6 +18280,7 @@ begin
       if IsCharArray(argNode) then argNode := CharArrayAsText(argNode)
       else if IsPCharNode(argNode) then
         argNode := XTree_TypeCast.Create(ctx.GetType(xtAnsiString), argNode, ctx, FDocPos);
+      argNode := AsValue(argNode);
       argNode.FSettings := Self.Args[i].FSettings;
     end;
     argType := argNode.ResType();

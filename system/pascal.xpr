@@ -85,6 +85,40 @@ func __charstext(p: ^Char; count: Int): String
   Result.SetLen(n)
   if n > 0 then Move(p^, Result[0], n)
 
+// Pascal's string[N], of room for max characters after the byte with its length
+func __shorttext(p: ^UInt8; max: Int): String
+  Result := ''
+  var n: Int := p[0]
+  if n > max then n := max
+  if n = 0 then return
+  Result.SetLen(n)
+  Move(p[1], Result[0], n)
+
+func __shortset(p: ^UInt8; max: Int; s: String)
+  var n := s.Len()
+  if n > max then n := max
+  if n > 0 then Move(s[0], p[1], n)
+  p[0] := UInt8(n)
+
+func __shortsetlen(p: ^UInt8; max, n: Int)
+  if n < 0 then n := 0
+  if n > max then n := max
+  p[0] := UInt8(n)
+
+// (positions count from 1)
+func __shortdelete(p: ^UInt8; max, index, count: Int)
+  var n: Int := p[0]
+  if (index < 1) or (index > n) or (count <= 0) then return
+  if count > n - index + 1 then count := n - index + 1
+  var rest := n - index + 1 - count
+  if rest > 0 then Move(p[index + count], p[index], rest)
+  p[0] := UInt8(n - count)
+
+func __shortinsert(p: ^UInt8; max: Int; s: String; index: Int)
+  var text := __shorttext(p, max)
+  Insert1(s, text, index)
+  __shortset(p, max, text)
+
 // The pointer types of FPC's System unit. (Pascal's PChar and the like are
 // here too, so that all units have the same one.)
 type
@@ -117,9 +151,9 @@ type
   PExtended = ^Double
   PCurrency = ^Double
   PBoolean  = ^Bool
-  PByteBool = ^Bool
-  PWordBool = ^Bool
-  PLongBool = ^Bool
+  PByteBool = ^ByteBool
+  PWordBool = ^WordBool
+  PLongBool = ^LongBool
   PPointer  = ^Pointer
   PPChar    = ^PChar
   PPAnsiChar = ^PChar
@@ -131,7 +165,7 @@ type
   PNativeUInt = ^UInt
   PUnicodeChar = ^UnicodeChar
   PWideChar    = ^UnicodeChar
-  PShortString = ^String
+  PShortString = ^ShortString
   PDateTime    = ^Double
 
 // --- Operators Pascal code expects ------------------------------------------

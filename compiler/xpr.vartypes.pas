@@ -55,6 +55,16 @@ type
 
   XType_Bool = class(XType_Ordinal);
 
+  // Pascal's ByteBool, WordBool and LongBool: the integer of its size, where 0
+  // is False and all else True (-1 when it comes from a Boolean). Used as a
+  // value it is a Bool first (AsValue in xpr.tree).
+  XType_WideBool = class(XType_Ordinal)
+    function Equals(Other: XType): Boolean; override;
+    function CanAssign(Other: XType): Boolean; override;
+    function ToString(): string; override;
+    function Hash(): string; override;
+  end;
+
   XType_Char = class(XType_Ordinal)
     function CanAssign(Other: XType): Boolean; override;
     function ResType(OP: EOperator; Other: XType; ctx: TCompilerContext): XType; override;
@@ -125,6 +135,16 @@ type
     procedure Assert(); override;
     // the `array of ItemType` this array is seen as by the array intrinsics
     function DynType(ctx: TCompilerContext): XType;
+  end;
+
+  // Pascal's string[N] and ShortString: its length in item 0, then room for N
+  // characters. Used as a value it is a String first (AsValue in xpr.tree).
+  XType_ShortString = class(XType_StaticArray)
+    constructor Create(AChar: XType; AMax: Int64); reintroduce; virtual;
+    function CanAssign(Other: XType): Boolean; override;
+    function Equals(Other: XType): Boolean; override;
+    function ToString(): string; override;
+    function Hash(): string; override;
   end;
 
   // A set of ordinals 0..255 (`set of T`), a bit for each. It has the size it
@@ -372,6 +392,7 @@ end;
 function XType_Ordinal.Equals(Other: XType): Boolean;
 begin
   if (Other is XType_Enum) and not (Self is XType_Enum) then Exit(False);
+  if (Other is XType_WideBool) and not (Self is XType_WideBool) then Exit(False);
   Result := inherited Equals(Other);
 end;
 
@@ -423,8 +444,33 @@ function XType_Ordinal.CanAssign(Other: XType): Boolean;
 begin
   if (Other is XType_Pointer) then
     Exit((Self.BaseType in [xtInt, xtUInt]) and (Other.BaseType in [xtPointer, xtMethod]));
-  Result := Other is XType_Ordinal;
+  Result := (Other is XType_Ordinal) and not (Other is XType_WideBool);
   Result := Result and not(Other is XType_Array) and not(Other is XType_Class);
+end;
+
+function XType_WideBool.Equals(Other: XType): Boolean;
+begin
+  Result := (Other is XType_WideBool) and (Other.BaseType = Self.BaseType);
+end;
+
+function XType_WideBool.CanAssign(Other: XType): Boolean;
+begin
+  Result := Self.Equals(Other);
+end;
+
+function XType_WideBool.ToString(): string;
+begin
+  case Self.BaseType of
+    xtInt8:  Result := 'ByteBool';
+    xtInt16: Result := 'WordBool';
+    xtInt32: Result := 'LongBool';
+  else       Result := 'QWordBool';
+  end;
+end;
+
+function XType_WideBool.Hash(): string;
+begin
+  Result := Self.ToString();
 end;
 
 function XType_Ordinal.ToString(): string;
@@ -945,7 +991,7 @@ end;
 
 function XType_StaticArray.Equals(Other: XType): Boolean;
 begin
-  Result := (Other is XType_StaticArray) and
+  Result := (Other is XType_StaticArray) and not (Other is XType_ShortString) and
             (XType_StaticArray(Other).Count = Self.Count) and
             (XType_StaticArray(Other).Lo = Self.Lo) and
             XType_StaticArray(Other).ItemType.Equals(Self.ItemType);
@@ -954,7 +1000,7 @@ end;
 // array[1..3] := array[0..2]: same items and count, any low bound (as FPC)
 function XType_StaticArray.CanAssign(Other: XType): Boolean;
 begin
-  Result := (Other is XType_StaticArray) and
+  Result := (Other is XType_StaticArray) and not (Other is XType_ShortString) and
             (XType_StaticArray(Other).Count = Self.Count) and
             XType_StaticArray(Other).ItemType.Equals(Self.ItemType);
 end;
@@ -979,6 +1025,32 @@ end;
 function XType_StaticArray.Hash(): string;
 begin
   Result := 'sarr{' + IntToStr(Lo) + ',' + IntToStr(Count) + ',' + Self.ItemType.Hash() + '}';
+end;
+
+constructor XType_ShortString.Create(AChar: XType; AMax: Int64);
+begin
+  inherited Create(AChar, 0, AMax + 1);
+end;
+
+function XType_ShortString.CanAssign(Other: XType): Boolean;
+begin
+  Result := Self.Equals(Other);
+end;
+
+function XType_ShortString.Equals(Other: XType): Boolean;
+begin
+  Result := (Other is XType_ShortString) and (XType_ShortString(Other).Count = Self.Count);
+end;
+
+function XType_ShortString.ToString(): string;
+begin
+  if Count = 256 then Result := 'ShortString'
+  else                Result := 'String[' + IntToStr(Hi) + ']';
+end;
+
+function XType_ShortString.Hash(): string;
+begin
+  Result := 'sstr{' + IntToStr(Hi) + '}';
 end;
 
 function XType_StaticArray.DynType(ctx: TCompilerContext): XType;

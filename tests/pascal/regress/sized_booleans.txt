@@ -1,0 +1,17 @@
+1 2 4 8 12
+1 -1 -1 -1 -1 -1
+True True True True
+Boolean ByteBool WordBool LongBool LongInt
+256 True 1 True True True 1
+if
+else
+True False True True False True
+True True True
+4
+0
+once 1
+True True False False
+False True TrueFalseTrue -1
+False True True True 1
+True True
+case True
