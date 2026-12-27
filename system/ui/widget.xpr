@@ -28,6 +28,7 @@ unit UIWidget
 interface
 import 'system/ui/window.xpr' as *
 import 'system/ui/style.xpr' as *
+import 'system/ui/command.xpr' as *
 {$jit max}
 
 type
@@ -51,6 +52,11 @@ type
     // for a screen reader, a test, or a program that drives another one
     var Role, Title, State: String
 
+    var Through: Bool           // the mouse goes to what is behind it
+    var Command: TCommand       // what a button or a menu item was made from
+    private var FTip: String
+    private var FMenu: TCommandsProc
+    private var FLast: array of TUIJob
     private var FId: String
     var FStage: Pointer // the TStage it is in, not counted
     private var FLook: TLook    // as the theme says
@@ -111,6 +117,44 @@ type
     @virtual
     func TakesWidth(): Bool
       return self.Wide
+
+    // What the tooltip says while the mouse is at this place in it
+    @virtual
+    func TipAt(x, y: Double): String
+      return self.FTip
+
+    // What the menu has after a click with the right button here
+    @virtual
+    func MenuAt(x, y: Double): array of TCommand
+      if self.FMenu != nil then return self.FMenu()
+      return []
+
+    // Where that menu goes when it is opened with a key
+    @virtual
+    func MenuPlace(): TPoint
+      return [Min(20.0, self.Box.w / 2), Min(20.0, self.Box.h)]
+
+    // A command is not what it was: its title, or if it can run now
+    @virtual
+    func CommandChanged()
+      if self.Command != nil then self.Enabled := self.Command.Enabled
+
+    func CommandsChanged()
+      self.CommandChanged()
+      for var k in self.Kids do k.CommandsChanged()
+
+    property Tip(): String
+      return self.FTip
+
+    property Tip(s: String)
+      self.FTip := s
+
+    // Runs when it is gone for good
+    func WhenGone(job: TUIJob)
+      self.FLast.Append(job)
+
+    func SetMenu(f: TCommandsProc)
+      self.FMenu := f
 
     property Greedy(): Bool
       return self.TakesWidth()
@@ -411,6 +455,24 @@ type
           self.Relayout()
           return
 
+    // (inside) the same as Add and Remove for one that places w by itself right away,
+    // as lists do with their rows: the window is not laid out again
+    func Take(w: TWidget)
+      self.Kids.Append(w)
+      w.FUp := Pointer(self)
+      w.Unlook()
+      if self.FStage != nil then w.Attach(self.Stage)
+
+    func Drop(w: TWidget)
+      for(var i := self.Kids.High(); i >= 0; i -= 1) do
+        if Pointer(self.Kids[i]) = Pointer(w) then
+          self.Kids.Delete(i)
+          w.FUp := nil
+          if self.FStage != nil then
+            self.Stage.Leave(w)
+            w.Detach()
+          return
+
     func Clear()
       while self.Kids.Len() > 0 do self.Remove(self.Kids[self.Kids.High()])
 
@@ -435,6 +497,10 @@ type
       for var t in self.FTimers do t.Stop()
       self.FTimers.SetLen(0)
       self.FClick := nil
+      self.FMenu  := nil
+      var last := self.FLast
+      self.FLast := []
+      for var job in last do GuardUI(job)
       self.Forget()
       for var k in self.Kids do k.Dismantle()
 
@@ -459,7 +525,7 @@ type
 
     // The deepest one at this place, which is seen from the top left of this
     func Under(x, y: Double): TWidget
-      if self.FHidden then return nil
+      if self.FHidden or self.Through then return nil
       var inside := (x >= 0) and (y >= 0) and (x < self.Box.w) and (y < self.Box.h)
       if inside or not self.Clips then
         for(var i := self.Kids.High(); i >= 0; i -= 1) do
@@ -628,6 +694,133 @@ type
         var o := look.Outline + 1
         c.RoundRect(-o, -o, w + 2 * o, h + 2 * o, look.Radius + o, NO_COLOR, look.OutlineColor, look.Outline)
 
+  // Where a popup goes, seen from what it belongs to
+  ESide = enum(Below, Above, RightOf, LeftOf, Point, Center, Corner)
+
+  // Something above the content of a window: a menu, a tooltip, a dialog. Open it
+  // with stage.Open(p). A click elsewhere and Escape close it
+  TPopup = class(TWidget)
+    var Side: ESide
+    var Anchor: TRect           // in the window. Below that it opens, for example
+    var By: TWidget             // the control it belongs to, or nil
+    var Modal: Bool             // what is behind it can't be used
+    var Passive: Bool           // for looking at only
+    var Stays: Bool             // a click elsewhere does not close it
+    var Match: Bool             // it is as wide as the anchor, at least
+    var OnShut: TUIJob
+    var Before: TWidget         // had the keyboard before it was opened
+    var Out: TWindow            // its own window, if it did not fit into the other one
+
+    constructor Create(kind: String; kids: array of TWidget)
+      inherited(kind)
+      for var k in kids do self.Add(k)
+
+    property IsOpen(): Bool
+      return self.FStage != nil
+
+    func Shut()
+      if self.IsOpen then self.Stage.Main().Shut(self)
+
+    // Gives itself a place in a window that is so large
+    @virtual
+    func PutIn(w, h: Double)
+      var size := self.Wants(w)
+      if self.Match then size.x := Max(size.x, self.Anchor.w)
+      var a := self.Anchor
+      size.x := Min(size.x, w)
+      size.y := Min(size.y, h)
+      var x := a.x
+      var y := a.y
+      switch self.Side of
+        case ESide.Below, ESide.Point:
+          y := a.y + a.h
+          if y + size.y > h then
+            if (a.y - size.y >= 0) or (a.y > h - y) then
+              y := Max(0.0, a.y - size.y)
+              size.y := Min(size.y, a.y - y)
+            else
+              size.y := h - y
+        case ESide.Above:
+          y := a.y - size.y
+          if y < 0 then y := Min(a.y + a.h, h - size.y)
+        case ESide.RightOf:
+          x := a.x + a.w
+          if (x + size.x > w) and (a.x >= w - x) then x := a.x - size.x
+        case ESide.LeftOf:
+          x := a.x - size.x
+          if x < 0 then x := a.x + a.w
+        case ESide.Center:
+          x := (w - size.x) / 2
+          y := (h - size.y) / 2
+        case ESide.Corner:
+          x := w - size.x - 16
+          y := h - size.y - 16
+      x := Round(Max(0.0, Min(x, w - size.x)))
+      y := Round(Max(0.0, Min(y, h - size.y)))
+      self.Place(x, y, size.x, size.y)
+
+    // Does it find room in there?
+    @virtual
+    func Fits(w, h: Double): Bool
+      var size := self.Wants(1e6)
+      if size.x > w then return False
+      if (self.Side = ESide.Below) or (self.Side = ESide.Point) then
+        return (size.y <= h - self.Anchor.y - self.Anchor.h) or (size.y <= self.Anchor.y)
+      return size.y <= h
+
+    @override
+    func Forget()
+      self.OnShut := nil
+      self.By     := nil
+      self.Before := nil
+
+  // Behind a dialog. It takes the mouse from the rest of the window
+  TBackdrop = class(TPopup)
+    constructor Create(content: TWidget)
+      inherited('backdrop', [content])
+      self.Modal := True
+      self.Stays := True
+
+    @override
+    func PutIn(w, h: Double)
+      self.Place(0, 0, w, h)
+
+    @override
+    func Fits(w, h: Double): Bool
+      return True
+
+    @override
+    func Arrange()
+      var r := self.Inner
+      for var k in self.Kids do
+        var size := k.Wants(r.w)
+        size.x := Min(size.x, r.w)
+        size.y := Min(size.y, r.h)
+        k.Place(r.x + Round((r.w - size.x) / 2), r.y + Round((r.h - size.y) * 0.4), size.x, size.y)
+
+    @override
+    func Input(e: TInputEvent)
+      if e.Kind = EEvent.MouseDown then e.Handled := True
+
+  // All of a window: the bar with the menus, the content, and the popups
+  TRoot = class(TWidget)
+    var Bar: TWidget
+
+    constructor Create()
+      inherited('window')
+
+    @override
+    func Arrange()
+      var top := 0.0
+      if (self.Bar != nil) and self.Bar.Visible then
+        top := self.Bar.Wants(self.Box.w).y
+        self.Bar.Place(0, 0, self.Box.w, top)
+      for var k in self.Kids do
+        if k is TPopup then TPopup(k).PutIn(self.Box.w, self.Box.h)
+        elif Pointer(k) != Pointer(self.Bar) then
+          var r := self.Inner
+          k.Place(r.x, r.y + top, r.w, Max(0.0, r.h - top))
+
   TMotion = class
     var Widget: TWidget
     var Start, Ms: Double
@@ -636,7 +829,7 @@ type
   // The controls of one window
   TStage = class(TContent)
     private var FWindow: Pointer         // the TWindow, not counted
-    var Root: TWidget                    // kind `window`, with the content in it
+    var Root: TRoot                      // kind `window`, with the content in it
     var Holding: array of Bool           // which of the @when are so
     var WasShown: Bool
     var Inspecting: Bool                 // F12
@@ -655,13 +848,23 @@ type
     private var FGone: array of TWidget  // removed in this event
     private var FTimed, FMoving: array of TWidget
     private var FMotions: array of TMotion
+    var Popups: array of TPopup          // that are open, the last one is on top
+    var Commands: array of TCommand      // of the menus of the window, for their keys
+    var Owner: Pointer                   // the TStage whose popup this window is, not counted
+    private var FCommandNumber: Int
+    private var FTipText: String
+    private var FTipDue, FTipGone: Double
+    private var FTipView: TPopup
 
     constructor Create(win: TWindow; content: TWidget)
       self.FWindow := Pointer(win)
       self.FTheme  := ThemeNumber()
       self.Holding := CurrentTheme().Holding(win.Width, win.Height)
       self.FLayout := True
-      self.Root    := new TWidget('window')
+      self.Root    := new TRoot()
+      self.FTipDue := 1e18
+      self.FTipGone := -1e18
+      self.FCommandNumber := CommandNumber()
       self.Root.Add(content)
       self.Root.Attach(self)
 
@@ -701,6 +904,9 @@ type
         self.Holding := holding
         self.Root.Restyle(True)
         win.Repaint()
+      if self.FCommandNumber != CommandNumber() then
+        self.FCommandNumber := CommandNumber()
+        self.Root.CommandsChanged()
       for(var tries := 0; self.FLayout and (tries < 3); tries += 1) do
         self.FLayout := False
         self.Root.Place(0, 0, win.Width, win.Height)
@@ -726,6 +932,8 @@ type
         if (w.FStage = nil) and (w.FUp = nil) then w.Dismantle()
       if self.Root = nil then return
       Result := CheckThemes(now)
+      if now >= self.FTipDue then self.ShowTip()
+      Result := Min(Result, self.FTipDue)
 
       for var w in self.FTimed[0..self.FTimed.Len()] do
         if Pointer(w.Stage) = Pointer(self) then
@@ -772,6 +980,13 @@ type
       self.FTimed.SetLen(0)
       self.FMoving.SetLen(0)
       self.FMotions.SetLen(0)
+      self.FTipView := nil
+      self.FTipDue  := 1e18
+      var popups := self.Popups
+      self.Popups := []
+      for var p in popups do
+        if p.Out != nil then p.Out.Close()
+        if p.OnShut != nil then GuardUI(p.OnShut)
       root.Detach()
       root.Dismantle()
 
@@ -800,6 +1015,103 @@ type
       if (self.FHover.Len() > 0) and w.Holds(self.FHover[0]) then
         self.SetHover(if(removed or w.Parent = nil) nil else w.Parent)
         self.FLayout := True // and what is there now is found after it
+
+    // -- popups -------------------------------------------------------------------
+
+    // The one that the user works with, and not a popup of it
+    func Main(): TStage
+      if self.Owner != nil then return TStage(self.Owner).Main()
+      return self
+
+    func Open(p: TPopup)
+      if Pointer(self.Main()) != Pointer(self) then
+        self.Main().Open(p)
+        return
+      if p.IsOpen or (self.Root = nil) then return
+      self.HideTip()
+      if p.Modal then self.ShutLight(nil)
+      p.Before := self.FFocus
+      if not p.Passive then self.Popups.Append(p)
+      if not p.Fits(self.Window.Width, self.Window.Height) then
+        var outside := OpenOutside
+        if (outside != nil) and outside(self, p) then return
+      self.Root.Add(p)
+      if p.Modal then
+        self.Release()
+        self.Focus(nil, False)
+        self.Prepare()
+        var list: array of TWidget
+        self.Focusables(p, list)
+        if list.Len() > 0 then self.Focus(list[0], True)
+
+    // Closes it, and those that were opened after it
+    func Shut(p: TPopup)
+      var i := self.Popups.High()
+      while (i >= 0) and (Pointer(self.Popups[i]) != Pointer(p)) do i -= 1
+      if i < 0 then
+        if p.Parent != nil then p.Parent.Remove(p)
+        return
+      var gone := self.Popups[i..self.Popups.Len()]
+      self.Popups := self.Popups[0..i]
+      for(var k := gone.High(); k >= 0; k -= 1) do
+        var g := gone[k]
+        var back := g.Modal or ((self.FFocus != nil) and g.Holds(self.FFocus))
+        var before := g.Before
+        var tell := g.OnShut
+        if g.Parent != nil then g.Parent.Remove(g)
+        if g.Out != nil then
+          g.Out.Close()
+          g.Out := nil
+        if back and (before != nil) then
+          if self.Usable(before) then self.Focus(before, False)
+        if tell != nil then GuardUI(tell)
+
+    // Closes the menus and the like, down to the one that has w in it
+    func ShutLight(w: TWidget)
+      for(var i := self.Popups.High(); i >= 0; i -= 1) do
+        if i >= self.Popups.Len() then continue
+        var p := self.Popups[i]
+        if p.Modal or ((w != nil) and p.Holds(w)) then return
+        if not p.Stays then self.Shut(p)
+
+    // The part of the window that can be used: all of it, or a dialog
+    func Usable_(): TWidget
+      for(var i := self.Popups.High(); i >= 0; i -= 1) do
+        if self.Popups[i].Modal then return self.Popups[i]
+      return self.Root
+
+    func HideTip()
+      self.FTipDue := 1e18
+      if self.FTipView = nil then return
+      self.FTipGone := UITime()
+      var v := self.FTipView
+      self.FTipView := nil
+      self.Shut(v)
+
+    // The mouse is at another place: does something else have to be said about it?
+    func CheckTip()
+      if self.Root = nil then return
+      var text := ''
+      if (self.FHeld = nil) and self.FInside then
+        for var w in self.FHover do
+          var o := w.Origin
+          text := w.TipAt(self.FAt.x - o.x, self.FAt.y - o.y)
+          if text != '' then break
+      if text = self.FTipText then return
+      self.FTipText := text
+      self.HideTip()
+      if text != '' then self.FTipDue := UITime() + (if(UITime() - self.FTipGone < 300) 60 else 500)
+
+    func ShowTip()
+      self.FTipDue := 1e18
+      if (self.FTipText = '') or (self.Root = nil) then return
+      var p := new TPopup('tip', [new TTipText(self.FTipText)])
+      p.Passive := True
+      p.Through := True
+      p.Side    := ESide.Point
+      p.Anchor  := [self.FAt.x, self.FAt.y - 6, 0.0, 26.0]
+      self.Root.Add(p)
+      self.FTipView := p
 
     // -- focus ------------------------------------------------------------------
 
@@ -841,7 +1153,7 @@ type
 
     func FocusNext(back: Bool)
       var list: array of TWidget
-      self.Focusables(self.Root, list)
+      self.Focusables(self.Usable_(), list)
       if list.Len() = 0 then return
       var i := if(back) list.High() else 0
       for(var k := 0; k < list.Len(); k += 1) do
@@ -935,20 +1247,56 @@ type
           self.FAt     := e.Pos
           self.FInside := True
           self.Rehover()
+          if e.Kind = EEvent.MouseDown then
+            self.HideTip()
+            if self.ShutBy(e) then return
           self.MouseInput(e)
           self.Rehover()
+          self.CheckTip()
         case EEvent.MouseLeave:
           self.FInside := False
           self.Rehover()
+          self.CheckTip()
         case EEvent.KeyDown, EEvent.KeyUp, EEvent.Text:
+          if e.Kind = EEvent.KeyDown then self.HideTip()
           self.KeyInput(e)
         case EEvent.Resize:
           self.Changed() // the scale can be another one too
         case EEvent.Blur, EEvent.Focus:
           self.FAway := e.Kind = EEvent.Blur
-          if self.FAway then self.Release()
+          if self.FAway then
+            self.Release()
+            self.HideTip()
+            if self.Owner = nil then self.ShutLight(nil)
           if self.FFocus != nil then
             self.FFocus.SetState(EState.Focus, (self.FByKeys or self.FFocus.TakesText) and not self.FAway)
+
+    // A press outside of the menus that are open closes them. True if that was all
+    // that was meant: a second click on what opened one
+    func ShutBy(e: TInputEvent): Bool
+      if (self.Popups.Len() = 0) or (self.Owner != nil) then return False
+      var by := self.Popups[self.Popups.High()].By
+      var menu := self.Popups[self.Popups.High()].Kids.Len() > 0
+      var target := self.Hovered
+      var before := self.Popups.Len()
+      self.ShutLight(target)
+      if self.Root = nil then return True
+      self.Rehover()
+      Result := menu and (self.Popups.Len() < before) and (by != nil) and (target != nil) and by.Clickable and by.Holds(target)
+      if Result then e.Handled := True
+
+    // The menu of what is there, or of what is around it
+    func OpenMenu(w: TWidget; x, y: Double): Bool
+      while w != nil do
+        if not w.Has(EState.Off) then
+          var o := w.Origin
+          var items := w.MenuAt(x - o.x, y - o.y)
+          if items.Len() > 0 then
+            var open := OpenMenuAt // (called directly it gets other parameters: a bug of Express)
+            open(w, items, x, y)
+            return True
+        w := w.Parent
+      return False
 
     func MouseInput(e: TInputEvent)
       var target := if(self.FHeld != nil) self.FHeld else self.Hovered
@@ -967,6 +1315,11 @@ type
           self.Focus(focus, False)
           var by := self.Offer(target, e)
           if self.Root = nil then return // it closed the window
+          if (e.Button = EButton.Right) and (target.Stage != nil) then
+            var held := by != nil
+            if self.OpenMenu(target, e.Pos.x, e.Pos.y) then
+              e.Handled := True
+              return
           if (by = nil) and (press != nil) and (e.Button = EButton.Left) then
             self.FPress := press
             e.Handled := True
@@ -987,15 +1340,59 @@ type
         else
           self.Offer(target, e)
 
+    // Is it one of the keys of a command? First those of the control that has the
+    // keyboard and of what is around it, then of the window, then of the program
+    func Shortcut(w: TWidget; e: TInputEvent): Bool
+      var keys := e.Shortcut
+      var cmd: TCommand
+      while (w != nil) and (cmd = nil) do
+        cmd := FindShortcut(w.MenuAt(0, 0), keys)
+        w := w.Parent
+      if cmd = nil then cmd := self.InTree(self.Usable_(), keys)
+      if self.Usable_() is TRoot then
+        if cmd = nil then cmd := FindShortcut(self.Commands, keys)
+        if cmd = nil then cmd := FindShortcut(ProgramCommands(), keys)
+      if cmd = nil then return False
+      e.Handled := True
+      GuardUI(lambda()
+        cmd.Run())
+      return True
+
+    // that of a button
+    func InTree(w: TWidget; keys: String): TCommand
+      if (w.Command != nil) and (w.Command.Keys = keys) and w.Command.Enabled and not w.Has(EState.Off) then return w.Command
+      for var k in w.Kids do
+        if k.Visible and not (k is TPopup) then
+          Result := self.InTree(k, keys)
+          if Result != nil then return
+      return nil
+
     func KeyInput(e: TInputEvent)
       if (e.Kind = EEvent.KeyDown) and (e.Key = 'Escape') and (self.FHeld != nil) then
         self.Offer(self.FHeld, e) // a slider goes back to where it was
         self.Release()
         e.Handled := True
         return
-      var target := if(self.FFocus != nil) self.FFocus else self.Root
+      for(var i := self.Popups.High(); i >= 0; i -= 1) do
+        if i >= self.Popups.Len() then continue
+        var p := self.Popups[i]
+        if p.Modal then break
+        if (self.FFocus != nil) and p.Holds(self.FFocus) then break
+        GuardUI(lambda()
+          p.Input(e))
+        if self.Root = nil then return
+        if (not e.Handled) and (e.Kind = EEvent.KeyDown) and (e.Key = 'Escape') and not p.Stays then
+          e.Handled := True
+          self.Shut(p)
+        if e.Handled then return
+      var target := if(self.FFocus != nil) self.FFocus else self.Usable_()
       self.Offer(target, e)
       if e.Handled or (e.Kind != EEvent.KeyDown) or (self.Root = nil) then return
+      if (e.Key = 'Escape') and (self.Popups.Len() > 0) and not self.Popups[self.Popups.High()].Stays then
+        self.Shut(self.Popups[self.Popups.High()])
+        e.Handled := True
+        return
+      if self.Shortcut(target, e) then return
       switch e.Keys of
         case 'Tab', 'Shift+Tab':
           self.FocusNext(e.Shift)
@@ -1004,6 +1401,11 @@ type
           if (self.FFocus != nil) and not e.Repeated then
             self.Click(self.FFocus, 1)
             e.Handled := True
+        case 'Menu', 'Shift+F10':
+          if target != nil then
+            var o := target.Origin
+            var p := target.MenuPlace()
+            e.Handled := self.OpenMenu(target, o.x + p.x, o.y + p.y)
         case 'F12':
           self.Inspecting := not self.Inspecting
           self.Window.Repaint()
@@ -1053,6 +1455,56 @@ func T.OnClick<T>(f: TUIJob): T
   self.SetClick(f)
   return self
 
+// What a small window next to the mouse says after a moment
+func T.Tip<T>(s: String): T
+  self.Tip := s
+  return self
+
+// The menu for the right button of the mouse, and for the keys of its commands
+func T.ContextMenu<T>(items: array of TCommand): T
+  self.SetMenu(lambda(): array of TCommand
+    return items)
+  return self
+
+// The same, asked for each time that it opens
+func T.MenuFrom<T>(f: TCommandsProc): T
+  self.SetMenu(f)
+  return self
+
+// Commands whose keys work in all windows of the program
+func ProgramCommands(): array of TCommand
+func ProgramCommands(list: array of TCommand)
+
+type
+  // The text of a tooltip
+  TTipText = class(TWidget)
+    private var FLines: array of String
+
+    @override
+    constructor Create(s: String)
+      inherited('tip-text')
+      self.Title := s
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      var look := self.Look
+      self.FLines := BreakLines(self, self.Title, Min(420.0, maxWidth))
+      for var l in self.FLines do Result.x := Max(Result.x, Ceil(self.TextSize(l).w))
+      Result.y := self.FLines.Len() * self.LineHeight
+
+    @override
+    func Paint(c: TCanvas)
+      var r := self.Inner
+      for(var i := 0; i < self.FLines.Len(); i += 1) do
+        self.PaintLine(c, self.FLines[i], r.x, r.y + i * self.LineHeight, r.w + 2)
+
+  TMenuOpener = lambda(TWidget, array of TCommand, Double, Double)
+  TOutsider   = lambda(TStage, TPopup): Bool
+
+// (inside) popup.xpr has these
+var OpenMenuAt: TMenuOpener
+var OpenOutside: TOutsider
+
 // -- windows --------------------------------------------------------------------
 
 // What is in the window. It gets the whole of it
@@ -1096,6 +1548,16 @@ func Elide(w: TWidget; s: String; width: Double): String
 
 implementation
 {$jit max}
+
+var _commands: array of TCommand
+
+func ProgramCommands(): array of TCommand
+  ref _commands
+  return _commands
+
+func ProgramCommands(list: array of TCommand)
+  ref _commands
+  _commands := list
 
 // -- themes ---------------------------------------------------------------------
 

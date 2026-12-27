@@ -22,6 +22,7 @@ type
   TPaintProc = lambda(TCanvas)
   TInputProc = lambda(TInputEvent)
   TCloseProc = lambda(): Bool
+  TBoolFunc  = lambda(): Bool
   TErrorProc = lambda(Exception)
 
   // From Every and After of a window
@@ -394,6 +395,8 @@ type
       self.Deliver(e)
 
     func Deliver(e: TInputEvent)
+      ref _active
+      if (e.Kind = EEvent.Focus) or (e.Kind = EEvent.MouseDown) then _active := Pointer(self)
       if self.FContent != nil then self.FContent.Input(e)
       if not e.Handled then
         GuardUI(lambda()
@@ -435,6 +438,14 @@ func GuardUI(job: TUIJob)
 func MayTouchUI(): Bool
 // Tells all windows that the theme is another one
 func ThemeChanged()
+// Has all windows look if something else is: any thread
+func WakeWindows()
+// All that are open, the one opened last at the end
+func OpenWindows(): array of TWindow
+// The one that the user works with, or nil if none is open
+func ActiveWindow(): TWindow
+// Goes on with the loop, on the UI thread, until done says so or the script ends
+func LoopUntil(done: TBoolFunc)
 
 // The text in the clipboard. Without a window on the screen it is one of our own
 func Clipboard(): String
@@ -521,6 +532,30 @@ func ThemeChanged()
   ref _windows
   for var w in _windows[0.._windows.Len()] do
     if w.Inside != nil then w.Inside.Changed()
+
+func WakeWindows()
+  ref _windows, _thread
+  if _thread = 0 then return
+  if not IsUIThread() then
+    PostUI(WakeWindows)
+    return
+  for var w in _windows do w.Repaint()
+
+func OpenWindows(): array of TWindow
+  ref _windows
+  return _windows[0.._windows.Len()]
+
+var _active: Pointer
+
+func ActiveWindow(): TWindow
+  ref _windows, _active
+  for var w in _windows do
+    if Pointer(w) = _active then return w
+  if _windows.Len() > 0 then return _windows[_windows.High()]
+  return nil
+
+func LoopUntil(done: TBoolFunc)
+  while Looping() and not done() do LoopOnce()
 
 func OnUnhandled(f: TErrorProc)
   ref _unhandled

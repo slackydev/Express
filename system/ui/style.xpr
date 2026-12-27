@@ -908,6 +908,37 @@ editor            { back: code; font: monospace 13 400; line-height: 1.45; curso
 .bracket   { back: fade(accent, 30%); radius: 2; }
 .running   { back: fade(#E5C04B, 22%); }
 
+menu       { back: panel; border: 1 mix(line, text, 8%); radius: 8; pad: 5; shadow: 6 20 shade; font: 13 400; color: text; }
+menu-item  { pad: 5 8; radius: 5; gap: 10; min-height: 26; }
+menu-item:selected { back: accent; color: white; }
+menu-item:disabled { opacity: 0.45; }
+menu-keys  { color: muted; font: 12; }
+menu-line  { height: 9; }
+menu-bar   { back: mix(bg, panel, 60%); border-bottom: 1 line; pad: 3 6; gap: 1; align: center; }
+menu-title { pad: 4 9; radius: 5; }
+menu-title:hover, menu-title:checked { back: fade(text, 10%); }
+tip        { back: mix(panel, black, 25%); border: 1 mix(line, text, 8%); radius: 6; pad: 5 9; shadow: 3 10 shade; font: 12 400; color: text; }
+popup      { back: panel; border: 1 mix(line, text, 8%); radius: 8; pad: 5; shadow: 6 20 shade; font: 13 400; color: text; }
+backdrop   { back: fade(black, 45%); pad: 24; font: 13 400; color: text; }
+dialog     { back: panel; border: 1 mix(line, text, 8%); radius: 12; pad: 20 22; gap: 14; align: stretch; shadow: 12 40 fade(black, 50%);
+             min-width: 320; max-width: 720; }
+dialog-title { font: 16 600; }
+dialog-buttons { gap: 8; align: center; }
+toasts     { gap: 8; align: end; }
+toast      { back: panel; border: 1 mix(line, text, 8%); radius: 8; pad: 10 14; gap: 10; align: center; shadow: 6 20 shade; color: text; font: 13 400; }
+
+button.icon         { pad: 6; min-width: 30; back: none; border: 1 transparent; }
+button.icon:hover   { back: fade(text, 9%); }
+button.icon:active, button.icon:checked { back: fade(text, 16%); }
+icon                { width: 16; height: 16; }
+
+list, tree  { back: field; border: 1 mix(line, text, 14%); radius: 6; pad: 4; }
+row-box     { radius: 5; pad: 0 8; align: center; }
+row-box:hover { back: fade(text, 6%); }
+row-box:selected { back: fade(accent, 32%); }
+item        { gap: 8; wrap: false; }
+item-detail { color: muted; font: 12; }
+
 scrollbar-thumb        { width: 6; radius: 3; back: fade(text, 25%); }
 scrollbar-thumb:hover  { back: fade(text, 40%); }
 scrollbar-thumb:active { back: fade(text, 55%); }

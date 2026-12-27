@@ -1,0 +1,751 @@
+(*
+  Lists. All of them share one engine, TRows: only the rows that can be seen exist
+  as controls, so a million rows are no more work than twenty. Rows can differ in
+  height. The first one in view is what stays in place: nothing jumps when rows
+  come in above it, or when one turns out to be higher than thought.
+
+    var names := List(['one', 'two', 'three']).OnPick(addr(self.Picked))
+
+    var chat := new TList<TMessage>(messages, addr(self.MessageRow))
+    messages.Append(m)
+    chat.Update()
+*)
+unit UIList
+
+interface
+import 'system/ui/controls.xpr' as *
+import 'system/ui/document.xpr' as *
+{$jit max}
+
+type
+  TIndexProc  = lambda(Int)
+  TRowText    = lambda(Int): String
+
+  // Numbers of rows, as ranges of them: all rows of a million are one
+  TRowSet = class
+    var From, Till: array of Int       // from the smallest on. Till is in it too
+
+    func Has(i: Int): Bool
+      var low := 0
+      var high := self.From.High()
+      while low <= high do
+        var mid := (low + high) div 2
+        if i < self.From[mid] then   high := mid - 1
+        elif i > self.Till[mid] then low := mid + 1
+        else                         return True
+      return False
+
+    property Count(): Int
+      for(var i := 0; i < self.From.Len(); i += 1) do Result += self.Till[i] - self.From[i] + 1
+
+    func Clear()
+      self.From := []
+      self.Till := []
+
+    // Takes the rows a to b out, and puts them in again if they shall be in it
+    func Change(a, b: Int; yes: Bool)
+      var from, till: array of Int
+      var done := not yes
+      for(var i := 0; i < self.From.Len(); i += 1) do
+        var f := self.From[i]
+        var t := self.Till[i]
+        if (t < a - 1) or ((t = a - 1) and not yes) then
+          from.Append(f)
+          till.Append(t)
+        elif (f > b + 1) or ((f = b + 1) and not yes) then
+          if not done then
+            from.Append(a)
+            till.Append(b)
+            done := True
+          from.Append(f)
+          till.Append(t)
+        elif yes then // they touch: one range
+          a := Min(a, f)
+          b := Max(b, t)
+        else
+          if f < a then
+            from.Append(f)
+            till.Append(a - 1)
+          if t > b then
+            from.Append(b + 1)
+            till.Append(t)
+      if not done then
+        from.Append(a)
+        till.Append(b)
+      self.From := from
+      self.Till := till
+
+    // So many rows at i became so many others
+    func Splice(i, old, new_: Int)
+      if old > 0 then self.Change(i, i + old - 1, False)
+      var by := new_ - old
+      if (new_ > 0) and self.Has(i - 1) and self.Has(i + old) then // new ones in the middle of a range
+        for(var k := 0; k < self.From.Len(); k += 1) do
+          if (self.From[k] < i) and (self.Till[k] >= i) then
+            var till := self.Till[k]
+            self.Till[k] := i - 1
+            var from := self.From[0..k + 1]
+            from.Append(i)
+            from += self.From[k + 1..self.From.Len()]
+            var tills := self.Till[0..k + 1]
+            tills.Append(till)
+            tills += self.Till[k + 1..self.Till.Len()]
+            self.From := from
+            self.Till := tills
+            break
+      for(var k := 0; k < self.From.Len(); k += 1) do
+        if self.From[k] >= i then
+          self.From[k] += by
+          self.Till[k] += by
+
+    func Items(): array of Int
+      for(var i := 0; i < self.From.Len(); i += 1) do
+        for(var k := self.From[i]; k <= self.Till[i]; k += 1) do Result.Append(k)
+
+  // Around each row: the theme knows it as `row-box`, with its states
+  TRowBox = class(TWidget)
+    var Index: Int
+    var Content: TWidget
+
+    constructor Create(content: TWidget)
+      inherited('row-box')
+      self.Content := content
+      self.Role    := 'row'
+      self.Add(content)
+
+  // The engine. A class of it says how many rows there are and makes them
+  TRows = class(TScroller)
+    var Heights: THeights
+    var Selection: TRowSet
+    var Current: Int              // the row that the keyboard is at, or -1
+    var Multiple: Bool            // more than one can be selected. See Many
+    var Picks: Bool               // rows can be selected at all
+    var AtEnd: Bool               // see StickToEnd
+    private var FLive: array of TRowBox  // the rows that exist now, by number
+    private var FSpare: array of TRowBox
+    private var FFirst: Int       // the first in view, and where it starts, seen from the top of the view
+    private var FFirstY: Double
+    private var FLastY, FLastW: Double
+    private var FEven: Bool       // all have the same height
+    private var FStick: Bool
+    private var FFrom: Int        // where a selection with Shift started
+    private var FPick, FOpen: TIndexProc
+    private var FEmpty: String
+    private var FTyped: String
+    private var FTypedAt: Double
+
+    @override
+    constructor Create(kind: String)
+      inherited(kind)
+      self.Role      := 'list'
+      self.Heights   := new THeights(0, 32)
+      self.Selection := new TRowSet()
+      self.Current   := -1
+      self.Picks     := True
+      self.Focusable := True
+      self.FFrom     := -1
+
+    // -- for a class of it -------------------------------------------------------
+
+    // The control for row i. spare is one that was made for another row and is not
+    // needed any more, or nil: it can be used again
+    @virtual
+    func RowFor(i: Int; spare: TWidget): TWidget
+      return Text(self.RowText(i))
+
+    // For finding a row by typing
+    @virtual
+    func RowText(i: Int): String
+      return ''
+
+    // -- settings ------------------------------------------------------------------
+
+    property Count(): Int
+      return self.Heights.Count
+
+    // So high is every row, or with guess a row that was not seen yet
+    func SetRowHeight(h: Double; guess: Bool)
+      self.FEven := not guess
+      self.Heights.Reset(self.Count, h)
+      self.Rebuild()
+
+    func SetPick(f: TIndexProc)
+      self.FPick := f
+
+    func SetOpen(f: TIndexProc)
+      self.FOpen := f
+
+    func SetEmpty(s: String)
+      self.FEmpty := s
+      self.Repaint()
+
+    func SetStick()
+      self.FStick := True
+      self.AtEnd  := True
+
+    // -- what a program does with it -------------------------------------------------
+
+    // All rows are made again: they look different now
+    func Rebuild()
+      self.Change(lambda()
+        for var r in self.FLive do self.Drop(r)
+        self.FLive.SetLen(0)
+        self.FSpare.SetLen(0)
+        self.LaySoon())
+
+    // There are so many other rows now
+    func SetCount(n: Int)
+      self.Change(lambda()
+        self.Heights.Splice(0, self.Count, n)
+        self.Selection.Clear()
+        self.Current := -1
+        self.FFirst  := 0
+        self.FFirstY := 0
+        self.FLastY  := 0
+        self.ScrollY := 0
+        if self.FStick then self.AtEnd := True
+        self.Rebuild())
+
+    // So many rows at i became so many others. What is in view stays where it is,
+    // and what is selected stays selected
+    func Splice(i, old, new_: Int)
+      if (old = 0) and (new_ = 0) then return
+      self.Heights.Splice(i, old, new_)
+      self.Selection.Splice(i, old, new_)
+      self.Current := Shifted(self.Current, i, old, new_)
+      self.FFrom   := Shifted(self.FFrom, i, old, new_)
+      if self.Current < 0 then self.FFrom := -1
+      var live: array of TRowBox
+      for var r in self.FLive do
+        if (r.Index >= i) and (r.Index < i + old) then
+          self.Drop(r)
+        else
+          if r.Index >= i + old then r.Index += new_ - old
+          live.Append(r)
+      self.FLive := live
+      if self.FFirst >= i + old then
+        self.FFirst += new_ - old
+      elif self.FFirst >= i then // the first in view is gone: what comes next is there now
+        self.FFirst  := Max(0, Min(i, self.Count - 1))
+        self.FFirstY := 0
+      self.LaySoon()
+
+    func LaySoon()
+      if self.Stage != nil then self.Stage.Relayout()
+
+    // Selects this one alone. -1 is none
+    func Select(i: Int; tell: Bool = False)
+      self.Change(lambda()
+        i := Max(-1, Min(self.Count - 1, i))
+        var same := (self.Current = i) and (self.Selection.Count = (if(i >= 0) 1 else 0))
+        self.Current := i
+        self.FFrom   := i
+        self.Selection.Clear()
+        if i >= 0 then self.Selection.Change(i, i, True)
+        self.ShowStates()
+        if i >= 0 then self.ShowRow(i)
+        if tell and not same then self.Picked())
+
+    // The one that is selected, or -1
+    property Selected(): Int
+      if self.Selection.Has(self.Current) then return self.Current
+      if self.Selection.From.Len() > 0 then return self.Selection.From[0]
+      return -1
+
+    property Selected(i: Int)
+      self.Select(i)
+
+    func SelectAll()
+      if (self.Count = 0) or not self.Multiple then return
+      self.Selection.Clear()
+      self.Selection.Change(0, self.Count - 1, True)
+      self.ShowStates()
+      self.Picked()
+
+    func Picked()
+      if self.FPick != nil then self.FPick(self.Selected)
+
+    // Has it scroll until the row is in view
+    func ShowRow(i: Int)
+      if (i < 0) or (i >= self.Count) then return
+      if self.Stage = nil then return
+      self.Stage.Prepare()
+      for(var tries := 0; tries < 3; tries += 1) do // with rows in between that were never measured
+        var top := self.Heights.Top(i)
+        var y := self.ScrollY
+        self.Show(self.ScrollX, top, 0, self.Heights.Heights[i])
+        if y = self.ScrollY then break
+
+    func ScrollToEnd()
+      self.AtEnd := True
+      self.LaySoon()
+
+    // -- layout --------------------------------------------------------------------------
+
+    func Live(i: Int): TRowBox
+      for var r in self.FLive do
+        if r.Index = i then return r
+      return nil
+
+    func Row(i: Int; w: Double): TRowBox
+      Result := self.Live(i)
+      if Result = nil then
+        var spare: TRowBox
+        if self.FSpare.Len() > 0 then spare := self.FSpare.Pop()
+        var content := self.RowFor(i, if(spare = nil) nil else spare.Content)
+        if (spare != nil) and (Pointer(spare.Content) = Pointer(content)) then
+          Result := spare
+          content.Relayout()
+        else
+          Result := new TRowBox(content)
+        Result.Index := i
+        self.Take(Result)
+        self.FLive.Append(Result)
+        self.ShowState(Result)
+      var h := if(self.FEven) self.Heights.Heights[i] else Max(1.0, Ceil(Result.Wants(w).y))
+      if h != self.Heights.Heights[i] then self.Heights.Heights[i] := h
+
+    func ShowState(r: TRowBox)
+      var picked := self.Selection.Has(r.Index)
+      r.SetState(EState.Selected, picked)
+      r.Content.SetState(EState.Selected, picked)
+      r.SetState(EState.Focus, (r.Index = self.Current) and self.Has(EState.Focus) and self.Multiple)
+
+    func ShowStates()
+      for var r in self.FLive do self.ShowState(r)
+      self.Repaint()
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      // rows are not measured for this: there can be a million
+      return [Min(maxWidth, 200.0), Min(240.0, self.Heights.Total)]
+
+    @virtual
+    func RowWidth(): Double
+      return self.View.w
+
+    // Where the rows start: a table has its header above them
+    @virtual
+    func Top(): Double
+      return 0
+
+    @override
+    func Arrange()
+      self.LayRows()
+
+    func LayRows()
+      var v := self.View
+      var w := self.RowWidth()
+      var n := self.Count
+      if n = 0 then
+        for var r in self.FLive do self.Drop(r)
+        self.FLive.SetLen(0)
+        self.FFirst := 0
+        self.ExtentY := 0
+        self.ScrollY := 0
+        self.FLastY := 0
+        self.PlaceBars()
+        return
+      if (w != self.FLastW) and not self.FEven then self.FLastW := w
+      var i := Max(0, Min(n - 1, self.FFirst))
+      var y := self.FFirstY
+      if self.AtEnd then
+        i := n - 1
+        self.Row(i, w)
+        y := v.h - self.Heights.Heights[i]
+      // up from the one that stays, until the view is full
+      while (y > 0) and (i > 0) do
+        i -= 1
+        self.Row(i, w)
+        y -= self.Heights.Heights[i]
+      if (y > 0) and (i = 0) then y := 0
+      // and down from there
+      var first := i
+      var firstY := y
+      while (i < n) and (y < v.h) do
+        self.Row(i, w)
+        y += self.Heights.Heights[i]
+        i += 1
+      if (i = n) and (y < v.h) then // there is room below the last one: down with all
+        var by := v.h - y
+        firstY += by
+        while (firstY > 0) and (first > 0) do
+          first -= 1
+          self.Row(first, w)
+          firstY -= self.Heights.Heights[first]
+        if firstY > 0 then firstY := 0
+      // the first in view
+      while (first < n - 1) and (firstY + self.Heights.Heights[first] <= 0) do
+        firstY += self.Heights.Heights[first]
+        first += 1
+      self.FFirst  := first
+      self.FFirstY := firstY
+      self.ExtentX := w
+      self.ExtentY := self.Heights.Total
+      self.ScrollY := Max(0.0, self.Heights.Top(first) - firstY)
+      self.FLastY  := self.ScrollY
+      if self.FStick then self.AtEnd := self.ScrollY + v.h >= self.ExtentY - 2
+      // places, and those that went out of view are free
+      var live: array of TRowBox
+      y := firstY
+      var last := first
+      while (last < n) and (y < v.h) do
+        var r := self.Row(last, w)
+        r.Place(v.x - self.ScrollX, v.y + y, w, self.Heights.Heights[last])
+        live.Append(r)
+        y += self.Heights.Heights[last]
+        last += 1
+      for var r in self.FLive do
+        if (r.Index < first) or (r.Index >= last) then
+          self.Drop(r)
+          if self.FSpare.Len() < 8 then self.FSpare.Append(r)
+      self.FLive := live
+      self.PlaceBars()
+      self.Repaint()
+
+    @override
+    func Moved()
+      var by := self.ScrollY - self.FLastY
+      if Abs(by) <= self.View.h then
+        self.FFirstY -= by
+      else
+        self.FFirst  := self.Heights.Row(self.ScrollY)
+        self.FFirstY := self.Heights.Top(self.FFirst) - self.ScrollY
+      self.AtEnd := False
+      if self.Stage != nil then self.LayRows()
+
+    // The row at this place in the control, or -1
+    func RowAt(y: Double): Int
+      for var r in self.FLive do
+        if (y >= r.Box.y) and (y < r.Box.y + r.Box.h) then return r.Index
+      return -1
+
+    // The rows that are in view now
+    property InView(): array of TRowBox
+      return self.FLive
+
+    @override
+    func Paint(c: TCanvas)
+      if (self.Count > 0) or (self.FEmpty = '') then return
+      var r := self.Inner
+      var s := Elide(self, self.FEmpty, r.w - 20)
+      c.Text(r.x + (r.w - self.TextSize(s).w) / 2, r.y + Min(40.0, r.h / 3), s, self.Color('muted'), self.Look.Font)
+
+    // -- input ----------------------------------------------------------------------------
+
+    func PickRow(i: Int; add, range: Bool)
+      if i < 0 then return
+      if not self.Multiple then
+        add   := False
+        range := False
+      if range and (self.FFrom >= 0) then
+        if not add then self.Selection.Clear()
+        self.Selection.Change(Min(self.FFrom, i), Max(self.FFrom, i), True)
+      elif add then
+        self.Selection.Change(i, i, not self.Selection.Has(i))
+        self.FFrom := i
+      else
+        if (self.Selection.Count = 1) and self.Selection.Has(i) and (self.Current = i) then return
+        self.Selection.Clear()
+        self.Selection.Change(i, i, True)
+        self.FFrom := i
+      self.Current := i
+      self.ShowStates()
+      self.Picked()
+
+    func Open(i: Int): Bool
+      if (i < 0) or (self.FOpen = nil) then return False
+      self.FOpen(i)
+      return True
+
+    @override
+    func Input(e: TInputEvent)
+      if e.Kind = EEvent.KeyDown then self.KeyInput(e)
+      elif (e.Kind = EEvent.Text) and self.Picks and not (e.Text in [' ']) then self.Seek(e)
+      elif (e.Kind = EEvent.Focus) or (e.Kind = EEvent.Blur) then self.ShowStates()
+      if e.Handled then return
+      if (e.Kind = EEvent.MouseDown) and self.Picks then
+        var i := self.RowAt(e.Pos.y)
+        var add := e.Ctrl or e.Meta
+        if e.Button = EButton.Right then
+          if (i >= 0) and not self.Selection.Has(i) then self.PickRow(i, False, False)
+        elif e.Button = EButton.Left then
+          if i >= 0 then
+            self.PickRow(i, add, e.Shift)
+            if (e.Clicks = 2) and not (add or e.Shift) then e.Handled := self.Open(i)
+          elif self.Multiple and not (add or e.Shift) then
+            self.Select(-1, True)
+        return
+      inherited(e)
+
+    func KeyInput(e: TInputEvent)
+      if (self.Count = 0) or not self.Picks then return
+      var last := self.Count - 1
+      var i := self.Current
+      var page := Max(1, Trunc(self.View.h / Max(1.0, self.Heights.Heights[Max(0, i)])) - 1)
+      e.Handled := True
+      switch e.Key of
+        case 'Up':       i := if(i < 0) last else i - 1
+        case 'Down':     i += 1
+        case 'PageUp':   i -= page
+        case 'PageDown': i += page
+        case 'Home':     i := 0
+        case 'End':      i := last
+        case 'Enter':
+          e.Handled := self.Open(self.Current)
+          return
+        case 'Space':
+          if self.Multiple and (i >= 0) then self.PickRow(i, e.Ctrl or not self.Selection.Has(i), False)
+          else e.Handled := False
+          return
+        case 'a', 'A':
+          e.Handled := self.Multiple and (e.Shortcut = 'Ctrl+A')
+          if e.Handled then self.SelectAll()
+          return
+        else
+          e.Handled := False
+          return
+      if e.Alt then
+        e.Handled := False
+        return
+      i := Max(0, Min(last, i))
+      self.PickRow(i, False, e.Shift)
+      self.ShowRow(i)
+
+    // Typing goes to the row that starts with it
+    func Seek(e: TInputEvent)
+      var now := UITime()
+      if now - self.FTypedAt > 900 then self.FTyped := ''
+      self.FTypedAt := now
+      self.FTyped += Lowercase(e.Text)
+      var n := self.Count
+      var from := Max(0, self.Current)
+      for(var k := if(self.FTyped.Len() > 1) 0 else 1; k <= n; k += 1) do
+        var i := (from + k) % n
+        var s := self.RowText(i)
+        if (s.Len() >= self.FTyped.Len()) and (Lowercase(s[0..self.FTyped.Len()]) = self.FTyped) then
+          self.PickRow(i, False, False)
+          self.ShowRow(i)
+          break
+      e.Handled := True
+
+    @override
+    func MenuPlace(): TPoint
+      var r := self.Live(self.Current)
+      if r = nil then return [20.0, 20.0]
+      return [r.Box.x + 20, r.Box.y + r.Box.h]
+
+    @override
+    func Forget()
+      inherited()
+      self.FPick := nil
+      self.FOpen := nil
+
+  // Rows from an array. A function makes the control for an item
+  TList<T> = class(TRows)
+    private var FMake: lambda(T): TWidget
+    private var FItems, FSeen: array of T
+    private var FText: lambda(T): String
+
+    constructor Create(items: array of T; make: lambda(T): TWidget)
+      inherited('list')
+      self.FMake  := make
+      self.FItems := items
+      self.FSeen  := items[0..items.Len()]
+      self.Heights.Splice(0, 0, items.Len())
+
+    // Another array
+    property Items(): array of T
+      return self.FItems
+
+    property Items(list: array of T)
+      self.Change(lambda()
+        self.FItems := list
+        self.FSeen  := list[0..list.Len()]
+        self.SetCount(list.Len()))
+
+    // Say this after items were added to the array or taken from it. The others
+    // keep their row, and the view and the selection stay
+    func Update()
+      self.Change(lambda()
+        var old := self.FSeen
+        var now := self.FItems
+        var same := 0
+        var most := Min(old.Len(), now.Len())
+        while (same < most) and (old[same] = now[same]) do same += 1
+        var tail := 0
+        while (tail < most - same) and (old[old.High() - tail] = now[now.High() - tail]) do tail += 1
+        self.FSeen := now[0..now.Len()]
+        self.Splice(same, old.Len() - same - tail, now.Len() - same - tail))
+
+    // The one that is selected
+    property Item(): T
+      if self.Selected >= 0 then Result := self.FItems[self.Selected]
+
+    // What typing looks for
+    func TextOf(f: lambda(T): String): TList
+      self.FText := f
+      return self
+
+    @override
+    func RowText(i: Int): String
+      return if(self.FText != nil) self.FText(self.FItems[i]) else ''
+
+    @override
+    func RowFor(i: Int; spare: TWidget): TWidget
+      return self.FMake(self.FItems[i])
+
+    @override
+    func Forget()
+      inherited()
+      self.FMake := nil
+      self.FText := nil
+
+  // A picture or an icon, a text, and something smaller at the right
+  TItem = class(TWidget)
+    var Icon, Text, Detail: String
+    var Image: TImage
+    var Marks: array of Int       // from and to of what is marked in the text: a hit of a search
+    private var FDetail: TWidget
+
+    constructor Create(icon, text: String; detail: String = '')
+      inherited('item')
+      self.Icon   := icon
+      self.Text   := text
+      self.Detail := detail
+      self.Title  := text
+      self.FDetail := new TWidget('item-detail')
+      self.Add(self.FDetail)
+
+    func Set(icon, text, detail: String)
+      self.Icon   := icon
+      self.Text   := text
+      self.Detail := detail
+      self.Title  := text
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      Result := [Ceil(self.TextSize(self.Text).w), self.LineHeight]
+      if (self.Icon != '') or (self.Image != nil) then Result.x += 16 + self.Look.Gap
+      if self.Detail != '' then Result.x += self.Look.Gap + Ceil(self.FDetail.TextSize(self.Detail).w)
+      Result.y := Max(Result.y, 16.0)
+
+    @override
+    func Paint(c: TCanvas)
+      var r := self.Inner
+      var look := self.Shown
+      if (self.Icon != '') or (self.Image != nil) then
+        var y := r.y + (r.h - 16) / 2
+        if self.Image != nil then c.Draw(self.Image, r.x, y, 16, 16)
+        else                      DrawIcon(c, self.Icon, r.x, y, 16, if(self.Has(EState.Selected)) look.Color else Mix(look.Color, look.Back, 0.25))
+        r.x += 16 + look.Gap
+        r.w -= 16 + look.Gap
+      if self.Detail != '' then
+        var small := self.FDetail.Look
+        var w := Ceil(self.FDetail.TextSize(self.Detail).w)
+        if w < r.w then
+          c.Text(r.x + r.w - w, r.y + (r.h - c.TextSize(self.Detail, small.Font).h) / 2, self.Detail, small.Color, small.Font)
+          r.w -= w + look.Gap
+      var y := r.y + Floor((r.h - self.LineHeight) / 2)
+      for(var k := 0; k + 1 < self.Marks.Len(); k += 2) do
+        var x := self.TextSize(self.Text[0..self.Marks[k]]).w
+        c.RoundRect(r.x + x, y, self.TextSize(self.Text[self.Marks[k]..self.Marks[k + 1]]).w, self.LineHeight, 2, self.Color('hit'))
+      self.PaintLine(c, self.Text, r.x, y, r.w)
+
+  // Rows of text, each with an icon if there is one
+  TTextList = class(TRows)
+    private var FItems: array of String
+    private var FIcons, FDetails: TRowText
+
+    constructor Create(items: array of String)
+      inherited('list')
+      self.SetRowHeight(28, False)
+      self.Items := items
+
+    property Items(): array of String
+      return self.FItems
+
+    property Items(list: array of String)
+      self.Change(lambda()
+        self.FItems := list
+        self.SetCount(list.Len()))
+
+    // Asked for each row: the name of an icon
+    func Icons(f: TRowText): TTextList
+      self.FIcons := f
+      self.Rebuild()
+      return self
+
+    func Details(f: TRowText): TTextList
+      self.FDetails := f
+      self.Rebuild()
+      return self
+
+    @override
+    func RowText(i: Int): String
+      return self.FItems[i]
+
+    @override
+    func RowFor(i: Int; spare: TWidget): TWidget
+      var icon   := if(self.FIcons != nil) self.FIcons(i) else ''
+      var detail := if(self.FDetails != nil) self.FDetails(i) else ''
+      if spare != nil then
+        TItem(spare).Set(icon, self.FItems[i], detail)
+        return spare
+      return new TItem(icon, self.FItems[i], detail)
+
+    @override
+    func Forget()
+      inherited()
+      self.FIcons   := nil
+      self.FDetails := nil
+
+// For all kinds of lists. OnPick runs when another row is selected, OnOpen with a
+// double click and Enter. They get the number of the row
+func T.OnPick<T>(f: TIndexProc): T
+  self.SetPick(f)
+  return self
+
+func T.OnOpen<T>(f: TIndexProc): T
+  self.SetOpen(f)
+  return self
+
+// More than one row can be selected, with Ctrl and Shift
+func T.Many<T>(): T
+  self.Multiple := True
+  return self
+
+// All rows are so high. Then a long list knows exactly how long it is
+func T.RowHeight<T>(h: Double): T
+  self.SetRowHeight(h, False)
+  return self
+
+// New rows at the end come into view by themselves, until the user scrolls up
+func T.StickToEnd<T>(): T
+  self.SetStick()
+  return self
+
+// Shown while there are no rows
+func T.WhenEmpty<T>(s: String): T
+  self.SetEmpty(s)
+  return self
+
+func List(items: array of String): TTextList
+func Item(icon, text: String; detail: String = ''): TItem
+
+func Shifted(i, at_, old, new_: Int): Int
+
+implementation
+{$jit max}
+
+func List(items: array of String): TTextList
+  return new TTextList(items)
+
+func Item(icon, text: String; detail: String = ''): TItem
+  return new TItem(icon, text, detail)
+
+// Where row i is after so many at at_ became so many others. -1 if it is gone
+func Shifted(i, at_, old, new_: Int): Int
+  if i < at_ then return i
+  if i < at_ + old then return -1
+  return i + new_ - old

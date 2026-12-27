@@ -1,0 +1,159 @@
+(*
+  A command is something that a program can do. Buttons and menu items that are
+  made from it follow it: run.Enabled := False makes all of them grey.
+
+    var save := Command('Save', 'Ctrl+S', addr(self.DoSave)).Icon('save')
+*)
+unit UICommand
+
+interface
+import 'system/ui/window.xpr' as *
+
+type
+  TCommand = class
+    private var FTitle, FIcon: String
+    private var FOff, FChecked, FChecks: Bool
+    var Keys: String                // 'Ctrl+S'. Ctrl is Cmd on a Mac
+    var Items: array of TCommand    // of a submenu
+    var Tip: String
+    private var FRun: TUIJob
+    private var FItems: TCommandsProc
+
+    constructor Create(title, keys: String; run: TUIJob)
+      self.FTitle := title
+      self.Keys   := keys
+      self.FRun   := run
+
+    func Icon(name: String): TCommand
+      self.FIcon := name
+      return self
+
+    // Starts out grey
+    func Disabled(): TCommand
+      self.FOff := True
+      return self
+
+    // It is on or off. Running it does not change that, the program does
+    func Checkable(checked: Bool = False): TCommand
+      self.FChecks  := True
+      self.FChecked := checked
+      return self
+
+    // The items of a submenu, asked for each time that it opens
+    func Fill(f: TCommandsProc): TCommand
+      self.FItems := f
+      return self
+
+    property Title(): String
+      return self.FTitle
+
+    property Title(s: String)
+      self.FTitle := s
+      CommandsChanged()
+
+    property IconName(): String
+      return self.FIcon
+
+    property IconName(s: String)
+      self.FIcon := s
+      CommandsChanged()
+
+    property Enabled(): Bool
+      return not self.FOff
+
+    property Enabled(yes: Bool)
+      if self.FOff != yes then return
+      self.FOff := not yes
+      CommandsChanged()
+
+    property Checked(): Bool
+      return self.FChecked
+
+    property Checked(yes: Bool)
+      if self.FChecked = yes then return
+      self.FChecks  := True
+      self.FChecked := yes
+      CommandsChanged()
+
+    property IsCheckable(): Bool
+      return self.FChecks
+
+    property IsMenu(): Bool
+      return (self.Items.Len() > 0) or (self.FItems != nil)
+
+    property IsLine(): Bool
+      return (self.FTitle = '-') and (self.FRun = nil)
+
+    func Contents(): array of TCommand
+      if self.FItems != nil then return self.FItems()
+      return self.Items
+
+    func Run()
+      if self.FOff then return
+      if self.FRun != nil then self.FRun()
+
+  TCommandsProc = lambda(): array of TCommand
+
+func Command(title, keys: String; run: TUIJob): TCommand
+func Command(title: String; run: TUIJob): TCommand
+func SubMenu(title: String; items: array of TCommand): TCommand
+// A line between the items of a menu
+func Separator(): TCommand
+
+// The command with these keys that can run now, also one in a submenu, or nil
+func FindShortcut(list: array of TCommand; keys: String): TCommand
+
+// (inside) counts the changes of all commands
+func CommandNumber(): Int
+func CommandsChanged()
+
+// As the user of this system knows the keys: ⌘S on a Mac
+func ShowKeys(keys: String): String
+
+implementation
+
+func Command(title, keys: String; run: TUIJob): TCommand
+  return new TCommand(title, keys, run)
+
+func Command(title: String; run: TUIJob): TCommand
+  return new TCommand(title, '', run)
+
+func SubMenu(title: String; items: array of TCommand): TCommand
+  Result := new TCommand(title, '', nil)
+  Result.Items := items
+
+func Separator(): TCommand
+  return new TCommand('-', '', nil)
+
+func FindShortcut(list: array of TCommand; keys: String): TCommand
+  for var c in list do
+    if (c.Keys != '') and (c.Keys = keys) and c.Enabled then return c
+    if c.Items.Len() > 0 then
+      Result := FindShortcut(c.Items, keys)
+      if Result != nil then return
+  return nil
+
+var _commands: Int
+
+func CommandNumber(): Int
+  ref _commands
+  return _commands
+
+func CommandsChanged()
+  ref _commands
+  _commands += 1
+  WakeWindows()
+
+func ShowKeys(keys: String): String
+  {$ifdef DARWIN}
+  var parts := ['Ctrl+', 'Alt+', 'Shift+', 'Meta+']
+  var signs := ['⌘', '⌥', '⇧', '⌘']
+  Result := ''
+  for(var i := 0; i < 4; i += 1) do
+    if (keys.Len() > parts[i].Len()) and (keys[0..parts[i].Len()] = parts[i]) then
+      Result += signs[i]
+      keys := keys[parts[i].Len()..keys.Len()]
+  Result += keys
+  {$else}
+  return keys
+  {$endif}

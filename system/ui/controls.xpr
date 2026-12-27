@@ -11,6 +11,7 @@ unit UIControls
 
 interface
 import 'system/ui/layout.xpr' as *
+import 'system/ui/icons.xpr' as *
 {$jit max}
 
 type
@@ -66,13 +67,52 @@ type
         self.PaintLine(c, lines[i], r.x, r.y + i * self.LineHeight, r.w)
 
   TButton = class(TWidget)
-    private var FCaption: String
+    private var FCaption, FIcon: String
 
     @override
     constructor Create(caption: String)
       inherited('button')
       self.Focusable := True
       self.Caption   := caption
+
+    // One that does what the command does, with its title, icon and tooltip
+    constructor Create(cmd: TCommand)
+      inherited('button')
+      self.Focusable := True
+      self.Command   := cmd
+      self.CommandChanged()
+
+    @override
+    func CommandChanged()
+      if self.Command = nil then return
+      self.Caption := self.Command.Title
+      self.FIcon   := self.Command.IconName
+      self.Enabled := self.Command.Enabled
+      self.SetState(EState.Checked, self.Command.Checked)
+
+    // Only the icon is seen. The caption is said by the tooltip
+    func Small(): TButton
+      self.SetStyle('icon', True)
+      return self
+
+    func Icon(name: String): TButton
+      self.Change(lambda()
+        self.FIcon := name
+        self.Relayout())
+      return self
+
+    @override
+    func TipAt(x, y: Double): String
+      if (self.Tip != '') or (self.Command = nil) then return self.Tip
+      if self.Command.Tip != '' then return self.Command.Tip
+      if self.Command.Keys != '' then return self.FCaption + ' (' + ShowKeys(self.Command.Keys) + ')'
+      return if(self.HasStyle('icon')) self.FCaption else ''
+
+    @override
+    func Input(e: TInputEvent)
+      if (e.Kind = EEvent.Click) and (self.Command != nil) and not self.Clickable then
+        e.Handled := True
+        self.Command.Run()
 
     property Caption(): String
       var s: String
@@ -88,11 +128,22 @@ type
 
     @override
     func Measure(maxWidth: Double): TPoint
-      return [Ceil(self.TextSize(self.FCaption).w), self.LineHeight]
+      if self.HasStyle('icon') or (self.FCaption = '') then return [16.0, Max(16.0, self.LineHeight)]
+      return [Ceil(self.TextSize(self.FCaption).w) + (if(self.FIcon != '') 22 else 0), self.LineHeight]
 
     @override
     func Paint(c: TCanvas)
       var r := self.Inner
+      if self.FIcon != '' then
+        if self.HasStyle('icon') or (self.FCaption = '') then
+          DrawIcon(c, self.FIcon, r.x + (r.w - 16) / 2, r.y + (r.h - 16) / 2, 16, self.Shown.Color)
+          return
+        // the two together are in the middle
+        var free := Max(0.0, r.w - 22 - Ceil(self.TextSize(self.FCaption).w))
+        if self.Look.Align != EAlign.Start then r.x += Floor(free / 2)
+        DrawIcon(c, self.FIcon, r.x, r.y + (r.h - 16) / 2, 16, self.Shown.Color)
+        r.x += 22
+        r.w -= 22 + free
       self.PaintLine(c, self.FCaption, r.x, r.y + Floor((r.h - self.LineHeight) / 2), r.w)
 
   // A box to tick, with a text next to it
@@ -278,6 +329,9 @@ type
 
 func Text(s: String): TText
 func Button(caption: String): TButton
+func Button(cmd: TCommand): TButton
+// With an icon and no text. The tip says what it does
+func IconButton(icon: String; tip: String = ''): TButton
 func Check(text: String; checked: Bool = False): TCheck
 func Slider(least, most, value: Double): TSlider
 // A card with a title, and its controls in a column
@@ -295,6 +349,11 @@ func Text(s: String): TText
   return new TText(s)
 func Button(caption: String): TButton
   return new TButton(caption)
+func Button(cmd: TCommand): TButton
+  return new TButton(cmd)
+func IconButton(icon: String; tip: String = ''): TButton
+  Result := new TButton(tip).Icon(icon).Small()
+  Result.Tip := tip
 func Check(text: String; checked: Bool = False): TCheck
   return new TCheck(text, checked)
 func Slider(least, most, value: Double): TSlider

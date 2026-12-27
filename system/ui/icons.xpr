@@ -1,0 +1,352 @@
+(*
+  Icons are drawn with lines, so they are sharp in any size and have the colour
+  of the text next to them.
+
+    Icon('save')
+    AddIcon('kite', 'M12 2 L20 10 L12 22 L4 10 Z')
+
+  The outline is that of a path in an SVG file, in a square of 24 by 24. Those of
+  most icon sets on the web can be used as they are.
+*)
+unit UIIcons
+
+interface
+import 'system/ui/widget.xpr' as *
+{$jit max}
+
+type
+  TIcon = class(TWidget)
+    private var FName: String
+
+    @override
+    constructor Create(name: String)
+      inherited('icon')
+      self.FName := name
+
+    property Name(): String
+      return self.FName
+
+    property Name(s: String)
+      self.Change(lambda()
+        self.FName := s
+        self.Repaint())
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      return [16.0, 16.0]
+
+    @override
+    func Paint(c: TCanvas)
+      var r := self.Inner
+      var size := Min(r.w, r.h)
+      DrawIcon(c, self.FName, r.x + (r.w - size) / 2, r.y + (r.h - size) / 2, size, self.Shown.Color)
+
+func Icon(name: String): TIcon
+// Another one, or your own instead of one that is here. With solid it is filled
+func AddIcon(name, path: String; solid: Bool = False)
+func HasIcon(name: String): Bool
+func IconNames(): array of String
+func DrawIcon(c: TCanvas; name: String; x, y, size: Double; color: TColor)
+
+// Reads the outline of an SVG path: M L H V C S Q T A Z, also in small letters
+func SvgPath(s: String): TPath
+
+implementation
+{$jit max}
+
+type
+  TDrawnIcon = class
+    var Path: TPath
+    var Solid: Bool
+
+  TIconTable = specialize TDictionary<String, TDrawnIcon>
+
+  TPathReader = class
+    var s: String
+    var at_: Int
+    var path: TPath
+    var x, y: Double
+
+    func Skip()
+      while (self.at_ < self.s.Len()) and ((Ord(self.s[self.at_]) <= 32) or (self.s[self.at_] in [','])) do self.at_ += 1
+
+    func AtNumber(): Bool
+      self.Skip()
+      return (self.at_ < self.s.Len()) and ((self.s[self.at_] in ['0'..'9']) or (self.s[self.at_] in ['-', '+', '.']))
+
+    func Number(): Double
+      self.Skip()
+      var start := self.at_
+      var dot, exp := False
+      while self.at_ < self.s.Len() do
+        var c := self.s[self.at_]
+        if c in ['0'..'9'] then pass
+        elif (c in ['-', '+']) and ((self.at_ = start) or (self.s[self.at_ - 1] in ['e', 'E'])) then pass
+        elif (c in ['.']) and not (dot or exp) then dot := True
+        elif (c in ['e', 'E']) and not exp then exp := True
+        else break
+        self.at_ += 1
+      if self.at_ = start then raise new Exception('There is no number at ' + start.ToStr() + ' of the path ' + self.s)
+      return StrToFloat(self.s[start..self.at_], 0)
+
+    // the two of an arc that are 0 or 1 can stand without a space
+    func Flag(): Bool
+      self.Skip()
+      self.at_ += 1
+      return (self.at_ <= self.s.Len()) and (self.s[self.at_ - 1] in ['1'])
+
+    func Curve(x1, y1, x2, y2, x, y: Double)
+      self.path.CurveTo(x1, y1, x2, y2, x, y)
+      self.x := x
+      self.y := y
+
+    func Arc(rx, ry, turn: Double; large, sweep: Bool; x, y: Double)
+      if (rx = 0) or (ry = 0) then
+        self.path.LineTo(x, y)
+        self.x := x
+        self.y := y
+        return
+      rx := Abs(rx)
+      ry := Abs(ry)
+      var a := turn * 3.14159265358979 / 180
+      var ca := Cos(a)
+      var sa := Sin(a)
+      var dx := (self.x - x) / 2
+      var dy := (self.y - y) / 2
+      var px := ca * dx + sa * dy
+      var py := ca * dy - sa * dx
+      var grow := (px * px) / (rx * rx) + (py * py) / (ry * ry)
+      if grow > 1 then
+        rx *= Sqrt(grow)
+        ry *= Sqrt(grow)
+      var under := rx * rx * py * py + ry * ry * px * px
+      var k := if(under = 0) 0.0 else Sqrt(Max(0.0, (rx * rx * ry * ry - under) / under))
+      if large = sweep then k := -k
+      var mx := k * rx * py / ry
+      var my := -k * ry * px / rx
+      var cx := ca * mx - sa * my + (self.x + x) / 2
+      var cy := sa * mx + ca * my + (self.y + y) / 2
+      var from := ArcTan2((py - my) / ry, (px - mx) / rx)
+      var till := ArcTan2((-py - my) / ry, (-px - mx) / rx)
+      var span := till - from
+      if sweep and (span < 0) then span += 2 * 3.14159265358979
+      if (not sweep) and (span > 0) then span -= 2 * 3.14159265358979
+      var n := Max(1, Ceil(Abs(span) / 1.5708 - 0.001))
+      var step := span / n
+      var h := 4.0 / 3 * Tan(step / 4)
+      for(var i := 0; i < n; i += 1) do
+        var c1 := Cos(from + i * step)
+        var s1 := Sin(from + i * step)
+        var c2 := Cos(from + (i + 1) * step)
+        var s2 := Sin(from + (i + 1) * step)
+        var ax := rx * (c1 - h * s1)
+        var ay := ry * (s1 + h * c1)
+        var bx := rx * (c2 + h * s2)
+        var by := ry * (s2 - h * c2)
+        var ex := rx * c2
+        var ey := ry * s2
+        self.Curve(cx + ca * ax - sa * ay, cy + sa * ax + ca * ay, cx + ca * bx - sa * by, cy + sa * bx + ca * by,
+                   cx + ca * ex - sa * ey, cy + sa * ex + ca * ey)
+      self.x := x
+      self.y := y
+
+    func Read(text: String): TPath
+      self.s := text
+      self.path := new TPath()
+      var what := Chr(0)
+      var lastX, lastY, startX, startY: Double
+      var before := Chr(0)
+      while True do
+        self.Skip()
+        if self.at_ >= self.s.Len() then break
+        if not self.AtNumber() then
+          what := self.s[self.at_]
+          self.at_ += 1
+        var small := Ord(what) >= 97
+        var ox := if(small) self.x else 0.0
+        var oy := if(small) self.y else 0.0
+        var c := Chr(if(small) Ord(what) - 32 else Ord(what))
+        switch c of
+          case 'M':
+            self.x := ox + self.Number()
+            self.y := oy + self.Number()
+            startX := self.x
+            startY := self.y
+            self.path.MoveTo(self.x, self.y)
+            what := if(small) 'l'[0] else 'L'[0]
+          case 'L', 'H', 'V':
+            if not (c in ['V']) then self.x := ox + self.Number()
+            if not (c in ['H']) then self.y := oy + self.Number()
+            self.path.LineTo(self.x, self.y)
+          case 'C', 'S', 'Q', 'T':
+            var x1 := self.x
+            var y1 := self.y
+            var smooth := c in ['S', 'T']
+            var cubic  := c in ['C', 'S']
+            if smooth then
+              if (cubic and (before in ['C', 'S'])) or ((not cubic) and (before in ['Q', 'T'])) then
+                x1 := 2 * self.x - lastX
+                y1 := 2 * self.y - lastY
+            else
+              x1 := ox + self.Number()
+              y1 := oy + self.Number()
+            lastX := x1
+            lastY := y1
+            if cubic then
+              lastX := ox + self.Number()
+              lastY := oy + self.Number()
+            var x := ox + self.Number()
+            var y := oy + self.Number()
+            if cubic then
+              self.Curve(x1, y1, lastX, lastY, x, y)
+            else
+              self.Curve(self.x + (x1 - self.x) * 2 / 3, self.y + (y1 - self.y) * 2 / 3, x + (x1 - x) * 2 / 3, y + (y1 - y) * 2 / 3, x, y)
+          case 'A':
+            var rx := self.Number()
+            var ry := self.Number()
+            var turn := self.Number()
+            var large := self.Flag()
+            var sweep := self.Flag()
+            var x := ox + self.Number()
+            var y := oy + self.Number()
+            self.Arc(rx, ry, turn, large, sweep, x, y)
+          case 'Z':
+            self.path.Close()
+            self.x := startX
+            self.y := startY
+            if self.AtNumber() then raise new Exception('A number after Z in the path ' + self.s)
+          else
+            raise new Exception('A path can not have `' + what + '`: ' + self.s)
+        before := c
+      return self.path
+
+var _icons: TIconTable
+var _names: array of String
+
+func SvgPath(s: String): TPath
+  return new TPathReader().Read(s)
+
+func AddIcon(name, path: String; solid: Bool = False)
+  ref _icons, _names
+  if _icons = nil then Defaults()
+  var icon := new TDrawnIcon()
+  icon.Path  := SvgPath(path)
+  icon.Solid := solid
+  if not _icons.ContainsKey(name) then _names.Append(name)
+  _icons[name] := icon
+
+func HasIcon(name: String): Bool
+  ref _icons
+  if _icons = nil then Defaults()
+  return _icons.ContainsKey(name)
+
+func IconNames(): array of String
+  ref _icons, _names
+  if _icons = nil then Defaults()
+  return _names[0.._names.Len()]
+
+func Icon(name: String): TIcon
+  return new TIcon(name)
+
+func DrawIcon(c: TCanvas; name: String; x, y, size: Double; color: TColor)
+  ref _icons
+  if not HasIcon(name) then return
+  var icon := _icons[name]
+  c.Save()
+  c.Translate(x, y)
+  c.Scale(size / 24)
+  // thin lines in a large icon, and still clear ones in a small one
+  var width := Max(1.25 * 24 / size, 1.6)
+  if icon.Solid then c.Path(icon.Path, color)
+  else               c.Path(icon.Path, NO_COLOR, color, width)
+  c.Restore()
+
+func Defaults()
+  ref _icons
+  _icons := new TIconTable()
+  AddIcon('play',      'M7 4 L20 12 L7 20 Z', True)
+  AddIcon('pause',     'M6 4 H10 V20 H6 Z M14 4 H18 V20 H14 Z', True)
+  AddIcon('stop',      'M7 5 H17 A2 2 0 0 1 19 7 V17 A2 2 0 0 1 17 19 H7 A2 2 0 0 1 5 17 V7 A2 2 0 0 1 7 5 Z', True)
+  AddIcon('file',      'M13 3 H7 A2 2 0 0 0 5 5 V19 A2 2 0 0 0 7 21 H17 A2 2 0 0 0 19 19 V9 Z M13 3 V9 H19')
+  AddIcon('new',       'M13 3 H7 A2 2 0 0 0 5 5 V19 A2 2 0 0 0 7 21 H17 A2 2 0 0 0 19 19 V9 Z M13 3 V9 H19 M12 12 V18 M9 15 H15')
+  AddIcon('code',      'M8 7 L3 12 L8 17 M16 7 L21 12 L16 17')
+  AddIcon('folder',    'M3 6 A2 2 0 0 1 5 4 H9 L11.5 7 H19 A2 2 0 0 1 21 9 V18 A2 2 0 0 1 19 20 H5 A2 2 0 0 1 3 18 Z')
+  AddIcon('open',      'M3 18 V6 A2 2 0 0 1 5 4 H9 L11.5 7 H17 A2 2 0 0 1 19 9 V11 M3 18 A2 2 0 0 0 5 20 H17 L21 11 H7.5 L4 19.6')
+  AddIcon('save',      'M5 3 H16 L21 8 V19 A2 2 0 0 1 19 21 H5 A2 2 0 0 1 3 19 V5 A2 2 0 0 1 5 3 Z M7 3 V8 H15 V3 M7 21 V14 H17 V21')
+  AddIcon('trash',     'M4 7 H20 M9 7 V4 H15 V7 M6 7 L7 20 H17 L18 7 M10 11 V16 M14 11 V16')
+  AddIcon('edit',      'M4 20 H8 L20 8 L16 4 L4 16 Z M13.5 6.5 L17.5 10.5')
+  AddIcon('copy',      'M10 8 H18 A2 2 0 0 1 20 10 V19 A2 2 0 0 1 18 21 H10 A2 2 0 0 1 8 19 V10 A2 2 0 0 1 10 8 Z M16 8 V5 A2 2 0 0 0 14 3 H6 A2 2 0 0 0 4 5 V14 A2 2 0 0 0 6 16 H8')
+  AddIcon('cut',       'M6 3 A3 3 0 1 0 6 9 A3 3 0 1 0 6 3 Z M6 15 A3 3 0 1 0 6 21 A3 3 0 1 0 6 15 Z M20 4 L8.1 15.9 M14.5 14.5 L20 20 M8.1 8.1 L12 12')
+  AddIcon('paste',     'M9 3 H15 V6 H9 Z M15 4.5 H17 A2 2 0 0 1 19 6.5 V19 A2 2 0 0 1 17 21 H7 A2 2 0 0 1 5 19 V6.5 A2 2 0 0 1 7 4.5 H9')
+  AddIcon('undo',      'M8 5 L3 10 L8 15 M3 10 H14.5 A5 5 0 0 1 14.5 20 H11')
+  AddIcon('redo',      'M16 5 L21 10 L16 15 M21 10 H9.5 A5 5 0 0 0 9.5 20 H13')
+  AddIcon('refresh',   'M20 12 A8 8 0 1 1 17.5 6.2 L20 8.5 M20 4 V8.5 H15.5')
+  AddIcon('search',    'M10.5 4 A6.5 6.5 0 1 0 10.5 17 A6.5 6.5 0 1 0 10.5 4 Z M15.3 15.3 L20.5 20.5')
+  AddIcon('settings',  'M4 7 H13 M19 7 H20 M16 4.5 A2.5 2.5 0 1 0 16 9.5 A2.5 2.5 0 1 0 16 4.5 Z M4 17 H5 M11 17 H20 M8 14.5 A2.5 2.5 0 1 0 8 19.5 A2.5 2.5 0 1 0 8 14.5 Z')
+  AddIcon('plus',      'M12 5 V19 M5 12 H19')
+  AddIcon('minus',     'M5 12 H19')
+  AddIcon('close',     'M6 6 L18 18 M18 6 L6 18')
+  AddIcon('check',     'M5 12.5 L10 17.5 L19 7')
+  AddIcon('left',      'M15 5 L8 12 L15 19')
+  AddIcon('right',     'M9 5 L16 12 L9 19')
+  AddIcon('up',        'M5 15 L12 8 L19 15')
+  AddIcon('down',      'M5 9 L12 16 L19 9')
+  AddIcon('arrow-left',  'M20 12 H4 M11 5 L4 12 L11 19')
+  AddIcon('arrow-right', 'M4 12 H20 M13 5 L20 12 L13 19')
+  AddIcon('arrow-up',    'M12 20 V4 M5 11 L12 4 L19 11')
+  AddIcon('arrow-down',  'M12 4 V20 M5 13 L12 20 L19 13')
+  AddIcon('menu',      'M4 6 H20 M4 12 H20 M4 18 H20')
+  AddIcon('more',      'M12 4 A1.4 1.4 0 1 0 12 6.8 A1.4 1.4 0 1 0 12 4 Z M12 10.6 A1.4 1.4 0 1 0 12 13.4 A1.4 1.4 0 1 0 12 10.6 Z M12 17.2 A1.4 1.4 0 1 0 12 20 A1.4 1.4 0 1 0 12 17.2 Z', True)
+  AddIcon('home',      'M4 11 L12 4 L20 11 V20 H14.5 V14 H9.5 V20 H4 Z')
+  AddIcon('eye',       'M2.5 12 C5 7 8.5 5 12 5 C15.5 5 19 7 21.5 12 C19 17 15.5 19 12 19 C8.5 19 5 17 2.5 12 Z M12 9 A3 3 0 1 0 12 15 A3 3 0 1 0 12 9 Z')
+  AddIcon('hidden',    'M2.5 12 C5 7 8.5 5 12 5 C15.5 5 19 7 21.5 12 C19 17 15.5 19 12 19 C8.5 19 5 17 2.5 12 Z M4 20 L20 4')
+  AddIcon('lock',      'M6 11 H18 A1.5 1.5 0 0 1 19.5 12.5 V19.5 A1.5 1.5 0 0 1 18 21 H6 A1.5 1.5 0 0 1 4.5 19.5 V12.5 A1.5 1.5 0 0 1 6 11 Z M8 11 V7.5 A4 4 0 0 1 16 7.5 V11')
+  AddIcon('user',      'M12 4 A4 4 0 1 0 12 12 A4 4 0 1 0 12 4 Z M4.5 21 C5 16.5 8 15 12 15 C16 15 19 16.5 19.5 21')
+  AddIcon('users',     'M9 4.5 A3.7 3.7 0 1 0 9 12 A3.7 3.7 0 1 0 9 4.5 Z M2.5 20 C3 16 5.5 14.7 9 14.7 C12.5 14.7 15 16 15.5 20 M15.5 5 A3.7 3.7 0 0 1 15.5 11.6 M17.5 15 C20 15.6 21.2 17.2 21.5 20')
+  AddIcon('image',     'M5 4 H19 A2 2 0 0 1 21 6 V18 A2 2 0 0 1 19 20 H5 A2 2 0 0 1 3 18 V6 A2 2 0 0 1 5 4 Z M8.5 7.5 A1.7 1.7 0 1 0 8.5 10.9 A1.7 1.7 0 1 0 8.5 7.5 Z M3.5 17.5 L9 13 L12 15.5 L16 11 L21 16')
+  AddIcon('brush',     'M20.5 3.5 C16 5 11.5 9 9.5 12.5 L12 15 C15.5 13 19 8.5 20.5 3.5 Z M9 13.5 C6 13.5 5.5 16 5.5 17.5 C5.5 19 4.5 20 3 20.5 C6 21.5 11 21 11 16 Z')
+  AddIcon('eraser',    'M8.5 20 L3.5 15 A1.5 1.5 0 0 1 3.5 13 L13 3.5 A1.5 1.5 0 0 1 15 3.5 L20.5 9 A1.5 1.5 0 0 1 20.5 11 L11.5 20 Z M8 8.5 L15.5 16 M11.5 20 H20')
+  AddIcon('fill',      'M11 3 L20 12 L12.5 19.5 A2 2 0 0 1 9.7 19.5 L4 13.8 A2 2 0 0 1 4 11 L11.5 3.5 M4 12.5 H19.5 M21 15 C22.5 17.5 22.5 19.5 21 19.5 C19.5 19.5 19.5 17.5 21 15 Z')
+  AddIcon('pipette',   'M13 6.5 L17.5 11 M15 8.5 L5 18.5 L4 20 L5.5 19 L15.5 9 M15 5 L17 3.5 A2.3 2.3 0 0 1 20.5 7 L19 9')
+  AddIcon('zoom-in',   'M10.5 4 A6.5 6.5 0 1 0 10.5 17 A6.5 6.5 0 1 0 10.5 4 Z M15.3 15.3 L20.5 20.5 M10.5 7.8 V13.2 M7.8 10.5 H13.2')
+  AddIcon('zoom-out',  'M10.5 4 A6.5 6.5 0 1 0 10.5 17 A6.5 6.5 0 1 0 10.5 4 Z M15.3 15.3 L20.5 20.5 M7.8 10.5 H13.2')
+  AddIcon('move',      'M12 3 V21 M3 12 H21 M9 6 L12 3 L15 6 M9 18 L12 21 L15 18 M6 9 L3 12 L6 15 M18 9 L21 12 L18 15')
+  AddIcon('select',    'M5 3 L19 11 L12.5 12.5 L9.5 19 Z')
+  AddIcon('rect',      'M4 5 H20 V19 H4 Z')
+  AddIcon('circle',    'M12 4 A8 8 0 1 0 12 20 A8 8 0 1 0 12 4 Z')
+  AddIcon('line',      'M5 19 L19 5')
+  AddIcon('text',      'M5 7 V4.5 H19 V7 M12 4.5 V19.5 M9 19.5 H15')
+  AddIcon('info',      'M12 3 A9 9 0 1 0 12 21 A9 9 0 1 0 12 3 Z M12 11 V16.5 M12 6.6 V8.4')
+  AddIcon('question',  'M12 3 A9 9 0 1 0 12 21 A9 9 0 1 0 12 3 Z M9.3 9.3 A2.8 2.8 0 1 1 13.4 11.8 C12.4 12.4 12 12.9 12 14 M12 16 V17.8')
+  AddIcon('warning',   'M12 4 L21.5 20 H2.5 Z M12 10 V14.5 M12 16 V17.8')
+  AddIcon('error',     'M12 3 A9 9 0 1 0 12 21 A9 9 0 1 0 12 3 Z M9 9 L15 15 M15 9 L9 15')
+  AddIcon('done',      'M12 3 A9 9 0 1 0 12 21 A9 9 0 1 0 12 3 Z M8 12.3 L11 15.3 L16.2 9')
+  AddIcon('terminal',  'M4 5 H20 A1.5 1.5 0 0 1 21.5 6.5 V17.5 A1.5 1.5 0 0 1 20 19 H4 A1.5 1.5 0 0 1 2.5 17.5 V6.5 A1.5 1.5 0 0 1 4 5 Z M6.5 9 L9.5 12 L6.5 15 M12 15 H16.5')
+  AddIcon('bug',       'M12 7 C15.5 7 17 9.5 17 13.5 C17 17.5 15 20 12 20 C9 20 7 17.5 7 13.5 C7 9.5 8.5 7 12 7 Z M9 7.5 C9 5 10 4 12 4 C14 4 15 5 15 7.5 M12 11 V20 M7 13.5 H3 M17 13.5 H21 M7.5 10 L4 7.5 M16.5 10 L20 7.5 M7.8 17 L4.5 19.5 M16.2 17 L19.5 19.5')
+  AddIcon('send',      'M3.5 4 L21 12 L3.5 20 L6 12 Z M6 12 H13')
+  AddIcon('smile',     'M12 3 A9 9 0 1 0 12 21 A9 9 0 1 0 12 3 Z M8 14 C9.5 17 14.5 17 16 14 M9 8.6 V10.4 M15 8.6 V10.4')
+  AddIcon('attach',    'M20 11.5 L12 19.5 A5 5 0 0 1 5 12.5 L13 4.5 A3.3 3.3 0 0 1 17.7 9.2 L10 17 A1.7 1.7 0 0 1 7.5 14.6 L14.5 7.6')
+  AddIcon('hash',      'M5 9 H20 M4 15 H19 M10 3.5 L8 20.5 M16 3.5 L14 20.5')
+  AddIcon('bell',      'M6 10 A6 6 0 0 1 18 10 C18 15 20 16.5 20 17.5 H4 C4 16.5 6 15 6 10 Z M10 20.5 H14')
+  AddIcon('star',      'M12 3.5 L14.6 9 L20.6 9.7 L16.2 13.8 L17.4 19.8 L12 16.8 L6.6 19.8 L7.8 13.8 L3.4 9.7 L9.4 9 Z')
+  AddIcon('heart',     'M12 20 C5 15 3 12 3 8.8 C3 4 9.5 2.5 12 7.5 C14.5 2.5 21 4 21 8.8 C21 12 19 15 12 20 Z')
+  AddIcon('download',  'M12 4 V15 M7 10.5 L12 15.5 L17 10.5 M4 19.5 H20')
+  AddIcon('upload',    'M12 15.5 V4 M7 8.5 L12 3.5 L17 8.5 M4 19.5 H20')
+  AddIcon('link',      'M10 14 A4 4 0 0 0 15.7 14 L19 10.7 A4 4 0 0 0 13.3 5 L12 6.3 M14 10 A4 4 0 0 0 8.3 10 L5 13.3 A4 4 0 0 0 10.7 19 L12 17.7')
+  AddIcon('clock',     'M12 3 A9 9 0 1 0 12 21 A9 9 0 1 0 12 3 Z M12 7 V12.3 L15.5 14.5')
+  AddIcon('calendar',  'M5 5 H19 A1.5 1.5 0 0 1 20.5 6.5 V19 A1.5 1.5 0 0 1 19 20.5 H5 A1.5 1.5 0 0 1 3.5 19 V6.5 A1.5 1.5 0 0 1 5 5 Z M3.5 10 H20.5 M8 3 V6.5 M16 3 V6.5')
+  AddIcon('grid',      'M4 4 H10 V10 H4 Z M14 4 H20 V10 H14 Z M4 14 H10 V20 H4 Z M14 14 H20 V20 H14 Z')
+  AddIcon('list',      'M9 6 H20 M9 12 H20 M9 18 H20 M3.6 6 H5.4 M3.6 12 H5.4 M3.6 18 H5.4')
+  AddIcon('layers',    'M12 3.5 L21 8.5 L12 13.5 L3 8.5 Z M3.5 12.5 L12 17.2 L20.5 12.5 M3.5 16.3 L12 21 L20.5 16.3')
+  AddIcon('split',     'M4 5 H20 V19 H4 Z M12 5 V19')
+  AddIcon('table',     'M4 5 H20 V19 H4 Z M4 10 H20 M4 14.5 H20 M10 5 V19')
+  AddIcon('chart',     'M4 4 V20 H20 M8 16 V12 M12 16 V8 M16 16 V10')
+  AddIcon('pin',       'M9 4 H15 L14.5 10 L17.5 13 V14.5 H6.5 V13 L9.5 10 Z M12 14.5 V21')
+  AddIcon('window-min',     'M5 12 H19')
+  AddIcon('window-max',     'M5 5 H19 V19 H5 Z')
+  AddIcon('window-restore', 'M5 9 H15 V19 H5 Z M9 9 V5 H19 V15 H15')
+  AddIcon('window-close',   'M5 5 L19 19 M19 5 L5 19')
+  AddIcon('sun',       'M12 8 A4 4 0 1 0 12 16 A4 4 0 1 0 12 8 Z M12 2.5 V4.5 M12 19.5 V21.5 M2.5 12 H4.5 M19.5 12 H21.5 M5.3 5.3 L6.7 6.7 M17.3 17.3 L18.7 18.7 M18.7 5.3 L17.3 6.7 M6.7 17.3 L5.3 18.7')
+  AddIcon('moon',      'M20 14 A8.5 8.5 0 1 1 10 4 A6.8 6.8 0 0 0 20 14 Z')
+  AddIcon('mic',       'M12 3 A3 3 0 0 1 15 6 V11 A3 3 0 0 1 9 11 V6 A3 3 0 0 1 12 3 Z M5.5 11 A6.5 6.5 0 0 0 18.5 11 M12 17.5 V21')
+  AddIcon('volume',    'M4 9.5 H8 L13 5 V19 L8 14.5 H4 Z M16.5 9 A4.5 4.5 0 0 1 16.5 15 M19 6 A8.5 8.5 0 0 1 19 18')
