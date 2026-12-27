@@ -76,7 +76,7 @@ uses
 
 const
   // Raise this when the format, or what the compiler puts in it, changes
-  UNIT_FILE_VERSION = 20;
+  UNIT_FILE_VERSION = 21;
   UNIT_FILE_MAGIC   = 'XPRUNIT';
   EXPORT_FILE_MAGIC = 'XPREXPORT';
   UNIT_FILE_EXT     = '.xpu';
@@ -532,7 +532,8 @@ begin
   Flags := Ord(S.RangeChecks) or (Ord(S.CanInline) shl 1) or (Ord(S.InlineMarked) shl 2) or
            (Ord(S.Assertions) shl 3) or (Ord(S.NoHints) shl 4) or (Ord(S.NoWarnings) shl 5) or
            (Ord(S.OneBasedStrings) shl 6) or (Ord(S.PascalInts) shl 7) or
-           (Ord(S.NoCallbacks) shl 8) or (Ord(S.UnscopedEnums) shl 9);
+           (Ord(S.NoCallbacks) shl 8) or (Ord(S.UnscopedEnums) shl 9) or
+           (Ord(S.LapeMode) shl 10);
   W.Put(Flags);
   W.Put(S.JIT);
   W.Put(S.Optimizations);
@@ -555,6 +556,7 @@ begin
   Result.PascalInts      := (Flags and 128) <> 0;
   Result.NoCallbacks     := (Flags and 256) <> 0;
   Result.UnscopedEnums   := (Flags and 512) <> 0;
+  Result.LapeMode        := (Flags and 1024) <> 0;
   Result.JIT           := Int8(R.Get());
   Result.Optimizations := Int32(R.Get());
   Result.LoopDepth     := Int32(R.Get());
@@ -1145,7 +1147,7 @@ end;
 procedure TUnitWriter.PutGenericSettings(var W: TByteWriter; const S: TCompilerSettings);
 begin
   W.PutByte(Ord(S.RangeChecks) or (Ord(S.Assertions) shl 1) or (Ord(S.OneBasedStrings) shl 2) or
-            (Ord(S.PascalInts) shl 3) or (Ord(S.NoCallbacks) shl 4));
+            (Ord(S.PascalInts) shl 3) or (Ord(S.NoCallbacks) shl 4) or (Ord(S.LapeMode) shl 5));
   PutSettings(GenericSettings, S);
 end;
 
@@ -1526,6 +1528,7 @@ begin
   W.PutStr(Import.Path);
   W.PutStr(Import.Alias);
   W.PutBool(Import.UsesUnit);
+  W.PutBool(Import.IsSystem);
   W.PutStr(Import.NS);
   PutSettings(W, Import.Settings);
   W.PutStr(Import.Key);
@@ -1538,6 +1541,7 @@ begin
   Result.Path         := R.GetStr();
   Result.Alias        := R.GetStr();
   Result.UsesUnit     := R.GetBool();
+  Result.IsSystem     := R.GetBool();
   Result.NS           := R.GetStr();
   Result.Settings     := GetSettings(R);
   Result.Key          := R.GetStr();
@@ -2080,6 +2084,7 @@ var
   List: TByteReader;
   Key, Spelling: string;
   Generated: Boolean;
+  T: XType;
 begin
   n := TypeNames.GetCount();
   List.Start(TypeNames.GetPart());
@@ -2088,10 +2093,13 @@ begin
     Key       := List.GetStr();
     Spelling  := List.GetStr();
     Generated := List.GetBool();
+    T         := GetType(List);
     if Generated then
-      ctx.SetGlobalType(Key, GetType(List), 0)
+      ctx.SetGlobalType(Key, T, 0)
     else
-      ctx.SetGlobalType(Key, GetType(List), UnitID);
+      ctx.SetGlobalType(Key, T, UnitID);
+    if ctx.SystemDecl and not Generated then
+      ctx.SystemTypes[BareName(Key)] := T;
     ctx.NoteDeclared(ctx.DeclaredTypes, Key, 0);
     if Spelling <> Key then ctx.NoteSpelling(Spelling);
   end;
@@ -2741,6 +2749,7 @@ procedure TGroupReader.ImportsOf(k, First, Last: Int32);
 var
   i, m: Int32;
   Import: TUnitImport;
+  SavedDecl: Boolean;
 begin
   for i := First to Last do
   begin
@@ -2750,7 +2759,16 @@ begin
     Units[k].InitUnits[i] := -1;
     if not Units[k].Data.IsMember(Import) then
     begin
-      ctx.ImportUnit(Import.Path, Import.Alias, NoDocPos, Import.UsesUnit, Import.ResolvedPath);
+      // (as in ImportPascalCompatModules, which such an import is from)
+      SavedDecl := ctx.SystemDecl;
+      ctx.SystemDecl := Import.IsSystem;
+      if Import.IsSystem then ctx.FNamespaceStack.Add(Import.NS);
+      try
+        ctx.ImportUnit(Import.Path, Import.Alias, NoDocPos, Import.UsesUnit, Import.ResolvedPath);
+      finally
+        if Import.IsSystem then ctx.FNamespaceStack.Pop();
+        ctx.SystemDecl := SavedDecl;
+      end;
       Units[k].Inits[i] := ctx.ImportedInit;
       Continue;
     end;
@@ -2896,6 +2914,8 @@ begin
   ListPrelude(ctx);
   R := Default(TGroupReader);
   R.ctx := ctx;
+  // (it may have been read for an import that spells the path differently)
+  if Length(Data.Members) = 1 then Data.Group[0] := Import;
   SetLength(R.Units, Length(Data.Members));
   First  := 0;
   Mapped := TPointerToInt.Create(@HashAddress);
@@ -3078,7 +3098,8 @@ begin
   W.Clear();
   W.PutHash(PreludeHash(ctx));
   W.PutStr(Import.ResolvedPath);
-  W.PutStr(Import.Key);
+  W.PutStr(KeyWithoutPath(Import.Key));
+  W.PutBool(Import.IsSystem);
   // (a used unit is the same for all who use it)
   if not Import.UsesUnit then W.PutStr(Import.NS);
   PutSettings(W, Import.Settings);

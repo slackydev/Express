@@ -73,6 +73,7 @@ type
     PascalInts: Boolean;      // Pascal source: a signed and an unsigned int compare as Int64
     NoCallbacks: Boolean;     // {$callbacks off}: a routine's calling convention is ignored
     UnscopedEnums: Boolean;   // {$scopedenums off}: the members of an Express enum are constants too
+    LapeMode: Boolean;        // {$mode lape}: in this source, p[2]^ and 'a' * 3 are what Lape makes of them
   end;
   PCompilerSettings = ^TCompilerSettings;
 

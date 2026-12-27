@@ -833,6 +833,8 @@ function EncodeVarIndex(Depth: Int32; Index: Int32): Int64; inline;
 function DecodeVarIndex(Encoded: Int64): TEncodedVar; inline;
 function InternLiteral(const Value: string): string;
 function ExportedFile(const Path: string): string;
+function BareName(const Key: string): string;
+function KeyWithoutPath(const Key: string): string;
 
 function ConstantOrdinal(const C: TConstant; out V: Int64): Boolean;
 
@@ -979,6 +981,17 @@ begin
   i := Pos('.xpu:', LowerCase(Path));
   if i = 0 then Exit('');
   Result := Copy(Path, 1, i + Length('.xpu') - 1);
+end;
+
+// What the key of an import has besides the path as it is spelled there: the
+// namespace and alias. (Of a used unit, all of it.)
+function KeyWithoutPath(const Key: string): string;
+var i: Int32;
+begin
+  if Key.StartsWith('#uses:') then Exit(Key);
+  i := Length(Key);
+  while (i > 0) and not (Key[i] in ['/', '\']) do Dec(i);
+  Result := Copy(Key, Pos(':', Key, i + 1), Length(Key));
 end;
 
 const
@@ -1517,7 +1530,7 @@ begin
     Result += '@' + Units[CurrentUnit].Key
   // (the program's own are never in a file: no need to say whose they are)
   else if (CurrentUnit > 1) and (Generating = 0) then
-    Result += '@' + IntToStr(HashText(Units[CurrentUnit].Name + '|' + Units[CurrentUnit].Key) and $FFFFFFFF);
+    Result += '@' + IntToStr(HashText(Units[CurrentUnit].Name + '|' + KeyWithoutPath(Units[CurrentUnit].Key)) and $FFFFFFFF);
   n := ClassUIDs.GetDef(Result, 0) + 1;
   ClassUIDs[Result] := n;
   if n > 1 then Result += '#' + IntToStr(n);
@@ -2078,12 +2091,17 @@ end;
 // a/one.xpr and b/two.xpr can both import 'util.xpr', each the one next to it.
 // (an exported unit brings those it imports, and they are what others that ask
 // for the same get)
+// A source file is one unit, however the path to it is spelled: 'lib/a.xpr' in
+// the program is the 'a.xpr' that lib/b.xpr imports.
 function TCompilerContext.UnitKey(const Key, Path: string): string;
 var Known: SizeInt;
 begin
   if Key.StartsWith('#uses:') then Exit(Key);
   Result := Key + '@' + Path;
-  if UnitIDs.Contains(Result) or not UnitIDs.Get(Key, Known) then Exit;
+  if UnitIDs.Contains(Result) then Exit;
+  if UnitIDs.Get('#file:' + Path + KeyWithoutPath(Key), Known) then
+    Exit(Units[Known].Key + '@' + Path);
+  if not UnitIDs.Get(Key, Known) then Exit;
   if (ExportedFile(Path) <> '') or (ExportedFile(Units[Known].Name) <> '') then
     Result := Key + '@' + Units[Known].Name;
 end;
@@ -2093,6 +2111,8 @@ begin
   Units[UnitID].Key := Key;
   if not UnitIDs.Contains(Key) then UnitIDs[Key] := UnitID;
   UnitIDs[UnitKey(Key, Units[UnitID].Name)] := UnitID;
+  if not Key.StartsWith('#uses:') then
+    UnitIDs['#file:' + Units[UnitID].Name + KeyWithoutPath(Key)] := UnitID;
 end;
 
 // Pascal source, and the units of FPC's in Express, stand on what
@@ -2152,6 +2172,7 @@ begin
   Import.Path         := UnitPath;
   Import.Alias        := UnitAlias;
   Import.UsesUnit     := UsesUnit;
+  Import.IsSystem     := SystemDecl;
   Import.NS           := CurrentNamespace;
   Import.Settings     := FSettings;
   Import.Key          := CacheKey;
@@ -3483,7 +3504,7 @@ end;
 function TCompilerContext.PrivateNamespaceOf(const UnitIdent: string): string;
 begin
   Result := CurrentNamespace + '!' + XprCase(UnitIdent) +
-    IntToStr(HashText(Units[CurrentUnit].Name + '|' + Units[CurrentUnit].Key)) + '::';
+    IntToStr(HashText(Units[CurrentUnit].Name + '|' + KeyWithoutPath(Units[CurrentUnit].Key))) + '::';
 end;
 
 // The name of the static function TypeName.Name: a plain function `!TypeName.Name`.

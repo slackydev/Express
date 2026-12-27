@@ -619,6 +619,7 @@ begin
       Importer.Document := Import.ResolvedPath; // that file may not reach it
     Node := XTree_ImportUnit.Create(Import.Path, Import.Alias, Builder.FContext, Importer);
     Node.UsesUnit := Import.UsesUnit;
+    Node.IsSystem := Import.IsSystem;
     CompileAST(XTree_ExprList.Create(Node, Builder.FContext, NoDocPos), False);
 
     Result := WriteUnits(Builder.FContext, Group, Requests);

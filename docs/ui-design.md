@@ -88,7 +88,7 @@ Four rules keep it small:
 | `@self.DoRun` | `addr(self.DoRun)` | `@` works in the Pascal mode only. See [F7](#7-what-express-needs-first). |
 | `view.OnPick := f` and also `.OnPick(f)` | `.OnPick(f)` only | A property and a method can't have the same name. |
 | `case x of`, `else if` | `switch x of` with `case`, `elif` | Express syntax |
-| Lines that start with `.` | only inside brackets | Elsewhere a new line ends the statement. `Dock()` above is inside `Content(...)`. |
+| Lines that start with `.` | only inside brackets | Elsewhere a new line ends the statement, unless the line before ends with an operator. `Dock()` above is inside `Content(...)`. |
 | `Background(@self.Execute, src)` | a `TJob` class | What goes in, comes out and fails has one place, with its type. |
 | `toolbar { }` and `.keyword { }` | `.toolbar { }` | No dot is a kind of control, a dot is a name from `.Style()`. |
 | Own drawing in software, GPU later | the drawing library of the system | See [section 3](#3-windows-and-drawing). |

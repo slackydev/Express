@@ -93,6 +93,8 @@ begin
   RunScript('../test_ordchr.xpr');
   // by itself: it hides names of the system library
   RunScript('../test_system_namespace.xpr');
+  // by itself: methods go by the names of types where a unit is in Lape mode
+  RunScript('../test_lape_unit.xpr');
 
   WriteLn('---- Native functions and callbacks ----------------------------');
   if RunFFITests() > 0 then
@@ -127,5 +129,6 @@ begin
     RunScript('../run_tests.xpr', CACHE_DIR);
     RunScript('../units/import_jit_whole.xpr', CACHE_DIR);
     RunScript('../units/import_system_namespace.xpr', CACHE_DIR);
+    RunScript('../units/import_lape_unit.xpr', CACHE_DIR);
   end;
 end.

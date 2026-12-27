@@ -143,6 +143,7 @@ type
     // which the importer's lookups also fall back to
     UsesUnit: Boolean;
     UnitKey: string; // once compiled: see TCompilerContext.ImportUnit
+    IsSystem: Boolean; // see TUnitImport
     constructor Create(APath, AAlias: string; ACTX: TCompilerContext; DocPos: TDocPos); reintroduce;
     function ToString(offset: string = ''): string; override;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
@@ -2768,9 +2769,16 @@ begin
 end;
 
 function XTree_ImportUnit.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+var SavedDecl: Boolean;
 begin
   // The compile step simply delegates the work to the compiler context.
-  Self.UnitKey := ctx.ImportUnit(Self.UnitPath, Self.UnitAlias, FDocPos, Self.UsesUnit);
+  SavedDecl := ctx.SystemDecl;
+  if Self.IsSystem then ctx.SystemDecl := True;
+  try
+    Self.UnitKey := ctx.ImportUnit(Self.UnitPath, Self.UnitAlias, FDocPos, Self.UsesUnit);
+  finally
+    ctx.SystemDecl := SavedDecl;
+  end;
   Result := NullResVar;
 end;
 
@@ -13986,10 +13994,14 @@ begin
         ((Self.Left.ResType() is XType_Method) and
          not XType_Method(Self.Left.ResType()).ClassMethod)) then
       FBound := Self.Left;
-    // Lape: p[2]^ is the item two after p^, which p[2] is as well
-    if (OP = op_DEREF) and (FBound = nil) and ctx.NominalMethods and (Self.Left is XTree_Index) and
-       (SafeResType(XTree_Index(Self.Left).Expr) is XType_Pointer) then
-      FBound := Self.Left;
+    // Lape: p[2]^ is the item two after p^, which p[2] is as well. (An array is
+    // an XType_Pointer too, and a[2]^ is what the pointer in it points at.)
+    if (OP = op_DEREF) and (FBound = nil) and FSettings.LapeMode and (Self.Left is XTree_Index) then
+    begin
+      leftType := SafeResType(XTree_Index(Self.Left).Expr);
+      if (leftType is XType_Pointer) and (leftType.BaseType = xtPointer) then
+        FBound := Self.Left;
+    end;
     if FBound <> nil then
     begin
       FResType := FBound.ResType();
@@ -14358,7 +14370,7 @@ end;
 *)
 function XTree_BinaryOp.IsTextTimes(): Boolean;
 begin
-  Result := (OP = op_MUL) and ctx.NominalMethods and
+  Result := (OP = op_MUL) and FSettings.LapeMode and
             (Left.ResType() <> nil) and (Left.ResType().BaseType in XprCharTypes) and
             (Right.ResType() <> nil) and (Right.ResType().BaseType in XprIntTypes) and
             not (Right.ResType().BaseType in XprCharTypes);

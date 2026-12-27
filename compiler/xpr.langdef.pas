@@ -104,6 +104,10 @@ const
     (OP:tkDEREF;       Prec:13;  Assoc:1)
   );
   
+  // `or` to `**`: not assignments, `if`, and what is written after a value
+  FIRST_BINARY = 2;
+  LAST_BINARY  = 11;
+
   UnaryPrecedence: array [0..4] of TOperatorDef = (
   //(OP:tkInc;   Prec:0;  Assoc:0),
   //(OP:tkDec;   Prec:0;  Assoc:0),

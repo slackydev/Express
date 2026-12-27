@@ -307,7 +307,7 @@ end;
 function ParsePascal(Tokenizer: TTokenizer; ctx: TCompilerContext = nil): XTree_Node;
 var
   Parser: TPascalParser;
-  OldNoHints, OldPascalInts: Boolean;
+  OldNoHints, OldPascalInts, OldLapeMode: Boolean;
   OldSettings: TCompilerSettings;
   PCharT: XType;
 
@@ -367,6 +367,8 @@ begin
   ctx.FSettings.NoHints := True;
   OldPascalInts := ctx.FSettings.PascalInts;
   ctx.FSettings.PascalInts := True;
+  OldLapeMode := ctx.FSettings.LapeMode;
+  ctx.FSettings.LapeMode := False;
   Parser := TPascalParser.Create(Tokenizer, ctx);
   try
     Result := Parser.ParseProgram();
@@ -374,6 +376,7 @@ begin
   finally
     ctx.FSettings.NoHints := OldNoHints;
     ctx.FSettings.PascalInts := OldPascalInts;
+    ctx.FSettings.LapeMode := OldLapeMode;
     Parser.Free();
   end;
 end;
@@ -1000,6 +1003,7 @@ begin
         begin
           FLape := True;
           FContext.FSettings.OneBasedStrings := True;
+          FContext.FSettings.LapeMode := True;
           FContext.NominalMethods := True;
         end;
         Exit;
