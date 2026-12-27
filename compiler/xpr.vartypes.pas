@@ -340,6 +340,10 @@ type
 // The least and the greatest value of an ordinal type, as an index has them
 function OrdinalBounds(T: XType; out Lo, Hi: Int64): Boolean;
 
+// A new type for `type X = type T`: what T is, apart from it in methods and
+// overloads. nil: there is none of a T like that.
+function DistinctOf(T: XType): XType;
+
 implementation
 
 uses
@@ -554,6 +558,43 @@ begin
 end;
 
 //--------------
+
+function DistinctOf(T: XType): XType;
+var R: XType_Record;
+begin
+  Result := nil;
+  if T = nil then Exit;
+  if (T is XType_String) and (T.BaseType in XprStringTypes) then
+    Result := XType_String.Create(XType_String(T).ItemType)
+  else if (T is XType_Array) and (T.BaseType = xtArray) then
+    Result := XType_Array.Create(XType_Array(T).ItemType)
+  else if (T is XType_Pointer) and (T.BaseType = xtPointer) and not (T is XType_ClassRef) then
+    Result := XType_Pointer.Create(XType_Pointer(T).ItemType)
+  else if (T.ClassType = XType_Integer) and (T.BaseType in XprIntTypes) then
+    Result := XType_Integer.Create(T.BaseType)
+  else if T.ClassType = XType_Char then
+    Result := XType_Char.Create(T.BaseType)
+  else if T is XType_Float then
+    Result := XType_Float.Create(T.BaseType)
+  else if (T.ClassType = XType_StaticArray) and (XType_StaticArray(T).IndexTypeName = '') and
+          (XType_StaticArray(T).LoExpr = nil) and (XType_StaticArray(T).HiExpr = nil) then
+    Result := XType_StaticArray.Create(XType_StaticArray(T).ItemType, XType_StaticArray(T).Lo, XType_StaticArray(T).Count)
+  // (the compiler knows a Variant by its type)
+  else if (T.ClassType = XType_Record) and (XprCase(T.Name) <> 'variant') and (XprCase(T.Name) <> 'tvarrec') then
+  begin
+    R := XType_Record.Create(XType_Record(T).FieldNames, XType_Record(T).FieldTypes);
+    R.Aligned         := XType_Record(T).Aligned;
+    R.FieldVisibility := XType_Record(T).FieldVisibility;
+    R.UnitDoc         := XType_Record(T).UnitDoc;
+    R.FieldArm        := XType_Record(T).FieldArm;
+    Result := R;
+  end;
+  if Result = nil then Exit;
+  Result.StrictOf := T;
+  Result.SubOf    := T.SubOf;
+  Result.RangeLo  := T.RangeLo;
+  Result.RangeHi  := T.RangeHi;
+end;
 
 constructor XType_Record.Create(AFieldNames: XStringList; AFieldTypes: XTypeList);
 begin

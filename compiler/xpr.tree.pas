@@ -207,6 +207,7 @@ type
     // specialization has its own
     OwnTypes: XNodeArray;
     GenericNS: string; // the namespace a generic was declared in: its bodies see that unit's uses
+    Distinct: Boolean; // type Name = type TypeDef: a type of its own (DistinctOf)
 
     constructor Create(AName:String; ATypeDef: XType; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
     function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
@@ -3056,7 +3057,7 @@ begin
 end;
 
 function XTree_TypeDecl.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
-var Before: XType;
+var Before, Typ: XType;
 begin
   // Generic type declaration - store as template, don't compile yet
   if Length(TypeParams) > 0 then
@@ -3077,7 +3078,23 @@ begin
     ctx.TieType(Self.TypeDef, Self.Name, Before, Self.TypeDef);
   end else
     ctx.ResolveToFinalType(Self.TypeDef);
-  ctx.AddType(Self.Name, Self.TypeDef, True);
+  Typ := Self.TypeDef;
+  if Self.Distinct then
+  begin
+    if Typ.BaseType = xtUnknown then
+      ctx.RaiseExceptionFmt('Unknown type `%s`', [Typ.Name], FDocPos);
+    Typ := DistinctOf(Typ);
+    if Typ <> nil then
+    begin
+      if Typ.BaseType in [xtRecord, xtArray, xtPointer] then Typ.Name := Self.Name;
+    end
+    // (there it is another name for the type)
+    else if FSettings.PascalInts then
+      Typ := Self.TypeDef
+    else
+      ctx.RaiseExceptionFmt('Cannot make a distinct type of `%s`: only of a number, a character, a string, a pointer, an array or a record', [Self.TypeDef.ToString()], FDocPos);
+  end;
+  ctx.AddType(Self.Name, Typ, True);
   Result := NullResVar;
 end;
 
@@ -3090,6 +3107,7 @@ begin
   clone.TypeConstraints := Self.TypeConstraints;
   clone.Methods         := Self.Methods; // templates: specialization copies each
   clone.OwnTypes        := Self.OwnTypes;
+  clone.Distinct        := Self.Distinct;
   clone.FSettings       := Self.FSettings;
   Result := clone;
 end;
@@ -5132,7 +5150,7 @@ begin
       for i := 0 to High(ParentExplicitTypes) do
       begin
         ctx.ResolveToFinalType(ParentExplicitTypes[i]); // Ensure they are concrete
-        mangledParentName += '_' + ParentExplicitTypes[i].Hash();
+        mangledParentName += '_' + TypeArgKey(ParentExplicitTypes[i]);
       end;
 
       if ctx.GetType(XprCase(mangledParentName)) = nil then
@@ -5434,7 +5452,7 @@ begin
   for i := 0 to High(Params) do
   begin
     ctx.ResolveToFinalType(Params[i]);
-    mangledName += '_' + Params[i].Hash();
+    mangledName += '_' + TypeArgKey(Params[i]);
   end;
 
   if ctx.GetType(XprCase(mangledName)) = nil then
@@ -6611,11 +6629,17 @@ begin
     // Attempt to find the forward declaration that was registered during the Class compile phase
     ctx.ResolveToFinalType(SelfType);
     methodVar := ctx.ResolveMethod(Name, ArgTypes, SelfType, RetType, [], FDocPos, nil, False, True);
-    // Lape: a method of the type that SelfType is a `type` of is another one
-    if ctx.NominalMethods and (methodVar <> NullResVar) and (SelfType <> nil) and
+    // a method of the type that SelfType is a `type` of is another one
+    if ctx.DistinctTypes and (methodVar <> NullResVar) and (SelfType <> nil) and
        (methodVar.VarType is XType_Method) and (Length(XType_Method(methodVar.VarType).Params) > 0) and
        (XType_Method(methodVar.VarType).Params[0].DeclAs <> SelfType.DeclAs) then
       methodVar := NullResVar;
+    // nor is a routine for another distinct type
+    if ctx.DistinctTypes and (methodVar <> NullResVar) and (methodVar.VarType is XType_Method) then
+      for k := 0 to High(ArgTypes) do
+        if (methodVar <> NullResVar) and (k + Ord(SelfType <> nil) <= High(XType_Method(methodVar.VarType).Params)) and
+           (DistinctName(XType_Method(methodVar.VarType).Params[k + Ord(SelfType <> nil)]) <> DistinctName(ArgTypes[k])) then
+          methodVar := NullResVar;
     if methodVar <> NullResVar then
     begin
       Self.MethodVar := methodVar;
@@ -7815,7 +7839,7 @@ begin
   begin
     mangledName := FuncName;
     for i := 0 to High(ExplicitTypes) do
-      mangledName += '_' + ExplicitTypes[i].Hash();
+      mangledName += '_' + TypeArgKey(ExplicitTypes[i]);
 
     ctx.SpecializeType(FuncName, mangledName, ExplicitTypes, FDocPos);
     Exit(NullResVar);
@@ -9359,7 +9383,8 @@ begin
         if (Cands.Data[i].VarType is XType_Method) and
            (XType_Method(Cands.Data[i].VarType).TypeMethod = (Target = SelfExpr)) and
            (Length(XType_Method(Cands.Data[i].VarType).Params) > 0) and
-           XType_Method(Cands.Data[i].VarType).Params[0].Equals(T) then
+           XType_Method(Cands.Data[i].VarType).Params[0].Equals(T) and
+           (DistinctName(XType_Method(Cands.Data[i].VarType).Params[0]) = DistinctName(T)) then
           Concrete := True;
 
       if (NArgs = 0) and (not Concrete) then

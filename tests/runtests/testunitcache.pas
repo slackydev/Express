@@ -846,6 +846,40 @@ end;
 
 // One file whose path is spelled in two ways: from the program's folder, and
 // from the folder it is in. It is one unit, with one file.
+// type TPolygon = type TPoints: still two types when they are read from a file
+procedure TestDistinct();
+const
+  MAIN: array[0..9] of string = (
+    'import ''shapes.xpr'' as *',
+    'type TMine = type TPolygon',
+    'func TMine.Own(): Int => 5',
+    'var a: TPoints := [1, 2]',
+    'var b: TPolygon := a',
+    'var c: TMine := a',
+    'var Result := a.Who() * 10000 + b.Who() * 1000',
+    'Result += Take(a) * 100 + Take(b) * 10 + Take(c)',
+    'Result := Result * 10 + c.Who()',
+    'Result := Result * 10 + c.Own()');
+begin
+  Write('shapes.xpr', [
+    'unit Shapes',
+    'interface',
+    'type TPoints = array of Int',
+    'type TPolygon = type TPoints',
+    'func TPoints.Who(): Int',
+    'func TPolygon.Who(): Int',
+    'func Take(p: TPoints): Int',
+    'func Take(p: TPolygon): Int',
+    'implementation',
+    'func TPolygon.Who(): Int => 2',
+    'func TPoints.Who(): Int => 1',
+    'func Take(p: TPolygon): Int => 4',
+    'func Take(p: TPoints): Int => 3']);
+  Run('distinct types of a unit',           MAIN, '1234425', 1, 1);
+  Run('and read from its file',             MAIN, '1234425', 0, 1);
+  DeleteFile(Folder + 'shapes.xpr');
+end;
+
 procedure TestSamePath();
 const
   MAIN: array[0..3] of string = (
@@ -985,6 +1019,7 @@ begin
     TestSameCode();
     TestSameName();
     TestSamePath();
+    TestDistinct();
     TestNeedsPascal();
     TestImports();
 

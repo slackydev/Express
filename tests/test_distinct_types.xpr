@@ -1,0 +1,111 @@
+// type TPolygon = type TPointArray: a type of its own. It has the methods of the
+// type it is made of, and others of its own, and overloads tell the two apart.
+type TDtPoint = record
+  X, Y: Int
+
+type TDtPoints  = array of TDtPoint
+type TDtPolygon = type TDtPoints
+type TDtRegion  = type TDtPolygon
+type
+  TDtSize   = type TDtPoint
+  TDtMeters = type Double
+  TDtFeet   = type Double
+  TDtHandle = type UInt64
+  TDtName   = type String
+  TDtLetter = type Char
+  TDtRef    = type ^Int
+  TDtThree  = type array[3] of Int
+  TDtList   = type array of Int
+
+func dt_check(ok: Bool; name: string)
+  Assert(ok, name)
+  print 'passed: ' + name
+
+func TDtPoints.Holds(p: TDtPoint): String => 'points'
+func TDtPolygon.Holds(p: TDtPoint): String => 'polygon'
+func TDtPoints.Count(): Int => self.Len()
+func TDtPolygon.Area(): Int => 7
+func TDtPoint.Sum(): Int => self.X + self.Y
+func TDtSize.Area(): Int => self.X * self.Y
+func Double.Kind(): String => 'number'
+func TDtMeters.Kind(): String => 'meters'
+func TDtHandle.Kind(): String => 'handle'
+func TDtName.Kind(): String => 'name'
+func TDtLetter.Kind(): String => 'letter'
+func TDtRef.Kind(): String => 'ref'
+func TDtThree.Kind(): String => 'three'
+func TDtList.Kind(): String => 'list'
+
+func DtTake(p: TDtPoints): String => 'points'
+func DtTake(p: TDtPolygon): String => 'polygon'
+func DtTake(p: Double): String => 'number'
+func DtTake(p: TDtMeters): String => 'meters'
+func DtTake(p: TDtPoint): String => 'point'
+func DtTake(p: TDtSize): String => 'size'
+
+func test_distinct_methods()
+  var p: TDtPoint := [2, 3]
+  var a: TDtPoints := [p, p]
+  var b: TDtPolygon := a
+  var c: TDtRegion := b
+  dt_check((a.Holds(p) = 'points') and (b.Holds(p) = 'polygon'), '1.1 a method for each')
+  dt_check((c.Holds(p) = 'polygon') and (c.Area() = 7), '1.2 the nearest type first')
+  dt_check((b.Count() = 2) and (b.Len() = 2) and (b[1].Y = 3), '1.3 what it is made of')
+  a := b
+  dt_check(TDtPolygon(a).Holds(p) = 'polygon', '1.4 a cast')
+
+func test_distinct_kinds()
+  var s: TDtSize := [4, 5]
+  var m: TDtMeters := 2.5
+  var d: Double := m + 1
+  var h: TDtHandle := 9
+  var n: TDtName := 'abc'
+  var l: TDtLetter := n[1]
+  var i := 5
+  var r: TDtRef := addr(i)
+  var t: TDtThree
+  var q: TDtList := [1, 2]
+  t[2] := 6
+  q.Append(4)
+  dt_check((s.Area() = 20) and (s.Sum() = 9), '2.1 a record')
+  dt_check((m.Kind() = 'meters') and (d.Kind() = 'number') and (d = 3.5), '2.2 a number')
+  dt_check((h.Kind() = 'handle') and (h + 1 = 10), '2.3 an integer')
+  dt_check((n.Kind() = 'name') and (n + 'd' = 'abcd') and (n.Len() = 3), '2.4 a string')
+  dt_check((l.Kind() = 'letter') and (l = #98), '2.5 a character')
+  dt_check((r.Kind() = 'ref') and (r^ = 5), '2.6 a pointer')
+  dt_check((t.Kind() = 'three') and (t[2] = 6), '2.7 a static array')
+  dt_check((q.Kind() = 'list') and (q.Len() = 3), '2.8 an array written in place')
+
+func test_distinct_overloads()
+  var p: TDtPoint := [2, 3]
+  var s: TDtSize := p
+  var a: TDtPoints := [p]
+  var b: TDtPolygon := a
+  var c: TDtRegion := a
+  var m: TDtMeters := 1
+  var f: TDtFeet := 1
+  var d := 1.5
+  dt_check((DtTake(a) = 'points') and (DtTake(b) = 'polygon') and (DtTake(c) = 'polygon'), '3.1 arrays')
+  dt_check((DtTake(d) = 'number') and (DtTake(m) = 'meters') and (DtTake(f) = 'number'), '3.2 numbers')
+  dt_check((DtTake(p) = 'point') and (DtTake(s) = 'size'), '3.3 records')
+
+func DtShow<T>(x: T): String => x.Kind()
+func T.DtSelf<T>(): String => self.Kind()
+
+type TDtBox<T> = class
+  var V: T
+  func Say(): String => self.V.Kind()
+
+func test_distinct_generics()
+  var m: TDtMeters := 1
+  var d := 1.5
+  dt_check((DtShow(d) = 'number') and (DtShow(m) = 'meters') and (DtShow(d) = 'number'), '4.1 a generic function')
+  dt_check((m.DtSelf() = 'meters') and (d.DtSelf() = 'number'), '4.2 a generic method')
+  var a := new TDtBox<Double>()
+  var b := new TDtBox<TDtMeters>()
+  dt_check((a.Say() = 'number') and (b.Say() = 'meters'), '4.3 a generic class')
+
+test_distinct_methods()
+test_distinct_kinds()
+test_distinct_overloads()
+test_distinct_generics()

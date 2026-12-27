@@ -1819,6 +1819,7 @@ var
 begin
   T.DeclAs   := R.GetStr();
   T.StrictOf := GetType(R);
+  if T.DeclAs <> '' then ctx.DistinctTypes := True;
   T.SubOf    := GetType(R);
   if T.SubOf <> nil then
   begin

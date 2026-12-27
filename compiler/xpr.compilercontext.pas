@@ -70,7 +70,7 @@ type
     // Lo..Hi of constants the Pascal parser did not know yet, such as another
     // unit's: this one stands for the subrange until ResolveToFinalType
     RangeLoExpr, RangeHiExpr: Pointer; {XTree_Node}
-    DeclAs: string;      // the first name an array or a record was declared as (TCompilerContext.NominalMethods)
+    DeclAs: string;      // the name of a distinct type, and in Lape the first name of any array or record
     StrictOf: XType;     // type TCanvas = type TBase: TBase, whose methods it has too
     // Pascal's subrange A..B: a type of the same values as SubOf, of which
     // Low and High are RangeLo and RangeHi
@@ -474,6 +474,7 @@ type
     //
     GenericMap:     TGenericMethods;
     NominalMethods: Boolean;          // Lape: methods go by the name of an array or record type first
+    DistinctTypes: Boolean;           // there is a type with DeclAs: methods and overloads go by it
     NotIntrinsic:   TStringToIntDict; // names GenerateIntrinsics was asked for in vain (lowercase)
     GenericTypeMap: TGenericMethods;  // template storage for generic types/classes
     //
@@ -834,6 +835,8 @@ function DecodeVarIndex(Encoded: Int64): TEncodedVar; inline;
 function InternLiteral(const Value: string): string;
 function ExportedFile(const Path: string): string;
 function BareName(const Key: string): string;
+function TypeArgKey(T: XType): string;
+function DistinctName(T: XType): string;
 function KeyWithoutPath(const Key: string): string;
 
 function ConstantOrdinal(const C: TConstant; out V: Int64): Boolean;
@@ -2640,6 +2643,20 @@ begin
 end;
 
 // The name of a VarDecl or TypeDecl key without its namespaces (`unit::name`)
+// '' of a type that is not `type T`
+function DistinctName(T: XType): string;
+begin
+  if (T <> nil) and (T.StrictOf <> nil) then Result := T.DeclAs else Result := '';
+end;
+
+// of a type argument, in the name of what is specialized with it
+function TypeArgKey(T: XType): string;
+begin
+  Result := T.Hash();
+  if DistinctName(T) <> '' then
+    Result += '=' + StringReplace(DistinctName(T), ':', '~', [rfReplaceAll]);
+end;
+
 function BareName(const Key: string): string;
 var i: SizeInt;
 begin
@@ -3484,8 +3501,12 @@ begin
   NoteSpelling(Name);
   if SystemDecl and (targetScope = GLOBAL_SCOPE) then
     SystemTypes[BareName(XprCase(Name))] := Typ;
-  if NominalMethods and (Typ <> nil) and (Typ.DeclAs = '') and ((Typ.StrictOf <> nil) or (Typ.BaseType in [xtArray, xtRecord])) then
-    Typ.DeclAs := XprCase(Name);
+  if (Typ <> nil) and (Typ.DeclAs = '') and
+     ((Typ.StrictOf <> nil) or (NominalMethods and (Typ.BaseType in [xtArray, xtRecord]))) then
+  begin
+    Typ.DeclAs    := XprCase(Name);
+    DistinctTypes := True;
+  end;
   if targetScope = GLOBAL_SCOPE then
   begin
     SetGlobalType(XprCase(Name), Typ, DeclaringUnit());
@@ -3737,6 +3758,15 @@ var
   PrefixedName: string;
   varScope, i, varDepth: Int32;
 
+  // F(p: TPolygon) is not the body of F(p: TPointArray)
+  function SameDistinct(A, B: XType_Method): Boolean;
+  var k: Int32;
+  begin
+    for k := 0 to Min(High(A.Params), High(B.Params)) do
+      if DistinctName(A.Params[k]) <> DistinctName(B.Params[k]) then Exit(False);
+    Result := True;
+  end;
+
   procedure InheritDefaults(Body, Header: XType_Method);
   var k: Int32;
   begin
@@ -3800,6 +3830,7 @@ begin
         with Self.Variables.Data[DecodeVarIndex(declList.Data[i]).Index] do
           if (VarType is XType_Method) and XType_Method(VarType).IsForward and
              VarType.Equals(Value.VarType) and
+             SameDistinct(XType_Method(VarType), XType_Method(Value.VarType)) and
              // (Equals passes over the class of a virtual method: another
              // class's body is not this header's)
              ((not XType_Method(VarType).ClassMethod) or
@@ -5343,7 +5374,9 @@ const
     if Length(ExplicitTypeParams) = 0 then Exit(True);
     Result := Length(FType.TypeArgs) = Length(ExplicitTypeParams);
     for j := 0 to High(ExplicitTypeParams) do
-      if Result then Result := FType.TypeArgs[j].Equals(ExplicitTypeParams[j]);
+      if Result then
+        Result := FType.TypeArgs[j].Equals(ExplicitTypeParams[j]) and
+                  (DistinctName(FType.TypeArgs[j]) = DistinctName(ExplicitTypeParams[j]));
   end;
 
   function TakesExactly(FType: XType_Method): Boolean;
@@ -5382,6 +5415,28 @@ const
               (P is XType_Set) and (Arguments[j] is XType_Set)) then Continue;
       for k := 0 to High(FType.TypeArgs) do
         if P.Equals(FType.TypeArgs[k]) then Exit(True);
+    end;
+  end;
+
+  // Show<TPoints> of `func Show<T>(x: T)`, for a TPolygon = type TPoints
+  function MadeForLikeType(Func: XType): Boolean;
+  var
+    FType: XType_Method;
+    j, k, off: Int32;
+    Given: XType;
+  begin
+    Result := False;
+    if (not DistinctTypes) or (Length(ExplicitTypeParams) > 0) or not (Func is XType_Method) then Exit;
+    for j := 0 to High(ArgNames) do
+      if ArgNames[j] <> '' then Exit;
+    FType := XType_Method(Func);
+    off := Ord(SelfType <> nil);
+    for j := 0 to Min(High(FType.Params), High(Arguments) + off) do
+    begin
+      if j < off then Given := SelfType else Given := Arguments[j - off];
+      if (Given = nil) or (DistinctName(FType.Params[j]) = DistinctName(Given)) then Continue;
+      for k := 0 to High(FType.TypeArgs) do
+        if FType.Params[j].Equals(FType.TypeArgs[k]) then Exit(True);
     end;
   end;
 
@@ -5439,10 +5494,11 @@ const
     Result := True;
   end;
 
-  // Lape: the methods of TPolygon are not those of TPointArray, though both are
-  // an array of TPoint. How far the type that a method was declared for is from
-  // the self type: 0 its own name, 1 the type it is a `type` of, and so on. What
-  // was declared for no name in particular comes last, another name is -1.
+  // type TPolygon = type TPointArray: the methods of TPolygon are not those of
+  // TPointArray, though both are an array of TPoint. How far the type that a
+  // method was declared for is from the self type: 0 its own name, 1 the type it
+  // is a `type` of, and so on. What was declared for no name in particular comes
+  // last, another name is -1.
   function NameDistance(Declared: XType): Int32;
   var T: XType;
   begin
@@ -5457,11 +5513,26 @@ const
     if Declared.DeclAs <> '' then Result := -1;
   end;
 
-  // of how many record arguments is the very type the parameter's
+  // of how many record arguments is the very type the parameter's. And how near
+  // the distinct type of an argument is to that of its parameter
   function SameRecords(F: XType_Method; const Given: XTypeArray): Int32;
-  var j: Int32;
+  var
+    j, Near: Int32;
+    T: XType;
   begin
     Result := 0;
+    if DistinctTypes then
+      for j := 0 to Min(High(Given), High(F.Params)) do
+      begin
+        T    := Given[j];
+        Near := 16;
+        while (T <> nil) and (T.DeclAs <> F.Params[j].DeclAs) do
+        begin
+          T := T.StrictOf;
+          Dec(Near);
+        end;
+        if (T <> nil) and (Near > 0) then Inc(Result, Near);
+      end;
     for j := 0 to Min(High(Given), High(F.Params)) do
       if (Given[j] is XType_Record) and (F.Params[j] is XType_Record) and
          ((Given[j] = F.Params[j]) or
@@ -5526,6 +5597,9 @@ const
       if (SelfType is XType_Class) and (Length(FType.Params) > 0) and (FType.Params[0] is XType_Class) and
          XType_Class(FType.Params[0]).IsInterface and not XType_Class(SelfType).IsInterface then Continue;
       if ForThisName and (Length(FType.Params) > 0) and (NameDistance(FType.Params[0]) < 0) then Continue;
+      // a method of a distinct type is not one of the type it was made of
+      if (SelfType <> nil) and DistinctTypes and not NominalMethods and (Length(FType.Params) > 0) and
+         (FType.Params[0].StrictOf <> nil) and (NameDistance(FType.Params[0]) < 0) then Continue;
       // a method needs its self: Foo(arr) is not arr.Foo()
       if (SelfType = nil) and FType.TypeMethod then Continue;
       if not HasTypeArgs(FType) then Continue;
@@ -5746,12 +5820,12 @@ begin
   if (First = nil) and (Length(Arguments) > 0) and
      ((Length(ArgNames) = 0) or (ArgNames[0] = '')) then
     First := Arguments[0];
-  ByName := NominalMethods and (SelfType <> nil) and not (SelfType is XType_Class);
+  ByName := DistinctTypes and (SelfType <> nil) and not (SelfType is XType_Class);
   Result := Resolve(Self.GetVarList(Name, True, SelfType <> nil, First, Length(Arguments) + Ord(SelfType <> nil)), ByName);
 
   // a specialization that fits by a conversion only: ask the generic itself
   if (Result <> NullVar) and (not ConcreteOnly) and
-     (ConvertsToTypeArg(Result.VarType) or MadeForParent(Result.VarType)) then
+     (ConvertsToTypeArg(Result.VarType) or MadeForParent(Result.VarType) or MadeForLikeType(Result.VarType)) then
     if InferTypeArgs(ExplicitTypeParams) then
       Result := Resolve(Self.GetVarList(Name, True, SelfType <> nil, First, Length(Arguments) + Ord(SelfType <> nil)));
 
