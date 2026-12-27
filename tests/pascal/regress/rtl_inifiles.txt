@@ -1,0 +1,15 @@
+{[main]}{name=Express}{n=-12}{on=1}{q="quoted"}{}{[nums]}{pi=3.25}{big=9876543210}{d=3-2-20}
+Express-12True3.259876543210def31255quoted
+3-2-20TrueFalseTrue7
+{main}{nums}
+{name}{}{}{n}{on}{q}
+{name=Express}{junk line}{# x}{n=-12}{on=1}{q=quoted}
+{name=Express}{;note=}{junk line}{# x}{n=-12}{on=1}{q="quoted"}
+quoted
+{; top}{[main]}{name=Express}{;note}{junk line}{# x}{on=1}{q="quoted"}
+{; top}{[main]}{name=Express}{;note}{junk line}{# x}{on=1}{q="quoted"}{}{[new]}{k=v}
+11
+no
+{; top}{[main]}{name=Express}{;note}{junk line}{# x}{on=1}{q="quoted"}{}{[new]}{k=v}{}{[a]}{b=c}
+0009121B242D363F48515A636C757E879099A2ABB4
+2121180

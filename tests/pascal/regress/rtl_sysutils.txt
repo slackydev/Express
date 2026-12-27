@@ -1,0 +1,148 @@
+upper [ABC é1]
+lower [abc 1]
+ansiup [ABC]
+ansilo [abc]
+trim [a b]
+triml [a ]
+trimr [  a]
+cs -1
+cs2 1
+ct -1
+same True
+samestr False
+acs True
+act True
+its [-12]
+its64 [-9223372036854775808]
+itsu [18446744073709551615]
+uits [18446744073709551615]
+hex [00FF]
+hexn [FFFFFFFF]
+hex64 [FFFFFFFFFFFFFFFF]
+hexd [FF]
+sti 255
+sti2 12
+stib 5
+stio 15
+stix 31
+stid 7
+try False
+try64 True
+99999999999
+EConvertError ["12a" is an invalid integer]
+EConvertError ["x1" is an invalid float]
+EConvertError ["x1" is not a valid boolean.]
+EConvertError ["" is an invalid integer]
+fts [1.5]
+fts2 [0.1]
+fts3 [1E20]
+fts4 [1E-7]
+fts5 [1.23456789012346E17]
+fts6 [0]
+fts7 [0.333333333333333]
+fts8 [100000]
+ftsf1 [1234.57]
+ftsf2 [1,234.57]
+ftsf3 [1.2346E+03]
+ftsf4 [1234.6]
+ftsf5 [1,234.57$]
+ftsf6 [0.00]
+ftsf7 [1,234,568]
+stf [125]
+stfd [2.5]
+tsf False
+tsf2 True
+-1.500
+bts [-1]
+bts2 [0]
+btsT [True]
+btsF [n]
+stb True
+stb2 False
+stbd True
+ff1 [1.00]
+ff2 [1,234,567.89]
+ff3 [1.5]
+ff4 []
+ff5 [1.23E+04]
+ff6 [(5)]
+ff7 [zero]
+ff8 [001.3]
+ff9 [2.0x]
+ff10 [$8]
+ff11 [7.6]
+sr [xAbbA]
+sr2 [xyxybbxy]
+sr3 [abbA]
+qs ['it''s']
+aqs ["a""b"]
+adq [a"b]
+isd True
+ld 4
+wrap [the quick 
+brown fox 
+jumps]
+soc [xxx]
+adj [a
+b
+c
+d]
+valid True
+valid2 False
+valid3 True
+efn [d.txt]
+efp [/a/b/]
+efd [/a/b]
+efd2 [/]
+efe []
+efe2 [.gz]
+cfe [/a/d.x]
+cfe2 [/a.b/d.x]
+efdr []
+erp [../../d/e.txt]
+efn2 [/a/c]
+incl [/a/]
+incl2 [/]
+excl [/a]
+excl2 []
+ilp [/a]
+setd [a/b/c]
+concat [a/b/c]
+bp True
+c2s [12.3456]
+cf [1,234.50$]
+1.2345
+fmtset [.,d/m/y]
+uid 38
+gs [{00000000-0000-0000-C000-000000000046}]
+sle 3
+spas [abc]
+sc -1
+sic 0
+spos [llo]
+sscan [llo]
+srscan [lo]
+sl 0
+hlp [a-b;c]
+hlp2 [ell]
+hlp3 2
+hlp4 True
+hlp5 [   Hello|]
+hlp6 [x]
+hlp7 True
+hlp8 3
+h9 [a-b]
+h10 [HELLO]
+h11 True
+h12 [Hzzello]
+h13 [He]
+h14 3
+h15 12
+h16 True
+h17 -1
+h18 2
+h19 [b]
+i1 [12]
+i2 [000000FF]
+i3 [0000FF]
+d1 [1.5]

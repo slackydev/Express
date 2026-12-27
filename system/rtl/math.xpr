@@ -1,0 +1,988 @@
+// FPC's math unit, in Express
+unit Math
+
+interface
+{$scopedenums off}
+{$hints off}
+uses SysUtils
+
+type
+  Float = Double
+  PFloat = ^Double
+  TPaymentTime = enum(ptEndOfPeriod, ptStartOfPeriod)
+  EInvalidArgument = class(EMathError)
+  TValueRelationship = Int32
+  TValueSign    = Int32
+  TRoundToRange = Int32
+  TFPURoundingMode  = enum(rmNearest, rmDown, rmUp, rmTruncate)
+  TFPUPrecisionMode = enum(pmSingle, pmReserved, pmDouble, pmExtended)
+  TFPUException = enum(exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision)
+  TFPUExceptionMask = set of TFPUException
+const EqualsValue: Int32 := 0
+const LessThanValue: Int32 := -1
+const GreaterThanValue: Int32 := 1
+const NegativeValue: Int32 := -1
+const ZeroValue: Int32 := 0
+const PositiveValue: Int32 := 1
+const MinSingle: Double := 1.1754943508e-38
+const MaxSingle: Double := 3.4028234664e+38
+const MinDouble: Double := 2.2250738585072014e-308
+const MaxDouble: Double := 1.7976931348623157e+308
+const MinExtended: Double := 2.2250738585072014e-308
+const MaxExtended: Double := 1.7976931348623157e+308
+const MinComp: Double := -9.223372036854775807e+18
+const MaxComp: Double := 9.223372036854775807e+18
+const MinFloat: Double := 2.2250738585072014e-308
+const MaxFloat: Double := 1.7976931348623157e+308
+var Infinity: Double := 1e308 * 10
+var NegInfinity: Double := -1e308 * 10
+var NaN: Double := Infinity - Infinity
+var FRoundMode: TFPURoundingMode
+var FPrecision: TFPUPrecisionMode := pmDouble
+var FMask: TFPUExceptionMask := [exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]
+
+// -- the smaller and the larger ---------------------------------------------------
+func Min(a, b: Int32): Int32
+func Min(a, b: UInt32): UInt32
+func Min(a, b: Int64): Int64
+func Min(a, b: UInt64): UInt64
+func Min(a, b: Single): Single
+func Min(a, b: Double): Double
+func Max(a, b: Int32): Int32
+func Max(a, b: UInt32): UInt32
+func Max(a, b: Int64): Int64
+func Max(a, b: UInt64): UInt64
+func Max(a, b: Single): Single
+func Max(a, b: Double): Double
+func InRange(v, low_, high_: Int32): Bool
+func InRange(v, low_, high_: Int64): Bool
+func InRange(v, low_, high_: Double): Bool
+func EnsureRange(v, low_, high_: Int32): Int32
+func EnsureRange(v, low_, high_: Int64): Int64
+func EnsureRange(v, low_, high_: Double): Double
+func Sign(v: Int32): Int32
+func Sign(v: Int64): Int32
+func Sign(v: Single): Int32
+func Sign(v: Double): Int32
+func CompareValue(a, b: Int32): Int32
+func CompareValue(a, b: Int64): Int32
+func CompareValue(a, b: UInt64): Int32
+func CompareValue(a, b: Single; delta: Single = 0): Int32
+func CompareValue(a, b: Double; delta: Double = 0): Int32
+func IfThen(cond: Bool; a: Int32; b: Int32 = 0): Int32
+func IfThen(cond: Bool; a: Int64; b: Int64 = 0): Int64
+func IfThen(cond: Bool; a: Double; b: Double = 0): Double
+
+// -- whole numbers -----------------------------------------------------------------
+func DivMod(dividend: Int32; divisor: UInt16; ref quotient, remainder: UInt16)
+func DivMod(dividend: Int32; divisor: UInt16; ref quotient, remainder: Int16)
+func DivMod(dividend: UInt32; divisor: UInt32; ref quotient, remainder: UInt32)
+func DivMod(dividend: Int32; divisor: Int32; ref quotient, remainder: Int32)
+func Ceil(x: Double): Int32
+func Ceil64(x: Double): Int64
+func Floor(x: Double): Int32
+func Floor64(x: Double): Int64
+func FMod(a, b: Double): Double
+
+// -- close to ----------------------------------------------------------------------
+func IsNan(d: Single): Bool
+func IsNan(d: Double): Bool
+func IsInfinite(d: Single): Bool
+func IsInfinite(d: Double): Bool
+func IsZero(a: Single): Bool
+func IsZero(a, epsilon: Single): Bool
+func IsZero(a: Double): Bool
+func IsZero(a, epsilon: Double): Bool
+func SameValue(a, b: Single): Bool
+func SameValue(a, b, epsilon: Single): Bool
+func SameValue(a, b: Double): Bool
+func SameValue(a, b, epsilon: Double): Bool
+func RoundTo(v: Double; digits: Int32): Double
+func SimpleRoundTo(v: Double; digits: Int32 = -2): Double
+
+// -- angles --------------------------------------------------------------------------
+func DegToRad(x: Double): Double
+func RadToDeg(x: Double): Double
+func GradToRad(x: Double): Double
+func RadToGrad(x: Double): Double
+func DegToGrad(x: Double): Double
+func GradToDeg(x: Double): Double
+func CycleToRad(x: Double): Double
+func RadToCycle(x: Double): Double
+func DegNormalize(x: Double): Double
+
+// -- trigonometry --------------------------------------------------------------------
+func Tan(x: Double): Double
+func Cotan(x: Double): Double
+func Cot(x: Double): Double
+func SinCos(theta: Double; ref s, c: Double)
+func SinCos(theta: Single; ref s, c: Single)
+func Secant(x: Double): Double
+func Cosecant(x: Double): Double
+func Sec(x: Double): Double
+func Csc(x: Double): Double
+func ArcCos(x: Double): Double
+func ArcSin(x: Double): Double
+func ArcTan2(y, x: Double): Double
+func CosH(x: Double): Double
+func SinH(x: Double): Double
+func TanH(x: Double): Double
+func ArCosH(x: Double): Double
+func ArSinH(x: Double): Double
+func ArTanH(x: Double): Double
+func ArcCosH(x: Double): Double
+func ArcSinH(x: Double): Double
+func ArcTanH(x: Double): Double
+func Hypot(x, y: Double): Double
+
+// -- logarithms and powers -------------------------------------------------------------
+func Log10(x: Double): Double
+func Log2(x: Double): Double
+func LogN(n, x: Double): Double
+func LnXP1(x: Double): Double
+func Power(base, exponent: Double): Double
+func IntPower(base: Double; exponent: Int32): Double
+func Frexp(x: Double; ref mantissa: Double; ref exponent: Int32)
+func Ldexp(x: Double; p: Int32): Double
+
+// -- of many numbers ---------------------------------------------------------------------
+func MinIntValue(data: array of Int32): Int32
+func MaxIntValue(data: array of Int32): Int32
+func MinValue(data: ^Single; n: Int32): Single
+func MinValue(data: array of Single): Single
+func MinValue(data: ^Double; n: Int32): Double
+func MinValue(data: array of Double): Double
+func MinValue(data: ^Int32; n: Int32): Int32
+func MinValue(data: array of Int32): Int32
+func MaxValue(data: ^Single; n: Int32): Single
+func MaxValue(data: array of Single): Single
+func MaxValue(data: ^Double; n: Int32): Double
+func MaxValue(data: array of Double): Double
+func MaxValue(data: ^Int32; n: Int32): Int32
+func MaxValue(data: array of Int32): Int32
+func Sum(data: ^Single; n: Int32): Double
+func Sum(data: array of Single): Double
+func Sum(data: ^Double; n: Int32): Double
+func Sum(data: array of Double): Double
+func SumInt(data: ^Int32; n: Int32): Int64
+func SumInt(data: array of Int32): Int64
+func SumInt(data: ^Int64; n: Int32): Int64
+func SumInt(data: array of Int64): Int64
+func Mean(data: ^Single; n: Int32): Double
+func Mean(data: array of Single): Double
+func Mean(data: ^Double; n: Int32): Double
+func Mean(data: array of Double): Double
+func Mean(data: ^Int32; n: Int32): Double
+func Mean(data: array of Int32): Double
+func Mean(data: ^Int64; n: Int32): Double
+func Mean(data: array of Int64): Double
+func SumOfSquares(data: ^Single; n: Int32): Double
+func SumOfSquares(data: array of Single): Double
+func SumOfSquares(data: ^Double; n: Int32): Double
+func SumOfSquares(data: array of Double): Double
+func SumsAndSquares(data: ^Single; n: Int32; ref total, squares: Double)
+func SumsAndSquares(data: array of Single; ref total, squares: Double)
+func SumsAndSquares(data: ^Double; n: Int32; ref total, squares: Double)
+func SumsAndSquares(data: array of Double; ref total, squares: Double)
+func TotalVariance(data: ^Single; n: Int32): Double
+func TotalVariance(data: array of Single): Double
+func TotalVariance(data: ^Double; n: Int32): Double
+func TotalVariance(data: array of Double): Double
+func Variance(data: ^Single; n: Int32): Double
+func Variance(data: array of Single): Double
+func Variance(data: ^Double; n: Int32): Double
+func Variance(data: array of Double): Double
+func PopnVariance(data: ^Single; n: Int32): Double
+func PopnVariance(data: array of Single): Double
+func PopnVariance(data: ^Double; n: Int32): Double
+func PopnVariance(data: array of Double): Double
+func StdDev(data: ^Single; n: Int32): Double
+func StdDev(data: array of Single): Double
+func StdDev(data: ^Double; n: Int32): Double
+func StdDev(data: array of Double): Double
+func PopnStdDev(data: ^Single; n: Int32): Double
+func PopnStdDev(data: array of Single): Double
+func PopnStdDev(data: ^Double; n: Int32): Double
+func PopnStdDev(data: array of Double): Double
+func MeanAndStdDev(data: ^Single; n: Int32; ref mean_, stddev_: Double)
+func MeanAndStdDev(data: array of Single; ref mean_, stddev_: Double)
+func MeanAndStdDev(data: ^Double; n: Int32; ref mean_, stddev_: Double)
+func MeanAndStdDev(data: array of Double; ref mean_, stddev_: Double)
+func Norm(data: ^Single; n: Int32): Double
+func Norm(data: array of Single): Double
+func Norm(data: ^Double; n: Int32): Double
+func Norm(data: array of Double): Double
+func MomentSkewKurtosis(data: ^Single; n: Int32; ref m1, m2, m3, m4, skew, kurtosis: Double)
+func MomentSkewKurtosis(data: array of Single; ref m1, m2, m3, m4, skew, kurtosis: Double)
+func MomentSkewKurtosis(data: ^Double; n: Int32; ref m1, m2, m3, m4, skew, kurtosis: Double)
+func MomentSkewKurtosis(data: array of Double; ref m1, m2, m3, m4, skew, kurtosis: Double)
+
+// -- random ----------------------------------------------------------------------------------
+func RandG(mean_, stddev_: Double): Double
+func RandomRange(from_, to_: Int32): Int32
+func RandomRange(from_, to_: Int64): Int64
+func RandomFrom(values: array of Double): Double
+func RandomFrom(values: array of Int32): Int32
+func RandomFrom(values: array of Int64): Int64
+
+// -- money: payments of PMT each, over so many periods at a rate -----------------------------
+func FutureValue(rate: Double; periods: Int32; payment_, present: Double; when_: TPaymentTime): Double
+func PresentValue(rate: Double; periods: Int32; payment_, future: Double; when_: TPaymentTime): Double
+func Payment(rate: Double; periods: Int32; present, future: Double; when_: TPaymentTime): Double
+func NumberOfPeriods(rate, payment_, present, future: Double; when_: TPaymentTime): Double
+func InterestRate(periods: Int32; payment_, present, future: Double; when_: TPaymentTime): Double
+
+// -- the floating point unit ------------------------------------------------------------------
+func GetRoundMode(): TFPURoundingMode
+func SetRoundMode(mode: TFPURoundingMode): TFPURoundingMode
+func GetPrecisionMode(): TFPUPrecisionMode
+func SetPrecisionMode(mode: TFPUPrecisionMode): TFPUPrecisionMode
+func GetExceptionMask(): TFPUExceptionMask
+func SetExceptionMask(mask: TFPUExceptionMask): TFPUExceptionMask
+func ClearExceptions(raisePending: Bool = True)
+
+implementation
+
+// -- the smaller and the larger ---------------------------------------------------
+func Min(a, b: Int32): Int32
+  Result := (if(a < b) a else b)
+
+func Min(a, b: UInt32): UInt32
+  Result := (if(a < b) a else b)
+
+func Min(a, b: Int64): Int64
+  Result := (if(a < b) a else b)
+
+func Min(a, b: UInt64): UInt64
+  Result := (if(a < b) a else b)
+
+func Min(a, b: Single): Single
+  Result := (if(a < b) a else b)
+
+func Min(a, b: Double): Double
+  Result := (if(a < b) a else b)
+
+func Max(a, b: Int32): Int32
+  Result := (if(a > b) a else b)
+
+func Max(a, b: UInt32): UInt32
+  Result := (if(a > b) a else b)
+
+func Max(a, b: Int64): Int64
+  Result := (if(a > b) a else b)
+
+func Max(a, b: UInt64): UInt64
+  Result := (if(a > b) a else b)
+
+func Max(a, b: Single): Single
+  Result := (if(a > b) a else b)
+
+func Max(a, b: Double): Double
+  Result := (if(a > b) a else b)
+
+func InRange(v, low_, high_: Int32): Bool
+  Result := (v >= low_) and (v <= high_)
+
+func InRange(v, low_, high_: Int64): Bool
+  Result := (v >= low_) and (v <= high_)
+
+func InRange(v, low_, high_: Double): Bool
+  Result := (v >= low_) and (v <= high_)
+
+func EnsureRange(v, low_, high_: Int32): Int32
+  Result := v
+  if Result < low_ then Result := low_
+  if Result > high_ then Result := high_
+
+func EnsureRange(v, low_, high_: Int64): Int64
+  Result := v
+  if Result < low_ then Result := low_
+  if Result > high_ then Result := high_
+
+func EnsureRange(v, low_, high_: Double): Double
+  Result := v
+  if Result < low_ then Result := low_
+  if Result > high_ then Result := high_
+
+func Sign(v: Int32): Int32
+  Result := (if(v > 0) 1 else (if(v < 0) -1 else 0))
+
+func Sign(v: Int64): Int32
+  Result := (if(v > 0) 1 else (if(v < 0) -1 else 0))
+
+func Sign(v: Single): Int32
+  Result := (if(v > 0) 1 else (if(v < 0) -1 else 0))
+
+func Sign(v: Double): Int32
+  Result := (if(v > 0) 1 else (if(v < 0) -1 else 0))
+
+func CompareValue(a, b: Int32): Int32
+  Result := (if(a > b) 1 else (if(a < b) -1 else 0))
+
+func CompareValue(a, b: Int64): Int32
+  Result := (if(a > b) 1 else (if(a < b) -1 else 0))
+
+func CompareValue(a, b: UInt64): Int32
+  Result := (if(a > b) 1 else (if(a < b) -1 else 0))
+
+func CompareValue(a, b: Single; delta: Single): Int32
+  Result := 0
+  if Abs(a - b) > delta then Result := (if(a > b) 1 else -1)
+
+func CompareValue(a, b: Double; delta: Double): Int32
+  Result := 0
+  if Abs(a - b) > delta then Result := (if(a > b) 1 else -1)
+
+func IfThen(cond: Bool; a: Int32; b: Int32): Int32
+  Result := (if(cond) a else b)
+
+func IfThen(cond: Bool; a: Int64; b: Int64): Int64
+  Result := (if(cond) a else b)
+
+func IfThen(cond: Bool; a: Double; b: Double): Double
+  Result := (if(cond) a else b)
+
+// -- whole numbers -----------------------------------------------------------------
+func DivMod(dividend: Int32; divisor: UInt16; ref quotient, remainder: UInt16)
+  quotient  := UInt16(dividend div divisor)
+  remainder := UInt16(dividend % divisor)
+
+func DivMod(dividend: Int32; divisor: UInt16; ref quotient, remainder: Int16)
+  quotient  := Int16(dividend div divisor)
+  remainder := Int16(dividend % divisor)
+
+func DivMod(dividend: UInt32; divisor: UInt32; ref quotient, remainder: UInt32)
+  quotient  := UInt32(dividend div divisor)
+  remainder := UInt32(dividend % divisor)
+
+func DivMod(dividend: Int32; divisor: Int32; ref quotient, remainder: Int32)
+  quotient  := Int32(dividend div divisor)
+  remainder := Int32(dividend % divisor)
+
+func Ceil(x: Double): Int32
+  Result := Int32(Ceil64(x))
+
+func Ceil64(x: Double): Int64
+  Result := Trunc(x)
+  if x > Result then Result += 1
+
+func Floor(x: Double): Int32
+  Result := Int32(Floor64(x))
+
+func Floor64(x: Double): Int64
+  Result := Trunc(x)
+  if x < Result then Result -= 1
+
+func FMod(a, b: Double): Double
+  Result := a - b * Double(Trunc(a / b))
+
+// -- close to ----------------------------------------------------------------------
+func IsNan(d: Single): Bool
+  Result := d != d
+
+func IsNan(d: Double): Bool
+  Result := d != d
+
+func IsInfinite(d: Single): Bool
+  Result := IsInfinite(Double(d))
+
+func IsInfinite(d: Double): Bool
+  Result := (d = d) and (d - d != 0)
+
+func IsZero(a: Single): Bool
+  Result := Abs(a) < 1e-4
+
+func IsZero(a, epsilon: Single): Bool
+  Result := (if(epsilon = 0) IsZero(a) else Abs(a) <= epsilon)
+
+func IsZero(a: Double): Bool
+  Result := Abs(a) < 1e-12
+
+func IsZero(a, epsilon: Double): Bool
+  Result := (if(epsilon = 0) IsZero(a) else Abs(a) <= epsilon)
+
+func SameValue(a, b: Single): Bool
+  Result := SameValue(a, b, Single(0))
+
+func SameValue(a, b, epsilon: Single): Bool
+  if epsilon = 0 then epsilon := Max(Min(Abs(a), Abs(b)) * Single(1e-4), Single(1e-4))
+  Result := Abs(a - b) <= epsilon
+
+func SameValue(a, b: Double): Bool
+  Result := SameValue(a, b, 0.0)
+
+func SameValue(a, b, epsilon: Double): Bool
+  if epsilon = 0 then epsilon := Max(Min(Abs(a), Abs(b)) * 1e-12, 1e-12)
+  Result := Abs(a - b) <= epsilon
+
+func RoundTo(v: Double; digits: Int32): Double
+  var f := IntPower(10.0, -digits)
+  Result := Double(Round(v * f)) / f
+
+func SimpleRoundTo(v: Double; digits: Int32): Double
+  var f := IntPower(10.0, -digits)
+  if v < 0 then
+    Result := Double(Trunc(v * f - 0.5)) / f
+  else
+    Result := Double(Trunc(v * f + 0.5)) / f
+
+// -- angles --------------------------------------------------------------------------
+func DegToRad(x: Double): Double
+  Result := x * (Pi / 180.0)
+
+func RadToDeg(x: Double): Double
+  Result := x * (180.0 / Pi)
+
+func GradToRad(x: Double): Double
+  Result := x * (Pi / 200.0)
+
+func RadToGrad(x: Double): Double
+  Result := x * (200.0 / Pi)
+
+func DegToGrad(x: Double): Double
+  Result := x * (200.0 / 180.0)
+
+func GradToDeg(x: Double): Double
+  Result := x * (180.0 / 200.0)
+
+func CycleToRad(x: Double): Double
+  Result := (2 * Pi) * x
+
+func RadToCycle(x: Double): Double
+  Result := x * (1 / (2 * Pi))
+
+func DegNormalize(x: Double): Double
+  Result := x - Int(x / 360) * 360
+  if Result < 0 then Result += 360
+
+// -- trigonometry --------------------------------------------------------------------
+func Tan(x: Double): Double
+  Result := system::Tan(x)
+
+func Cotan(x: Double): Double
+  Result := Cos(x) / Sin(x)
+
+func Cot(x: Double): Double
+  Result := Cotan(x)
+
+func SinCos(theta: Double; ref s, c: Double)
+  s := Sin(theta)
+  c := Cos(theta)
+
+func SinCos(theta: Single; ref s, c: Single)
+  s := Sin(theta)
+  c := Cos(theta)
+
+func Secant(x: Double): Double
+  Result := 1 / Cos(x)
+
+func Cosecant(x: Double): Double
+  Result := 1 / Sin(x)
+
+func Sec(x: Double): Double
+  Result := Secant(x)
+
+func Csc(x: Double): Double
+  Result := Cosecant(x)
+
+func ArcCos(x: Double): Double
+  Result := system::ArcCos(x)
+
+func ArcSin(x: Double): Double
+  Result := system::ArcSin(x)
+
+func ArcTan2(y, x: Double): Double
+  Result := system::ArcTan2(y, x)
+
+func CosH(x: Double): Double
+  Result := (Exp(x) + Exp(-x)) / 2
+
+func SinH(x: Double): Double
+  Result := (Exp(x) - Exp(-x)) / 2
+  // (near 0 the two are nearly the same)
+  if Abs(x) < 1e-5 then Result := x + x*x*x / 6
+
+func TanH(x: Double): Double
+  if x > 20 then return 1
+  if x < -20 then return -1
+  Result := SinH(x) / CosH(x)
+
+func ArCosH(x: Double): Double
+  Result := Ln(x + Sqrt(x*x - 1))
+
+func ArSinH(x: Double): Double
+  Result := Sign(x) * Ln(Abs(x) + Sqrt(x*x + 1))
+
+func ArTanH(x: Double): Double
+  Result := 0.5 * Ln((1 + x) / (1 - x))
+
+func ArcCosH(x: Double): Double
+  Result := ArCosH(x)
+
+func ArcSinH(x: Double): Double
+  Result := ArSinH(x)
+
+func ArcTanH(x: Double): Double
+  Result := ArTanH(x)
+
+func Hypot(x, y: Double): Double
+  x := Abs(x)
+  y := Abs(y)
+  if x < y then
+    var t := x
+    x := y
+    y := t
+  if x = 0 then return 0
+  Result := x * Sqrt(1 + (y/x)*(y/x))
+
+// -- logarithms and powers -------------------------------------------------------------
+func Log10(x: Double): Double
+  Result := Ln(x) * 0.43429448190325182765
+  // a power of ten is a whole number
+  var n := Double(Round(Result))
+  if (Abs(Result - n) < 1e-13) and (Abs(n) < 23) and (IntPower(10.0, Int32(n)) = x) then Result := n
+
+func Log2(x: Double): Double
+  Result := Ln(x) * 1.4426950408889634079
+  var n := Double(Round(Result))
+  if (Abs(Result - n) < 1e-12) and (IntPower(2.0, Int32(n)) = x) then Result := n
+
+func LogN(n, x: Double): Double
+  Result := Ln(x) / Ln(n)
+
+func LnXP1(x: Double): Double
+  if x <= -1 then raise new EInvalidArgument('Invalid argument')
+  if Abs(x) > 0.1 then return Ln(1 + x)
+  var u := 1 + x
+  if u = 1 then return x
+  Result := Ln(u) * x / (u - 1)
+
+func Power(base, exponent: Double): Double
+  if exponent = 0 then return 1
+  if (base = 0) and (exponent > 0) then return 0
+  if (Frac(exponent) = 0) and (Abs(exponent) <= 2147483647) then return IntPower(base, Int32(Trunc(exponent)))
+  Result := Exp(exponent * Ln(base))
+
+func IntPower(base: Double; exponent: Int32): Double
+  Result := 1
+  if (base = 0) and (exponent = 0) then raise new EInvalidArgument('Invalid argument')
+  var n := Abs(Int64(exponent))
+  while n > 0 do
+    if n % 2 = 1 then Result *= base
+    base *= base
+    n := n div 2
+  if exponent < 0 then Result := 1.0 / Result
+
+func Frexp(x: Double; ref mantissa: Double; ref exponent: Int32)
+  exponent := 0
+  if x != 0 then
+    while Abs(x) < 0.5 do
+      x *= 2
+      exponent -= 1
+    while Abs(x) >= 1 do
+      x /= 2
+      exponent += 1
+  mantissa := x
+
+func Ldexp(x: Double; p: Int32): Double
+  Result := x * IntPower(2.0, p)
+
+// -- of many numbers ---------------------------------------------------------------------
+func MinIntValue(data: array of Int32): Int32
+  Result := MinValue(data)
+
+func MaxIntValue(data: array of Int32): Int32
+  Result := MaxValue(data)
+
+func MinValue(data: ^Single; n: Int32): Single
+  Result := data^
+  for (var i := 1; i <= n-1; i += 1) do
+    if data[i] < Result then Result := data[i]
+
+
+func MinValue(data: array of Single): Single
+  Result := MinValue((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func MinValue(data: ^Double; n: Int32): Double
+  Result := data^
+  for (var i := 1; i <= n-1; i += 1) do
+    if data[i] < Result then Result := data[i]
+
+
+func MinValue(data: array of Double): Double
+  Result := MinValue((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func MinValue(data: ^Int32; n: Int32): Int32
+  Result := data^
+  for (var i := 1; i <= n-1; i += 1) do
+    if data[i] < Result then Result := data[i]
+
+
+func MinValue(data: array of Int32): Int32
+  Result := MinValue((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func MaxValue(data: ^Single; n: Int32): Single
+  Result := data^
+  for (var i := 1; i <= n-1; i += 1) do
+    if data[i] > Result then Result := data[i]
+
+
+func MaxValue(data: array of Single): Single
+  Result := MaxValue((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func MaxValue(data: ^Double; n: Int32): Double
+  Result := data^
+  for (var i := 1; i <= n-1; i += 1) do
+    if data[i] > Result then Result := data[i]
+
+
+func MaxValue(data: array of Double): Double
+  Result := MaxValue((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func MaxValue(data: ^Int32; n: Int32): Int32
+  Result := data^
+  for (var i := 1; i <= n-1; i += 1) do
+    if data[i] > Result then Result := data[i]
+
+
+func MaxValue(data: array of Int32): Int32
+  Result := MaxValue((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func Sum(data: ^Single; n: Int32): Double
+  Result := 0
+  for (var i := 0; i <= n-1; i += 1) do Result += data[i]
+
+
+func Sum(data: array of Single): Double
+  Result := Sum((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func Sum(data: ^Double; n: Int32): Double
+  Result := 0
+  for (var i := 0; i <= n-1; i += 1) do Result += data[i]
+
+
+func Sum(data: array of Double): Double
+  Result := Sum((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func SumInt(data: ^Int32; n: Int32): Int64
+  Result := 0
+  for (var i := 0; i <= n-1; i += 1) do Result += data[i]
+
+
+func SumInt(data: array of Int32): Int64
+  Result := SumInt((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func SumInt(data: ^Int64; n: Int32): Int64
+  Result := 0
+  for (var i := 0; i <= n-1; i += 1) do Result += data[i]
+
+
+func SumInt(data: array of Int64): Int64
+  Result := SumInt((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func Mean(data: ^Single; n: Int32): Double
+  Result := 0
+  if n > 0 then Result := Sum(data, n) / n
+
+
+func Mean(data: array of Single): Double
+  Result := Mean((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func Mean(data: ^Double; n: Int32): Double
+  Result := 0
+  if n > 0 then Result := Sum(data, n) / n
+
+
+func Mean(data: array of Double): Double
+  Result := Mean((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func Mean(data: ^Int32; n: Int32): Double
+  Result := 0
+  if n > 0 then Result := Double(SumInt(data, n)) / n
+
+
+func Mean(data: array of Int32): Double
+  Result := Mean((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func Mean(data: ^Int64; n: Int32): Double
+  Result := 0
+  if n > 0 then Result := Double(SumInt(data, n)) / n
+
+
+func Mean(data: array of Int64): Double
+  Result := Mean((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func SumOfSquares(data: ^Single; n: Int32): Double
+  Result := 0
+  for (var i := 0; i <= n-1; i += 1) do Result += Double(data[i]) * data[i]
+
+
+func SumOfSquares(data: array of Single): Double
+  Result := SumOfSquares((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func SumOfSquares(data: ^Double; n: Int32): Double
+  Result := 0
+  for (var i := 0; i <= n-1; i += 1) do Result += Double(data[i]) * data[i]
+
+
+func SumOfSquares(data: array of Double): Double
+  Result := SumOfSquares((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func SumsAndSquares(data: ^Single; n: Int32; ref total, squares: Double)
+  total   := Sum(data, n)
+  squares := SumOfSquares(data, n)
+
+
+func SumsAndSquares(data: array of Single; ref total, squares: Double)
+  SumsAndSquares((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()), total, squares)
+
+func SumsAndSquares(data: ^Double; n: Int32; ref total, squares: Double)
+  total   := Sum(data, n)
+  squares := SumOfSquares(data, n)
+
+
+func SumsAndSquares(data: array of Double; ref total, squares: Double)
+  SumsAndSquares((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()), total, squares)
+
+func TotalVariance(data: ^Single; n: Int32): Double
+  Result := 0
+  if n <= 1 then return 0
+  var m := Mean(data, n)
+  for (var i := 0; i <= n-1; i += 1) do Result += (data[i] - m) * (data[i] - m)
+
+
+func TotalVariance(data: array of Single): Double
+  Result := TotalVariance((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func TotalVariance(data: ^Double; n: Int32): Double
+  Result := 0
+  if n <= 1 then return 0
+  var m := Mean(data, n)
+  for (var i := 0; i <= n-1; i += 1) do Result += (data[i] - m) * (data[i] - m)
+
+
+func TotalVariance(data: array of Double): Double
+  Result := TotalVariance((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func Variance(data: ^Single; n: Int32): Double
+  Result := (if(n <= 1) 0.0 else TotalVariance(data, n) / (n - 1))
+
+
+func Variance(data: array of Single): Double
+  Result := Variance((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func Variance(data: ^Double; n: Int32): Double
+  Result := (if(n <= 1) 0.0 else TotalVariance(data, n) / (n - 1))
+
+
+func Variance(data: array of Double): Double
+  Result := Variance((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func PopnVariance(data: ^Single; n: Int32): Double
+  Result := TotalVariance(data, n) / n
+
+
+func PopnVariance(data: array of Single): Double
+  Result := PopnVariance((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func PopnVariance(data: ^Double; n: Int32): Double
+  Result := TotalVariance(data, n) / n
+
+
+func PopnVariance(data: array of Double): Double
+  Result := PopnVariance((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func StdDev(data: ^Single; n: Int32): Double
+  Result := Sqrt(Variance(data, n))
+
+
+func StdDev(data: array of Single): Double
+  Result := StdDev((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func StdDev(data: ^Double; n: Int32): Double
+  Result := Sqrt(Variance(data, n))
+
+
+func StdDev(data: array of Double): Double
+  Result := StdDev((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func PopnStdDev(data: ^Single; n: Int32): Double
+  Result := Sqrt(PopnVariance(data, n))
+
+
+func PopnStdDev(data: array of Single): Double
+  Result := PopnStdDev((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func PopnStdDev(data: ^Double; n: Int32): Double
+  Result := Sqrt(PopnVariance(data, n))
+
+
+func PopnStdDev(data: array of Double): Double
+  Result := PopnStdDev((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func MeanAndStdDev(data: ^Single; n: Int32; ref mean_, stddev_: Double)
+  mean_   := Mean(data, n)
+  stddev_ := StdDev(data, n)
+
+
+func MeanAndStdDev(data: array of Single; ref mean_, stddev_: Double)
+  MeanAndStdDev((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()), mean_, stddev_)
+
+func MeanAndStdDev(data: ^Double; n: Int32; ref mean_, stddev_: Double)
+  mean_   := Mean(data, n)
+  stddev_ := StdDev(data, n)
+
+
+func MeanAndStdDev(data: array of Double; ref mean_, stddev_: Double)
+  MeanAndStdDev((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()), mean_, stddev_)
+
+func Norm(data: ^Single; n: Int32): Double
+  Result := Sqrt(SumOfSquares(data, n))
+
+
+func Norm(data: array of Single): Double
+  Result := Norm((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func Norm(data: ^Double; n: Int32): Double
+  Result := Sqrt(SumOfSquares(data, n))
+
+
+func Norm(data: array of Double): Double
+  Result := Norm((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()))
+
+func MomentSkewKurtosis(data: ^Single; n: Int32; ref m1, m2, m3, m4, skew, kurtosis: Double)
+  m1 := Mean(data, n)
+  m2 := 0
+  m3 := 0
+  m4 := 0
+  for (var i := 0; i <= n-1; i += 1) do
+    var d := data[i] - m1
+    m2 += d*d
+    m3 += d*d*d
+    m4 += d*d*d*d
+  m2 /= n
+  m3 /= n
+  m4 /= n
+  skew     := m3 / (Sqrt(m2) * m2)
+  kurtosis := m4 / (m2 * m2)
+
+
+func MomentSkewKurtosis(data: array of Single; ref m1, m2, m3, m4, skew, kurtosis: Double)
+  MomentSkewKurtosis((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()), m1, m2, m3, m4, skew, kurtosis)
+
+func MomentSkewKurtosis(data: ^Double; n: Int32; ref m1, m2, m3, m4, skew, kurtosis: Double)
+  m1 := Mean(data, n)
+  m2 := 0
+  m3 := 0
+  m4 := 0
+  for (var i := 0; i <= n-1; i += 1) do
+    var d := data[i] - m1
+    m2 += d*d
+    m3 += d*d*d
+    m4 += d*d*d*d
+  m2 /= n
+  m3 /= n
+  m4 /= n
+  skew     := m3 / (Sqrt(m2) * m2)
+  kurtosis := m4 / (m2 * m2)
+
+
+func MomentSkewKurtosis(data: array of Double; ref m1, m2, m3, m4, skew, kurtosis: Double)
+  MomentSkewKurtosis((if(data.Len() = 0) nil else Addr(data[0])), Int32(data.Len()), m1, m2, m3, m4, skew, kurtosis)
+
+// -- random ----------------------------------------------------------------------------------
+func RandG(mean_, stddev_: Double): Double
+  var u, v, s: Double
+  repeat
+    u := 2 * Random() - 1
+    v := 2 * Random() - 1
+    s := u*u + v*v
+  until (s < 1) and (s > 0)
+  Result := Sqrt(-2 * Ln(s) / s) * u * stddev_ + mean_
+
+func RandomRange(from_, to_: Int32): Int32
+  Result := Int32(RandomRange(Int64(from_), Int64(to_)))
+
+func RandomRange(from_, to_: Int64): Int64
+  if from_ = to_ then return from_
+  Result := Min(from_, to_) + Random(Abs(from_ - to_))
+
+func RandomFrom(values: array of Double): Double
+  Result := values[Random(values.Len())]
+
+func RandomFrom(values: array of Int32): Int32
+  Result := values[Random(values.Len())]
+
+func RandomFrom(values: array of Int64): Int64
+  Result := values[Random(values.Len())]
+
+// -- money: payments of PMT each, over so many periods at a rate -----------------------------
+func FutureValue(rate: Double; periods: Int32; payment_, present: Double; when_: TPaymentTime): Double
+  if rate = 0 then return -present - payment_ * periods
+  var q := IntPower(1 + rate, periods)
+  var f := (q - 1) / rate
+  if when_ = ptStartOfPeriod then f *= 1 + rate
+  Result := -(present * q + payment_ * f)
+
+func PresentValue(rate: Double; periods: Int32; payment_, future: Double; when_: TPaymentTime): Double
+  if rate = 0 then return -future - payment_ * periods
+  var q := IntPower(1 + rate, periods)
+  var f := (q - 1) / rate
+  if when_ = ptStartOfPeriod then f *= 1 + rate
+  Result := -(future + payment_ * f) / q
+
+func Payment(rate: Double; periods: Int32; present, future: Double; when_: TPaymentTime): Double
+  if rate = 0 then return -(future + present) / periods
+  var q := IntPower(1 + rate, periods)
+  var f := (q - 1) / rate
+  if when_ = ptStartOfPeriod then f *= 1 + rate
+  Result := -(future + present * q) / f
+
+func NumberOfPeriods(rate, payment_, present, future: Double; when_: TPaymentTime): Double
+  if rate = 0 then return -(future + present) / payment_
+  if when_ = ptStartOfPeriod then payment_ *= 1 + rate
+  var x1 := payment_ - future * rate
+  var x2 := payment_ + present * rate
+  Result := Ln(x1 / x2) / Ln(1 + rate)
+
+func InterestRate(periods: Int32; payment_, present, future: Double; when_: TPaymentTime): Double
+  // the zero of the balance, by Newton's method
+  Result := 0.1
+  for (var step_ := 1; step_ <= 100; step_ += 1) do
+    var q  := Power(1 + Result, periods)
+    var f  := (q - 1) / Result
+    var dq := periods * q / (1 + Result)
+    var df := (dq * Result - (q - 1)) / (Result * Result)
+    var a  := (if(when_ = ptStartOfPeriod) 1 + Result else 1.0)
+    var y  := present * q + payment_ * f * a + future
+    var dy := present * dq + payment_ * (df * a + (if(when_ = ptStartOfPeriod) f else 0.0))
+    var next_ := Result - y / dy
+    if Abs(next_ - Result) < 1e-15 then return next_
+    Result := next_
+
+// -- the floating point unit ------------------------------------------------------------------
+// Express does not trap float errors, rounds to nearest and works in doubles:
+// what is set is kept, and changes nothing
+func GetRoundMode(): TFPURoundingMode
+  Result := FRoundMode
+
+func SetRoundMode(mode: TFPURoundingMode): TFPURoundingMode
+  Result := FRoundMode
+  FRoundMode := mode
+
+func GetPrecisionMode(): TFPUPrecisionMode
+  Result := FPrecision
+
+func SetPrecisionMode(mode: TFPUPrecisionMode): TFPUPrecisionMode
+  Result := FPrecision
+  FPrecision := mode
+
+func GetExceptionMask(): TFPUExceptionMask
+  Result := FMask
+
+func SetExceptionMask(mask: TFPUExceptionMask): TFPUExceptionMask
+  Result := FMask
+  FMask := mask
+
+func ClearExceptions(raisePending: Bool)
+  return

@@ -9,16 +9,15 @@ the source is fine. This folder measures how far that gets.
   `tests/pascal/probe.lpr` and run it from the repository root.
 * `sweep.sh <cprobe> [unit.pas ...]` compiles every unit of `compiler/` (or the
   ones given) through a small program that `uses` it, and counts how many compile.
-* `rtl/` is a stand-in for the FPC units the source uses (SysUtils, Classes,
-  Math, Variants, ...): what the source needs, with simple bodies, written in
-  Pascal for Express. `Variant` is a tagged record with `:=` conversions. Units
-  the source names but does not need here are empty.
+The FPC units the source uses (SysUtils, Classes, Math, Variants, ...) are
+Express's own, in `system/rtl`; what FPC has in its System unit is in
+`system/pascalsys.xpr`. They are found without a search path.
 
 Strings: `compiler/header.inc` turns `{$zerobasedstrings off}` on, so `s[1]` is
 the first character for Express as for FPC (FPC ignores the switch there, it is
-its default). The stand-in units do the same.
+its default).
 
-Status: 29 of 29 units compile, each through a program that uses it (so
+Status: 31 of 31 units compile, each through a program that uses it (so
 xpr.express pulls in the whole compiler), and the compiled compiler runs:
 
     RUN=1 ./cprobe tests/selfhost/hello.pas    # TExpress compiles and runs `print 1 + 2`: 3
@@ -31,12 +30,11 @@ folder and `PascalIncludePaths`), then compile the program:
 
     Script := TExpress.Create();
     for Dir in ['compiler', 'compiler/includes', 'compiler/imports', 'compiler/backends',
-                'compiler/ffi', 'compiler/extra', 'tests/selfhost/rtl'] do
+                'compiler/ffi', 'compiler/extra'] do
       Script.Context.LibrarySearchPaths.Add(ExpandFileName(Dir));
     Script.CompileFile('tests/selfhost/hello.pas');
     Script.Run();
 
-`tests/selfhost/rtl` stands in for FPC's units, so it must be on the path, and
 `hello.pas` must be compiled as a file (CompileFile), so its `uses` are found.
 
 A run takes about 6 seconds, most of it compiling the compiler. `DUMP=1` on
@@ -57,7 +55,7 @@ Limits of the self-compiled Express (as a test, not for use):
   turns that off for the rest with `{$callbacks off}`;
 * its native x64 JIT (`{$jit max}` in the script it runs) works: the code is
   emitted by the compiled Express into memory from the real mmap/VirtualAlloc
-  (through `external` routines in rtl/baseunix.pas and rtl/windows.pas) and
+  (through `system/rtl/baseunix.xpr` and `system/rtl/windows.xpr`) and
   called through the running Express's FFI (`TJitMethod` is cdecl under
   `EXPRESS`); `hello_jit.pas` runs a JIT-compiled loop. The low JIT
   (superinstructions, which need labels and goto) is left out
@@ -73,17 +71,11 @@ Limits of the self-compiled Express (as a test, not for use):
   dictionary is set up with a bad hash function (a uses-order bug, not fixed).
 
 On Windows the source uses `Windows` where it uses `dynlibs`, `BaseUnix` and
-`SysCall` elsewhere; `rtl/windows.pas` stands in for it (libraries through
-LoadLib, no console colours; clock and executable memory from kernel32). This was
+`SysCall` elsewhere; `system/rtl/windows.xpr` has the part of it that is used. This was
 checked by compiling and running hello.pas with the Windows defines on Linux,
 not on Windows itself.
 
-Known gaps in the stand-ins: no untyped
-`var Buffer` parameters (TMemoryStream and the serial routines take a Char),
-FileOpen/FileSeek always fail, GetFPCHeapStatus reads zero, StrToFloat of bad
-text gives 0, BeginThread runs on ThreadSpawn. `uses Foo` in Pascal finds `Foo.pas` before `Foo.xpr`, and
-`SysUtils.Now` where the unit has no `Now` is Express's own `Now`.
-TryStrToInt64 takes `$FF` and `0xFF` hex, as FPC's does.
+`uses Foo` in Pascal finds `Foo.pas` before `Foo.xpr`.
 
 Source changes made so far, where a rewrite was simpler than the feature:
 * `xpr.dictionary.pas`: `xprHash(PByte(@k[1]), ...)`, as a typed `^Char` does
@@ -102,3 +94,7 @@ Source changes made so far, where a rewrite was simpler than the feature:
   how `xpr.libffi.pas` calls libffi).
 * `xpr.tree.pas` (CompileAST): `FreeLast` is a dynamic array indexed by
   `Ord(kind)`: a static array of records holding objects is not supported.
+* `xpr.types.pas` (`Xprcase`): `UniqueString` before the first write, as strings
+  are not copied on write in Express.
+* `xpr.compilercontext.pas`: the literal pool is not freed at exit under
+  `EXPRESS`: objects in cycles are collected later, and still refer to it.

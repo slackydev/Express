@@ -480,6 +480,8 @@ begin
 
   FContext.Intermediate.Init();
   FContext.DelayedNodes := [];
+  FContext.SpareNodes := nil;
+  FContext.SpareTo := -1;
   FEmitter := Default(TBytecodeEmitter);
   FInterpreter := Default(TInterpreter);
 
@@ -553,9 +555,8 @@ begin
   EnsureSystemImported;
   if ALanguage = xlPascal then
   begin
-    FContext.SystemDecl := True;
+    FContext.HasPascal := True;
     ImportPascalCompatModules(FContext);
-    FContext.SystemDecl := False;
   end;
   if FUnitCache = nil then SetUnitCacheDir('');
   FContext.OnLoadUnit := @FUnitCache.Load;

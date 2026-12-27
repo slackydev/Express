@@ -236,11 +236,21 @@ begin
   Result := Argument <> 'bad';
 end;
 
+// The script sets Speed: until then it is still being compiled, however long
+// that takes on this machine, and there is nothing to stop.
+procedure WaitForScript();
+var Since: QWord;
+begin
+  Since := GetTickCount64();
+  while (Speed = 0) and (GetTickCount64() - Since < 60000) do Sleep(5);
+end;
+
 // Pauses the script, looks if it stands still, calls into it, and lets it go
 procedure TPauser.Execute;
 var Before: Int32;
 begin
-  Sleep(100);
+  WaitForScript();
+  Sleep(50);
   Compiler.Pause();
   Sleep(50);
   Before := Speed;
@@ -272,7 +282,8 @@ end;
 
 procedure TStopper.Execute;
 begin
-  Sleep(200);
+  WaitForScript();
+  Sleep(50);
   Compiler.Stop();
 end;
 
@@ -908,6 +919,7 @@ begin
     Report('hints', RunOutput(['{$hints on}', 'procedure P;', 'begin', '  Exit;', '  WriteLn(1);', 'end;', 'begin', 'end.']),
       'hint at 5|');
 
+    Speed := 0;
     Stopper := TStopper.Create(True);
     Stopper.Compiler := Compiler;
     Stopper.Start();

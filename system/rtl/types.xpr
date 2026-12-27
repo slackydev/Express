@@ -1,0 +1,669 @@
+// FPC's Types, in Express: points, sizes and rectangles, and arrays of simple types
+unit Types
+
+interface
+{$scopedenums off}
+{$hints off}
+
+type
+  TIntegerDynArray  = array of Int32
+  TCardinalDynArray = array of UInt32
+  TWordDynArray     = array of UInt16
+  TSmallIntDynArray = array of Int16
+  TByteDynArray     = array of UInt8
+  TShortIntDynArray = array of Int8
+  TInt64DynArray    = array of Int64
+  TQWordDynArray    = array of UInt64
+  TLongWordDynArray = array of UInt32
+  TSingleDynArray   = array of Single
+  TDoubleDynArray   = array of Double
+  TExtendedDynArray = array of Double
+  TCurrencyDynArray = array of Double
+  TCompDynArray     = array of Double
+  TBooleanDynArray  = array of Bool
+  TStringDynArray   = array of String
+  TWideStringDynArray    = array of UnicodeString
+  TUnicodeStringDynArray = array of UnicodeString
+  TPointerDynArray  = array of Pointer
+  TObjectDynArray   = array of TObject
+
+  TPoint = packed record
+    X: Int32
+    Y: Int32
+  TSize = packed record
+    cx: Int32
+    cy: Int32
+  TRect = packed record
+    Left: Int32
+    Top: Int32
+    Right: Int32
+    Bottom: Int32
+  TPointF = packed record
+    x: Single
+    y: Single
+  TSizeF = packed record
+    cx: Single
+    cy: Single
+  TRectF = packed record
+    Left: Single
+    Top: Single
+    Right: Single
+    Bottom: Single
+  TSmallPoint = packed record
+    x: Int16
+    y: Int16
+
+  tagPOINT = TPoint
+  tagSIZE  = TSize
+  tagRECT  = TRect
+  PPoint   = ^TPoint
+  PSize    = ^TSize
+  PRect    = ^TRect
+  PPointF  = ^TPointF
+  PSizeF   = ^TSizeF
+  PRectF   = ^TRectF
+  PSmallPoint = ^TSmallPoint
+  TArray4IntegerType = array [0..3] of Int32
+
+  TSplitRectType = enum(srLeft, srRight, srTop, srBottom)
+  TDuplicates    = enum(dupIgnore, dupAccept, dupError)
+  TVerticalAlignment = enum(taAlignTop, taAlignBottom, taVerticalCenter)
+  TListCallback       = func(Pointer, Pointer)
+  TListStaticCallback = func(Pointer, Pointer)
+const EqualsValue: Int32 := 0
+const LessThanValue: Int32 := -1
+const GreaterThanValue: Int32 := 1
+
+// -- points -------------------------------------------------------------------------
+func Point(x, y: Int32): TPoint
+func Size(w, h: Int32): TSize
+func Size(r: TRect): TSize
+func Rect(left_, top_, right_, bottom_: Int32): TRect
+func Bounds(left_, top_, w, h: Int32): TRect
+func PointF(x, y: Single): TPointF
+func SizeF(w, h: Single): TSizeF
+func RectF(left_, top_, right_, bottom_: Single): TRectF
+@static func TPoint.Create(ax, ay: Int32): TPoint
+@static func TPoint.Create(p: TPoint): TPoint
+@static func TPoint.Zero(): TPoint
+func TPoint.Add(p: TPoint): TPoint
+func TPoint.Subtract(p: TPoint): TPoint
+func TPoint.Distance(p: TPoint): Double
+func TPoint.IsZero(): Bool
+func TPoint.Offset(dx, dy: Int32)
+func TPoint.Offset(p: TPoint)
+func TPoint.SetLocation(x, y: Int32)
+func TPoint.SetLocation(p: TPoint)
+func TPoint.Angle(p: TPoint): Single
+@static func TPoint.PointInCircle(p, center: TPoint; radius: Int32): Bool
+operator = (a, b: TPoint): Bool
+operator != (a, b: TPoint): Bool
+operator + (a, b: TPoint): TPoint
+operator - (a, b: TPoint): TPoint
+func PointInCircle(p, center: TPoint; radius: Int32): Bool
+
+// -- sizes -----------------------------------------------------------------------------
+@static func TSize.Create(w, h: Int32): TSize
+@static func TSize.Create(s: TSize): TSize
+func TSize.IsZero(): Bool
+func TSize.Distance(s: TSize): Double
+func TSize.Add(s: TSize): TSize
+func TSize.Subtract(s: TSize): TSize
+property TSize.Width(): Int32
+property TSize.Width(v: Int32)
+property TSize.Height(): Int32
+property TSize.Height(v: Int32)
+operator = (a, b: TSize): Bool
+operator != (a, b: TSize): Bool
+operator + (a, b: TSize): TSize
+operator - (a, b: TSize): TSize
+
+// -- rectangles (Right and Bottom are just outside) ----------------------------------------
+@static func TRect.Create(left_, top_, right_, bottom_: Int32): TRect
+@static func TRect.Create(origin: TPoint): TRect
+@static func TRect.Create(origin: TPoint; w, h: Int32): TRect
+@static func TRect.Create(p1, p2: TPoint; normalize: Bool = False): TRect
+@static func TRect.Create(r: TRect; normalize: Bool = False): TRect
+@static func TRect.Empty(): TRect
+property TRect.Width(): Int32
+property TRect.Width(v: Int32)
+property TRect.Height(): Int32
+property TRect.Height(v: Int32)
+property TRect.Size(): TSize
+property TRect.Size(v: TSize)
+property TRect.Location(): TPoint
+property TRect.Location(p: TPoint)
+property TRect.TopLeft(): TPoint
+property TRect.TopLeft(p: TPoint)
+property TRect.BottomRight(): TPoint
+property TRect.BottomRight(p: TPoint)
+func TRect.NormalizeRect()
+func TRect.IsEmpty(): Bool
+func TRect.Contains(p: TPoint): Bool
+func TRect.Contains(r: TRect): Bool
+func TRect.IntersectsWith(r: TRect): Bool
+func TRect.Intersect(r: TRect)
+@static func TRect.Intersect(a, b: TRect): TRect
+func TRect.Union(r: TRect)
+@static func TRect.Union(a, b: TRect): TRect
+@static func TRect.Union(points: array of TPoint): TRect
+func TRect.Offset(dx, dy: Int32)
+func TRect.Offset(p: TPoint)
+func TRect.SetLocation(x, y: Int32)
+func TRect.SetLocation(p: TPoint)
+func TRect.Inflate(dx, dy: Int32)
+func TRect.Inflate(left_, top_, right_, bottom_: Int32)
+func TRect.CenterPoint(): TPoint
+func TRect.SplitRect(kind: TSplitRectType; size_: Int32): TRect
+func TRect.SplitRect(kind: TSplitRectType; percent: Double): TRect
+operator = (a, b: TRect): Bool
+operator != (a, b: TRect): Bool
+func EqualRect(a, b: TRect): Bool
+func PtInRect(r: TRect; p: TPoint): Bool
+func RectWidth(r: TRect): Int32
+func RectHeight(r: TRect): Int32
+func IsRectEmpty(r: TRect): Bool
+func OffsetRect(ref r: TRect; dx, dy: Int32): Bool
+func InflateRect(ref r: TRect; dx, dy: Int32): Bool
+func CenterPoint(r: TRect): TPoint
+func IntersectRect(ref r: TRect; a, b: TRect): Bool
+func UnionRect(ref r: TRect; a, b: TRect): Bool
+func AvgPoints(a, b: TPoint): TPoint
+
+// -- the same with fractions ------------------------------------------------------------------
+@static func TPointF.Create(ax, ay: Single): TPointF
+@static func TPointF.Create(p: TPoint): TPointF
+func TPointF.Add(p: TPointF): TPointF
+func TPointF.Subtract(p: TPointF): TPointF
+func TPointF.Distance(p: TPointF): Single
+func TPointF.DotProduct(p: TPointF): Single
+func TPointF.Length(): Single
+func TPointF.IsZero(): Bool
+func TPointF.Offset(dx, dy: Single)
+func TPointF.Scale(factor: Single): TPointF
+func TPointF.Round(): TPoint
+func TPointF.Truncate(): TPoint
+func TPointF.Floor(): TPoint
+func TPointF.Ceiling(): TPoint
+func TPointF.SetLocation(x, y: Single)
+operator = (a, b: TPointF): Bool
+operator != (a, b: TPointF): Bool
+operator + (a, b: TPointF): TPointF
+operator - (a, b: TPointF): TPointF
+operator - (a: TPointF): TPointF
+operator * (a: TPointF; factor: Single): TPointF
+operator * (factor: Single; a: TPointF): TPointF
+@static func TRectF.Create(left_, top_, right_, bottom_: Single): TRectF
+property TRectF.Width(): Single
+property TRectF.Width(v: Single)
+property TRectF.Height(): Single
+property TRectF.Height(v: Single)
+func TRectF.Contains(p: TPointF): Bool
+func TRectF.Offset(dx, dy: Single)
+func TRectF.Union(r: TRectF)
+func PtInRect(r: TRectF; p: TPointF): Bool
+func RectWidth(r: TRectF): Single
+func RectHeight(r: TRectF): Single
+func IsRectEmpty(r: TRectF): Bool
+func CenterPoint(r: TRectF): TPointF
+
+implementation
+
+// -- points -------------------------------------------------------------------------
+func Point(x, y: Int32): TPoint
+  Result.X := x
+  Result.Y := y
+
+func Size(w, h: Int32): TSize
+  Result.cx := w
+  Result.cy := h
+
+func Size(r: TRect): TSize
+  Result.cx := r.Right - r.Left
+  Result.cy := r.Bottom - r.Top
+
+func Rect(left_, top_, right_, bottom_: Int32): TRect
+  Result.Left   := left_
+  Result.Top    := top_
+  Result.Right  := right_
+  Result.Bottom := bottom_
+
+func Bounds(left_, top_, w, h: Int32): TRect
+  Result := Rect(left_, top_, left_ + w, top_ + h)
+
+func PointF(x, y: Single): TPointF
+  Result.x := x
+  Result.y := y
+
+func SizeF(w, h: Single): TSizeF
+  Result.cx := w
+  Result.cy := h
+
+func RectF(left_, top_, right_, bottom_: Single): TRectF
+  Result.Left   := left_
+  Result.Top    := top_
+  Result.Right  := right_
+  Result.Bottom := bottom_
+
+@static func TPoint.Create(ax, ay: Int32): TPoint
+  Result := Point(ax, ay)
+
+@static func TPoint.Create(p: TPoint): TPoint
+  Result := p
+
+@static func TPoint.Zero(): TPoint
+  Result := Point(0, 0)
+
+func TPoint.Add(p: TPoint): TPoint
+  Result := Point(self.X + p.X, self.Y + p.Y)
+
+func TPoint.Subtract(p: TPoint): TPoint
+  Result := Point(self.X - p.X, self.Y - p.Y)
+
+func TPoint.Distance(p: TPoint): Double
+  Result := Sqrt(Double(self.X - p.X) * (self.X - p.X) + Double(self.Y - p.Y) * (self.Y - p.Y))
+
+func TPoint.IsZero(): Bool
+  Result := (self.X = 0) and (self.Y = 0)
+
+func TPoint.Offset(dx, dy: Int32)
+  self.X += dx
+  self.Y += dy
+
+func TPoint.Offset(p: TPoint)
+  self.Offset(p.X, p.Y)
+
+func TPoint.SetLocation(x, y: Int32)
+  self.X := x
+  self.Y := y
+
+func TPoint.SetLocation(p: TPoint)
+  self.X := p.X
+  self.Y := p.Y
+
+func TPoint.Angle(p: TPoint): Single
+  Result := Single(ArcTan2(Double(p.Y - self.Y), Double(p.X - self.X)))
+
+@static func TPoint.PointInCircle(p, center: TPoint; radius: Int32): Bool
+  Result := PointInCircle(p, center, radius)
+
+operator = (a, b: TPoint): Bool
+  Result := (a.X = b.X) and (a.Y = b.Y)
+
+operator != (a, b: TPoint): Bool
+  Result := (a.X != b.X) or (a.Y != b.Y)
+
+operator + (a, b: TPoint): TPoint
+  Result := Point(a.X + b.X, a.Y + b.Y)
+
+operator - (a, b: TPoint): TPoint
+  Result := Point(a.X - b.X, a.Y - b.Y)
+
+func PointInCircle(p, center: TPoint; radius: Int32): Bool
+  Result := center.Distance(p) <= radius
+
+// -- sizes -----------------------------------------------------------------------------
+@static func TSize.Create(w, h: Int32): TSize
+  Result := Size(w, h)
+
+@static func TSize.Create(s: TSize): TSize
+  Result := s
+
+func TSize.IsZero(): Bool
+  Result := (self.cx = 0) and (self.cy = 0)
+
+func TSize.Distance(s: TSize): Double
+  Result := Sqrt(Double(self.cx - s.cx) * (self.cx - s.cx) + Double(self.cy - s.cy) * (self.cy - s.cy))
+
+func TSize.Add(s: TSize): TSize
+  Result := Size(self.cx + s.cx, self.cy + s.cy)
+
+func TSize.Subtract(s: TSize): TSize
+  Result := Size(self.cx - s.cx, self.cy - s.cy)
+
+property TSize.Width(): Int32
+  Result := self.cx
+
+property TSize.Width(v: Int32)
+  self.cx := v
+
+property TSize.Height(): Int32
+  Result := self.cy
+
+property TSize.Height(v: Int32)
+  self.cy := v
+
+operator = (a, b: TSize): Bool
+  Result := (a.cx = b.cx) and (a.cy = b.cy)
+
+operator != (a, b: TSize): Bool
+  Result := (a.cx != b.cx) or (a.cy != b.cy)
+
+operator + (a, b: TSize): TSize
+  Result := Size(a.cx + b.cx, a.cy + b.cy)
+
+operator - (a, b: TSize): TSize
+  Result := Size(a.cx - b.cx, a.cy - b.cy)
+
+// -- rectangles (Right and Bottom are just outside) ----------------------------------------
+@static func TRect.Create(left_, top_, right_, bottom_: Int32): TRect
+  Result := Rect(left_, top_, right_, bottom_)
+
+@static func TRect.Create(origin: TPoint): TRect
+  Result := Rect(origin.X, origin.Y, origin.X, origin.Y)
+
+@static func TRect.Create(origin: TPoint; w, h: Int32): TRect
+  Result := Bounds(origin.X, origin.Y, w, h)
+
+@static func TRect.Create(p1, p2: TPoint; normalize: Bool): TRect
+  Result := Rect(p1.X, p1.Y, p2.X, p2.Y)
+  if normalize then Result.NormalizeRect()
+
+@static func TRect.Create(r: TRect; normalize: Bool): TRect
+  Result := r
+  if normalize then Result.NormalizeRect()
+
+@static func TRect.Empty(): TRect
+  Result := Rect(0, 0, 0, 0)
+
+property TRect.Width(): Int32
+  Result := self.Right - self.Left
+
+property TRect.Width(v: Int32)
+  self.Right := self.Left + v
+
+property TRect.Height(): Int32
+  Result := self.Bottom - self.Top
+
+property TRect.Height(v: Int32)
+  self.Bottom := self.Top + v
+
+property TRect.Size(): TSize
+  Result := Size(self.Right - self.Left, self.Bottom - self.Top)
+
+property TRect.Size(v: TSize)
+  self.Right  := self.Left + v.cx
+  self.Bottom := self.Top + v.cy
+
+property TRect.Location(): TPoint
+  Result := Point(self.Left, self.Top)
+
+property TRect.Location(p: TPoint)
+  self.SetLocation(p.X, p.Y)
+
+property TRect.TopLeft(): TPoint
+  Result := Point(self.Left, self.Top)
+
+property TRect.TopLeft(p: TPoint)
+  self.Left := p.X
+  self.Top  := p.Y
+
+property TRect.BottomRight(): TPoint
+  Result := Point(self.Right, self.Bottom)
+
+property TRect.BottomRight(p: TPoint)
+  self.Right  := p.X
+  self.Bottom := p.Y
+
+func TRect.NormalizeRect()
+  if self.Top > self.Bottom then
+    var t := self.Top
+    self.Top    := self.Bottom
+    self.Bottom := t
+  if self.Left > self.Right then
+    var t := self.Left
+    self.Left  := self.Right
+    self.Right := t
+
+func TRect.IsEmpty(): Bool
+  Result := IsRectEmpty(self)
+
+func TRect.Contains(p: TPoint): Bool
+  Result := PtInRect(self, p)
+
+func TRect.Contains(r: TRect): Bool
+  Result := (self.Left <= r.Left) and (r.Right <= self.Right) and (self.Top <= r.Top) and (r.Bottom <= self.Bottom)
+
+func TRect.IntersectsWith(r: TRect): Bool
+  Result := (self.Left < r.Right) and (r.Left < self.Right) and (self.Top < r.Bottom) and (r.Top < self.Bottom)
+
+func TRect.Intersect(r: TRect)
+  var t := self
+  IntersectRect(self, t, r)
+
+@static func TRect.Intersect(a, b: TRect): TRect
+  IntersectRect(Result, a, b)
+
+func TRect.Union(r: TRect)
+  var t := self
+  UnionRect(self, t, r)
+
+@static func TRect.Union(a, b: TRect): TRect
+  UnionRect(Result, a, b)
+
+@static func TRect.Union(points: array of TPoint): TRect
+  if points.Len() = 0 then return TRect.Empty()
+  Result := Rect(points[0].X, points[0].Y, points[0].X, points[0].Y)
+  for var p in points do
+    if p.X < Result.Left then Result.Left := p.X
+    if p.X > Result.Right then Result.Right := p.X
+    if p.Y < Result.Top then Result.Top := p.Y
+    if p.Y > Result.Bottom then Result.Bottom := p.Y
+
+func TRect.Offset(dx, dy: Int32)
+  OffsetRect(self, dx, dy)
+
+func TRect.Offset(p: TPoint)
+  OffsetRect(self, p.X, p.Y)
+
+func TRect.SetLocation(x, y: Int32)
+  self.Offset(x - self.Left, y - self.Top)
+
+func TRect.SetLocation(p: TPoint)
+  self.SetLocation(p.X, p.Y)
+
+func TRect.Inflate(dx, dy: Int32)
+  InflateRect(self, dx, dy)
+
+func TRect.Inflate(left_, top_, right_, bottom_: Int32)
+  self.Left   -= left_
+  self.Top    -= top_
+  self.Right  += right_
+  self.Bottom += bottom_
+
+func TRect.CenterPoint(): TPoint
+  Result := CenterPoint(self)
+
+func TRect.SplitRect(kind: TSplitRectType; size_: Int32): TRect
+  Result := self
+  switch kind of
+    case srLeft: Result.Right := self.Left + size_
+    case srRight: Result.Left := self.Right - size_
+    case srTop: Result.Bottom := self.Top + size_
+    case srBottom: Result.Top := self.Bottom - size_
+
+func TRect.SplitRect(kind: TSplitRectType; percent: Double): TRect
+  var whole := (if((kind = srLeft) or (kind = srRight)) self.Width else self.Height)
+  Result := self.SplitRect(kind, Int32(Trunc(percent * whole)))
+
+operator = (a, b: TRect): Bool
+  Result := EqualRect(a, b)
+
+operator != (a, b: TRect): Bool
+  Result := not EqualRect(a, b)
+
+func EqualRect(a, b: TRect): Bool
+  Result := (a.Left = b.Left) and (a.Right = b.Right) and (a.Top = b.Top) and (a.Bottom = b.Bottom)
+
+func PtInRect(r: TRect; p: TPoint): Bool
+  Result := (p.Y >= r.Top) and (p.Y < r.Bottom) and (p.X >= r.Left) and (p.X < r.Right)
+
+func RectWidth(r: TRect): Int32
+  Result := Abs(r.Right - r.Left)
+
+func RectHeight(r: TRect): Int32
+  Result := Abs(r.Bottom - r.Top)
+
+func IsRectEmpty(r: TRect): Bool
+  Result := (r.Right <= r.Left) or (r.Bottom <= r.Top)
+
+func OffsetRect(ref r: TRect; dx, dy: Int32): Bool
+  r.Left   += dx
+  r.Top    += dy
+  r.Right  += dx
+  r.Bottom += dy
+  Result := True
+
+func InflateRect(ref r: TRect; dx, dy: Int32): Bool
+  r.Left   -= dx
+  r.Top    -= dy
+  r.Right  += dx
+  r.Bottom += dy
+  Result := True
+
+func CenterPoint(r: TRect): TPoint
+  Result := Point((r.Left + r.Right) div 2, (r.Top + r.Bottom) div 2)
+
+func IntersectRect(ref r: TRect; a, b: TRect): Bool
+  r := a
+  if b.Left > r.Left then r.Left := b.Left
+  if b.Top > r.Top then r.Top := b.Top
+  if b.Right < r.Right then r.Right := b.Right
+  if b.Bottom < r.Bottom then r.Bottom := b.Bottom
+  Result := not IsRectEmpty(r)
+  if not Result then r := Rect(0, 0, 0, 0)
+
+func UnionRect(ref r: TRect; a, b: TRect): Bool
+  r := a
+  if IsRectEmpty(a) then
+    r := b
+  elif not IsRectEmpty(b) then
+    if b.Left < r.Left then r.Left := b.Left
+    if b.Top < r.Top then r.Top := b.Top
+    if b.Right > r.Right then r.Right := b.Right
+    if b.Bottom > r.Bottom then r.Bottom := b.Bottom
+  Result := not IsRectEmpty(r)
+  if not Result then r := Rect(0, 0, 0, 0)
+
+func AvgPoints(a, b: TPoint): TPoint
+  Result := Point((a.X + b.X) div 2, (a.Y + b.Y) div 2)
+
+// -- the same with fractions ------------------------------------------------------------------
+@static func TPointF.Create(ax, ay: Single): TPointF
+  Result := PointF(ax, ay)
+
+@static func TPointF.Create(p: TPoint): TPointF
+  Result := PointF(p.X, p.Y)
+
+func TPointF.Add(p: TPointF): TPointF
+  Result := PointF(self.x + p.x, self.y + p.y)
+
+func TPointF.Subtract(p: TPointF): TPointF
+  Result := PointF(self.x - p.x, self.y - p.y)
+
+func TPointF.Distance(p: TPointF): Single
+  Result := Single((self - p).Length())
+
+func TPointF.DotProduct(p: TPointF): Single
+  Result := self.x * p.x + self.y * p.y
+
+func TPointF.Length(): Single
+  Result := Single(Sqrt(Double(self.x) * self.x + Double(self.y) * self.y))
+
+func TPointF.IsZero(): Bool
+  Result := (self.x = 0) and (self.y = 0)
+
+func TPointF.Offset(dx, dy: Single)
+  self.x += dx
+  self.y += dy
+
+func TPointF.Scale(factor: Single): TPointF
+  Result := PointF(self.x * factor, self.y * factor)
+
+func TPointF.Round(): TPoint
+  Result := Point(Int32(system::Round(Double(self.x))), Int32(system::Round(Double(self.y))))
+
+func TPointF.Truncate(): TPoint
+  Result := Point(Int32(Trunc(Double(self.x))), Int32(Trunc(Double(self.y))))
+
+func TPointF.Floor(): TPoint
+  Result := Point(Int32(system::Floor(Double(self.x))), Int32(system::Floor(Double(self.y))))
+
+func TPointF.Ceiling(): TPoint
+  Result := Point(Int32(system::Ceil(Double(self.x))), Int32(system::Ceil(Double(self.y))))
+
+func TPointF.SetLocation(x, y: Single)
+  self.x := x
+  self.y := y
+
+operator = (a, b: TPointF): Bool
+  Result := (Abs(a.x - b.x) < 1e-4) and (Abs(a.y - b.y) < 1e-4)
+
+operator != (a, b: TPointF): Bool
+  Result := not (a = b)
+
+operator + (a, b: TPointF): TPointF
+  Result := PointF(a.x + b.x, a.y + b.y)
+
+operator - (a, b: TPointF): TPointF
+  Result := PointF(a.x - b.x, a.y - b.y)
+
+operator - (a: TPointF): TPointF
+  Result := PointF(-a.x, -a.y)
+
+operator * (a: TPointF; factor: Single): TPointF
+  Result := a.Scale(factor)
+
+operator * (factor: Single; a: TPointF): TPointF
+  Result := a.Scale(factor)
+
+@static func TRectF.Create(left_, top_, right_, bottom_: Single): TRectF
+  Result := RectF(left_, top_, right_, bottom_)
+
+property TRectF.Width(): Single
+  Result := self.Right - self.Left
+
+property TRectF.Width(v: Single)
+  self.Right := self.Left + v
+
+property TRectF.Height(): Single
+  Result := self.Bottom - self.Top
+
+property TRectF.Height(v: Single)
+  self.Bottom := self.Top + v
+
+func TRectF.Contains(p: TPointF): Bool
+  Result := PtInRect(self, p)
+
+func TRectF.Offset(dx, dy: Single)
+  self.Left   += dx
+  self.Right  += dx
+  self.Top    += dy
+  self.Bottom += dy
+
+func TRectF.Union(r: TRectF)
+  self.Left   := _Min(self.Left, r.Left)
+  self.Top    := _Min(self.Top, r.Top)
+  self.Right  := _Max(self.Right, r.Right)
+  self.Bottom := _Max(self.Bottom, r.Bottom)
+
+func PtInRect(r: TRectF; p: TPointF): Bool
+  Result := (p.y >= r.Top) and (p.y < r.Bottom) and (p.x >= r.Left) and (p.x < r.Right)
+
+func RectWidth(r: TRectF): Single
+  Result := Abs(r.Right - r.Left)
+
+func RectHeight(r: TRectF): Single
+  Result := Abs(r.Bottom - r.Top)
+
+func IsRectEmpty(r: TRectF): Bool
+  Result := (r.Right <= r.Left) or (r.Bottom <= r.Top)
+
+func CenterPoint(r: TRectF): TPointF
+  Result := PointF((r.Left + r.Right) / 2, (r.Top + r.Bottom) / 2)
+
+func _Min(a, b: Single): Single
+  Result := (if(a < b) a else b)
+
+func _Max(a, b: Single): Single
+  Result := (if(a > b) a else b)

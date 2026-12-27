@@ -1,0 +1,65 @@
+(*
+  Lazarus' FileUtil, in Express: LazFileUtils has the routines on names.
+*)
+unit FileUtil
+
+interface
+{$scopedenums off}
+{$hints off}
+uses SysUtils, Classes, LazFileUtils
+
+func CopyFile(source, dest: String; preserveTime: Bool = False): Bool
+func DeleteDirectory(dir: String; onlyChildren: Bool): Bool
+func ReadFileToString(name: String): String
+func FindAllFiles(dir: String; mask: String = '*'; searchSubDirs: Bool = True): TStringList
+func FindAllDirectories(dir: String; searchSubDirs: Bool = True): TStringList
+
+implementation
+
+func CopyFile(source, dest: String; preserveTime: Bool): Bool
+  Result := False
+  try
+    var from := new TFileStream(source, fmOpenRead)
+    var into := new TFileStream(dest, fmCreate)
+    into.CopyFrom(from, 0)
+    Result := True
+  except on e: Exception do
+    Result := False
+  if Result and preserveTime then FileSetDate(dest, FileAge(source))
+
+func DeleteDirectory(dir: String; onlyChildren: Bool): Bool
+  Result := True
+  var path := AppendPathDelim(dir)
+  var info: TSearchRec
+  if FindFirst(path + '*', faAnyFile, info) = 0 then
+    repeat
+      if (info.Name = '.') or (info.Name = '..') then continue
+      var name := path + info.Name
+      if ((info.Attr and faDirectory) != 0) and ((info.Attr and faSymLink) = 0) then
+        if not DeleteDirectory(name, False) then Result := False
+      elif not DeleteFile(name) then
+        Result := False
+    until FindNext(info) != 0
+  FindClose(info)
+  if not onlyChildren then
+    if not RemoveDir(ChompPathDelim(dir)) then Result := False
+
+func ReadFileToString(name: String): String
+  Result := LazFileUtils::ReadFileToString(name)
+
+func FindAllFiles(dir: String; mask: String; searchSubDirs: Bool): TStringList
+  Result := LazFileUtils::FindAllFiles(dir, mask, searchSubDirs)
+
+func FindAllDirectories(dir: String; searchSubDirs: Bool): TStringList
+  Result := new TStringList()
+  _FindDirs(Result, AppendPathDelim(dir), searchSubDirs)
+
+func _FindDirs(list: TStringList; dir: String; deep: Bool)
+  var info: TSearchRec
+  if FindFirst(dir + '*', faAnyFile, info) = 0 then
+    repeat
+      if (info.Name = '.') or (info.Name = '..') or ((info.Attr and faDirectory) = 0) then continue
+      list.Add(dir + info.Name)
+      if deep then _FindDirs(list, dir + info.Name + DirectorySeparator, deep)
+    until FindNext(info) != 0
+  FindClose(info)

@@ -9,6 +9,30 @@ type
     func ClassName(): String
       Result := __class_name_of(Pointer(self))
 
+// A class as a value: TFoo itself, or the class of an object
+type TClass = class of TObject
+
+func TObject.ClassType(): TClass
+  Result := TClass(__class_ref_of(Pointer(self)))
+
+func TObject.ClassParent(): TClass
+  Result := TClass(__class_ref_parent(__class_ref_of(Pointer(self))))
+
+func TObject.InheritsFrom(c: TClass): Bool
+  Result := __class_is(Pointer(self), Pointer(c))
+
+func TClass.ClassName(): String
+  Result := __class_ref_name(Pointer(self))
+
+func TClass.ClassParent(): TClass
+  Result := TClass(__class_ref_parent(Pointer(self)))
+
+func TClass.InheritsFrom(c: TClass): Bool
+  Result := __class_ref_inherits(Pointer(self), Pointer(c))
+
+func TClass.InstanceSize(): Int
+  Result := __class_ref_size(Pointer(self))
+
 
 // Holds the object, or the copy of a record, that a method was bound to
 // (@x.Method). The closure counts it through its hidden `owner`.
