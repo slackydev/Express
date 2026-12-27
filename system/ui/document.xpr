@@ -201,6 +201,11 @@ type
     func Seal()
       if self.FUndo.Len() > 0 then self.FUndo[self.FUndo.High()].Kind := 0
 
+    // There is nothing to undo any more
+    func ForgetUndo()
+      self.FUndo.SetLen(0)
+      self.FRedo.SetLen(0)
+
     property CanUndo(): Bool
       return self.FUndo.Len() > 0
 

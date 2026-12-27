@@ -262,6 +262,7 @@ type
       self.ShowStates()
       self.Picked()
 
+    @virtual
     func Picked()
       if self.FPick != nil then self.FPick(self.Selected)
 
@@ -453,6 +454,7 @@ type
       self.ShowStates()
       self.Picked()
 
+    @virtual
     func Open(i: Int): Bool
       if (i < 0) or (self.FOpen = nil) then return False
       self.FOpen(i)

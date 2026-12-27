@@ -8,6 +8,7 @@ unit UIEditor
 
 interface
 import 'system/ui/text.xpr' as *
+import 'system/ui/list.xpr' as *
 {$jit max}
 
 type
@@ -50,6 +51,84 @@ type
     func Highlight(line: String; state: Int; spans: TSpans): Int
       return HighlightWords(self, line, state, spans)
 
+  // One thing that completion offers. Text is what is put in
+  TSuggestion = class
+    var Text, Icon, Detail: String
+
+    constructor Create(text: String; icon: String = ''; detail: String = '')
+      self.Text   := text
+      self.Icon   := icon
+      self.Detail := detail
+
+  // Gets the line up to the caret, and returns all that can come there. What fits to
+  // the letters that were typed is picked out of it
+  TCompleter = lambda(String): array of TSuggestion
+
+  // The list under the caret
+  TCompletion = class(TPopup)
+    private var FEditor: Pointer
+    private var FAll, FFit: array of TSuggestion
+    private var FList: TTextList
+    var Start: TPos               // where the word begins
+
+    constructor Create(e: TEditor; all: array of TSuggestion; start: TPos)
+      inherited('completion', [])
+      self.FEditor := Pointer(e)
+      self.FAll    := all
+      self.Start   := start
+      self.FList   := List([])
+      self.FList.Focusable := False
+      self.FList.RowHeight(24)
+      self.FList.Icons(lambda(i: Int): String
+        return self.FFit[i].Icon)
+      self.FList.Details(lambda(i: Int): String
+        return self.FFit[i].Detail)
+      self.FList.OnPick(lambda(i: Int)
+        if self.FList.Has(EState.Active) then pass)
+      self.Add(self.FList)
+
+    // Picks out what fits to this word. False if nothing does
+    func Filter(word: String): Bool
+      var rest: array of TSuggestion
+      self.FFit := []
+      var small := Lowercase(word)
+      for var s in self.FAll do
+        var t := Lowercase(s.Text)
+        if (t.Len() >= small.Len()) and (t[0..small.Len()] = small) then self.FFit.Append(s)
+        elif Follows(t, small) then rest.Append(s)
+      self.FFit += rest
+      if self.FFit.Len() = 0 then return False
+      if (self.FFit.Len() = 1) and (self.FFit[0].Text = word) then return False
+      var names: array of String
+      for var s in self.FFit do names.Append(s.Text)
+      self.FList.Items := names
+      self.FList.Select(0)
+      self.Relayout()
+      return True
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      var w := 180.0
+      for(var i := 0; i < Min(60, self.FFit.Len()); i += 1) do
+        w := Max(w, self.TextSize(self.FFit[i].Text).w + self.TextSize(self.FFit[i].Detail).w + 80)
+      return [Min(480.0, w), Min(10, self.FFit.Len()) * 24.0 + 10]
+
+    func Accept(i: Int)
+      if (i >= 0) and (i < self.FFit.Len()) then TEditor(self.FEditor).PutIn_(self, self.FFit[i].Text)
+
+    @override
+    func Input(e: TInputEvent)
+      if e.Kind = EEvent.MouseUp then
+        e.Handled := True
+        self.Accept(self.FList.Selected)
+      if e.Kind != EEvent.KeyDown then return
+      switch e.Keys of
+        case 'Up', 'Down', 'PageUp', 'PageDown': self.FList.KeyInput(e)
+        case 'Enter', 'Tab':
+          e.Handled := True
+          self.Accept(self.FList.Selected)
+        case 'Left', 'Right', 'Home', 'End': self.Shut()
+
   TEditor = class(TTextView)
     private var FLanguage: TLanguage
     private var FNumbers, FFolds, FSigns: Bool
@@ -57,7 +136,9 @@ type
     private var FOwnGutter: Double
     private var FOwnPaint: TGutterProc
     private var FGutterClick: TLineProc
-    private var FEnds: TUIJob
+    private var FCompleter: TCompleter
+    private var FCompletion: TCompletion
+    private var FAfterMove: TUIJob
     var Tabs: Bool                // Tab puts in a tab, and not spaces
     var AutoClose: Bool           // ( comes with its )
 
@@ -66,6 +147,7 @@ type
       self.BarX := True
       self.Role := 'editor'
       self.Text := text
+      self.SetMove(addr(self.AfterMove))
 
     // -- setting up -------------------------------------------------------------
 
@@ -110,8 +192,87 @@ type
       return self
 
     func OnMove(f: TUIJob): TEditor
-      self.SetMove(f)
+      self.FAfterMove := f
       return self
+
+    // Offers what f returns while the user types a word, after a dot, and with Ctrl+Space
+    func OnComplete(f: TCompleter): TEditor
+      self.FCompleter := f
+      return self
+
+    // The words that are in the text already, and those of the language
+    func CompleteWords(): TEditor
+      return self.OnComplete(lambda(before: String): array of TSuggestion
+        return self.AllWords())
+
+    func AllWords(): array of TSuggestion
+      var seen := new TWordTable()
+      if self.FLanguage != nil then
+        for var w in self.FLanguage.Keywords.All() do seen.Put(w, 'code', 'keyword')
+        for var w in self.FLanguage.Types.All() do seen.Put(w, 'code', 'type')
+      var here := self.Caret
+      for(var i := Max(0, here.line - 4000); i < Min(self.Document.Count, here.line + 4000); i += 1) do
+        var s := self.Document.Lines[i]
+        var k := 0
+        while k < s.Len() do
+          if not IsWordPart(s, k) then
+            k += 1
+            continue
+          var start := k
+          while IsWordPart(s, k) do k += 1
+          var digit := s[start] in ['0'..'9']
+          var typed := (i = here.line) and (k >= here.col) and (start <= here.col)
+          if (k - start > 2) and not (digit or typed) then seen.Put(s[start..k], 'text', '')
+      return seen.List
+
+    // Opens the list now
+    func Complete()
+      if (self.FCompleter = nil) or self.ReadOnly or (self.Stage = nil) or (self.Carets.Len() > 1) then return
+      self.EndCompletion()
+      var p := self.Caret
+      var line := self.Document.Lines[p.line]
+      var start := p.col
+      while IsWordPart(line, start - 1) do start -= 1
+      var all := self.FCompleter(line[0..p.col])
+      if all.Len() = 0 then return
+      var c := new TCompletion(self, all, [p.line, start])
+      if not c.Filter(line[start..p.col]) then return
+      var o := self.Origin
+      var b := self.CaretBox(PosAt(p.line, start))
+      c.Side   := ESide.Below
+      c.Anchor := [o.x + b.x - 34, o.y + b.y, 0.0, b.h + 2]
+      c.OnShut := lambda()
+        self.FCompletion := nil
+      self.FCompletion := c
+      self.Stage.Open(c)
+
+    func EndCompletion()
+      if self.FCompletion != nil then self.FCompletion.Shut()
+      self.FCompletion := nil
+
+    func PutIn_(c: TCompletion; text: String)
+      var stop := self.Caret
+      var line := self.Document.Lines[stop.line]
+      while IsWordPart(line, stop.col) do stop.col += 1
+      var start := c.Start
+      self.EndCompletion()
+      self.Document.Seal()
+      self.BeginEdit()
+      self.Document.Replace(start, stop, text)
+      self.EndEdit()
+      self.Select([start.line, start.col + text.Len()], [start.line, start.col + text.Len()])
+
+    // The caret moved: does the list still fit?
+    func AfterMove()
+      var c := self.FCompletion
+      if c != nil then
+        var p := self.Caret
+        var line := self.Document.Lines[p.line]
+        var still := (p.line = c.Start.line) and (p.col >= c.Start.col)
+        for(var i := c.Start.col; still and (i < p.col); i += 1) do still := IsWordPart(line, i)
+        if still then still := c.Filter(line[c.Start.col..p.col])
+        if not still then self.EndCompletion()
+      if self.FAfterMove != nil then self.FAfterMove()
 
     // Nobody can type in it
     func Locked(): TEditor
@@ -376,6 +537,12 @@ type
           self.Select([First(k).line, First(k).col + 1], [stop.line, stop.col - 1])
           return
       inherited(s)
+      if (self.FCompleter != nil) and (self.FCompletion = nil) then
+        var line := self.Document.Lines[self.Caret.line]
+        var col := self.Caret.col
+        var word := col
+        while IsWordPart(line, word - 1) do word -= 1
+        if ((col - word >= 2) and not (line[word] in ['0'..'9'])) or (s in ['.']) then self.Complete()
 
     // -- folding ---------------------------------------------------------------------
 
@@ -538,6 +705,7 @@ type
           elif self.Tabs then self.Insert(Chr(9) + '')
           else self.Insert(Spaces(self.TabSize - First(k).col % self.TabSize))
         case 'Shift+Tab':       self.IndentLines(False)
+        case 'Ctrl+Space':      self.Complete()
         case 'Ctrl+/':          self.ToggleComment()
         case 'Ctrl+D':          self.AddNext()
         case 'Ctrl+L':          self.Select([First(self.Carets[0]).line, 0], [Last(self.Carets[0]).line + 1, 0])
@@ -562,8 +730,27 @@ type
       inherited()
       self.FGutterClick := nil
       self.FOwnPaint    := nil
+      self.FCompleter   := nil
+      self.FAfterMove   := nil
+
+// Words, each only once
+type
+  TWordTable = class
+    var List: array of TSuggestion
+    private var FBuckets: array[0..1023] of array of Int
+
+    func Put(word, icon, detail: String)
+      var h := 0
+      for(var i := 0; i < word.Len(); i += 1) do h := (h * 31 + Ord(word[i])) and 1023
+      for var i in self.FBuckets[h] do
+        if self.List[i].Text = word then return
+      self.FBuckets[h].Append(self.List.Len())
+      self.List.Append(new TSuggestion(word, icon, detail))
 
 func Editor(text: String = ''): TEditor
+func Suggest(text: String; icon: String = ''; detail: String = ''): TSuggestion
+// Are the letters of part in s, in this order?
+func Follows(s, part: String): Bool
 func Spaces(n: Int): String
 func Partner(c: Char): Char
 
@@ -579,6 +766,15 @@ implementation
 
 func Editor(text: String = ''): TEditor
   return new TEditor(text)
+
+func Suggest(text: String; icon: String = ''; detail: String = ''): TSuggestion
+  return new TSuggestion(text, icon, detail)
+
+func Follows(s, part: String): Bool
+  var k := 0
+  for(var i := 0; (i < s.Len()) and (k < part.Len()); i += 1) do
+    if s[i] = part[k] then k += 1
+  return k = part.Len()
 
 func Spaces(n: Int): String
   for(var i := 0; i < n; i += 1) do Result += ' '

@@ -479,6 +479,11 @@ type
           self.FIdle := nil
           self.Repaint())
 
+    // Says how a line looks. state is what the one before returned
+    @virtual
+    func SpansOf(index: Int; line: String; state: Int; spans: TSpans): Int
+      return if(self.FHigh != nil) self.FHigh(line, state, spans) else 0
+
     func LayoutOf(line: Int): TLineLayout
       self.CheckFont()
       var state := self.StateAt(line)
@@ -495,8 +500,7 @@ type
       self.FLayouts[line % 512] := Result
       self.FSpans.Skip := False
       self.FSpans.Clear()
-      if (self.FHigh != nil) and (text.Len() < 20000) then
-        self.FHigh(text, state, self.FSpans)
+      if text.Len() < 20000 then self.SpansOf(line, text, state, self.FSpans)
       self.FillRuns(Result)
       if self.Wrap and (self.FRowWidth > 20) then self.BreakRows(Result)
       else                                        Result.Rows := [0]
@@ -871,6 +875,10 @@ type
       switch e.Kind of
         case EEvent.MouseDown:
           if (e.Button = EButton.Left) and (e.Pos.x >= self.View.x - 2) then self.Press(e)
+          elif e.Button = EButton.Right then
+            var p := self.PlaceAt(e.Pos.x, e.Pos.y)
+            var k := self.Carets[self.Carets.High()]
+            if Same(k.pos, k.anchor) or Before(p, First(k)) or Before(Last(k), p) then self.Select(p, p)
         case EEvent.MouseMove:
           if self.FDragging > 0 then
             self.DragTo(e.Pos)
@@ -995,6 +1003,53 @@ type
       self.Insert(Chr(10) + '')
 
     // Without a selection it is the line, as in most editors
+    // What the menu has if the program did not give it another one
+    @override
+    func MenuAt(x, y: Double): array of TCommand
+      Result := inherited(x, y)
+      if Result.Len() > 0 then return
+      var write := not self.ReadOnly
+      var some  := self.HasSelection and not self.Password
+      if write then
+        var undo := Command('Undo', 'Ctrl+Z', addr(self.Undo)).Icon('undo')
+        undo.Enabled := self.FDoc.CanUndo
+        var redo := Command('Redo', 'Ctrl+Y', addr(self.Redo)).Icon('redo')
+        redo.Enabled := self.FDoc.CanRedo
+        Result += [undo, redo, Separator()]
+        var cut := Command('Cut', 'Ctrl+X', lambda()
+          self.Copy(True))
+        cut.IconName := 'cut'
+        cut.Enabled  := some
+        Result.Append(cut)
+      var copy := Command('Copy', 'Ctrl+C', lambda()
+        self.Copy(False))
+      copy.IconName := 'copy'
+      copy.Enabled  := some
+      Result.Append(copy)
+      if write then Result.Append(Command('Paste', 'Ctrl+V', addr(self.Paste)).Icon('paste'))
+      Result.Append(Separator())
+      Result.Append(Command('Select all', 'Ctrl+A', addr(self.SelectAll)))
+
+    @override
+    func MenuPlace(): TPoint
+      var b := self.CaretBox(self.Caret)
+      return [b.x, b.y + b.h]
+
+    // The mark under the mouse says what is wrong there
+    @override
+    func TipAt(x, y: Double): String
+      if self.FDoc.Marks.Len() > 0 then
+        var v := self.View
+        var line := self.Heights.Row(y - v.y + self.ScrollY)
+        if x >= v.x then
+          var p := self.PlaceAt(x, y)
+          for var m in self.FDoc.Marks do
+            if (m.Tip != '') and (not m.Whole) and not Before(p, m.Start) and not Before(m.Stop, p) then return m.Tip
+        else
+          for var m in self.FDoc.Marks do
+            if (m.Tip != '') and m.Whole and (m.Start.line = line) then return m.Tip
+      return self.Tip
+
     func Copy(cut: Bool)
       if self.Password then return
       if self.HasSelection then

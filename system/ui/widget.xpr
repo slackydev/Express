@@ -1311,8 +1311,11 @@ type
             return
           var press := self.Pressable(target)
           var focus := target
-          while (focus != nil) and not focus.Focusable do focus := focus.Parent
-          self.Focus(focus, False)
+          var inPopup := False
+          while (focus != nil) and not focus.Focusable do
+            if (focus is TPopup) and not TPopup(focus).Modal then inPopup := True
+            focus := focus.Parent
+          if (focus != nil) or not inPopup then self.Focus(focus, False) // a menu leaves it where it is
           var by := self.Offer(target, e)
           if self.Root = nil then return // it closed the window
           if (e.Button = EButton.Right) and (target.Stage != nil) then

@@ -918,7 +918,7 @@ menu-bar   { back: mix(bg, panel, 60%); border-bottom: 1 line; pad: 3 6; gap: 1;
 menu-title { pad: 4 9; radius: 5; }
 menu-title:hover, menu-title:checked { back: fade(text, 10%); }
 tip        { back: mix(panel, black, 25%); border: 1 mix(line, text, 8%); radius: 6; pad: 5 9; shadow: 3 10 shade; font: 12 400; color: text; }
-popup      { back: panel; border: 1 mix(line, text, 8%); radius: 8; pad: 5; shadow: 6 20 shade; font: 13 400; color: text; }
+popup, completion { back: panel; border: 1 mix(line, text, 8%); radius: 8; pad: 5; shadow: 6 20 shade; font: 13 400; color: text; }
 backdrop   { back: fade(black, 45%); pad: 24; font: 13 400; color: text; }
 dialog     { back: panel; border: 1 mix(line, text, 8%); radius: 12; pad: 20 22; gap: 14; align: stretch; shadow: 12 40 fade(black, 50%);
              min-width: 320; max-width: 720; }
@@ -932,7 +932,7 @@ button.icon:hover   { back: fade(text, 9%); }
 button.icon:active, button.icon:checked { back: fade(text, 16%); }
 icon                { width: 16; height: 16; }
 
-list, tree  { back: field; border: 1 mix(line, text, 14%); radius: 6; pad: 4; }
+list, tree, table { back: field; border: 1 mix(line, text, 14%); radius: 6; pad: 4; }
 row-box     { radius: 5; pad: 0 8; align: center; }
 row-box:hover { back: fade(text, 6%); }
 row-box:selected { back: fade(accent, 32%); }
@@ -951,6 +951,14 @@ tab:selected { color: text; back: code; border-top: 2 accent; }
 .panel-tabs tab { pad: 6 11; font: 12 500; }
 .panel-tabs tab:selected { back: panel; border-top: 2 transparent; }
 drop-mark   { back: fade(accent, 25%); border: 2 accent; radius: 4; }
+
+log         { back: code; font: monospace 12 400; line-height: 1.4; pad: 6 4; cursor: text; }
+completion { pad: 0; }
+completion list { back: none; border: 0 line; }
+.panel-tabs list, .panel-tabs tree, .panel-tabs memo { border: 0 line; radius: 0; back: code; }
+.warning    { color: #D9A13B; }
+.done       { color: #4FB477; }
+.info       { color: accent; }
 
 scrollbar-thumb        { width: 6; radius: 3; back: fade(text, 25%); }
 scrollbar-thumb:hover  { back: fade(text, 40%); }

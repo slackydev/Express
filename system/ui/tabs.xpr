@@ -328,7 +328,7 @@ type
     private var FPick: TTabProc
     private var FEmpty: String
     var Dock: Pointer           // the TDock that it belongs to, not counted
-    var Tag: String
+    var Size: Double            // what it wants in a dock when it gets a neighbour
 
     constructor Create()
       inherited('tabs')
@@ -590,6 +590,7 @@ type
       var tabs := self.NewStack()
       tabs.PutTab(0, self.NewTab(title, w, icon))
       tabs.Pick(tabs.Tabs[0], False)
+      tabs.Size := size
       if self.FRoot = nil then self.SetRoot(tabs)
       elif (self.FCenter != nil) and (zone in [EZone.South, EZone.North]) then self.Beside(self.FCenter, zone, tabs, size)
       else self.Beside(self.FRoot, zone, tabs, size)
@@ -671,7 +672,7 @@ type
         self.Remove(there)
         self.FRoot := split
         self.Insert(0, split)
-      split.AddPart(0, there, 0)
+      split.AddPart(0, there, if((size <= 0) and (there is TTabs)) TTabs(there).Size else 0.0)
       split.AddPart(if(before) 0 else 1, w, size)
       if size <= 0 then split.Rest := if(before) 0 else 1
 
