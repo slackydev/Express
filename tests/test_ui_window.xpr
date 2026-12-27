@@ -118,10 +118,14 @@ func uw_frames()
 
   move := False
   Sleep(100)
-  first := paints
-  var rounds := UIRounds()
-  Sleep(500)
-  uw_check((paints = first) and (UIRounds() = rounds), 'and does nothing at all when there is nothing to do')
+  // The mouse, or a window over it, wakes it as well: one quiet time out of a few
+  var quiet := False
+  for(var i := 0; (i < 6) and not quiet; i += 1) do
+    first := paints
+    var rounds := UIRounds()
+    Sleep(500)
+    quiet := (paints = first) and (UIRounds() = rounds)
+  uw_check(quiet, 'and does nothing at all when there is nothing to do')
 
   win.Sync(lambda()
     for(var i := 0; i < 100; i += 1) do win.Repaint(i, 0, 1, 1))
