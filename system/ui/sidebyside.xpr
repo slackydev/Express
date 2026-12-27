@@ -1,0 +1,150 @@
+(*
+  Two texts next to each other, with what is different between them marked.
+
+    win.Content(SideBySide(before, after, ExpressLanguage()).Grow())
+    view.NextChange()
+*)
+unit UISideBySide
+
+interface
+{$hints off}
+import 'system/ui/editor.xpr' as *
+import 'system/ui/compare.xpr' as *
+import 'system/ui/layout.xpr' as *
+{$jit max}
+
+type
+  TSideBySide = class(TRow)
+    var Old, New_: TEditor                  // for looking at only
+    private var FOldLines, FNewLines: array of Int // which line of its text each one is, or -1
+    private var FChanges: array of Int      // the first line of each
+    private var FNow: Int
+    private var FMoving: Bool
+
+    constructor Create(old, new_: String; l: TLanguage = nil)
+      self.Old  := Editor('').Language(l).Gutter('numbers').Locked().Overview()
+      self.New_ := Editor('').Language(l).Gutter('numbers').Locked().Overview()
+      inherited([self.Old, self.New_])
+      self.SetKind('side-by-side')
+      self.Fill   := True
+      self.GrowBy := 1
+      self.Old.NumberOf(lambda(i: Int): String
+        return self.NumberIn(self.FOldLines, i))
+      self.New_.NumberOf(lambda(i: Int): String
+        return self.NumberIn(self.FNewLines, i))
+      self.Old.OnScroll(lambda()
+        self.Follow(self.Old, self.New_))
+      self.New_.OnScroll(lambda()
+        self.Follow(self.New_, self.Old))
+      self.Compare(old, new_)
+
+    func NumberIn(lines: array of Int; i: Int): String
+      if (i >= lines.Len()) or (lines[i] < 0) then return ''
+      return (lines[i] + 1).ToStr()
+
+    func Follow(from, to_: TEditor)
+      if self.FMoving then return
+      self.FMoving := True
+      to_.ScrollTo(from.ScrollX, from.ScrollY)
+      self.FMoving := False
+
+    // How many places are different
+    property Count(): Int
+      return self.FChanges.Len()
+
+    // Shows two other texts
+    func Compare(old, new_: String)
+      var a := SplitLines(old)
+      var b := SplitLines(new_)
+      var left, right: array of String
+      self.FOldLines := []
+      self.FNewLines := []
+      self.FChanges  := []
+      self.FNow      := -1
+      var pairs, gone, came: array of Int // lines of the views
+      var i := 0
+      var k := 0
+      var list := CompareLines(a, b)
+      for(var n := 0; n <= list.Len(); n += 1) do
+        var stop := if(n < list.Len()) list[n].OldStart else a.Len()
+        while i < stop do
+          left.Append(a[i])
+          right.Append(b[k])
+          self.FOldLines.Append(i)
+          self.FNewLines.Append(k)
+          i += 1
+          k += 1
+        if n = list.Len() then break
+        self.FChanges.Append(left.Len())
+        for(var m := 0; m < Max(list[n].OldCount, list[n].NewCount); m += 1) do
+          var isOld := m < list[n].OldCount
+          var isNew := m < list[n].NewCount
+          if isOld and isNew then pairs.Append(left.Len())
+          if isOld then gone.Append(left.Len())
+          if isNew then came.Append(left.Len())
+          left.Append(if(isOld) a[i + m] else '')
+          right.Append(if(isNew) b[k + m] else '')
+          self.FOldLines.Append(if(isOld) i + m else -1)
+          self.FNewLines.Append(if(isNew) k + m else -1)
+        i += list[n].OldCount
+        k += list[n].NewCount
+      self.Old.Text  := JoinLines(left, Chr(10))
+      self.New_.Text := JoinLines(right, Chr(10))
+      self.MarkLines(self.Old, 'is-gone', gone, self.FOldLines)
+      self.MarkLines(self.New_, 'is-added', came, self.FNewLines)
+
+      // the part of a line that is another one
+      var before, after: array of TMark
+      for var line in pairs do
+        var s := left[line]
+        var t := right[line]
+        var from := 0
+        while (from < s.Len()) and (from < t.Len()) and (s[from] = t[from]) do from += 1
+        var sEnd := s.Len()
+        var tEnd := t.Len()
+        while (sEnd > from) and (tEnd > from) and (s[sEnd - 1] = t[tEnd - 1]) do
+          sEnd -= 1
+          tEnd -= 1
+        if sEnd > from then before.Append(NewMark('part-gone', line, from, sEnd))
+        if tEnd > from then after.Append(NewMark('part-added', line, from, tEnd))
+      self.Old.Document.SetMarks('part-gone', before)
+      self.New_.Document.SetMarks('part-added', after)
+
+    func MarkLines(ed: TEditor; name: String; list, lines: array of Int)
+      var marks, blank: array of TMark
+      for var line in list do
+        var m := NewMark(name, line, 0, 0)
+        m.Whole := True
+        marks.Append(m)
+      for(var i := 0; i < lines.Len(); i += 1) do
+        if lines[i] >= 0 then continue
+        var m := NewMark('is-blank', i, 0, 0)
+        m.Whole := True
+        blank.Append(m)
+      ed.Document.SetMarks(name, marks)
+      ed.Document.SetMarks('is-blank', blank)
+
+    // Goes to the next place that is different, or the one before. It goes round at the end
+    func NextChange(back: Bool = False)
+      if self.FChanges.Len() = 0 then return
+      self.FNow := if(back) Max(self.FNow, 0) - 1 else self.FNow + 1
+      self.FNow := (self.FNow + self.FChanges.Len()) % self.FChanges.Len()
+      var line := self.FChanges[self.FNow]
+      self.New_.GoTo_(line)
+      self.New_.ScrollTo(0, self.New_.Heights.Top(line) - self.New_.View.h / 3)
+
+func SideBySide(old, new_: String; l: TLanguage = nil): TSideBySide
+func NewMark(name: String; line, start, stop: Int): TMark
+
+implementation
+{$hints off}
+{$jit max}
+
+func SideBySide(old, new_: String; l: TLanguage = nil): TSideBySide
+  return new TSideBySide(old, new_, l)
+
+func NewMark(name: String; line, start, stop: Int): TMark
+  Result := new TMark()
+  Result.Name  := NameId(name)
+  Result.Start := [line, start]
+  Result.Stop  := [line, stop]

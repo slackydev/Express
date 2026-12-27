@@ -969,6 +969,18 @@ rich-text  { cursor: text; line-height: 1.25; }
 .code-block { font: monospace 12 400; back: fade(text, 6%); radius: 6; pad: 8 10; }
 .hit       { back: hit; radius: 2; }
 .bracket   { back: fade(accent, 30%); radius: 2; }
+.same      { back: fade(text, 14%); radius: 2; }
+.stop      { back: fade(accent, 16%); radius: 2; }
+.note      { color: muted; italic: true; }
+.offered   { color: fade(text, 42%); }
+.line-added   { color: #3FA45B; }
+.line-changed { color: accent; }
+.line-removed { color: danger; }
+.is-added  { back: fade(#3FA45B, 18%); }
+.is-gone   { back: fade(danger, 16%); }
+.is-blank  { back: fade(text, 5%); }
+.part-added { back: fade(#3FA45B, 34%); radius: 2; }
+.part-gone { back: fade(danger, 32%); radius: 2; }
 .running   { back: fade(#E5C04B, 22%); }
 
 menu       { back: panel; border: 1 mix(line, text, 8%); radius: 8; pad: 5; shadow: 6 20 shade; font: 13 400; color: text; }
@@ -981,7 +993,9 @@ menu-bar   { back: mix(bg, panel, 60%); border-bottom: 1 line; pad: 3 6; gap: 1;
 menu-title { pad: 4 9; radius: 5; }
 menu-title:hover, menu-title:checked { back: fade(text, 10%); }
 tip        { back: mix(panel, black, 25%); border: 1 mix(line, text, 8%); radius: 6; pad: 5 9; shadow: 3 10 shade; font: 12 400; color: text; }
-popup, completion { back: panel; border: 1 mix(line, text, 8%); radius: 8; pad: 5; shadow: 6 20 shade; font: 13 400; color: text; }
+call-text  { font: monospace 12 400; }
+call-now   { font: monospace 12 700; color: accent; }
+popup, completion, palette { back: panel; border: 1 mix(line, text, 8%); radius: 8; pad: 5; shadow: 6 20 shade; font: 13 400; color: text; }
 backdrop   { back: fade(black, 45%); pad: 24; font: 13 400; color: text; }
 dialog     { back: panel; border: 1 mix(line, text, 8%); radius: 12; pad: 20 22; gap: 14; align: stretch; shadow: 12 40 fade(black, 50%);
              min-width: 320; max-width: 720; }
@@ -1029,6 +1043,8 @@ window-button.close:active { back: mix(#E5484D, black, 20%); color: white; }
 
 log         { back: code; font: monospace 12 400; line-height: 1.4; pad: 6 4; cursor: text; }
 completion { pad: 0; }
+side-by-side { gap: 1; align: stretch; }
+palette list { back: none; border: 0 line; }
 completion list { back: none; border: 0 line; }
 .panel-tabs list, .panel-tabs tree, .panel-tabs memo { border: 0 line; radius: 0; back: code; }
 .warning    { color: #D9A13B; }

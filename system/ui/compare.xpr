@@ -1,0 +1,105 @@
+(*
+  What is different between two texts.
+
+    for var d in CompareLines(before, after) do ..
+    win.Content(Compare(ReadFile('old.xpr'), ReadFile('new.xpr'), ExpressLanguage()))
+*)
+unit UICompare
+
+interface
+{$hints off}
+import 'system/ui/document.xpr' as *
+{$jit max}
+
+type
+  // OldCount lines from OldStart on are NewCount lines from NewStart on now.
+  // One of the counts is 0 if lines were only added, or only taken away
+  TDifference = record
+    OldStart, OldCount, NewStart, NewCount: Int
+
+// By the way of Myers. Texts that have more than most lines different are not
+// worth the time: all from the first difference to the last is one then
+func CompareLines(old, new_: array of String; most: Int = 1500): array of TDifference
+func CompareTexts(old, new_: String): array of TDifference
+
+implementation
+{$hints off}
+{$jit max}
+
+func CompareTexts(old, new_: String): array of TDifference
+  return CompareLines(SplitLines(old), SplitLines(new_))
+
+func CompareLines(old, new_: array of String; most: Int = 1500): array of TDifference
+  var top := 0
+  while (top < old.Len()) and (top < new_.Len()) and (old[top] = new_[top]) do top += 1
+  var a := old.Len()
+  var b := new_.Len()
+  while (a > top) and (b > top) and (old[a - 1] = new_[b - 1]) do
+    a -= 1
+    b -= 1
+  var n := a - top
+  var m := b - top
+  if (n = 0) and (m = 0) then return
+  var one: TDifference
+  if (n = 0) or (m = 0) then
+    one := [top, n, top, m]
+    return [one]
+
+  // far[k] is how far one gets in the old text on diagonal k after d changes
+  var limit := Min(n + m, most)
+  var middle := limit + 1
+  var far: array of Int
+  far.SetLen(2 * limit + 3)
+  var steps: array of array of Int
+  var ends := -1
+  for(var d := 0; (d <= limit) and (ends < 0); d += 1) do
+    steps.Append(far[middle - d..middle + d + 1])
+    for(var k := -d; k <= d; k += 2) do
+      var x := 0
+      if (k = -d) or ((k != d) and (far[middle + k - 1] < far[middle + k + 1])) then x := far[middle + k + 1]
+      else                                                                          x := far[middle + k - 1] + 1
+      var y := x - k
+      while (x < n) and (y < m) and (old[top + x] = new_[top + y]) do
+        x += 1
+        y += 1
+      far[middle + k] := x
+      if (x >= n) and (y >= m) then
+        ends := d
+        break
+  if ends < 0 then
+    one := [top, n, top, m]
+    return [one]
+
+  // back from the end: which lines are gone, and which are new
+  var gone, came: array of Bool
+  gone.SetLen(n + 1)
+  came.SetLen(m + 1)
+  var x := n
+  var y := m
+  for(var d := ends; d > 0; d -= 1) do
+    var was := steps[d] // from diagonal -d on
+    var k := x - y
+    var down := (k = -d) or ((k != d) and (was[d + k - 1] < was[d + k + 1]))
+    var from := if(down) k + 1 else k - 1
+    var px := was[d + from]
+    var py := px - from
+    if down then came[py] := True
+    else         gone[px] := True
+    x := px
+    y := py
+  x := 0
+  y := 0
+  while (x < n) or (y < m) do
+    if not (gone[x] or came[y]) then
+      x += 1
+      y += 1
+      continue
+    one := [top + x, 0, top + y, 0]
+    while (gone[x] and (x < n)) or (came[y] and (y < m)) do
+      if gone[x] then
+        x += 1
+        one.OldCount += 1
+      else
+        y += 1
+        one.NewCount += 1
+    Result.Append(one)

@@ -1,0 +1,188 @@
+(*
+  Finds in source code where a name is declared, and which call a place is in, by
+  how the lines look. It doesn't compile anything, so it also works while the text
+  is half written. It knows how Express and Pascal declare things.
+
+  The lines it gets are without strings and comments: TEditor.CodeOf does that.
+*)
+unit UISymbols
+
+interface
+{$hints off}
+import 'system/ui/document.xpr' as *
+{$jit max}
+
+type
+  ESymbol = enum(None, Routine, Kind, Variable, Parameter, Field)
+
+  // The call that a place is in: Line and Col are where its ( is
+  TCallPlace = class
+    var Name: String
+    var Line, Col: Int
+    var Part: Int       // the parameter, from 0
+
+// The word that starts at i, or ''
+func WordFrom(s: String; i: Int): String
+func SkipBlanks(s: String; i: Int): Int
+// What this line declares word as
+func DeclaredAs(code, word: String; exact: Bool): ESymbol
+// lines is the code up to the place, the last one only up to its column. first is
+// the number of the first of them. nil if it is in no call
+func CallIn(lines: array of String; first: Int): TCallPlace
+// Where the parameters of 'func A(a, b: Int; c: String)' start and stop
+func PartOf(signature: String; part: Int; ref start, stop: Int): Bool
+
+implementation
+{$hints off}
+{$jit max}
+
+func WordFrom(s: String; i: Int): String
+  var stop := i
+  while IsWordPart(s, stop) do stop += 1
+  return s[i..stop]
+
+func SkipBlanks(s: String; i: Int): Int
+  while (i < s.Len()) and ((Ord(s[i]) = 32) or (Ord(s[i]) = 9)) do i += 1
+  return i
+
+func IsAt(s: String; i: Int; c: Char): Bool
+  return (i >= 0) and (i < s.Len()) and (s[i] = c)
+
+func StartsRoutine(word: String): Bool
+  return word in ['func', 'function', 'procedure', 'constructor', 'destructor', 'property', 'operator']
+
+// Is word one of 'a, b, c' at i? stop is what comes after the names
+func AmongNames(s, word: String; i: Int; ref stop: Int): Bool
+  var found := False
+  while True do
+    i := SkipBlanks(s, i)
+    var name := WordFrom(s, i)
+    if name = '' then break
+    found := found or (name = word)
+    i := SkipBlanks(s, i + name.Len())
+    if not IsAt(s, i, ','[0]) then break
+    i += 1
+  stop := i
+  return found
+
+func DeclaredAs(code, word: String; exact: Bool): ESymbol
+  var small := Lowercase(code)
+  var s := if(exact) code else small
+  if not exact then word := Lowercase(word)
+  if (word = '') or (FindIn(s, word, 0) < 0) then return ESymbol.None
+  var i := SkipBlanks(s, 0)
+  var first := WordFrom(small, i)
+  while first in ['private', 'public', 'protected', 'static', 'class', 'type'] do
+    i := SkipBlanks(s, i + first.Len())
+    first := WordFrom(small, i)
+  var stop := 0
+
+  if StartsRoutine(first) then
+    i := SkipBlanks(s, i + first.Len())
+    var name := ''
+    while i < s.Len() do // T.Name<T>
+      if IsWordPart(s, i) then
+        name := WordFrom(s, i)
+        i += name.Len()
+      elif IsAt(s, i, '.'[0]) then i += 1
+      elif IsAt(s, i, '<'[0]) then
+        while (i < s.Len()) and not IsAt(s, i, '>'[0]) do i += 1
+        i += 1
+      else break
+    if name = word then return ESymbol.Routine
+    if IsAt(s, i, '('[0]) then
+      while (i < s.Len()) and (IsAt(s, i, '('[0]) or IsAt(s, i, ';'[0])) do
+        i := SkipBlanks(s, i + 1)
+        if WordFrom(small, i) in ['ref', 'var', 'const', 'out', 'constref'] then i := SkipBlanks(s, i + WordFrom(small, i).Len())
+        if AmongNames(s, word, i, stop) and IsAt(s, stop, ':'[0]) then return ESymbol.Parameter
+        i := Max(i, stop)
+        var depth := 0
+        while (i < s.Len()) and ((depth > 0) or not IsAt(s, i, ';'[0])) do
+          if s[i] in ['(', '['] then depth += 1
+          if s[i] in [')', ']'] then depth -= 1
+          if depth < 0 then return ESymbol.None
+          i += 1
+    return ESymbol.None
+
+  // var a, b: Int, also in the middle: for(var i := 0; ..
+  var k := 0
+  while k < s.Len() do
+    if not IsWordPart(s, k) then
+      k += 1
+      continue
+    var w := WordFrom(small, k)
+    k += w.Len()
+    if w in ['var', 'const', 'ref'] then
+      if AmongNames(s, word, k, stop) then
+        if (stop >= s.Len()) or (s[stop] in [':', '=', ';', ')']) or (WordFrom(small, stop) = 'in') then return ESymbol.Variable
+
+  if first = '' then return ESymbol.None
+  if AmongNames(s, word, i, stop) then
+    if IsAt(s, stop, '<'[0]) then
+      while (stop < s.Len()) and not IsAt(s, stop, '>'[0]) do stop += 1
+      stop := SkipBlanks(s, stop + 1)
+    if IsAt(s, stop, '='[0]) and not IsAt(s, stop + 1, '='[0]) then return ESymbol.Kind
+    if IsAt(s, stop, ':'[0]) and not IsAt(s, stop + 1, '='[0]) and (first != 'else') and (SkipBlanks(s, stop + 1) < s.Len()) then return ESymbol.Field
+  return ESymbol.None
+
+func CallIn(lines: array of String; first: Int): TCallPlace
+  var depth := 0
+  var part  := 0
+  for(var n := lines.High(); n >= 0; n -= 1) do
+    var s := lines[n]
+    for(var i := s.High(); i >= 0; i -= 1) do
+      switch s[i] of
+        case ')', ']', '}': depth += 1
+        case ',':
+          if depth = 0 then part += 1
+        case '[', '{':
+          if depth > 0 then depth -= 1
+          else              part := 0
+        case ';':
+          if depth = 0 then return nil
+        case '(':
+          if depth > 0 then
+            depth -= 1
+            continue
+          var stop := i
+          var start := stop
+          while IsWordPart(s, start - 1) do start -= 1
+          if (start = stop) or (Lowercase(s[start..stop]) in ['if', 'while', 'and', 'or', 'not', 'in', 'then', 'else', 'do', 'return', 'div', 'mod', 'until', 'for', 'case', 'of', 'elif', 'switch', 'xor']) then
+            part := 0 // only brackets
+            continue
+          if StartsRoutine(WordFrom(Lowercase(s), SkipBlanks(s, 0))) then return nil
+          Result := new TCallPlace()
+          Result.Name := s[start..stop]
+          Result.Line := first + n
+          Result.Col  := i
+          Result.Part := part
+          return
+    if lines.High() - n > 40 then return nil
+  return nil
+
+func PartOf(signature: String; part: Int; ref start, stop: Int): Bool
+  var s := signature
+  var i := 0
+  while (i < s.Len()) and not IsAt(s, i, '('[0]) do i += 1
+  if i >= s.Len() then return False
+  i += 1
+  start := i
+  var depth := 0
+  var n := 0
+  while i < s.Len() do
+    var c := s[i]
+    if (c = "'"[0]) or (c = '"'[0]) then
+      i += 1
+      while (i < s.Len()) and (s[i] != c) do i += 1
+    elif c in ['(', '['] then depth += 1
+    elif (depth > 0) and (c in [')', ']']) then depth -= 1
+    elif (depth = 0) and (c in [',', ';', ')']) then
+      if n = part then
+        start := SkipBlanks(s, start)
+        stop  := i
+        return stop > start
+      if c in [')'] then return False
+      n += 1
+      start := i + 1
+    i += 1
+  return False

@@ -26,6 +26,7 @@
     command    Command, SubMenu                icons     Icon
     image      LoadImage, Picture              world     World, Canvas
     job        TJob, Job                       program   TProgram: runs another program
+    sidebyside SideBySide: what is different   palette   Palette, CommandPalette
 
   A program that needs only some of it can import those files. The guide is
   docs/ui.md, and why it is like this is in docs/ui-design.md
@@ -36,6 +37,8 @@ interface
 import 'system/ui/controls.xpr' as *
 import 'system/ui/fields.xpr' as *
 import 'system/ui/editor.xpr' as *
+import 'system/ui/sidebyside.xpr' as *
+import 'system/ui/palette.xpr' as *
 import 'system/ui/log.xpr' as *
 import 'system/ui/table.xpr' as *
 import 'system/ui/files.xpr' as *

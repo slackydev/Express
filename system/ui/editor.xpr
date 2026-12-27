@@ -3,6 +3,9 @@
 
   The names that a highlighter gives are looked up in the theme, as .keyword. So
   are marks: editor.Mark('error-mark', line, from, to, 'What is wrong').
+
+  What only some programs want is off until it is asked for: HighlightSelection,
+  Declarations, Guides, StickyLines, Minimap, Overview, ShowSpaces, RulerAt.
 *)
 unit UIEditor
 
@@ -10,6 +13,9 @@ interface
 {$hints off}
 import 'system/ui/text.xpr' as *
 import 'system/ui/list.xpr' as *
+import 'system/ui/command.xpr' as *
+import 'system/ui/symbols.xpr' as *
+import 'system/ui/compare.xpr' as *
 {$jit max}
 
 type
@@ -55,11 +61,18 @@ type
   // One thing that completion offers. Text is what is put in
   TSuggestion = class
     var Text, Icon, Detail: String
+    var Body: String              // of a snippet: what is put in, with places to fill in
 
     constructor Create(text: String; icon: String = ''; detail: String = '')
       self.Text   := text
       self.Icon   := icon
       self.Detail := detail
+
+  // Gets a word of the text and where it starts: what is there to say about it?
+  TWordProc  = lambda(String, TPos): String
+  TWordPlace = lambda(String, TPos)
+  TWordMenu  = lambda(String, TPos): array of TCommand
+  TLineText  = lambda(Int): String
 
   // Gets the line up to the caret, and returns all that can come there. What fits to
   // the letters that were typed is picked out of it
@@ -110,7 +123,7 @@ type
         elif Follows(t, small) then rest.Append(s)
       self.FFit += rest
       if self.FFit.Len() = 0 then return False
-      if (self.FFit.Len() = 1) and (self.FFit[0].Text = word) then return False
+      if (self.FFit.Len() = 1) and (self.FFit[0].Text = word) and (self.FFit[0].Body = '') then return False
       var names: array of String
       for var s in self.FFit do names.Append(s.Text)
       self.FList.Items := names
@@ -126,7 +139,7 @@ type
       return [Min(480.0, w), Min(10, self.FFit.Len()) * 24.0 + 10]
 
     func Accept(i: Int)
-      if (i >= 0) and (i < self.FFit.Len()) then TEditor(self.FEditor).PutIn_(self, self.FFit[i].Text)
+      if (i >= 0) and (i < self.FFit.Len()) then TEditor(self.FEditor).PutIn_(self, self.FFit[i])
 
     @override
     func Input(e: TInputEvent)
@@ -138,12 +151,51 @@ type
         case 'Up', 'Down', 'PageUp', 'PageDown': self.FList.KeyInput(e)
         case 'Enter', 'Tab':
           var i := self.FList.Selected
-          if (e.Key = 'Enter') and (i >= 0) and (self.FFit[i].Text = self.FWord) then
+          if (e.Key = 'Enter') and (i >= 0) and (self.FFit[i].Text = self.FWord) and (self.FFit[i].Body = '') then
             self.Shut() // it is all there: a new line
             return
           e.Handled := True
           self.Accept(self.FList.Selected)
         case 'Left', 'Right', 'Home', 'End': self.Shut()
+
+  // The parameters of a call, above it, with the one that is typed now in bold
+  TCallText = class(TWidget)
+    var Part: Int
+    private var FLines: array of String
+    private var FNow: TWidget
+
+    constructor Create(s: String; part: Int)
+      inherited('call-text')
+      self.Title  := s
+      self.FLines := SplitLines(s)
+      self.Part   := part
+      self.FNow   := new TWidget('call-now')
+      self.Add(self.FNow)
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      for var l in self.FLines do Result.x := Max(Result.x, Ceil(self.TextSize(l).w) + 16)
+      Result.x := Min(Result.x, maxWidth)
+      Result.y := self.FLines.Len() * self.LineHeight
+
+    @override
+    func Paint(c: TCanvas)
+      var r := self.Inner
+      var look := self.Shown
+      var a, b: Int
+      for(var i := 0; i < self.FLines.Len(); i += 1) do
+        var s := self.FLines[i]
+        var y := r.y + i * self.LineHeight
+        if (i > 0) or not PartOf(s, self.Part, a, b) then
+          self.PaintLine(c, s, r.x, y, r.w)
+          continue
+        var now := self.FNow.Look
+        var x := r.x
+        c.Text(x, y, s[0..a], look.Color, look.Font)
+        x += c.TextSize(s[0..a], look.Font).w
+        c.Text(x, y, s[a..b], now.Color, now.Font)
+        x += c.TextSize(s[a..b], now.Font).w
+        c.Text(x, y, s[b..s.Len()], look.Color, look.Font)
 
   TEditor = class(TTextView)
     private var FLanguage: TLanguage
@@ -155,6 +207,37 @@ type
     private var FCompleter: TCompleter
     private var FCompletion: TCompletion
     private var FAfterMove: TUIJob
+    private var FHinter, FCaller: TWordProc
+    private var FHintWord, FHintText: String // the last word that was asked for
+    private var FHintAt: TPos
+    private var FHintOf: Int                 // and the version of the text then
+    private var FGoes: TWordPlace
+    private var FWordMenu, FFixes: TWordMenu
+    private var FCall: TPopup
+    private var FCallAt: TPos
+    private var FCallName: String
+    private var FBefore: array of TPos       // where Alt+Left goes back to
+    private var FLinkFrom, FLinkTo: TPos     // what Ctrl and a click would go to
+    private var FSame: Bool
+    private var FSameIn: String              // for this text FSameAt has the lines
+    private var FSameOf: Int
+    private var FSameAt: array of Int
+    private var FStops: array of Int         // the places of a snippet that are still to come
+    private var FGhost: String
+    private var FGhostAt: TPos
+    private var FGuides, FSpaces, FOverview, FNotes: Bool
+    private var FRuler, FSticky: Int
+    private var FHeads: array of Int         // the lines that stay at the top now
+    private var FMap: Double                 // the width of the small picture of the text
+    private var FMapImage: TImage
+    private var FMapKey: String
+    private var FMapDrag, FColumns: Bool
+    private var FColumnFrom: TPoint
+    private var FCompareTo: array of String  // the text as it was, for the margin
+    private var FCompares: Bool
+    private var FCompareTimer: TTimer
+    private var FNumberOf: TLineText
+    private var FScrolled: TUIJob
     var Tabs: Bool                // Tab puts in a tab, and not spaces
     var AutoClose: Bool           // ( comes with its )
 
@@ -165,6 +248,7 @@ type
       self.Role  := 'editor'
       self.Text := text
       self.SetMove(addr(self.AfterMove))
+      self.FHintAt := [-1, 0]
 
     // -- setting up -------------------------------------------------------------
 
@@ -216,6 +300,113 @@ type
     // The user made the text larger or smaller. Zoom says by how much
     func OnZoom(f: TUIJob): TEditor
       self.SetZoomed(f)
+      return self
+
+    // What is selected is marked at all other places where it is
+    func HighlightSelection(yes: Bool = True): TEditor
+      return self.Flag(lambda()
+        self.FSame := yes)
+
+    // What a tip says while the mouse is over a word: f gets the word and its place. '' is nothing
+    func OnHint(f: TWordProc): TEditor
+      self.FHinter := f
+      self.FHintAt := [-1, 0]
+      return self
+
+    // While the parameters of a call are typed f gets its name, and returns how it is
+    // declared: 'func Add(a, b: Int): Int'. More lines can say more about it
+    func OnCall(f: TWordProc): TEditor
+      self.FCaller := f
+      return self
+
+    // F12, and Ctrl with a click on a word. GoTo_ or another editor is where it goes
+    func OnGo(f: TWordPlace): TEditor
+      self.FGoes := f
+      return self
+
+    // What the menu of the text has for a word or for what is selected, before the
+    // rest. It is asked for each time, and for the keys of the commands too
+    func OnMenu(f: TWordMenu): TEditor
+      self.FWordMenu := f
+      return self
+
+    // Ctrl+. opens a menu with these at the caret: ways to correct what is there
+    func OnFix(f: TWordMenu): TEditor
+      self.FFixes := f
+      return self
+
+    // Hints, calls and F12 from the text itself: it finds where a word is declared by
+    // how the lines look. A program that knows more of the language gives its own
+    func Declarations(): TEditor
+      self.OnHint(lambda(word: String; p: TPos): String
+        return self.HintFor(word, p))
+      self.OnCall(lambda(word: String; p: TPos): String
+        var d := self.DeclarationOf(word, p, True)
+        return if(d.line >= 0) self.Declared(d.line) else '')
+      return self.OnGo(lambda(word: String; p: TPos)
+        var d := self.DeclarationOf(word, p)
+        if d.line >= 0 then
+          self.Select(d, [d.line, d.col + word.Len()])
+          self.Reveal_(d.line))
+
+    // Lines that show how deep a block is
+    func Guides(yes: Bool = True): TEditor
+      return self.Flag(lambda()
+        self.FGuides := yes)
+
+    // The lines that the first one is inside of stay at the top, most of them so many. 0 is off
+    func StickyLines(most: Int = 3): TEditor
+      return self.Flag(lambda()
+        self.FSticky := most)
+
+    // All of the text, small, at the right
+    func Minimap(yes: Bool = True): TEditor
+      return self.Flag(lambda()
+        self.FMap := if(yes) 90.0 else 0.0)
+
+    // Next to the scrollbar one sees where marks are, in all of the text
+    func Overview(yes: Bool = True): TEditor
+      return self.Flag(lambda()
+        self.FOverview := yes)
+
+    func ShowSpaces(yes: Bool = True): TEditor
+      return self.Flag(lambda()
+        self.FSpaces := yes)
+
+    // A line after so many letters. 0 is none
+    func RulerAt(column: Int): TEditor
+      return self.Flag(lambda()
+        self.FRuler := column)
+
+    // What a mark says is also written behind its line
+    func ShowTips(yes: Bool = True): TEditor
+      return self.Flag(lambda()
+        self.FNotes := yes)
+
+    // Shows in the margin which lines are not as they are in this text: as it was
+    // saved, for example
+    func ChangesFrom(old: String): TEditor
+      return self.Flag(lambda()
+        self.FCompareTo := SplitLines(old)
+        self.FCompares  := True
+        self.CompareSoon())
+
+    // Other numbers for the lines
+    func NumberOf(f: TLineText): TEditor
+      self.FNumberOf := f
+      return self
+
+    func OnScroll(f: TUIJob): TEditor
+      self.FScrolled := f
+      return self
+
+    func Flag(f: TUIJob): TEditor
+      self.Change(lambda()
+        f()
+        self.UpdateAside()
+        self.FSameIn := ''
+        self.Relayout()
+        self.Repaint())
       return self
 
     // Offers what f returns while the user types a word, after a dot, and with Ctrl+Space
@@ -273,13 +464,18 @@ type
       if self.FCompletion != nil then self.FCompletion.Shut()
       self.FCompletion := nil
 
-    func PutIn_(c: TCompletion; text: String)
+    func PutIn_(c: TCompletion; chosen: TSuggestion)
+      var text := chosen.Text
       var stop := self.Caret
       var line := self.Document.Lines[stop.line]
       while IsWordPart(line, stop.col) do stop.col += 1
       var start := c.Start
       self.EndCompletion()
       self.Document.Seal()
+      if chosen.Body != '' then
+        self.Select(start, stop)
+        self.PutSnippet(chosen.Body)
+        return
       self.BeginEdit()
       self.Document.Replace(start, stop, text)
       self.EndEdit()
@@ -295,7 +491,430 @@ type
         for(var i := c.Start.col; still and (i < p.col); i += 1) do still := IsWordPart(line, i)
         if still then still := c.Filter(line[c.Start.col..p.col])
         if not still then self.EndCompletion()
+      if (self.FGhost != '') and not Same(self.Caret, self.FGhostAt) then self.FGhost := ''
+      if self.FCall != nil then self.UpdateCall()
       if self.FAfterMove != nil then self.FAfterMove()
+
+    // -- hints -------------------------------------------------------------------
+
+    // A line with spaces in place of its strings and comments
+    func CodeOf(line: Int): String
+      Result := self.Document.Lines[line]
+      if (self.FHigh = nil) or (Result.Len() > 20000) then return
+      var spans := new TSpans()
+      self.SpansOf(line, Result, self.StateAt(line), spans)
+      var a := NameId('string')
+      var b := NameId('comment')
+      var at_ := 0
+      var s := ''
+      for(var i := 0; i < spans.Starts.Len(); i += 1) do
+        if (spans.Names[i] != a) and (spans.Names[i] != b) then continue
+        s += Result[at_..spans.Starts[i]] + Spaces(spans.Stops[i] - spans.Starts[i])
+        at_ := spans.Stops[i]
+      if at_ > 0 then Result := s + Result[at_..Result.Len()]
+
+    property IsExact(): Bool
+      return (self.FLanguage = nil) or self.FLanguage.Exact
+
+    // The place where a word that is used at p is declared. The line is -1 if it isn't
+    // found. The nearest one before p is taken, then one after it
+    func DeclarationOf(word: String; p: TPos; onlyRoutines: Bool = False): TPos
+      var exact := self.IsExact
+      var small := if(exact) word else Lowercase(word)
+      var line := self.Document.Lines[p.line]
+      var isPart := (p.col > 0) and (p.col <= line.Len()) and (line[p.col - 1] in ['.'])
+      var count := self.Document.Count
+      Result := [-1, 0]
+      if word = '' then return
+      for(var n := 0; n < count; n += 1) do
+        var i := if(n <= p.line) p.line - n else n
+        var s := self.Document.Lines[i]
+        if not exact then s := Lowercase(s)
+        if FindIn(s, small, 0) < 0 then continue // most lines are out here
+        var code := self.CodeOf(i)
+        var what := DeclaredAs(code, word, exact)
+        if what = ESymbol.None then continue
+        if onlyRoutines and (what != ESymbol.Routine) then continue
+        if isPart and ((what = ESymbol.Variable) or (what = ESymbol.Parameter)) then continue
+        // a variable or parameter that comes later is one of something else
+        if (n > p.line) and ((what = ESymbol.Variable) or (what = ESymbol.Parameter)) then continue
+        return [i, self.WordIn(code, small, 0)]
+
+    // Where s has the word, and not only as a part of another one
+    func WordIn(s, word: String; from: Int): Int
+      if not self.IsExact then s := Lowercase(s)
+      Result := FindIn(s, word, from)
+      while (Result >= 0) and (IsWordPart(s, Result - 1) or IsWordPart(s, Result + word.Len())) do
+        Result := FindIn(s, word, Result + 1)
+      if Result < 0 then return 0
+
+    // How it is declared, and the comment above that
+    func Declared(line: Int): String
+      Result := self.Trimmed(line)
+      var code := self.CodeOf(line)
+      for(var i := line + 1; (i < self.Document.Count) and (i < line + 6); i += 1) do // parameters go on
+        if Count_(code, '('[0]) <= Count_(code, ')'[0]) then break
+        Result += ' ' + self.Trimmed(i)
+        code   += self.CodeOf(i)
+      var first := line
+      var mark := if(self.FLanguage != nil) self.FLanguage.LineComment else ''
+      while (mark != '') and (first > 0) and (line - first < 12) and StartsAt(self.Trimmed(first - 1), 0, mark) do first -= 1
+      for(var i := first; i < line; i += 1) do
+        var s := self.Trimmed(i)
+        var n := mark.Len()
+        while (n < s.Len()) and (Ord(s[n]) = 32) do n += 1
+        Result += Chr(10) + s[n..s.Len()]
+
+    func Trimmed(line: Int): String
+      var s := self.Document.Lines[line]
+      var stop := s.Len()
+      while (stop > 0) and (Ord(s[stop - 1]) = 32) do stop -= 1
+      return s[Min(stop, self.Indent(line))..stop]
+
+    func HintFor(word: String; p: TPos): String
+      if (self.FLanguage != nil) and self.FLanguage.Keywords.Has(if(self.IsExact) word else Lowercase(word)) then return ''
+      var d := self.DeclarationOf(word, p)
+      if (d.line < 0) or Same(d, p) then return ''
+      return self.Declared(d.line)
+
+    // A mark says what is wrong there. Without one it is what the program knows of the word
+    @override
+    func TipAt(x, y: Double): String
+      if self.OnMap(x) then return ''
+      Result := inherited(x, y)
+      if (self.FHinter = nil) or (Result != self.TipText) or (x < self.View.x) then return
+      var p := self.PlaceAt(x, y)
+      var k := self.WordAt(p)
+      var a := First(k)
+      var line := self.Document.Lines[p.line]
+      if not IsWordPart(line, a.col) then return
+      var from := self.CaretBox(a)
+      if (x < from.x) or (x > self.CaretBox(Last(k)).x) or (y < from.y) or (y > from.y + from.h) then return
+      var word := line[a.col..Last(k).col]
+      if not (Same(a, self.FHintAt) and (word = self.FHintWord) and (self.FHintOf = self.Document.Version)) then
+        self.FHintAt   := a
+        self.FHintWord := word
+        self.FHintOf   := self.Document.Version
+        self.FHintText := self.FHinter(word, a)
+      if self.FHintText != '' then return self.FHintText
+
+    // Shows the parameters of the call that the caret is in
+    func ShowCall()
+      if (self.FCaller = nil) or (self.Stage = nil) then return
+      self.EndCall()
+      var call := self.CallHere()
+      if call = nil then return
+      var p := PosAt(call.Line, call.Col)
+      var text := self.FCaller(call.Name, PosAt(call.Line, call.Col - call.Name.Len()))
+      if text = '' then return
+      var o := self.Origin
+      var b := self.CaretBox(p)
+      var popup := new TPopup('tip', [new TCallText(text, call.Part)])
+      popup.Passive := True
+      popup.Through := True
+      popup.Side    := ESide.Above
+      popup.Anchor  := [o.x + b.x - 9, o.y + b.y - 3, 0.0, b.h + 6]
+      self.FCall     := popup
+      self.FCallAt   := p
+      self.FCallName := call.Name
+      self.Stage.Open(popup)
+
+    // What it says now, or ''
+    property CallText(): String
+      return if(self.FCall != nil) self.FCall.Kids[0].Title else ''
+
+    // The number of the parameter that is typed, or -1
+    property CallPart(): Int
+      return if(self.FCall != nil) TCallText(self.FCall.Kids[0]).Part else -1
+
+    func EndCall()
+      if self.FCall = nil then return
+      var p := self.FCall
+      self.FCall := nil
+      p.Shut()
+
+    func CallHere(): TCallPlace
+      var p := self.Caret
+      var lines: array of String
+      var first := Max(0, p.line - 40)
+      for(var i := first; i <= p.line; i += 1) do lines.Append(self.CodeOf(i))
+      lines[lines.High()] := lines[lines.High()][0..p.col]
+      return CallIn(lines, first)
+
+    // The caret moved: is it still in that call, and at which parameter?
+    func UpdateCall()
+      var call := self.CallHere()
+      if (call = nil) or not self.Focused then
+        self.EndCall()
+        return
+      if (call.Name != self.FCallName) or not Same(self.FCallAt, [call.Line, call.Col]) then
+        self.ShowCall()
+        return
+      var t := TCallText(self.FCall.Kids[0])
+      if t.Part != call.Part then
+        t.Part := call.Part
+        t.Repaint()
+
+    // Goes to where the word at the caret is declared
+    func GoToDeclaration()
+      if self.FGoes = nil then return
+      var k := self.WordAt(self.Caret)
+      var word := self.Document.Slice(First(k), Last(k))
+      if not IsWordPart(word, 0) then return
+      var from := self.Caret
+      self.FBefore.Append(from)
+      self.FGoes(word, First(k))
+      if Same(self.Caret, from) then self.FBefore.Pop()
+
+    // And back
+    func GoBack()
+      if self.FBefore.Len() = 0 then return
+      var p := self.Document.Fit(self.FBefore.Pop())
+      self.Select(p, p)
+      self.Reveal_(p.line)
+
+    // Puts the line into the middle if it is near an edge
+    func Reveal_(line: Int)
+      var v := self.View
+      var y := self.Heights.Top(line) - self.ScrollY
+      if (y < 3 * self.LineHeight) or (y > v.h - 4 * self.LineHeight) then
+        self.ScrollTo(self.ScrollX, self.Heights.Top(line) - v.h / 3)
+
+    // -- menus from the text ---------------------------------------------------------
+
+    // The word at the caret, or what is selected if that is in one line
+    func WordHere(ref p: TPos): String
+      var k := self.Carets[self.Carets.High()]
+      if Same(k.pos, k.anchor) then k := self.WordAt(k.pos)
+      p := First(k)
+      if p.line != Last(k).line then return ''
+      Result := self.Document.Slice(p, Last(k))
+      if (not self.HasSelection) and not IsWordPart(Result, 0) then return ''
+
+    @override
+    func MenuAt(x, y: Double): array of TCommand
+      Result := inherited(x, y)
+      if self.FWordMenu = nil then return
+      var p: TPos
+      var word := self.WordHere(p)
+      var own := self.FWordMenu(word, p)
+      if own.Len() = 0 then return
+      own.Append(Separator())
+      own += Result
+      return own
+
+    // Opens the menu of OnFix now
+    func ShowFixes()
+      if (self.FFixes = nil) or (self.Stage = nil) then return
+      var p: TPos
+      var word := self.WordHere(p)
+      var list := self.FFixes(word, p)
+      if list.Len() = 0 then return
+      var o := self.Origin
+      var b := self.CaretBox(self.Caret)
+      var open := OpenMenuAt
+      open(self, list, o.x + b.x, o.y + b.y + b.h)
+
+    // -- the same text at other places ---------------------------------------------------
+
+    // What is looked for: a selection in one line that has more than spaces
+    func SameText(): String
+      if (not self.FSame) or (self.Carets.Len() != 1) then return ''
+      var k := self.Carets[0]
+      if (k.pos.line != k.anchor.line) or (k.pos.col = k.anchor.col) then return ''
+      Result := self.Document.Slice(First(k), Last(k))
+      for(var i := 0; i < Result.Len(); i += 1) do
+        if Ord(Result[i]) > 32 then return
+      return ''
+
+    // Where else in this line is what is selected? The columns
+    func SameIn(line: Int): array of Int
+      return self.PlacesOf(self.SameText(), line)
+
+    func PlacesOf(s: String; line: Int): array of Int
+      if s = '' then return
+      var text := self.Document.Lines[line]
+      if not self.IsExact then
+        s    := Lowercase(s)
+        text := Lowercase(text)
+      var own := First(self.Carets[0])
+      var i := FindIn(text, s, 0)
+      while i >= 0 do
+        if (line != own.line) or (i + s.Len() <= own.col) or (i >= own.col + s.Len()) then Result.Append(i)
+        i := FindIn(text, s, i + s.Len())
+
+    // A caret at each place that has what is selected, or the word at the caret
+    func SelectAllSame()
+      if not self.HasSelection then self.AddNext()
+      var k := self.Carets[self.Carets.High()]
+      var s := self.Document.Slice(First(k), Last(k))
+      if (s = '') or (First(k).line != Last(k).line) then return
+      var all := [k]
+      var a, p: TPos
+      while (all.Len() < 10000) and self.Document.Find(s, a, True, p) do
+        a := [p.line, p.col + s.Len()]
+        if Same(p, First(k)) then continue
+        var other := k
+        other.anchor := p
+        other.pos    := a
+        all.Append(other)
+      self.Carets := all
+      self.Tidy()
+      self.CaretMoved(False)
+
+    // -- snippets ------------------------------------------------------------------------
+
+    // Puts in text with places to fill in: 'for var {1:i} in {2:list} do' and Tab goes
+    // from one to the next. The same number at more places is typed at all of them, and
+    // {0} is where the caret ends. The way of VS Code will do too: ${1:i} and $0. (In a
+    // string of Express that is $${1:i})
+    func PutSnippet(body: String)
+      if self.ReadOnly then return
+      self.EndSnippet()
+      var k := self.Carets[self.Carets.High()]
+      var start := First(k)
+      var line := self.Document.Lines[start.line]
+      var indent := line[0..Min(start.col, self.Indent(start.line))]
+      var text := ''
+      var numbers, from, till: array of Int
+      var i := 0
+      while i < body.Len() do
+        var c := body[i]
+        var at_ := if(Ord(c) = 36) i + 1 else i
+        var braces := StartsAt(body, at_, '{')
+        if braces then at_ += 1
+        var digits := at_
+        var n := 0
+        while (at_ < body.Len()) and (body[at_] in ['0'..'9']) do
+          n := n * 10 + Ord(body[at_]) - 48
+          at_ += 1
+        if (at_ > digits) and (if(braces) StartsAt(body, at_, ':') or StartsAt(body, at_, '}') else Ord(c) = 36) then
+          i := at_
+          numbers.Append(n)
+          from.Append(text.Len())
+          if braces then
+            if (i < body.Len()) and (body[i] in [':']) then i += 1
+            while (i < body.Len()) and not (body[i] in ['}']) do
+              text += body[i]
+              i += 1
+            i += 1
+          if text.Len() = from[from.High()] then // the same as where the number was before
+            for(var m := 0; m < till.Len(); m += 1) do
+              if (numbers[m] = n) and (till[m] > from[m]) then
+                text += text[from[m]..till[m]]
+                break
+          till.Append(text.Len())
+          continue
+        if (Ord(c) = 36) and (i + 1 < body.Len()) and (Ord(body[i + 1]) = 36) then i += 1 // $$ is one $
+        text += c
+        if Ord(c) = 10 then text += indent
+        i += 1
+      self.Select(First(k), Last(k))
+      self.Document.Seal()
+      self.BeginEdit()
+      var stop := self.Document.Replace(start, Last(k), text)
+      self.EndEdit()
+      self.Select(stop, stop)
+      var order: array of Int
+      for var n in numbers do
+        if (n in order) or (n = 0) then continue
+        order.Append(n)
+        for(var m := order.High(); (m > 0) and (order[m - 1] > n); m -= 1) do
+          order[m]     := order[m - 1]
+          order[m - 1] := n
+      if 0 in numbers then order.Append(0)
+      for var n in order do
+        var marks: array of TMark
+        for(var m := 0; m < numbers.Len(); m += 1) do
+          if numbers[m] != n then continue
+          var mark := new TMark()
+          mark.Name  := NameId('stop')
+          mark.Start := EndOf(start, text[0..from[m]])
+          mark.Stop  := EndOf(start, text[0..till[m]])
+          marks.Append(mark)
+        self.Document.SetMarks('stop' + n.ToStr(), marks)
+      self.FStops := order
+      self.NextStop()
+
+    // False if there is none any more
+    func NextStop(): Bool
+      while self.FStops.Len() > 0 do
+        var group := 'stop' + self.FStops[0].ToStr()
+        self.FStops := self.FStops[1..self.FStops.Len()]
+        var all: array of TCaret
+        for var m in self.Document.Marks do
+          if m.Group != group then continue
+          var k := NoCaret()
+          k.anchor := m.Start
+          k.pos    := m.Stop
+          all.Append(k)
+        self.Document.SetMarks(group, [])
+        if all.Len() = 0 then continue
+        self.Carets := all
+        self.Tidy()
+        self.CaretMoved()
+        return True
+      return False
+
+    func EndSnippet()
+      for var n in self.FStops do self.Document.SetMarks('stop' + n.ToStr(), [])
+      self.FStops := []
+
+    // -- text that is not there ------------------------------------------------------------
+
+    // Shows text behind the caret that Tab puts in, until the caret moves. The caret has
+    // to be at the end of a line. '' takes it away
+    func Offer(text: String)
+      self.Change(lambda()
+        self.FGhost   := if(self.Caret.col = self.Document.Lines[self.Caret.line].Len()) text else ''
+        self.FGhostAt := self.Caret
+        self.Repaint())
+
+    property Offered(): String
+      return self.FGhost
+
+    // Writes something behind a line that does not belong to the text: who changed it, or
+    // what a variable is. Unmark('note') takes all of them away
+    func Note(line: Int; text: String)
+      self.MarkLine('note', line, text)
+
+    // -- what is not as it was -----------------------------------------------------------------
+
+    @override
+    func Edited(a, b, stop: TPos)
+      inherited(a, b, stop)
+      if self.FCompares then self.CompareSoon()
+
+    func CompareSoon()
+      if self.FCompareTimer != nil then self.FCompareTimer.Stop()
+      if self.Stage = nil then
+        self.CompareNow()
+        return
+      self.FCompareTimer := self.After(150, addr(self.CompareNow))
+
+    func CompareNow()
+      var now: array of String
+      for(var i := 0; i < self.Document.Count; i += 1) do now.Append(self.Document.Lines[i])
+      var added, changed, removed: array of TMark
+      for var d in CompareLines(self.FCompareTo, now) do
+        for(var i := 0; i < Max(1, d.NewCount); i += 1) do
+          var m := new TMark()
+          m.Whole := True
+          m.Start := self.Document.Fit([d.NewStart + i, 0])
+          m.Start.col := 0
+          m.Stop  := m.Start
+          if d.NewCount = 0 then
+            m.Name := NameId('line-removed')
+            removed.Append(m)
+          elif i < d.OldCount then
+            m.Name := NameId('line-changed')
+            changed.Append(m)
+          else
+            m.Name := NameId('line-added')
+            added.Append(m)
+      self.Document.SetMarks('line-removed', removed)
+      self.Document.SetMarks('line-changed', changed)
+      self.Document.SetMarks('line-added', added)
 
     // Nobody can type in it
     func Locked(): TEditor
@@ -543,6 +1162,11 @@ type
 
     @override
     func Typed(s: String)
+      self.TypeIn(s)
+      if self.FCaller = nil then return
+      if (s != '') and (s[s.High()] in ['(', ',']) then self.ShowCall()
+
+    func TypeIn(s: String)
       if self.AutoClose and (s.Len() = 1) and (self.Carets.Len() = 1) then
         var k := self.Carets[0]
         var line := self.Document.Lines[Last(k).line]
@@ -559,7 +1183,7 @@ type
           self.EndEdit()
           self.Select([First(k).line, First(k).col + 1], [stop.line, stop.col - 1])
           return
-      inherited(s)
+      self.Insert(s, 1)
       if (self.FCompleter != nil) and (self.FCompletion = nil) then
         var line := self.Document.Lines[self.Caret.line]
         var col := self.Caret.col
@@ -628,13 +1252,259 @@ type
       // one can scroll until the last line is at the top
       self.Extent(if(self.Wrap) v.w else Max(v.w, self.FWidest + 60), self.Heights.Total + Max(0.0, v.h - 3 * self.LineHeight))
 
+    // The room at the right
+    func UpdateAside()
+      self.Aside := self.FMap + (if((self.FMap > 0) or self.FOverview) 14 else 0)
+
+    @override
+    func Moved()
+      inherited()
+      self.EndCall()
+      self.FHeads := self.HeadsNow()
+      if self.FScrolled != nil then self.FScrolled()
+
+    // How far a line is indented, in letters. A blank one is as deep as what is around it
+    func Depth(line: Int): Int
+      var s := self.Document.Lines[line]
+      var i := 0
+      while (i < s.Len()) and ((Ord(s[i]) = 32) or (Ord(s[i]) = 9)) do
+        Result += if(Ord(s[i]) = 9) self.TabSize - Result % self.TabSize else 1
+        i += 1
+      if i < s.Len() then return
+      return -1
+
+    func DepthNear(line: Int): Int
+      Result := self.Depth(line)
+      if Result >= 0 then return
+      var above := -1
+      var below := -1
+      for(var i := line - 1; (above < 0) and (i >= Max(0, line - 200)); i -= 1) do above := self.Depth(i)
+      for(var i := line + 1; (below < 0) and (i < Min(self.Document.Count, line + 200)); i += 1) do below := self.Depth(i)
+      return Max(0, Min(above, below))
+
+    // The lines that line is inside of, the outermost first
+    func HeadsOf(line: Int): array of Int
+      var heads: array of Int
+      var depth := self.DepthNear(line)
+      for(var i := line - 1; (i >= 0) and (i > line - 5000) and (depth > 0); i -= 1) do
+        var d := self.Depth(i)
+        if (d < 0) or (d >= depth) then continue
+        depth := d
+        heads.Append(i)
+      for(var i := heads.High(); i >= 0; i -= 1) do Result.Append(heads[i])
+
+    // Those of what is seen that are scrolled away. Each covers one line more, so it is
+    // the line below it that counts
+    func HeadsNow(): array of Int
+      for(var i := 0; i < self.FSticky; i += 1) do
+        var heads := self.HeadsOf(self.Heights.Row(self.ScrollY + (i + 1) * self.LineHeight))
+        if (i >= heads.Len()) or (self.Heights.Top(heads[i]) - self.ScrollY >= i * self.LineHeight) then return
+        Result.Append(heads[i])
+
+    property Heads(): array of Int
+      return self.FHeads
+
+    // The caret must not be behind the lines that stay
+    @override
+    func ShowCaret()
+      inherited()
+      if (self.FSticky = 0) or (self.Box.h <= 0) then return
+      for(var i := 0; i < self.FSticky; i += 1) do
+        var y := self.Heights.Top(self.Caret.line) - self.ScrollY
+        var room := self.FHeads.Len() * self.LineHeight
+        if (y >= room) or (self.Caret.line in self.FHeads) then return
+        self.ScrollBy(0, y - room)
+
+    @override
+    func Paint(c: TCanvas)
+      inherited(c)
+      if self.FHeads.Len() > 0 then self.PaintHeads(c)
+      if self.FMap > 0 then self.PaintMap(c)
+      if self.FOverview then self.PaintOverview(c)
+
+    func PaintHeads(c: TCanvas)
+      var v := self.View
+      var r := self.Inner
+      var look := self.Shown
+      var lh := self.LineHeight
+      var theme := CurrentTheme()
+      var h := self.FHeads.Len() * lh
+      c.Save()
+      c.Clip(r.x, v.y, self.Margin + v.w, h + 1)
+      c.Rect(r.x, v.y, self.Margin + v.w, h + 1, theme.Color('code'))
+      for(var i := 0; i < self.FHeads.Len(); i += 1) do
+        var y := v.y + i * lh
+        self.PaintNumber(c, self.FHeads[i], r.x + (if(self.FSigns) 16 else 0), y, theme.Color('code-comment'))
+        var t := self.LayoutOf(self.FHeads[i])
+        for var run in t.Runs do
+          if (run.row = 0) and not run.tab then self.PaintRun(c, t, run, v.x + run.x, y, look)
+      c.Rect(r.x, v.y + h, self.Margin + v.w, 1, theme.Color('line'))
+      c.Restore()
+
+    func PaintNumber(c: TCanvas; line: Int; x, y: Double; color: TColor)
+      if not self.FNumbers then return
+      var look := self.Shown
+      var s := if(self.FNumberOf != nil) self.FNumberOf(line) else (line + 1).ToStr()
+      c.Text(x + self.FNumberW - 8 - c.TextSize(s, look.Font).w, y + (self.LineHeight - self.FontHeight(c, look)) / 2, s, color, look.Font)
+
+    // -- the small picture of the text ------------------------------------------------------
+
+    func OnMap(x: Double): Bool
+      var v := self.View
+      return (self.FMap > 0) and (x >= v.x + v.w) and (x < v.x + v.w + self.FMap)
+
+    // The first line that is in it, when it has room for so many
+    func MapFirst(): Int
+      var v := self.View
+      var rows := Trunc(v.h / 2)
+      if self.Document.Count <= rows then return 0
+      return Trunc((self.Document.Count - rows) * self.ScrollY / Max(1.0, self.ExtentY - v.h))
+
+    func PaintMap(c: TCanvas)
+      var v := self.View
+      var x := v.x + v.w
+      if not c.Sees(x, v.y, self.FMap, v.h) then return
+      var first := self.MapFirst()
+      var rows := Min(self.Document.Count - first, Trunc(v.h / 2) + 1)
+      var w := Trunc(self.FMap)
+      var h := Max(1, Trunc(v.h) + 1)
+      var key := first.ToStr() + ' ' + self.Document.Version.ToStr() + ' ' + h.ToStr() + ' ' + ThemeNumber().ToStr() + ' ' + (self.FDirtyAt >= self.Document.Count).ToStr()
+      if (self.FMapImage = nil) or (key != self.FMapKey) then
+        self.FMapKey   := key
+        self.FMapImage := new TImage(w, h)
+        var small := self.FMapImage.Canvas
+        var plain := self.Shown.Color
+        var spans := new TSpans()
+        for(var i := 0; i < rows; i += 1) do
+          var s := self.Document.Lines[first + i]
+          spans.Clear()
+          if s.Len() < 2000 then self.SpansOf(first + i, s, self.StateAt(first + i), spans)
+          var next := 0
+          var k := 0
+          while (k < s.Len()) and (k < w) do
+            if Ord(s[k]) <= 32 then
+              k += 1
+              continue
+            while (next < spans.Starts.Len()) and (spans.Stops[next] <= k) do next += 1
+            var stop := s.Len()
+            var color := plain
+            if next < spans.Starts.Len() then
+              if spans.Starts[next] <= k then
+                color := self.LookOf(spans.Names[next]).Color
+                stop  := spans.Stops[next]
+              else
+                stop := spans.Starts[next]
+            var from := k
+            while (k < stop) and (Ord(s[k]) > 32) do k += 1
+            small.Rect(from, i * 2, k - from, 1, Fade(color, 0.75))
+      c.Draw(self.FMapImage, x + 4, v.y, w, h)
+      var top := self.Heights.Row(self.ScrollY)
+      var last := self.Heights.Row(self.ScrollY + v.h)
+      c.Rect(x, v.y + (top - first) * 2, self.FMap, Max(6, (last - top + 1) * 2), Fade(self.Shown.Color, if(self.FMapDrag) 0.16 else 0.09))
+
+    // Has the line that is at this place of the picture in the middle
+    func MapTo(y: Double)
+      var v := self.View
+      var line := Max(0, Min(self.Document.Count - 1, self.MapFirst() + Trunc((y - v.y) / 2)))
+      self.ScrollTo(self.ScrollX, self.Heights.Top(line) - v.h / 2)
+
+    func PaintOverview(c: TCanvas)
+      var v := self.View
+      var x := v.x + v.w + self.Aside - 12
+      var part := v.h / Max(v.h, self.ExtentY)
+      for var m in self.Document.Marks do
+        if m.Group = 'note' then continue
+        var look := self.LookOf(m.Name)
+        var color := if(Opacity(look.Back) = 0) look.Color else TColor(look.Back and $FFFFFF)
+        if StartsAt(m.Group, 0, 'stop') then continue
+        c.Rect(x, v.y + self.Heights.Top(m.Start.line) * part, 4, 3, color)
+      var s := self.SameText()
+      if s = '' then return
+      if (s != self.FSameIn) or (self.FSameOf != self.Document.Version) then
+        self.FSameIn := s
+        self.FSameOf := self.Document.Version
+        self.FSameAt := []
+        for(var i := 0; i < Min(20000, self.Document.Count); i += 1) do
+          if self.PlacesOf(s, i).Len() > 0 then self.FSameAt.Append(i)
+      var color := CurrentTheme().Color('muted')
+      for var i in self.FSameAt do c.Rect(x + 5, v.y + self.Heights.Top(i) * part, 4, 3, color)
+
+    // -- what is behind and between the letters ---------------------------------------------------
+
+    func PaintGuides(c: TCanvas; first: Int; tops: array of Double)
+      var x := self.View.x - self.ScrollX
+      var step := self.TextSize('0').w
+      var color := CurrentTheme().Color('fade(text, 12%)')
+      for(var i := 0; i < tops.Len(); i += 1) do
+        var h := self.Heights.Heights[first + i]
+        if h = 0 then continue
+        var depth := self.DepthNear(first + i)
+        for(var k := 0; k < depth; k += Max(1, self.TabSize)) do c.Rect(Floor(x + k * step), tops[i], 1, h, color)
+
+    func PaintSpaces(c: TCanvas; first: Int; tops: array of Double)
+      var v := self.View
+      var lh := self.LineHeight
+      var color := CurrentTheme().Color('fade(text, 25%)')
+      for(var i := 0; i < tops.Len(); i += 1) do
+        if self.Heights.Heights[first + i] = 0 then continue
+        var t := self.LayoutOf(first + i)
+        for var r in t.Runs do
+          var x := v.x - self.ScrollX + r.x
+          var y := tops[i] + r.row * lh + lh / 2
+          if (x > v.x + v.w) or (x + r.w < v.x) then continue
+          if r.tab then
+            c.Line(x + 2, y, x + r.w - 3, y, color, 1)
+            c.Line(x + r.w - 6, y - 3, x + r.w - 3, y, color, 1)
+            c.Line(x + r.w - 6, y + 3, x + r.w - 3, y, color, 1)
+            continue
+          for(var k := r.start; k < r.stop; k += 1) do
+            if Ord(t.Text[k]) != 32 then continue
+            var a := x + self.RunWidth(t, r, k)
+            if a > v.x + v.w then break
+            c.Rect((a + x + self.RunWidth(t, r, k + 1)) / 2 - 0.75, y - 0.75, 1.5, 1.5, color)
+
+    // Behind the end of a line
+    func PaintAfter(c: TCanvas; line, first: Int; tops: array of Double; s: String; name: String; room: Double)
+      if (line < first) or (line >= first + tops.Len()) or (self.Heights.Heights[line] = 0) then return
+      for(var i := 0; i < s.Len(); i += 1) do
+        if Ord(s[i]) = 10 then s := s[0..i] + ' …'
+      var b := self.CaretBox([line, self.Document.Lines[line].Len()])
+      var look := self.LookOf(NameId(name))
+      c.Text(b.x + room, b.y + (b.h - self.FontHeight(c, look)) / 2, s, look.Color, look.Font)
+
     @override
     func PaintBehind(c: TCanvas; first: Int; tops: array of Double)
+      self.PaintUnder(c, first, tops)
+      for var m in self.Document.Marks do
+        if (m.Tip = '') or (m.Start.line < first) or (m.Start.line >= first + tops.Len()) then continue
+        if m.Group = 'note' then self.PaintAfter(c, m.Start.line, first, tops, m.Tip, 'note', 28)
+        elif self.FNotes then
+          var look := self.LookOf(m.Name)
+          var b := self.CaretBox([m.Start.line, self.Document.Lines[m.Start.line].Len()])
+          c.Text(b.x + 28, b.y + (b.h - self.FontHeight(c, look)) / 2, OneLine(m.Tip), Fade(look.Color, 0.8), self.Shown.Font)
+      if self.FGhost != '' then self.PaintAfter(c, self.FGhostAt.line, first, tops, self.FGhost, 'offered', 0)
+      if Before(self.FLinkFrom, self.FLinkTo) then
+        var a := self.CaretBox(self.FLinkFrom)
+        c.Rect(a.x, a.y + a.h - 2, self.CaretBox(self.FLinkTo).x - a.x, 1, CurrentTheme().Color('accent'))
+
+    func PaintUnder(c: TCanvas; first: Int; tops: array of Double)
+      if self.FRuler > 0 then
+        var at_ := self.View.x - self.ScrollX + self.FRuler * self.TextSize('0').w
+        c.Rect(Floor(at_), self.View.y, 1, self.View.h, CurrentTheme().Color('fade(text, 12%)'))
+      if self.FGuides then self.PaintGuides(c, first, tops)
+      if self.FSpaces then self.PaintSpaces(c, first, tops)
+      var same := self.SameText()
+      if same != '' then
+        var behind := NameLook(self, NameId('same'))
+        for(var i := 0; i < tops.Len(); i += 1) do
+          if self.Heights.Heights[first + i] = 0 then continue
+          for var col in self.PlacesOf(same, first + i) do
+            self.PaintRange(c, first, tops, [first + i, col], [first + i, col + same.Len()], behind.Back, behind.Radius, False)
       var v := self.View
       var line := self.Caret.line - first
       if (line >= 0) and (line < tops.Len()) and not self.HasSelection then
         c.Rect(v.x, tops[line], v.w, self.Heights.Heights[line + first], CurrentTheme().Color('code-line'))
-      inherited(c, first, tops)
+      self.PaintSelected(c, first, tops)
       var look := NameLook(self, NameId('bracket'))
       for var p in self.FBrackets do
         self.PaintRange(c, first, tops, p, [p.line, p.col + 1], look.Back, look.Radius, False)
@@ -655,13 +1525,11 @@ type
         var x := r.x
         if self.FSigns then
           for var m in self.Document.Marks do
-            if m.Whole and (m.Start.line = line) then
+            if m.Whole and (m.Start.line = line) and (m.Group != 'note') and not StartsAt(m.Group, 0, 'line-') then
               c.Circle(x + 9, tops[i] + lh / 2, 5, self.LookOf(m.Name).Color)
           x += 16
         if self.FNumbers then
-          var s := (line + 1).ToStr()
-          c.Text(x + self.FNumberW - 8 - c.TextSize(s, look.Font).w, tops[i] + (lh - self.FontHeight(c, look)) / 2, s,
-                 if(line = caret) look.Color else muted, look.Font)
+          self.PaintNumber(c, line, x, tops[i], if(line = caret) look.Color else muted)
           x += self.FNumberW
         if self.FFolds then
           var folded := self.IsFolded(line)
@@ -674,6 +1542,12 @@ type
         if self.FOwnPaint != nil then
           var box: TRect := [x, tops[i], self.FOwnGutter, lh]
           self.FOwnPaint(c, line, box)
+        if self.FCompares then
+          for var m in self.Document.Marks do
+            if (m.Start.line != line) or not StartsAt(m.Group, 0, 'line-') then continue
+            var color := self.LookOf(m.Name).Color
+            if m.Group = 'line-removed' then c.Rect(r.x + self.Margin - 6, tops[i] - 1, 8, 2, color)
+            else                             c.Rect(r.x + self.Margin - 5, tops[i], 3, self.Heights.Heights[line], color)
       c.Restore()
 
     @override
@@ -705,8 +1579,73 @@ type
 
     // -- input ------------------------------------------------------------------------
 
+    // Alt and Shift with the mouse selects a block: a part of each line
+    func ColumnsTo(p: TPoint)
+      var a := self.FColumnFrom
+      var from := self.PlaceAt(a.x, a.y)
+      var to_  := self.PlaceAt(p.x, p.y)
+      var all: array of TCaret
+      var step := if(to_.line >= from.line) 1 else -1
+      for(var line := from.line; line != to_.line + step; line += step) do
+        if self.Heights.Heights[line] = 0 then continue
+        var y := self.CaretBox([line, 0]).y + 1
+        var k := NoCaret()
+        k.anchor := self.PlaceAt(a.x, y)
+        k.pos    := self.PlaceAt(p.x, y)
+        all.Append(k)
+      self.Carets := all
+      self.CaretMoved(False)
+
+    func LinkTo(e: TInputEvent)
+      var from, to_: TPos
+      if e.Ctrl and (self.FGoes != nil) and (e.Pos.x >= self.View.x) then
+        var k := self.WordAt(self.PlaceAt(e.Pos.x, e.Pos.y))
+        if IsWordPart(self.Document.Lines[k.pos.line], First(k).col) then
+          from := First(k)
+          to_  := Last(k)
+      if Same(from, self.FLinkFrom) and Same(to_, self.FLinkTo) then return
+      self.FLinkFrom := from
+      self.FLinkTo   := to_
+      self.Repaint()
+
     @override
     func Input(e: TInputEvent)
+      switch e.Kind of
+        case EEvent.Blur:
+          self.EndCall()
+          self.FMapDrag := False
+          self.FColumns := False
+        case EEvent.MouseUp:
+          if self.FMapDrag or self.FColumns then e.Handled := True
+          self.FMapDrag := False
+          self.FColumns := False
+          self.Repaint()
+        case EEvent.MouseMove:
+          if self.FMapDrag then   self.MapTo(e.Pos.y)
+          elif self.FColumns then self.ColumnsTo(e.Pos)
+          else self.LinkTo(e)
+          if self.FMapDrag or self.FColumns then e.Handled := True
+        case EEvent.MouseDown:
+          if (e.Button = EButton.Left) and self.OnMap(e.Pos.x) then
+            self.FMapDrag := True
+            self.MapTo(e.Pos.y)
+            e.Handled := True
+          elif (e.Button = EButton.Left) and (e.Pos.x >= self.View.x) then
+            var row := Trunc((e.Pos.y - self.View.y) / self.LineHeight)
+            if (e.Pos.y >= self.View.y) and (row < self.FHeads.Len()) then
+              self.GoTo_(self.FHeads[row])
+              e.Handled := True
+            elif e.Alt and e.Shift then
+              self.FColumns    := True
+              self.FColumnFrom := e.Pos
+              self.ColumnsTo(e.Pos)
+              e.Handled := True
+            elif e.Ctrl and (self.FGoes != nil) then
+              var p := self.PlaceAt(e.Pos.x, e.Pos.y)
+              self.Select(p, p)
+              self.GoToDeclaration()
+              e.Handled := True
+      if e.Handled then return
       if (e.Kind = EEvent.MouseDown) and (e.Button = EButton.Left) and (e.Pos.x < self.View.x - 2) then
         var y := e.Pos.y - self.View.y + self.ScrollY
         var line := self.Heights.Row(y)
@@ -721,7 +1660,29 @@ type
     @override
     func KeyInput(e: TInputEvent)
       e.Handled := True
+      if (e.Key = 'Escape') and (self.FCall != nil) then
+        self.EndCall()
+        return
+      if (e.Key = 'Escape') and (self.FGhost != '') then
+        self.Offer('')
+        return
+      if (e.Key = 'Escape') and (self.FStops.Len() > 0) then
+        self.EndSnippet()
+        return
+      if e.Shortcut = 'Tab' then
+        if self.FGhost != '' then
+          var s := self.FGhost
+          self.FGhost := ''
+          self.Document.Seal()
+          self.Insert(s)
+          return
+        if self.NextStop() then return
       switch e.Shortcut of
+        case 'F12':             self.GoToDeclaration()
+        case 'Alt+Left':        self.GoBack()
+        case 'Ctrl+.':          self.ShowFixes()
+        case 'Ctrl+Shift+L':    self.SelectAllSame()
+        case 'Ctrl+Shift+Space': self.ShowCall()
         case 'Tab':
           var k := self.Carets[self.Carets.High()]
           if self.HasSelection and (k.pos.line != k.anchor.line) then self.IndentLines(True)
@@ -755,6 +1716,13 @@ type
       self.FOwnPaint    := nil
       self.FCompleter   := nil
       self.FAfterMove   := nil
+      self.FHinter      := nil
+      self.FCaller      := nil
+      self.FGoes        := nil
+      self.FWordMenu    := nil
+      self.FFixes       := nil
+      self.FNumberOf    := nil
+      self.FScrolled    := nil
 
 // Words, each only once
 type
@@ -772,10 +1740,14 @@ type
 
 func Editor(text: String = ''): TEditor
 func Suggest(text: String; icon: String = ''; detail: String = ''): TSuggestion
+// One for OnComplete that puts in more than its name: see PutSnippet
+func Snippet(name, body: String; detail: String = ''): TSuggestion
 // Are the letters of part in s, in this order?
 func Follows(s, part: String): Bool
 func Spaces(n: Int): String
 func Partner(c: Char): Char
+func Count_(s: String; c: Char): Int
+func StartsAt(s: String; i: Int; what: String): Bool
 
 func HighlightWords(l: TLanguage; line: String; state: Int; spans: TSpans): Int
 // The languages that come with it
@@ -793,6 +1765,14 @@ func Editor(text: String = ''): TEditor
 
 func Suggest(text: String; icon: String = ''; detail: String = ''): TSuggestion
   return new TSuggestion(text, icon, detail)
+
+func Snippet(name, body: String; detail: String = ''): TSuggestion
+  Result := new TSuggestion(name, 'code', detail)
+  Result.Body := body
+
+func Count_(s: String; c: Char): Int
+  for(var i := 0; i < s.Len(); i += 1) do
+    if s[i] = c then Result += 1
 
 func Follows(s, part: String): Bool
   var k := 0

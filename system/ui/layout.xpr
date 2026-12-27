@@ -273,6 +273,7 @@ type
     var ScrollX, ScrollY: Double     // how far it is scrolled. Set it with ScrollTo
     var BarX: Bool                   // it can go sideways
     var Margin: Double               // left of what scrolls: line numbers
+    var Aside: Double                // right of what scrolls, and left of the scrollbar
     var Header: Double               // above what scrolls: the titles of a table
 
     @override
@@ -292,7 +293,7 @@ type
     property View(): TRect
       Result := self.Inner
       Result.x += self.Margin
-      Result.w := Max(0.0, Result.w - self.Margin)
+      Result.w := Max(0.0, Result.w - self.Margin - self.Aside)
       Result.y += self.Header
       Result.h := Max(0.0, Result.h - self.Header)
 

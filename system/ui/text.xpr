@@ -171,6 +171,7 @@ type
       return self.FHint
 
     // (from the document) what was from a to b ends at stop now
+    @virtual
     func Edited(a, b, stop: TPos)
       var old := b.line - a.line + 1
       var new_ := stop.line - a.line + 1
@@ -749,6 +750,7 @@ type
       Result.w := 1
       Result.h := self.LineHeight
 
+    @virtual
     func ShowCaret()
       if self.Box.h <= 0 then return
       var p := self.Caret
@@ -885,6 +887,9 @@ type
     // The selection, and what else is behind the letters
     @virtual
     func PaintBehind(c: TCanvas; first: Int; tops: array of Double)
+      self.PaintSelected(c, first, tops)
+
+    func PaintSelected(c: TCanvas; first: Int; tops: array of Double)
       self.PaintMarks(c, first, tops, True)
       var color := CurrentTheme().Color(if(self.Has(EState.Focus)) 'selection' else 'fade(selection, 60%)')
       for var k in self.Carets do

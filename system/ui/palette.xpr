@@ -1,0 +1,196 @@
+(*
+  A field at the top of a window that finds what one types part of: a file, or a
+  command of the program.
+
+    win.CommandPalette()                              // Ctrl+Shift+P and F1
+    Palette('Go to file', files, lambda(i: Int) ..).Open(win)
+*)
+unit UIPalette
+
+interface
+{$hints off}
+import 'system/ui/text.xpr' as *
+import 'system/ui/list.xpr' as *
+import 'system/ui/command.xpr' as *
+import 'system/ui/popup.xpr' as *
+{$jit max}
+
+type
+  TPalette = class(TPopup)
+    private var FAll, FDetails, FIcons: array of String
+    private var FFit: array of Int
+    private var FField: TInput
+    private var FList: TTextList
+    private var FPicked: TIndexProc
+
+    // f gets the number of the one that is chosen
+    constructor Create(hint: String; items: array of String; f: TIndexProc)
+      inherited('palette', [])
+      self.FAll    := items
+      self.FPicked := f
+      self.FList   := List([])
+      self.FList.Focusable := False
+      self.FList.RowHeight(26)
+      self.FList.Icons(lambda(i: Int): String
+        return if(self.FFit[i] < self.FIcons.Len()) self.FIcons[self.FFit[i]] else '')
+      self.FList.Details(lambda(i: Int): String
+        return if(self.FFit[i] < self.FDetails.Len()) self.FDetails[self.FFit[i]] else '')
+      self.FField := Input().Hint(hint).OnChange(addr(self.Filter)).OnEnter(lambda(s: String)
+        self.Choose(self.FList.Selected))
+      self.Add(self.FField)
+      self.Add(self.FList)
+      self.Filter('')
+
+    // What is at the right of each: the keys, or the folder
+    func Details(list: array of String): TPalette
+      self.FDetails := list
+      self.FList.Rebuild()
+      return self
+
+    func Icons(list: array of String): TPalette
+      self.FIcons := list
+      self.FList.Rebuild()
+      return self
+
+    func Open(win: TWindow): TPalette
+      win.Sync(lambda()
+        var stage := TStage(win.Inside)
+        stage.Open(self)
+        stage.Focus(self.FField, False))
+      return self
+
+    // How many fit to what was typed
+    property Count(): Int
+      return self.FFit.Len()
+
+    // The best ones first. Each word of s has to be there
+    func Filter(s: String)
+      var words: array of String
+      var start := 0
+      s := Lowercase(s)
+      for(var i := 0; i <= s.Len(); i += 1) do
+        if (i < s.Len()) and (Ord(s[i]) != 32) then continue
+        if i > start then words.Append(s[start..i])
+        start := i + 1
+      var groups: array of array of Int
+      groups.SetLen(5)
+      for(var i := 0; i < self.FAll.Len(); i += 1) do
+        var worst := 0
+        var small := Lowercase(self.FAll[i])
+        for var w in words do worst := Max(worst, FitOf(small, w))
+        if worst < 5 then groups[worst].Append(i)
+      self.FFit := []
+      for var g in groups do
+        for var i in g do
+          if self.FFit.Len() < 500 then self.FFit.Append(i)
+      var names: array of String
+      for var i in self.FFit do names.Append(self.FAll[i])
+      self.FList.Items := names
+      if names.Len() > 0 then
+        self.FList.Select(0)
+        self.FList.ScrollTo(0, 0)
+      self.Relayout()
+
+    func Choose(i: Int)
+      if (i < 0) or (i >= self.FFit.Len()) then return
+      var f := self.FPicked
+      var n := self.FFit[i]
+      self.Shut()
+      if f != nil then f(n)
+
+    @override
+    func PutIn(w, h: Double)
+      var wide := Max(200.0, Min(w - 20, 560.0))
+      var high := Min(h - 20, self.Wants(wide).y)
+      self.Place(Round((w - wide) / 2), Min(44.0, Max(0.0, h - high)), wide, high)
+
+    // It takes the room that there is, and needs no window of its own
+    @override
+    func Fits(w, h: Double): Bool
+      return True
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      return [maxWidth, self.FField.Wants(maxWidth).y + 6 + Min(12, self.FFit.Len()) * 26.0 + 14]
+
+    @override
+    func Arrange()
+      var r := self.Inner
+      var h := self.FField.Wants(r.w).y
+      self.FField.Place(r.x, r.y, r.w, h)
+      self.FList.Place(r.x, r.y + h + 6, r.w, Max(0.0, r.h - h - 6))
+
+    @override
+    func Input(e: TInputEvent)
+      if e.Kind = EEvent.MouseUp then
+        e.Handled := True
+        self.Choose(self.FList.Selected)
+      elif e.Kind = EEvent.MouseDown then
+        e.Handled := True
+      elif e.Kind = EEvent.KeyDown then
+        if e.Keys in ['Up', 'Down', 'PageUp', 'PageDown'] then self.FList.KeyInput(e)
+
+    @override
+    func Forget()
+      inherited()
+      self.FPicked := nil
+
+func Palette(hint: String; items: array of String; f: TIndexProc): TPalette
+// How well a word fits: 0 it starts with it, 1 a part of it does, 2 it is inside,
+// 3 only the letters are there in this order, 5 not at all
+func FitOf(s, word: String): Int
+// All commands of the menus of the window, to be found by name. The keys that open it are
+// Ctrl+Shift+P and F1
+func TWindow.CommandPalette(): TWindow
+// Opens it now
+func TWindow.ShowCommands(): TPalette
+
+implementation
+{$hints off}
+{$jit max}
+
+func Palette(hint: String; items: array of String; f: TIndexProc): TPalette
+  return new TPalette(hint, items, f)
+
+func FitOf(s, word: String): Int
+  Result := 5
+  var i := FindIn(s, word, 0)
+  if i = 0 then return 0
+  while i > 0 do
+    if not IsWordPart(s, i - 1) then return 1
+    Result := 2
+    i := FindIn(s, word, i + 1)
+  if Result < 5 then return
+  var k := 0
+  for(var n := 0; (n < s.Len()) and (k < word.Len()); n += 1) do
+    if s[n] = word[k] then k += 1
+  if k = word.Len() then return 3
+
+func Gather(list: array of TCommand; before: String; ref found: array of TCommand; ref names: array of String)
+  for var c in list do
+    if c.IsLine then continue
+    if c.IsMenu then
+      Gather(c.Contents(), before + c.Title + ': ', found, names)
+      continue
+    if (not c.Enabled) or (c.Title = '') then continue
+    found.Append(c)
+    names.Append(before + c.Title)
+
+func TWindow.ShowCommands(): TPalette
+  var found: array of TCommand
+  var names, keys, icons: array of String
+  Gather(TStage(self.Inside).Commands, '', found, names)
+  Gather(ProgramCommands(), '', found, names)
+  for var c in found do
+    keys.Append(ShowKeys(c.Keys))
+    icons.Append(c.IconName)
+  return Palette('Find a command', names, lambda(i: Int)
+    found[i].Run()).Details(keys).Icons(icons).Open(self)
+
+func TWindow.CommandPalette(): TWindow
+  // without a name they are not in the list themselves
+  return self.Shortcuts([
+    Command('', 'Ctrl+Shift+P', lambda()
+      self.ShowCommands()),
+    Command('', 'F1', lambda()
+      self.ShowCommands())])

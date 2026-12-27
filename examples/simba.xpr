@@ -1,6 +1,7 @@
 // A small editor for scripts: files, tabs, find and replace, running and stopping.
 // What a script prints comes into the log line by line, and a mistake is marked
-// in the text
+// in the text. A hint says how the word under the mouse is declared, F12 goes there,
+// and Ctrl+P finds a file and Ctrl+Shift+P a command
 import 'system/ui.xpr' as *
 
 // What runs a script: the program that runs this one. Made into an executable
@@ -16,6 +17,26 @@ func ScriptRunner(): String
     var path := JoinPath(folder, name + ending)
     if AgeOf(path) > AgeOf(Result) then Result := path
   {$endif}
+
+// What the list has besides the words
+func Snippets(): array of TSuggestion
+  var nl := Chr(10)
+  return [
+    Snippet('for', 'for var {1:x} in {2:list} do' + nl + '  {0}', 'each of a list'),
+    Snippet('fori', 'for(var {1:i} := 0; {1} < {2:n}; {1} += 1) do' + nl + '  {0}', 'counts'),
+    Snippet('func', 'func {1:Name}({2}): {3:Int}' + nl + '  {0}', 'a function'),
+    Snippet('class', 'type' + nl + '  {1:TName} = class' + nl + '    {0}', 'a class'),
+    Snippet('try', 'try' + nl + '  {1}' + nl + 'except on e: Exception do' + nl + '  {0}', 'catches errors')
+  ]
+
+func AllFiles(folder: String; depth: Int; ref found: array of String)
+  for var f in ListFolder(folder) do
+    if f.IsFolder then
+      if depth < 8 then AllFiles(f.Path, depth + 1, found)
+    elif FitsMask(f.Name, '*.xpr;*.pas;*.simba;*.txt;*.md') then found.Append(f.Path)
+
+func Shorter(s: String): String
+  return if(s.Len() > 24) s[0..24] + ' ..' else s
 
 type
   TIDE = class
@@ -61,10 +82,12 @@ type
         SubMenu('Script', [self.run, self.stop]),
         SubMenu('Edit', [
           Command('Find', 'Ctrl+F', addr(self.ShowFind)),
-          Command('Go to line ..', 'Ctrl+G', addr(self.GoToLine))
+          Command('Go to line ..', 'Ctrl+G', addr(self.GoToLine)),
+          Command('Go to file ..', 'Ctrl+P', addr(self.GoToFile))
         ]),
-        SubMenu('View', [self.dark])
+        SubMenu('View', [self.dark, Command('What is not saved', '', addr(self.Compare))])
       ])
+      self.win.CommandPalette()
       self.win.Content(Column([
         Row([
           Button(self.run).Style('primary'), Button(self.stop), Button(self.save),
@@ -87,7 +110,21 @@ type
 
     // An editor in a tab. The path is '' for a new script
     func AddEditor(path, text: String): TEditor
-      var ed := Editor(text).Language(if(path = '') ExpressLanguage() else LanguageOf(path)).Gutter('numbers folds signs').CompleteWords()
+      var ed := Editor(text).Language(if(path = '') ExpressLanguage() else LanguageOf(path)).Gutter('numbers folds signs')
+      ed.HighlightSelection().Declarations().Guides().StickyLines().Minimap().Overview().ChangesFrom(text)
+      ed.OnComplete(lambda(before: String): array of TSuggestion
+        Result := ed.AllWords()
+        Result += Snippets())
+      ed.OnMenu(lambda(word: String; p: TPos): array of TCommand
+        if word = '' then return []
+        return [
+          Command('Go to declaration', 'F12', addr(ed.GoToDeclaration)).Icon('right'),
+          Command('Find ' + Shorter(word), '', lambda()
+            self.ShowFind()
+            self.find.Text := word
+            self.ShowHits(word)),
+          Command('Select all of them', 'Ctrl+Shift+L', addr(ed.SelectAllSame))
+        ])
       ed.Tag := path
       var tab := self.tabs.Page(if(path = '') 'new.xpr' else NameOfFile(path), ed)
       ed.OnMove(lambda()
@@ -126,6 +163,7 @@ type
         return
       WriteFile(ed.Tag, ed.Document.ForFile())
       ed.Document.Saved()
+      ed.ChangesFrom(ed.Document.Text)
       self.tabs.ActiveTab.Changed := False
       self.win.Toast('Saved ' + NameOfFile(ed.Tag), 'done', 1500)
 
@@ -236,6 +274,22 @@ type
       if (self.Current() != nil) and Prompt('Go to line', line) then
         self.Current().GoTo_(StrToInt(line, 1) - 1)
         self.Current().Focus()
+
+    func GoToFile()
+      var paths, names, folders: array of String
+      AllFiles(self.tree.Path, 0, paths)
+      for var path in paths do
+        names.Append(NameOfFile(path))
+        folders.Append(FolderOf(path))
+      Palette('Go to file', names, lambda(i: Int)
+        self.Open(paths[i])).Details(folders).Open(self.win)
+
+    // The file next to what is in the editor
+    func Compare()
+      var ed := self.Current()
+      if ed = nil then return
+      var view := SideBySide(if(ed.Tag = '') '' else ReadFile(ed.Tag), ed.Text, LanguageOf(ed.Tag))
+      Dialog('What is not saved', view.Css('width: 700; height: 380'), ['Close']).Open(self.win)
 
     func DoTheme()
       self.dark.Checked := not self.dark.Checked
