@@ -273,6 +273,29 @@ begin
   Run('a file it includes changed', MAIN, '28', 1, 1, 0, xlPascal);
 end;
 
+// TOp(Pointer(-1)) in a unit is the same object as in the program, also when the
+// unit is read from its file
+procedure TestConstantAddress();
+const
+  MAIN: array[0..8] of string = (
+    'program p;',
+    'uses marks;',
+    'var Result: Integer; x: TOp;',
+    'begin',
+    '  x := Mark();',
+    '  if x = TOp(Paren) then Result := 1;',
+    '  if x = TOp(Pointer(-1)) then Result := Result + 10;',
+    '  if x <> TOp(Pointer(-2)) then Result := Result + 100;',
+    'end.');
+begin
+  Write('marks.pas', [
+    'unit marks;', 'interface', 'type TOp = class N: Integer; end;', 'const Paren = Pointer(-1);',
+    'function Mark(): TOp;', 'implementation', 'function Mark(): TOp;',
+    'begin Result := TOp(Paren); end;', 'end.']);
+  Run('an address used as an object',         MAIN, '111', 1, 1, 0, xlPascal);
+  Run('is the same in a unit read from file', MAIN, '111', 0, 1, 0, xlPascal);
+end;
+
 // Units that use each other. What one calls of the other can be seen, and in what
 // order they start: each adds its digit to Order.
 procedure WriteCircle(const Step, Extra: string);
@@ -866,6 +889,7 @@ begin
     TestErrors();
     TestHost();
     TestPascal();
+    TestConstantAddress();
     TestCircle();
     TestCircleEnds();
     TestSpelling();

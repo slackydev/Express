@@ -116,3 +116,6 @@ import 'tests/test_utf16.xpr'
 
 print 'Running test_ifdef:'
 import 'tests/test_ifdef.xpr'
+
+print 'Running test_constobject:'
+import 'tests/test_constobject.xpr'

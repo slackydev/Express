@@ -200,6 +200,8 @@ type
     AccessStyle: EMethodType;
     ReadsField: string;    // of a Pascal `property X: T read FX`: FX, whose address @X is
     IsAutocast: Boolean;
+    Visibility: EFieldVisibility; // Pascal: who may use it,
+    UnitDoc: string;              // and the file that always may
     IsCtor: Boolean;       // a constructor (Pascal's named ones: T.CreateFmt(..) makes a T)
     // a header without a body (Pascal `forward`, a unit interface header):
     // the routine with its body replaces it in name lookups

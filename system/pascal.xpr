@@ -291,6 +291,21 @@ func FillMem<T>(ref p: T; size: Int; v: Int = 0)
 func FillChar<T>(ref p: T; size: Int; v: Int)
   system::FillByte(system::Addr(p), size, v)
 
+// Move and FillChar with 0 on objects in Pascal: the references are counted.
+// The two places may overlap.
+func __moveobjects<T, U>(ref source: T; ref target: U; size: Int)
+  var p: ^T := system::Addr(source)
+  var q: ^T := Pointer(system::Addr(target))
+  var n := size div SizeOf(T)
+  if Int(p) < Int(q) then
+    for (var i := n - 1; i >= 0; i -= 1) do q[i] := p[i]
+  else
+    for (var i := 0; i < n; i += 1) do q[i] := p[i]
+
+func __clearobjects<T>(ref target: T; size: Int)
+  var p: ^T := system::Addr(target)
+  for (var i := 0; i < size div SizeOf(T); i += 1) do p[i] := nil
+
 // Lape Delete(var arr, index, count = rest) on strings and arrays (0-based)
 func Delete<T>(ref arr: T; index: Int)
   if (index < 0) then index := 0

@@ -296,6 +296,7 @@ type
     IntfMethods: TIntfMethods;
     GUID: string;      // of an interface
     FreeAddr: PtrInt;  // the class's Free: its data location until emitted, then its code; -1 none
+    DestroyOnFree: Boolean; // Pascal: x.Free runs it at once, see XprMarkDestroyed
 
     constructor Create(ASelfID, AParentID: Int32);
   end;

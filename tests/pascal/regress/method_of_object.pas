@@ -84,7 +84,7 @@ begin
   o := MakeOwner('a');
   cb := @o.Say;
   cb2 := cb;
-  o.Free;
+  o := nil;
   cb := nil;
   cb2(4);
   cb2 := nil;

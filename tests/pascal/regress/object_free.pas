@@ -1,7 +1,8 @@
 program object_free;
-// Pascal objects are counted, like Express's own: x.Free gives up the reference
-// x holds, and Destroy runs when the last one goes. Objects that only refer to
-// each other are collected, without a Destroy.
+// Pascal objects are counted, like Express's own. x.Free runs Destroy at once and
+// gives up the reference x holds; other references keep the memory, no more.
+// Without a Free, Destroy runs when the last one goes, and objects that only
+// refer to each other are collected, without a Destroy.
 type
   TBase = class
     Name: string;

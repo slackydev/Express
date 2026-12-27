@@ -1,0 +1,9 @@
+destroy real1
+delete real1 01
+free
+destroy expr
+delete expr 10
+destroy real2
+delete real2 01
+destroy inv
+end
