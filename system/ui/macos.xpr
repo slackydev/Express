@@ -110,6 +110,10 @@ func GetSingle(o, sel: Pointer): Single; cdecl
 @native('/usr/lib/libobjc.A.dylib::objc_msgSend')
 func MsgRB(o, sel: Pointer; r: TRect; show: UInt8): Pointer; cdecl
 @native('/usr/lib/libobjc.A.dylib::objc_msgSend')
+func MsgSpoken(o, sel, role: Pointer; r: TRect; label, parent: Pointer): Pointer; cdecl
+@native('/System/Library/Frameworks/AppKit.framework/AppKit::NSAccessibilityPostNotification')
+func NSAccessibilityPostNotification(o, name: Pointer); cdecl
+@native('/usr/lib/libobjc.A.dylib::objc_msgSend')
 func MsgPoint(o, sel: Pointer; p: TPoint): Pointer; cdecl
 
 func Sel(s: String): Pointer
@@ -536,6 +540,7 @@ var _app, _viewClass: Pointer
 var _woken: Int32          // an xprWake is on its way
 var _resizing: Int         // AppKit runs a loop of its own
 var _flags: Int            // the modifier keys that are down
+var _spokenClass: Pointer  // what a screen reader gets for a control
 var _windowClass: Pointer  // a window without a frame that still gets the keyboard
 
 // y goes up on the screen, from the bottom of the first one
@@ -596,6 +601,15 @@ const CURSOR_NAMES: array of String = ['arrowCursor', 'pointingHandCursor', 'IBe
   'arrowCursor', 'resizeLeftRightCursor', 'resizeUpDownCursor', // there is none for waiting
   '_windowResizeNorthWestSouthEastCursor', '_windowResizeNorthEastSouthWestCursor'] // (not in the documentation: asked for first)
 
+type TSpokenElement = class
+  var id: Int
+  var element: Pointer
+
+const SPOKEN_ROLES: array of String := ['button', 'check', 'switch', 'radio', 'slider', 'input', 'editor', 'log', 'select', 'list', 'row', 'tree', 'table', 'tab',
+  'menu-item', 'menu-title', 'dialog', 'text', 'rich-text', 'image', 'progress', 'chart', 'color-field']
+const SPOKEN_NAMES: array of String := ['AXButton', 'AXCheckBox', 'AXCheckBox', 'AXRadioButton', 'AXSlider', 'AXTextField', 'AXTextArea', 'AXTextArea', 'AXPopUpButton', 'AXList', 'AXStaticText', 'AXList', 'AXList', 'AXRadioButton',
+  'AXMenuItem', 'AXMenuItem', 'AXGroup', 'AXStaticText', 'AXStaticText', 'AXImage', 'AXProgressIndicator', 'AXImage', 'AXButton']
+
 type TCocoaWindow = class(TNativeWindow)
   var win, view: Pointer
   var timer: Pointer
@@ -609,6 +623,8 @@ type TCocoaWindow = class(TNativeWindow)
   var edge: String                // that is dragged now
   var edgeFrom: TPoint
   var edgeFrame: TRect
+  var listens: Bool               // a screen reader asked for the controls
+  var heard: array of TSpokenElement
 
   @override
   func Paint(x, y, w, h: Double)
@@ -689,11 +705,74 @@ type TCocoaWindow = class(TNativeWindow)
     if self.press != nil then Msg(self.press, Sel('autorelease'))
     self.press := nil
     MsgP(w, Sel('setDelegate:'), nil)
+    for var h in self.heard do Msg(h.element, Sel('autorelease'))
+    self.heard := []
     MsgP(w, Sel('orderOut:'), nil)
     Msg(w, Sel('close'))
     // later: it may be in the middle of an event of this window
     Msg(w, Sel('autorelease'))
     Msg(self.view, Sel('autorelease'))
+
+  // -- for screen readers. AppKit asks for one object for each control, and wants the
+  // same one again the next time
+
+  @override
+  func Listens(): Bool
+    return self.listens
+
+  // The object for a control, with what it says now
+  func Element(s: TSpoken): Pointer
+    ref _spokenClass, SPOKEN_ROLES, SPOKEN_NAMES
+    var role := 'AXGroup'
+    for(var i := 0; i < SPOKEN_ROLES.Len(); i += 1) do
+      if SPOKEN_ROLES[i] = s.Role then role := SPOKEN_NAMES[i]
+    var r: TRect
+    r.x := s.Box.x / self.Scale
+    r.y := ScreenHeight() - (s.Box.y + s.Box.h) / self.Scale
+    r.w := s.Box.w / self.Scale
+    r.h := s.Box.h / self.Scale
+    var e: Pointer
+    for var h in self.heard do
+      if h.id = s.Id then e := h.element
+    if e = nil then
+      e := Msg(MsgSpoken(_spokenClass, Sel('accessibilityElementWithRole:frame:label:parent:'), NSText(role), r, NSText(s.Name), self.view), Sel('retain'))
+      var h := new TSpokenElement()
+      h.id      := s.Id
+      h.element := e
+      self.heard.Append(h)
+    else
+      MsgR(e, Sel('setAccessibilityFrame:'), r)
+      MsgP(e, Sel('setAccessibilityLabel:'), NSText(s.Name))
+    var value := NSText(if(s.Role in ['text', 'rich-text', 'row']) s.Name else s.Value)
+    if s.Checks then value := MsgI(ClassOf('NSNumber'), Sel('numberWithInteger:'), if(s.Checked) 1 else 0)
+    if s.HasNumber then value := MsgD(ClassOf('NSNumber'), Sel('numberWithDouble:'), s.Number)
+    MsgP(e, Sel('setAccessibilityValue:'), value)
+    MsgP(e, Sel('setAccessibilityHelp:'), NSText(s.Hint))
+    MsgI(e, Sel('setAccessibilityEnabled:'), if(s.Off) 0 else 1)
+    MsgI(e, Sel('setAccessibilityFocused:'), if(s.Focused) 1 else 0)
+    MsgI(e, Sel('setAccessibilitySelected:'), if(s.Selected) 1 else 0)
+    if s.Secret then MsgP(e, Sel('setAccessibilitySubrole:'), NSText('AXSecureTextField'))
+    return e
+
+  func Elements(): Pointer
+    self.listens := True
+    var list := Msg(ClassOf('NSMutableArray'), Sel('array'))
+    var kept: array of TSpokenElement
+    var all := self.owner.NativeSpoken()
+    for var s in all do MsgP(list, Sel('addObject:'), self.Element(s))
+    for var h in self.heard do // what is gone is let go of
+      var there := False
+      for var s in all do there := there or (s.Id = h.id)
+      if there then kept.Append(h)
+      else          Msg(h.element, Sel('autorelease'))
+    self.heard := kept
+    return list
+
+  @override
+  func Speaks(s: TSpoken; moved: Bool)
+    var pool := PoolPush()
+    NSAccessibilityPostNotification(self.Element(s), NSText(if(moved) 'AXFocusedUIElementChanged' else 'AXValueChanged'))
+    PoolPop(pool)
 
   // -- its place, in pixels from the top left of the first screen
 
@@ -1017,6 +1096,28 @@ func OnOpaque(o, sel: Pointer): UInt8; cdecl
   var n := WindowOf(o)
   return if((n != nil) and n.style.SeeThrough) 0 else 1
 
+func OnSpokenKids(o, sel: Pointer): Pointer; cdecl
+  var n := WindowOf(o)
+  return if(n = nil) nil else n.Elements()
+
+func OnSpokenFocus(o, sel: Pointer): Pointer; cdecl
+  var n := WindowOf(o)
+  if n = nil then return nil
+  n.listens := True
+  for var s in n.owner.NativeSpoken() do
+    if s.Focused then return n.Element(s)
+  return o
+
+// The user has VoiceOver press it
+func OnSpokenPress(o, sel: Pointer): UInt8; cdecl
+  ref _windows
+  for var w in _windows do
+    for var h in w.heard do
+      if h.element = o then
+        w.owner.NativePress(h.id, False)
+        return 1
+  return 0
+
 func OnState(o, sel, note: Pointer); cdecl
   var n := WindowOf(o)
   if n != nil then n.CheckState()
@@ -1106,7 +1207,7 @@ func AddMethod(name: String; f: Pointer; types: String)
 
 // (a host can have several scripts with windows, and a class stays)
 func MakeClass()
-  ref _viewClass, _windowClass
+  ref _viewClass, _windowClass, _spokenClass
   if _viewClass != nil then return
   var draw := addr(OnDraw)
   _viewClass := objc_allocateClassPair(ClassOf('NSView'), Pointer('XprView' + IntToHex(PtrUInt(Pointer(draw)), 16)), 0)
@@ -1137,9 +1238,15 @@ func MakeClass()
   AddMethod('xprWake:', addr(OnWake), 'v@:@')
   for var name in ['windowDidMiniaturize:', 'windowDidDeminiaturize:', 'windowDidEnterFullScreen:', 'windowDidExitFullScreen:'] do
     AddMethod(name, addr(OnState), 'v@:@')
+  AddMethod('accessibilityChildren', addr(OnSpokenKids), '@@:')
+  AddMethod('accessibilityFocusedUIElement', addr(OnSpokenFocus), '@@:')
   AddMethod('draggingEntered:', addr(OnDragEnter), 'Q@:@')
   AddMethod('performDragOperation:', addr(OnDrop), 'B@:@')
   objc_registerClassPair(_viewClass)
+
+  _spokenClass := objc_allocateClassPair(ClassOf('NSAccessibilityElement'), Pointer('XprSpoken' + IntToHex(PtrUInt(Pointer(draw)), 16)), 0)
+  class_addMethod(_spokenClass, Sel('accessibilityPerformPress'), addr(OnSpokenPress), Pointer('B@:'))
+  objc_registerClassPair(_spokenClass)
 
   // AppKit gives the keyboard to windows with a title only, unless they say so
   _windowClass := objc_allocateClassPair(ClassOf('NSWindow'), Pointer('XprWindow' + IntToHex(PtrUInt(Pointer(draw)), 16)), 0)
