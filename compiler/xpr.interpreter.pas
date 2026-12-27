@@ -332,6 +332,7 @@ type
     procedure DropCallbackError();
     procedure RaiseFromTemplate(Template: Pointer; const Message: string);
     procedure ReleaseException(var Obj: Pointer);
+    procedure DropReference(Obj: Pointer);
     function GetCurrentExceptionString(): string;
     procedure WriteExceptionStr(ToExceptionClass: Pointer; Message: string);
 
@@ -1577,6 +1578,12 @@ begin
   Self.DecRef(Obj, xtClass);
 end;
 
+// Drops one of several references, so Obj stays
+procedure TInterpreter.DropReference(Obj: Pointer);
+begin
+  if Obj <> nil then Self.DecRef(Obj, xtClass);
+end;
+
 (*
   Makes a fresh exception object of the template's class (ENativeError,
   ERangeError) and makes it the current exception. The template itself is
@@ -2463,7 +2470,9 @@ begin
           if Self.CurrentException <> nil then
             Self.ReleaseException(Self.CurrentException);
           Self.CurrentException := PPointer(MEMBASE_0)^;
-        end;
+        end
+        else // raised again: it has that reference already
+          Self.DropReference(Self.CurrentException);
         if Self.SoftStopPending then Self.RunCode := VM_SOFT_STOP
         else Self.RunCode := VM_EXCEPTION;
         Result := JIT_RAISED;
@@ -3408,7 +3417,9 @@ begin
               Self.ReleaseException(Self.CurrentException);
 
             Self.CurrentException := PPointer(MEMBASE_0)^;
-          end;
+          end
+          else // raised again: it has that reference already
+            Self.DropReference(Self.CurrentException);
 
           // the re-raise at the end of a finally run by Halt goes on stopping
           if Self.SoftStopPending then Self.RunCode := VM_SOFT_STOP

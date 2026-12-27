@@ -1,0 +1,38 @@
+{$assertions on}
+// {$ifdef} in Express: one of the branches is there, the others are not even read
+var taken := ""
+{$ifdef EXPRESS}
+taken += "a"
+  {$ifdef NO_SUCH_NAME}
+  this is no Express ' at all
+    {$ifdef EXPRESS}
+    nor is this
+    {$else}
+    or this
+    {$endif}
+  {$else}
+taken += "b"
+  {$endif}
+{$else}
+taken += "c"
+{$endif}
+{$ifndef NO_SUCH_NAME}
+taken += "d"
+{$endif}
+Assert(taken = "abd")
+
+func Platform(): String
+  {$ifdef WINDOWS}
+  return 'windows'
+  {$else}
+  {$ifdef DARWIN}
+  return 'macos'
+  {$else}
+  return 'linux'
+  {$endif}
+  {$endif}
+
+Assert(Platform() in ['windows', 'macos', 'linux'])
+var n := [1, {$ifdef NO_SUCH_NAME} 2, {$endif} 3]
+Assert(n.Len() = 2)
+print 'ifdef OK'

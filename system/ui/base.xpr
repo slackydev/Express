@@ -1,0 +1,201 @@
+(*
+  What the parts of the toolkit (system/ui.xpr) and the layer of each system
+  (linux.xpr, windows.xpr, macos.xpr) have in common: points, colours, fonts,
+  events, and the two classes that a layer fills in: TSurface and TNativeWindow.
+*)
+unit UIBase
+
+interface
+
+type
+  // $1E1F22: red, green and blue as in a web page. The byte above them is how
+  // much one sees through it, so a plain colour is solid. See Fade and RGB.
+  TColor = UInt32
+
+  TPoint = record
+    x, y: Double
+
+  TRect = record
+    x, y, w, h: Double
+
+  EEvent = enum(MouseMove, MouseDown, MouseUp, MouseLeave, Wheel, KeyDown, KeyUp, Text, Focus, Blur, Resize)
+  EButton = enum(None, Left, Middle, Right, Back, Forward)
+
+const NO_COLOR: UInt32 := $FF000000
+
+type
+  // One thing that the user did with the mouse, the keyboard or the window
+  TInputEvent = class
+    var Kind: EEvent
+    var Pos: TPoint       // in the window, in logical units
+    var Button: EButton
+    var Clicks: Int       // 2 for the second press of a double click
+    var Delta: Double     // of the wheel: 1 is a notch, away from the user
+    var DeltaX: Double    // sideways, to the right
+    var Key: String       // 'a', 'F9', 'Enter', 'Left': the key, not what it types
+    var Text: String      // what was typed
+    var Shift, Ctrl, Alt, Meta: Bool // Meta is Cmd on a Mac, or the Windows key
+    var Repeated: Bool    // a key that is held down
+    var Handled: Bool
+
+    // 'Ctrl+Shift+S'
+    property Keys(): String
+      Result := ''
+      if self.Ctrl and (self.Key != 'Ctrl') then Result += 'Ctrl+'
+      if self.Alt and (self.Key != 'Alt') then Result += 'Alt+'
+      if self.Shift and (self.Key != 'Shift') then Result += 'Shift+'
+      if self.Meta and (self.Key != 'Meta') then Result += 'Meta+'
+      if self.Key.Len() = 1 then Result += Uppercase(self.Key)
+      else                       Result += self.Key
+
+  // The font of a text. The size is in logical units
+  TFont = class
+    var Family: String    // '' is the font of the system
+    var Size: Double
+    var Weight: Int       // 400 is normal, 700 is bold
+    var Italic: Bool
+
+    constructor Create(family: String; size: Double; weight: Int = 400; italic: Bool = False)
+      self.Family := family
+      self.Size   := size
+      self.Weight := weight
+      self.Italic := italic
+
+  TTextSize = record
+    w, h: Double
+    ascent: Double        // from the top of the line to where the letters stand
+
+  // An outline of lines and curves
+  TPath = class
+    // 0 x y: go there, 1 x y: a line, 2 x1 y1 x2 y2 x y: a curve, 3: close it
+    var Steps: array of Double
+
+    func MoveTo(x, y: Double): TPath
+      self.Steps += [0.0, x, y]
+      return self
+
+    func LineTo(x, y: Double): TPath
+      self.Steps += [1.0, x, y]
+      return self
+
+    // a cubic curve: pulled towards the first two points, ends in the third
+    func CurveTo(x1, y1, x2, y2, x, y: Double): TPath
+      self.Steps += [2.0, x1, y1, x2, y2, x, y]
+      return self
+
+    func Close(): TPath
+      self.Steps.Append(3.0)
+      return self
+
+  // What a system draws on: a window or an image. All of it is in pixels here,
+  // TCanvas has done the scale and the rounding.
+  TSurface = class
+    // replaces the area that is drawn to, the whole of it is up to the caller
+    @virtual
+    func Clip(x, y, w, h: Double)
+      pass
+    @virtual
+    func FillRect(x, y, w, h: Double; color: TColor)
+      pass
+    @virtual
+    func Fill(ref steps: array of Double; color: TColor)
+      pass
+    @virtual
+    func Stroke(ref steps: array of Double; color: TColor; width: Double)
+      pass
+    // pixels of 32 bits, blue first, multiplied by their alpha
+    @virtual
+    func Draw(data: Pointer; iw, ih: Int; x, y, w, h: Double; smooth: Bool)
+      pass
+    // x, y is the top left of the line
+    @virtual
+    func Text(s: String; font: TFont; scale: Double; x, y: Double; color: TColor)
+      pass
+    // what is drawn until EndLayer is shown see-through as a whole. Each layer
+    // starts without a clip, and the caller sets it again after EndLayer
+    @virtual
+    func BeginLayer(opacity: Double)
+      pass
+    @virtual
+    func EndLayer()
+      pass
+
+  // The pixels of an image, and a surface to draw on them
+  TPixels = class
+    var Width, Height: Int
+    var Data: Pointer     // the first row is the top one, with nothing between rows
+    var Surface: TSurface
+    // the system is done with what was drawn, so Data can be read
+    @virtual
+    func Flush()
+      pass
+
+  // What Draw of a canvas takes: a TImage
+  TDrawable = class
+    // the drawing so far is in the pixels after this
+    @virtual
+    func Sync(): TPixels
+      return nil
+
+  // A window as the system has it. It is only used in the UI thread
+  TNativeWindow = class
+    var Width, Height: Int  // of the inside, in pixels
+    var Scale: Double       // pixels per logical unit
+    @virtual
+    func Show()
+      pass
+    @virtual
+    func Close()
+      pass
+    @virtual
+    func SetTitle(s: String)
+      pass
+    // has the owner paint this area, in pixels, before it returns
+    @virtual
+    func Paint(x, y, w, h: Double)
+      pass
+
+  // Who a native window reports to
+  TWindowOwner = class
+    @virtual
+    func NativePaint(s: TSurface; x, y, w, h: Double)
+      pass
+    // e.Pos is in pixels here
+    @virtual
+    func NativeInput(e: TInputEvent)
+      pass
+    // the size or the scale is another one
+    @virtual
+    func NativeResize()
+      pass
+    // the user wants to close it. It is not closed yet
+    @virtual
+    func NativeClose()
+      pass
+
+func RGB(r, g, b: Int): TColor
+// alpha: 1 is solid, 0 can't be seen. A colour that was faded fades further
+func Fade(color: TColor; alpha: Double): TColor
+// 1 is solid
+func Opacity(color: TColor): Double
+// a colour between the two: part = 0 is a, 1 is b
+func Mix(a, b: TColor; part: Double): TColor
+
+implementation
+
+func RGB(r, g, b: Int): TColor
+  Result := TColor((Min(255, Max(0, r)) shl 16) or (Min(255, Max(0, g)) shl 8) or Min(255, Max(0, b)))
+
+func Opacity(color: TColor): Double
+  Result := Double(255 - (color shr 24)) / 255
+
+func Fade(color: TColor; alpha: Double): TColor
+  var through := Round((1 - Opacity(color) * Min(1.0, Max(0.0, alpha))) * 255)
+  Result := (color and $FFFFFF) or (TColor(through) shl 24)
+
+func Mix(a, b: TColor; part: Double): TColor
+  Result := 0
+  for(var shift := 0; shift < 32; shift += 8) do
+    var x := Double((a shr shift) and $FF)
+    var y := Double((b shr shift) and $FF)
+    Result := Result or (TColor(Round(x + (y - x) * part)) shl shift)

@@ -1,0 +1,628 @@
+(*
+  Windows, on Windows, Linux and macOS.
+
+    import 'system/ui.xpr' as *
+
+    var win := Window('Hello', 400, 300)
+    win.OnPaint(lambda(c: TCanvas)
+      c.RoundRect(20, 20, 160, 60, 8, $4C8DFF)
+      c.Text(40, 40, 'Hello', $FFFFFF, Font(16, 700)))
+    win.Run()
+
+  One thread owns all windows, the UI thread. All that is called on a window from
+  another one is handed over to it, so a program needs no locks for its windows.
+  Run makes the calling thread the UI thread until the window is closed. Start
+  makes a new one, and the script goes on beside it.
+
+  Sizes and places are in logical units: pixels of a screen that is not scaled.
+  How it is made up, and what comes next: docs/ui-design.md
+*)
+unit UI
+
+interface
+import 'system/threading.xpr' as *
+import 'system/ui/canvas.xpr' as *
+{$jit max}
+
+type
+  TUIJob     = lambda()
+  TPaintProc = lambda(TCanvas)
+  TInputProc = lambda(TInputEvent)
+  TCloseProc = lambda(): Bool
+  TErrorProc = lambda(Exception)
+
+  // From Every and After of a window
+  TTimer = class
+    private var FJob: TUIJob
+    private var FEvery: Double   // 0: only once
+    private var FDue: Double
+    private var FStopped, FRunning: Bool
+
+    constructor Create(ms: Double; once: Bool; job: TUIJob)
+      self.FJob := job
+      self.FDue := MarkTime() + ms
+      if not once then self.FEvery := Max(1.0, ms)
+
+    // It does not run again. Any thread can call this
+    func Stop()
+      self.FStopped := True
+
+    property Stopped(): Bool
+      return self.FStopped
+
+    // (for the loop) runs it if it is time for that, and gives the time of the next
+    func Tick(now: Double): Double
+      if self.FRunning then return now + 1000 // it is what waits in a loop of its own
+      if (self.FDue > now) or self.FStopped then return self.FDue
+      if self.FEvery = 0 then
+        self.FStopped := True
+      else // what was missed is left out
+        self.FDue += self.FEvery * (1 + Trunc((now - self.FDue) / self.FEvery))
+      self.FRunning := True
+      Guard(self.FJob)
+      self.FRunning := False
+      return self.FDue
+
+  TWindow = class(TWindowOwner)
+    private var FNative: TNativeWindow
+    private var FTitle: String
+    private var FWidth, FHeight, FScale: Double
+    private var FBackground: TColor
+    private var FTimers: array of TTimer
+    private var FClosed: TSignal
+    private var FPaint: TPaintProc
+    private var FInput: TInputProc
+    private var FClose: TCloseProc
+    // what has to be painted, in pixels
+    private var FDirty, FPainting: Bool
+    private var FLeft, FTop, FRight, FBottom: Double
+
+    constructor Create(title: String; width, height: Double)
+      self.FTitle      := title
+      self.FWidth      := width
+      self.FHeight     := height
+      self.FScale      := 1
+      self.FBackground := $FFFFFF
+      self.FClosed     := new TSignal(True)
+
+    // -- what a program does with it ------------------------------------------
+
+    // Shows the window, and returns when it is closed. In a handler of another
+    // window that one goes on meanwhile
+    func Run()
+      if not IsUIThread() then
+        if ClaimUI() then
+          RunLoop(self, nil)
+          StopHere()
+          return
+        self.Start()
+        self.FClosed.Wait()
+        return
+      self.Start()
+      self.Wait()
+
+    // Shows the window and returns. It is closed when the script ends
+    func Start()
+      if (not IsUIThread()) and ClaimUI() then
+        StartLoop(self)
+      else
+        self.Sync(addr(self.Open))
+
+    // Until the window is closed
+    func Wait()
+      if IsUIThread() then
+        while self.IsOpen and Looping() do LoopOnce()
+        if self.IsOpen then self.Shut() // the script ends
+      elif self.IsOpen then
+        self.FClosed.Wait()
+
+    func Close()
+      if IsUIThread() then self.Shut()
+      elif self.IsOpen then self.Post(addr(self.Shut))
+
+    // Runs job on the UI thread, and returns when it is done. What it raises is
+    // raised here. With no window open the job runs right here
+    func Sync(job: TUIJob)
+      SyncUI(job)
+
+    // As Sync, but it does not wait: the job runs soon, in the order of the calls
+    func Post(job: TUIJob)
+      PostUI(job)
+
+    // Runs job on the UI thread again and again, as long as the window exists
+    func Every(ms: Double; job: TUIJob): TTimer
+      return self.AddTimer(new TTimer(ms, False, job))
+
+    func After(ms: Double; job: TUIJob): TTimer
+      return self.AddTimer(new TTimer(ms, True, job))
+
+    // Has all of it, or this area, painted again with the next frame. A hundred
+    // calls are one paint
+    func Repaint()
+      self.Mark(0, 0, 1e9, 1e9)
+
+    func Repaint(x, y, w, h: Double)
+      var s := self.FScale
+      self.Mark(Floor(x * s), Floor(y * s), Ceil((x + w) * s), Ceil((y + h) * s))
+
+    // Paints the window into an image: the same picture as on the screen, and
+    // it works without one
+    func Render(scale: Double = 0): TImage
+      if scale <= 0 then scale := self.FScale
+      var img: TImage
+      self.Sync(lambda()
+        img := new TImage(Max(1, Round(self.FWidth * scale)), Max(1, Round(self.FHeight * scale)))
+        self.PaintOn(new TCanvas(img.Sync().Surface, scale, 0, 0, img.Width, img.Height)))
+      return img
+
+    property IsOpen(): Bool
+      return self.FNative != nil
+
+    // of the inside, without the frame that the system puts around it
+    property Width(): Double
+      return self.FWidth
+
+    property Height(): Double
+      return self.FHeight
+
+    // pixels per logical unit: 1.5 on a screen at 150%
+    property Scale(): Double
+      return self.FScale
+
+    property Title(): String
+      var s: String
+      self.Sync(lambda()
+        s := self.FTitle)
+      return s
+
+    property Title(s: String)
+      self.Sync(lambda()
+        self.FTitle := s
+        if self.FNative != nil then self.FNative.SetTitle(s))
+
+    property Background(): TColor
+      return self.FBackground
+
+    property Background(color: TColor)
+      self.FBackground := color
+      self.Repaint()
+
+    // -- handlers -------------------------------------------------------------
+    // They run on the UI thread
+
+    func OnPaint(f: TPaintProc): TWindow
+      self.Sync(lambda()
+        self.FPaint := f)
+      self.Repaint()
+      return self
+
+    func OnInput(f: TInputProc): TWindow
+      self.Sync(lambda()
+        self.FInput := f)
+      return self
+
+    // The user wants to close it: False keeps it open
+    func OnClose(f: TCloseProc): TWindow
+      self.Sync(lambda()
+        self.FClose := f)
+      return self
+
+    // For a class of one's own these are to be overridden instead
+    @virtual
+    func Paint(c: TCanvas)
+      if self.FPaint != nil then self.FPaint(c)
+
+    @virtual
+    func Input(e: TInputEvent)
+      if self.FInput != nil then self.FInput(e)
+
+    @virtual
+    func MayClose(): Bool
+      return if(self.FClose != nil) self.FClose() else True
+
+    // -- the insides ----------------------------------------------------------
+
+    func Open()
+      if self.FNative != nil then return
+      NeedLoop()
+      self.FClosed.Reset()
+      self.FNative := NewNativeWindow(self, self.FTitle, self.FWidth, self.FHeight)
+      AddWindow(self)
+      self.NativeResize()
+      self.FNative.Paint(0, 0, self.FNative.Width, self.FNative.Height)
+      self.FNative.Show()
+
+    func Shut()
+      if self.FNative = nil then return
+      var n := self.FNative
+      self.FNative := nil
+      for var t in self.FTimers do t.Stop()
+      self.FTimers.SetLen(0)
+      RemoveWindow(self)
+      n.Close()
+      self.FClosed.Signal()
+
+    func AddTimer(t: TTimer): TTimer
+      self.Sync(lambda()
+        self.FTimers.Append(t))
+      return t
+
+    func Mark(l, t, r, b: Double)
+      var wake := False
+      LockUI()
+      if self.FDirty then
+        self.FLeft   := Min(self.FLeft, l)
+        self.FTop    := Min(self.FTop, t)
+        self.FRight  := Max(self.FRight, r)
+        self.FBottom := Max(self.FBottom, b)
+      else
+        self.FLeft   := l
+        self.FTop    := t
+        self.FRight  := r
+        self.FBottom := b
+        self.FDirty  := True
+        wake := True
+      UnlockUI()
+      if wake and not IsUIThread() then NativeWake()
+
+    // for the loop: the time of the next timer
+    func Tick(now: Double): Double
+      Result := 1e18
+      for(var i := 0; i < self.FTimers.Len(); i += 1) do
+        var t := self.FTimers[i]
+        var due := t.Tick(now)
+        if not t.Stopped then
+          Result := Min(Result, due)
+        elif (i < self.FTimers.Len()) and (Pointer(self.FTimers[i]) = Pointer(t)) then
+          self.FTimers.Delete(i)
+          i -= 1
+
+    property NeedsPaint(): Bool
+      return self.FDirty and (self.FNative != nil) and (not self.FPainting)
+
+    func PaintNow()
+      LockUI()
+      var l := Max(0.0, self.FLeft)
+      var t := Max(0.0, self.FTop)
+      var r := Min(Double(self.FNative.Width), self.FRight)
+      var b := Min(Double(self.FNative.Height), self.FBottom)
+      self.FDirty := False
+      UnlockUI()
+      if (r > l) and (b > t) then self.FNative.Paint(l, t, r - l, b - t)
+
+    func PaintOn(c: TCanvas)
+      if (self.FBackground shr 24) < 255 then c.Rect(0, 0, self.FWidth + 1, self.FHeight + 1, self.FBackground)
+      Guard(lambda()
+        self.Paint(c))
+
+    @override
+    func NativePaint(s: TSurface; x, y, w, h: Double)
+      self.FPainting := True
+      self.PaintOn(new TCanvas(s, self.FScale, x, y, w, h))
+      self.FPainting := False
+
+    @override
+    func NativeInput(e: TInputEvent)
+      e.Pos.x := e.Pos.x / self.FScale
+      e.Pos.y := e.Pos.y / self.FScale
+      Guard(lambda()
+        self.Input(e))
+
+    @override
+    func NativeResize()
+      if self.FNative = nil then return
+      self.FScale  := self.FNative.Scale
+      self.FWidth  := self.FNative.Width / self.FScale
+      self.FHeight := self.FNative.Height / self.FScale
+      self.Repaint()
+      var e := new TInputEvent()
+      e.Kind := EEvent.Resize
+      Guard(lambda()
+        self.Input(e))
+
+    @override
+    func NativeClose()
+      var may := True
+      Guard(lambda()
+        may := self.MayClose())
+      if may then self.Shut()
+
+func Window(title: String; width, height: Double): TWindow
+
+// Is this the thread that owns the windows?
+func IsUIThread(): Bool
+
+// Gets the exceptions that handlers, timers and posted jobs raise. Without it
+// they are written to the output. The program goes on
+func OnUnhandled(f: TErrorProc)
+
+implementation
+
+const FRAME_MS: Double := 1000.0 / 60
+
+type
+  TCall = class
+    var job: TUIJob
+    var done: TSignal     // nil for Post
+    var error: Exception
+
+var _lock: TCriticalSection // over the four below, and the dirty area of a window
+var _thread: UInt64         // the UI thread, 0 without one
+var _calls: array of TCall
+var _next: Int              // the first of the calls that has not run
+var _ending: Bool           // the loop ended, and is closing the display
+
+var _looping: Bool          // these are the UI thread's
+var _windows: array of TWindow
+var _frame: Double          // when the last frame was due
+var _quit: Bool
+
+var _spawned: Int64         // the thread that Start made
+var _never: TSignal         // for noticing that the host stops the script
+var _unhandled: TErrorProc
+
+func LockUI()
+  ref _lock
+  _lock.Lock()
+
+func UnlockUI()
+  ref _lock
+  _lock.Unlock()
+
+func IsUIThread(): Bool
+  ref _thread
+  return _thread = GetThreadID()
+
+func Window(title: String; width, height: Double): TWindow
+  return new TWindow(title, width, height)
+
+func OnUnhandled(f: TErrorProc)
+  ref _unhandled
+  _unhandled := f
+
+// Runs f. An exception ends f, not the loop
+func Guard(f: TUIJob)
+  ref _unhandled
+  try
+    f()
+  except on e: Exception do
+    var tell := _unhandled
+    if tell = nil then
+      print 'Error in the UI:', e.ToString()
+    else
+      try
+        tell(e)
+      except on e2: Exception do
+        print 'Error in OnUnhandled:', e2.ToString()
+
+func AddWindow(w: TWindow)
+  ref _windows
+  _windows.Append(w)
+
+func RemoveWindow(w: TWindow)
+  ref _windows
+  for(var i := _windows.High(); i >= 0; i -= 1) do
+    if Pointer(_windows[i]) = Pointer(w) then _windows.Delete(i)
+
+func NeedLoop()
+  ref _looping
+  if not _looping then
+    raise new Exception('The first window is opened with Run or Start, outside of Sync and Post')
+
+// -- calls from other threads ---------------------------------------------------
+
+// Makes this thread the UI thread, if there is none
+func ClaimUI(): Bool
+  ref _thread, _ending
+  while True do
+    LockUI()
+    var free := _thread = 0
+    var ending := _ending
+    if free then _thread := GetThreadID()
+    UnlockUI()
+    if free then return True
+    if not ending then return False
+    Sleep(1) // a new display is opened when the last one is closed
+
+func AddCall(call: TCall)
+  ref _calls
+  LockUI()
+  _calls.Append(call)
+  UnlockUI()
+  NativeWake()
+
+func NextCall(): TCall
+  ref _calls, _next
+  LockUI()
+  if _next < _calls.Len() then
+    Result := _calls[_next]
+    _calls[_next] := nil
+    _next += 1
+    if (_next = _calls.Len()) then
+      _calls.SetLen(0)
+      _next := 0
+    elif (_next > 1000) and (_next * 2 > _calls.Len()) then
+      _calls := _calls[_next.._calls.Len()]
+      _next := 0
+  UnlockUI()
+
+// Runs what is there now, not what is added meanwhile
+func RunCalls()
+  ref _calls, _next
+  LockUI()
+  var n := _calls.Len() - _next
+  UnlockUI()
+  while n > 0 do
+    n -= 1
+    var call := NextCall()
+    if call = nil then return
+    if call.done = nil then
+      Guard(call.job)
+    else
+      try
+        call.job()
+      except on e: Exception do
+        call.error := e
+      call.done.Signal()
+
+// The thread stops being the UI thread. False if there is still a call to run
+func ReleaseUI(): Bool
+  ref _thread, _calls, _next, _ending
+  LockUI()
+  Result := _next = _calls.Len()
+  if Result then
+    _thread := 0
+    _ending := False
+  UnlockUI()
+
+// Without a loop the calling thread is the UI thread for as long as the job takes
+func RunHere(job: TUIJob)
+  try
+    job()
+  finally
+    while not ReleaseUI() do RunCalls()
+
+func SyncUI(job: TUIJob)
+  if IsUIThread() then
+    job()
+  elif ClaimUI() then
+    RunHere(job)
+  else
+    var call := new TCall()
+    call.job  := job
+    call.done := new TSignal()
+    AddCall(call)
+    // The loop runs all calls before it ends, unless it ended just now
+    while not call.done.Wait(1000) do
+      if ClaimUI() then RunHere(lambda()
+        RunCalls())
+    if call.error != nil then raise call.error
+
+func PostUI(job: TUIJob)
+  if (not IsUIThread()) and ClaimUI() then
+    RunHere(lambda()
+      Guard(job))
+    return
+  var call := new TCall()
+  call.job := job
+  AddCall(call)
+
+// -- the loop -------------------------------------------------------------------
+
+// All but the events of the system. Returns the milliseconds until there is
+// something to do, and -1 if it is not known
+func Work(): Int
+  ref _windows, _frame, _calls, _next
+  RunCalls()
+  var now := MarkTime()
+  var due := 1e18
+  var windows := _windows[0.._windows.Len()] // a handler can open and close some
+  for var w in windows do due := Min(due, w.Tick(now))
+
+  now := MarkTime()
+  var paint := False
+  for var w in windows do paint := paint or w.NeedsPaint
+  if paint and (now >= _frame + FRAME_MS - 0.2) then
+    // On time the frames keep their grid. After a pause a new one starts
+    _frame := if(now < _frame + 2 * FRAME_MS) _frame + FRAME_MS else now
+    for var w in windows do
+      if w.NeedsPaint then w.PaintNow()
+    paint := False
+    for var w in _windows do paint := paint or w.NeedsPaint
+    now := MarkTime()
+  if paint then due := Min(due, _frame + FRAME_MS)
+
+  if (_next < _calls.Len()) then return 0
+  if due > now + 1e9 then return -1
+  return Max(0, Ceil(due - now))
+
+// False when the script ends: every loop leaves then
+func Looping(): Bool
+  ref _quit
+  return not _quit
+
+func LoopOnce()
+  NativeEvents()
+  var ms := Work()
+  if ms != 0 then NativeWait(ms)
+
+// The host's Stop does not reach into NativeWait: this thread notices it, and
+// has the loop end by itself. (No code with a loop here: that would be stopped)
+func WatchForStop()
+  ref _never, _quit
+  if __signal_wait(Pointer(_never), -1) < 0 then
+    _quit := True
+    NativeWake()
+
+// If the host stops the script it ends here, and not some lines later
+func StopHere()
+  ref _never
+  while __signal_wait(Pointer(_never), 0) < 0 do pass
+
+// The loop of the UI thread. first is the window that it is for: it ends with
+// that one, or with the last one if Start made it. started tells Start that the
+// window is there
+func RunLoop(first: TWindow; started: TCall)
+  var error: Exception
+  var open := False
+  try
+    RunOnMainThread(lambda()
+      ref _thread, _looping, _windows, _frame
+      _thread := GetThreadID()
+      _frame  := 0
+      NativeOpen()
+      _looping   := True
+      NativeStep := lambda()
+        Work()
+      first.Open()
+      open := True
+      if started = nil then
+        while first.IsOpen and Looping() do LoopOnce()
+      else
+        started.done.Signal()
+        while (_windows.Len() > 0) and Looping() do LoopOnce())
+  except on e: Exception do
+    error := e
+
+  // Not in a finally: the host's Stop leaves those out
+  RunOnMainThread(lambda()
+    ref _windows, _ending, _looping
+    while _windows.Len() > 0 do _windows[0].Shut()
+    LockUI()
+    _ending := True
+    UnlockUI()
+    _looping   := False
+    NativeStep := nil
+    NativeClose()
+    while not ReleaseUI() do RunCalls())
+
+  if error = nil then return
+  if (started = nil) or open then raise error
+  started.error := error
+  started.done.Signal()
+
+func StartLoop(first: TWindow)
+  ref _spawned
+  var started := new TCall()
+  started.done := new TSignal()
+  _spawned := ThreadSpawn(lambda()
+    RunLoop(first, started))
+  started.done.Wait()
+  if started.error != nil then raise started.error
+
+func EndUI()
+  ref _thread, _spawned, _quit
+  if (_spawned = 0) or (_thread = 0) or IsUIThread() then return
+  _quit := True
+  NativeWake()
+  // A handler that takes long is not waited for: the thread ends with the program
+  var limit := MarkTime() + 2000
+  while (_thread != 0) and (MarkTime() < limit) do Sleep(1)
+
+initialization
+  _lock  := _lock.Create()
+  _never := new TSignal()
+  ThreadSpawn(WatchForStop)
+
+finalization
+  EndUI()

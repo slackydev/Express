@@ -1,0 +1,330 @@
+(*
+  TCanvas, what one draws on, and TImage. The same on every system: the scale,
+  the rounding to whole pixels, shapes and shadows are done here. A layer
+  (linux.xpr, windows.xpr, macos.xpr) gets outlines and rectangles in pixels.
+*)
+unit UICanvas
+
+interface
+{$ifdef WINDOWS}
+import 'system/ui/windows.xpr' as *
+{$else}
+{$ifdef DARWIN}
+import 'system/ui/macos.xpr' as *
+{$else}
+import 'system/ui/linux.xpr' as *
+{$endif}
+{$endif}
+{$jit max}
+
+type
+  TCanvasState = record
+    scale, x, y: Double                  // of the units here to pixels
+    left, top, right, bottom: Double     // the clip, in pixels
+    layer: Bool
+
+  TCanvas = class
+    private var FSurface: TSurface
+    private var FNow: TCanvasState
+    private var FSaved: array of TCanvasState
+    private var FSteps: array of Double
+
+    // the area that has to be drawn is all of w by h pixels
+    constructor Create(surface: TSurface; scale, x, y, w, h: Double)
+      self.FSurface   := surface
+      self.FNow.scale := scale
+      self.FNow.left  := x
+      self.FNow.top   := y
+      self.FNow.right := x + w
+      self.FNow.bottom := y + h
+      self.SetClip()
+
+    func SetClip()
+      self.FSurface.Clip(self.FNow.left, self.FNow.top, Max(0.0, self.FNow.right - self.FNow.left),
+                         Max(0.0, self.FNow.bottom - self.FNow.top))
+
+    // the pixel that a place is nearest to
+    func PX(x: Double): Double
+      return Floor(self.FNow.x + x * self.FNow.scale + 0.5)
+
+    func PY(y: Double): Double
+      return Floor(self.FNow.y + y * self.FNow.scale + 0.5)
+
+    // the width of a line in pixels: whole, and there however thin
+    func PW(w: Double): Double
+      return Max(1.0, Floor(w * self.FNow.scale + 0.5))
+
+    // -- state ----------------------------------------------------------------
+
+    // Keeps the clip, the place and the scale until Restore
+    func Save()
+      self.FNow.layer := False
+      self.FSaved.Append(self.FNow)
+
+    func Restore()
+      if self.FSaved.Len() = 0 then raise new Exception('Restore without a Save')
+      var last := self.FSaved.Pop()
+      if last.layer then self.FSurface.EndLayer()
+      last.layer := False
+      self.FNow := last
+      self.SetClip()
+
+    // As Save, and what is drawn until Restore is see-through as a whole
+    func Layer(opacity: Double)
+      self.Save()
+      self.FSaved[self.FSaved.High()].layer := True
+      self.FSurface.BeginLayer(Min(1.0, Max(0.0, opacity)))
+      self.SetClip()
+
+    func Translate(x, y: Double)
+      self.FNow.x += x * self.FNow.scale
+      self.FNow.y += y * self.FNow.scale
+
+    func Scale(factor: Double)
+      self.FNow.scale *= factor
+
+    // Nothing is drawn outside of this from here on, until Restore
+    func Clip(x, y, w, h: Double)
+      self.FNow.left   := Max(self.FNow.left,   self.PX(x))
+      self.FNow.top    := Max(self.FNow.top,    self.PY(y))
+      self.FNow.right  := Min(self.FNow.right,  self.PX(x + w))
+      self.FNow.bottom := Min(self.FNow.bottom, self.PY(y + h))
+      self.SetClip()
+
+    // Is some of this in the area that is drawn now? What is not need not be drawn
+    func Sees(x, y, w, h: Double): Bool
+      return ((self.PX(x) < self.FNow.right) and (self.PX(x + w) > self.FNow.left) and
+              (self.PY(y) < self.FNow.bottom) and (self.PY(y + h) > self.FNow.top))
+
+    // pixels per unit
+    property PixelScale(): Double
+      return self.FNow.scale
+
+    // -- shapes ---------------------------------------------------------------
+    // Each has a colour inside and one for its edge, and NO_COLOR leaves either
+    // out. The edge of a Rect and a RoundRect is inside of it.
+
+    func Rect(x, y, w, h: Double; color: TColor; edge: TColor = NO_COLOR; width: Double = 1)
+      var l := self.PX(x)
+      var t := self.PY(y)
+      var r := self.PX(x + w)
+      var b := self.PY(y + h)
+      if (r <= l) or (b <= t) then return
+      if (color shr 24) < 255 then self.FSurface.FillRect(l, t, r - l, b - t, color)
+      if (edge shr 24) < 255 then
+        var e := Min(self.PW(width), Min(r - l, b - t) / 2)
+        self.FSurface.FillRect(l, t, r - l, e, edge)
+        self.FSurface.FillRect(l, b - e, r - l, e, edge)
+        self.FSurface.FillRect(l, t + e, e, b - t - 2 * e, edge)
+        self.FSurface.FillRect(r - e, t + e, e, b - t - 2 * e, edge)
+
+    // an outline in pixels: a rectangle with round corners
+    func RoundSteps(l, t, r, b, radius: Double)
+      var q := Max(0.0, Min(radius, Min(r - l, b - t) / 2))
+      var k := q * 0.4477152501692064 // where the curve is pulled to, from the corner
+      self.FSteps.SetLen(0)
+      self.FSteps += [0.0, l + q, t, 1.0, r - q, t, 2.0, r - k, t, r, t + k, r, t + q]
+      self.FSteps += [1.0, r, b - q, 2.0, r, b - k, r - k, b, r - q, b]
+      self.FSteps += [1.0, l + q, b, 2.0, l + k, b, l, b - k, l, b - q]
+      self.FSteps += [1.0, l, t + q, 2.0, l, t + k, l + k, t, l + q, t, 3.0]
+
+    func RoundRect(x, y, w, h, radius: Double; color: TColor; edge: TColor = NO_COLOR; width: Double = 1)
+      var l := self.PX(x)
+      var t := self.PY(y)
+      var r := self.PX(x + w)
+      var b := self.PY(y + h)
+      if (r <= l) or (b <= t) then return
+      if (color shr 24) < 255 then
+        self.RoundSteps(l, t, r, b, radius * self.FNow.scale)
+        self.FSurface.Fill(self.FSteps, color)
+      if (edge shr 24) < 255 then
+        var e := self.PW(width)
+        self.RoundSteps(l + e / 2, t + e / 2, r - e / 2, b - e / 2, radius * self.FNow.scale - e / 2)
+        self.FSurface.Stroke(self.FSteps, edge, e)
+
+    func Circle(x, y, radius: Double; color: TColor; edge: TColor = NO_COLOR; width: Double = 1)
+      var px := self.FNow.x + x * self.FNow.scale
+      var py := self.FNow.y + y * self.FNow.scale
+      var r := radius * self.FNow.scale
+      if (color shr 24) < 255 then
+        self.RoundSteps(px - r, py - r, px + r, py + r, r)
+        self.FSurface.Fill(self.FSteps, color)
+      if (edge shr 24) < 255 then
+        var e := Max(1.0, width * self.FNow.scale)
+        self.RoundSteps(px - r + e / 2, py - r + e / 2, px + r - e / 2, py + r - e / 2, r)
+        self.FSurface.Stroke(self.FSteps, edge, e)
+
+    // A line along the pixels is sharp
+    func Line(x1, y1, x2, y2: Double; color: TColor; width: Double = 1)
+      var e := self.PW(width)
+      if x1 = x2 then
+        self.FSurface.FillRect(self.PX(x1) - Floor(e / 2), Min(self.PY(y1), self.PY(y2)), e, Abs(self.PY(y2) - self.PY(y1)), color)
+      elif y1 = y2 then
+        self.FSurface.FillRect(Min(self.PX(x1), self.PX(x2)), self.PY(y1) - Floor(e / 2), Abs(self.PX(x2) - self.PX(x1)), e, color)
+      else
+        self.Path(new TPath().MoveTo(x1, y1).LineTo(x2, y2), NO_COLOR, color, width)
+
+    func Path(p: TPath; color: TColor; edge: TColor = NO_COLOR; width: Double = 1)
+      var s := self.FNow
+      self.FSteps.SetLen(0)
+      var i := 0
+      while i < p.Steps.Len() do
+        var n := if(p.Steps[i] = 3) 0 else if(p.Steps[i] = 2) 3 else 1
+        self.FSteps.Append(p.Steps[i])
+        i += 1
+        for(var k := 0; k < n; k += 1) do
+          self.FSteps.Append(s.x + p.Steps[i] * s.scale)
+          self.FSteps.Append(s.y + p.Steps[i + 1] * s.scale)
+          i += 2
+      if self.FSteps.Len() = 0 then return
+      if (color shr 24) < 255 then self.FSurface.Fill(self.FSteps, color)
+      if (edge shr 24) < 255  then self.FSurface.Stroke(self.FSteps, edge, width * s.scale)
+
+    // The shadow of a RoundRect: draw it first. blur is how far it fades out
+    func Shadow(x, y, w, h, radius, blur: Double; color: TColor)
+      var s := self.FNow
+      var l := s.x + x * s.scale
+      var t := s.y + y * s.scale
+      var r := l + w * s.scale
+      var b := t + h * s.scale
+      var reach := blur * s.scale
+      // Shapes on top of each other, the largest first. What they add up to
+      // follows a smooth step from nothing to the colour
+      var n := Min(24, Max(1, Round(reach)))
+      var solid := Opacity(color)
+      var before := 0.0
+      for(var i := 0; i < n; i += 1) do
+        var part := (Double(i) + 1) / n
+        var want := solid * part * part * (3 - 2 * part)
+        var grow := reach * (1 - 2 * (Double(i) + 0.5) / n)
+        // what is still to be seen through is multiplied by each shape
+        var alpha := if(before >= 1) 0.0 else 1 - (1 - want) / (1 - before)
+        before := want
+        if (r - l + 2 * grow <= 0) or (b - t + 2 * grow <= 0) then break
+        self.RoundSteps(l - grow, t - grow, r + grow, b + grow, Max(0.0, radius * s.scale + grow))
+        self.FSurface.Fill(self.FSteps, Fade(color and $FFFFFF, alpha))
+
+    // -- images and text ------------------------------------------------------
+
+    // smooth = False keeps the pixels square, for looking at them closely
+    func Draw(img: TDrawable; x, y: Double; w: Double = -1; h: Double = -1; smooth: Bool = True)
+      var pixels := img.Sync()
+      if w < 0 then w := pixels.Width
+      if h < 0 then h := pixels.Height
+      var l := self.PX(x)
+      var t := self.PY(y)
+      self.FSurface.Draw(pixels.Data, pixels.Width, pixels.Height, l, t, self.PX(x + w) - l, self.PY(y + h) - t, smooth)
+
+    // x, y is the top left of the first line. Chr(10) starts a new one
+    func Text(x, y: Double; s: String; color: TColor; font: TFont = nil)
+      if font = nil then font := DefaultFont()
+      var top := self.FNow.y + y * self.FNow.scale
+      var start := 0
+      var height := 0.0
+      for(var i := 0; i <= s.Len(); i += 1) do
+        if (i < s.Len()) and (Ord(s[i]) != 10) then continue
+        if (start = 0) and (i = s.Len()) then
+          self.FSurface.Text(s, font, self.FNow.scale, self.PX(x), Floor(top + 0.5), color)
+          return
+        if height = 0 then height := self.TextSize('X', font).h * self.FNow.scale
+        if i > start then
+          self.FSurface.Text(s[start..i], font, self.FNow.scale, self.PX(x), Floor(top + 0.5), color)
+        top += height
+        start := i + 1
+
+    // how large Text makes it, in the units here
+    func TextSize(s: String; font: TFont = nil): TTextSize
+      return MeasureText(s, font, self.FNow.scale)
+
+  // Pixels to draw on, to read and to change. One thread uses an image at a time
+  TImage = class(TDrawable)
+    private var FPixels: TPixels
+    private var FCanvas: TCanvas
+
+    // empty: nothing in it can be seen
+    constructor Create(w, h: Int)
+      if (w < 1) or (h < 1) then raise new Exception('An image of ' + w.ToStr() + ' x ' + h.ToStr() + ' has no pixels')
+      self.FPixels := NewPixels(w, h)
+
+    @override
+    func Sync(): TPixels
+      self.FPixels.Flush()
+      return self.FPixels
+
+    property Width(): Int
+      return self.FPixels.Width
+
+    property Height(): Int
+      return self.FPixels.Height
+
+    property Canvas(): TCanvas
+      if self.FCanvas = nil then
+        self.FCanvas := new TCanvas(self.FPixels.Surface, 1, 0, 0, self.Width, self.Height)
+      return self.FCanvas
+
+    // The first pixel. 32 bits each, row by row from the top: blue, green, red and
+    // alpha, the colours multiplied by the alpha. For loops over many of them
+    property Data(): Pointer
+      return self.Sync().Data
+
+    // one pixel, as an ordinary colour. NO_COLOR outside of the image
+    property Pixels(x, y: Int): TColor
+      if (x < 0) or (y < 0) or (x >= self.Width) or (y >= self.Height) then return NO_COLOR
+      var p: ^UInt32 := self.Data
+      p := p + (y * self.Width + x) * 4
+      var v := p^
+      var a := v shr 24
+      if a = 255 then return v and $FFFFFF
+      if a = 0 then return NO_COLOR
+      Result := (255 - a) shl 24
+      for(var i := 0; i < 24; i += 8) do
+        var c := ((v shr i) and $FF) * 255 div a
+        Result := Result or (Min(c, UInt32(255)) shl i)
+
+    property Pixels(x, y: Int; color: TColor)
+      if (x < 0) or (y < 0) or (x >= self.Width) or (y >= self.Height) then return
+      var p: ^UInt32 := self.Data
+      p := p + (y * self.Width + x) * 4
+      var a := 255 - (color shr 24)
+      var v := a shl 24
+      for(var i := 0; i < 24; i += 8) do
+        v := v or ((((color shr i) and $FF) * a + 127) div 255 shl i)
+      p^ := v
+
+// the font for text that names none
+func DefaultFont(): TFont
+func DefaultFont(font: TFont)
+func Font(size: Double; weight: Int = 400): TFont
+func Font(family: String; size: Double; weight: Int = 400; italic: Bool = False): TFont
+// of one or more lines. The scale is that of the window it is for: letters are
+// not exactly twice as wide at twice the size
+func MeasureText(s: String; font: TFont = nil; scale: Double = 1): TTextSize
+
+implementation
+var _font: TFont
+
+func DefaultFont(): TFont
+  ref _font
+  if _font = nil then _font := new TFont('', 14)
+  return _font
+
+func DefaultFont(font: TFont)
+  ref _font
+  _font := font
+
+func Font(size: Double; weight: Int = 400): TFont
+  return new TFont('', size, weight)
+
+func Font(family: String; size: Double; weight: Int = 400; italic: Bool = False): TFont
+  return new TFont(family, size, weight, italic)
+
+func MeasureText(s: String; font: TFont = nil; scale: Double = 1): TTextSize
+  if font = nil then font := DefaultFont()
+  var start := 0
+  for(var i := 0; i <= s.Len(); i += 1) do
+    if (i < s.Len()) and (Ord(s[i]) != 10) then continue
+    var line := NativeTextSize(s[start..i], font, scale)
+    if start = 0 then Result.ascent := line.ascent
+    Result.w := Max(Result.w, line.w)
+    Result.h += line.h
+    start := i + 1

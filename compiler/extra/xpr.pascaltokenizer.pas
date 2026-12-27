@@ -1109,4 +1109,7 @@ begin
   SetLength(Result.Tokens, Result.FArrHigh);
 end;
 
+initialization
+  XprDefines := @PascalPlatformDefines;
+
 end.

@@ -1,0 +1,726 @@
+(*
+  The layer of the toolkit for Linux: windows of X11 (on Wayland through
+  XWayland), drawn on with cairo, text by Pango. See base.xpr.
+*)
+unit UINative
+
+interface
+import 'system/ui/base.xpr' as *
+
+func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double): TNativeWindow
+func NewPixels(w, h: Int): TPixels
+// the size of one line, in logical units
+func NativeTextSize(s: String; font: TFont; scale: Double): TTextSize
+
+// These four are for the UI thread. NativeOpen comes first, once for a thread
+func NativeOpen()
+func NativeClose()
+// hands out what came in: calls the owners of the windows
+func NativeEvents()
+// sleeps until something comes in, NativeWake is called, or the time is over
+func NativeWait(milliseconds: Int)
+// from any thread. Harmless when there is no UI thread
+func NativeWake()
+// what the layer calls when the system runs a loop of its own (Windows does
+// while a window is dragged), so that the rest goes on
+var NativeStep: lambda()
+
+implementation
+{$jit max}
+
+type TPollFd = record
+  fd: Int32
+  events, revents: Int16
+
+@native('libc.so.6::eventfd')
+func eventfd(init: UInt32; flags: Int32): Int32; cdecl
+@native('libc.so.6::write')
+func c_write(fd: Int32; p: Pointer; n: Int): Int; cdecl
+@native('libc.so.6::read')
+func c_read(fd: Int32; p: Pointer; n: Int): Int; cdecl
+@native('libc.so.6::poll')
+@waits
+func c_poll(p: Pointer; n: Int; ms: Int32): Int32; cdecl
+@native('libc.so.6::setlocale')
+func c_setlocale(category: Int32; name: Pointer): Pointer; cdecl
+
+// -- X11 ----------------------------------------------------------------------
+@native('libX11.so.6::XOpenDisplay')
+func XOpenDisplay(name: Pointer): Pointer; cdecl
+@native('libX11.so.6::XCloseDisplay')
+func XCloseDisplay(d: Pointer): Int32; cdecl
+@native('libX11.so.6::XDefaultRootWindow')
+func XDefaultRootWindow(d: Pointer): Int; cdecl
+@native('libX11.so.6::XDefaultScreen')
+func XDefaultScreen(d: Pointer): Int32; cdecl
+@native('libX11.so.6::XDefaultVisual')
+func XDefaultVisual(d: Pointer; screen: Int32): Pointer; cdecl
+@native('libX11.so.6::XCreateSimpleWindow')
+func XCreateSimpleWindow(d: Pointer; parent: Int; x, y: Int32; w, h, border: UInt32; borderColor, back: Int): Int; cdecl
+@native('libX11.so.6::XDestroyWindow')
+func XDestroyWindow(d: Pointer; w: Int): Int32; cdecl
+@native('libX11.so.6::XSetWindowBackgroundPixmap')
+func XSetWindowBackgroundPixmap(d: Pointer; w, pixmap: Int): Int32; cdecl
+@native('libX11.so.6::XSelectInput')
+func XSelectInput(d: Pointer; w, mask: Int): Int32; cdecl
+@native('libX11.so.6::XMapWindow')
+func XMapWindow(d: Pointer; w: Int): Int32; cdecl
+@native('libX11.so.6::XPending')
+func XPending(d: Pointer): Int32; cdecl
+@native('libX11.so.6::XNextEvent')
+func XNextEvent(d, event: Pointer): Int32; cdecl
+@native('libX11.so.6::XFilterEvent')
+func XFilterEvent(event: Pointer; w: Int): Int32; cdecl
+@native('libX11.so.6::XFlush')
+func XFlush(d: Pointer): Int32; cdecl
+@native('libX11.so.6::XConnectionNumber')
+func XConnectionNumber(d: Pointer): Int32; cdecl
+@native('libX11.so.6::XInternAtom')
+func XInternAtom(d, name: Pointer; onlyIfThere: Int32): Int; cdecl
+@native('libX11.so.6::XSetWMProtocols')
+func XSetWMProtocols(d: Pointer; w: Int; atoms: Pointer; count: Int32): Int32; cdecl
+@native('libX11.so.6::XStoreName')
+func XStoreName(d: Pointer; w: Int; name: Pointer): Int32; cdecl
+@native('libX11.so.6::XChangeProperty')
+func XChangeProperty(d: Pointer; w, prop, kind: Int; format, mode: Int32; data: Pointer; n: Int32): Int32; cdecl
+@native('libX11.so.6::XResourceManagerString')
+func XResourceManagerString(d: Pointer): Pointer; cdecl
+@native('libX11.so.6::XkbKeycodeToKeysym')
+func XkbKeycodeToKeysym(d: Pointer; code: UInt8; group, level: Int32): Int; cdecl
+@native('libX11.so.6::XkbSetDetectableAutoRepeat')
+func XkbSetDetectableAutoRepeat(d: Pointer; on_: Int32; supported: Pointer): Int32; cdecl
+@native('libX11.so.6::XKeysymToString')
+func XKeysymToString(sym: Int): Pointer; cdecl
+@native('libX11.so.6::XLookupString')
+func XLookupString(event, buffer: Pointer; size: Int32; sym, status: Pointer): Int32; cdecl
+@native('libX11.so.6::Xutf8LookupString')
+func Xutf8LookupString(ic, event, buffer: Pointer; size: Int32; sym, status: Pointer): Int32; cdecl
+@native('libX11.so.6::XSetLocaleModifiers')
+func XSetLocaleModifiers(s: Pointer): Pointer; cdecl
+@native('libX11.so.6::XOpenIM')
+func XOpenIM(d, db, name, cls: Pointer): Pointer; cdecl
+@native('libX11.so.6::XCloseIM')
+func XCloseIM(im: Pointer): Int32; cdecl
+// (it takes a list of names and values that ends with nil)
+@native('libX11.so.6::XCreateIC')
+func XCreateIC(im, style: Pointer; styleValue: Int; client: Pointer; clientValue: Int; stop: Pointer): Pointer; cdecl
+@native('libX11.so.6::XDestroyIC')
+func XDestroyIC(ic: Pointer); cdecl
+@native('libX11.so.6::XSetICFocus')
+func XSetICFocus(ic: Pointer); cdecl
+@native('libX11.so.6::XUnsetICFocus')
+func XUnsetICFocus(ic: Pointer); cdecl
+
+type
+  TXEvent = record
+    kind: Int32
+    serial: Int
+    sent: Int32
+    display: Pointer
+    window: Int
+  // KeyPress, KeyRelease, ButtonPress, ButtonRelease and MotionNotify
+  TXInput = record
+    kind: Int32
+    serial: Int
+    sent: Int32
+    display: Pointer
+    window, root, sub, time: Int
+    x, y, rootX, rootY: Int32
+    state, code: UInt32
+  TXExpose = record
+    kind: Int32
+    serial: Int
+    sent: Int32
+    display: Pointer
+    window: Int
+    x, y, w, h, more: Int32
+  TXConfigure = record
+    kind: Int32
+    serial: Int
+    sent: Int32
+    display: Pointer
+    window, of_: Int
+    x, y, w, h: Int32
+  TXMessage = record
+    kind: Int32
+    serial: Int
+    sent: Int32
+    display: Pointer
+    window, name: Int
+    format: Int32
+    first: Int
+  PXEvent     = ^TXEvent
+  PXInput     = ^TXInput
+  PXExpose    = ^TXExpose
+  PXConfigure = ^TXConfigure
+  PXMessage   = ^TXMessage
+
+const KeyPress := 2
+const KeyRelease := 3
+const ButtonPress := 4
+const ButtonRelease := 5
+const MotionNotify := 6
+const LeaveNotify := 8
+const FocusIn := 9
+const FocusOut := 10
+const Expose := 12
+const ConfigureNotify := 22
+const ClientMessage := 33
+// Key, button, motion, leave, focus, exposure and structure
+const EVENTS := 1 or 2 or 4 or 8 or 32 or 64 or 32768 or 131072 or 2097152
+
+// -- cairo and Pango ----------------------------------------------------------
+@native('libcairo.so.2::cairo_xlib_surface_create')
+func cairo_xlib_surface_create(d: Pointer; w: Int; visual: Pointer; width, height: Int32): Pointer; cdecl
+@native('libcairo.so.2::cairo_xlib_surface_set_size')
+func cairo_xlib_surface_set_size(s: Pointer; width, height: Int32); cdecl
+@native('libcairo.so.2::cairo_surface_create_similar')
+func cairo_surface_create_similar(s: Pointer; content, width, height: Int32): Pointer; cdecl
+@native('libcairo.so.2::cairo_image_surface_create')
+func cairo_image_surface_create(format, width, height: Int32): Pointer; cdecl
+@native('libcairo.so.2::cairo_image_surface_create_for_data')
+func cairo_image_surface_create_for_data(data: Pointer; format, width, height, stride: Int32): Pointer; cdecl
+@native('libcairo.so.2::cairo_image_surface_get_data')
+func cairo_image_surface_get_data(s: Pointer): Pointer; cdecl
+@native('libcairo.so.2::cairo_surface_status')
+func cairo_surface_status(s: Pointer): Int32; cdecl
+@native('libcairo.so.2::cairo_surface_flush')
+func cairo_surface_flush(s: Pointer); cdecl
+@native('libcairo.so.2::cairo_surface_mark_dirty')
+func cairo_surface_mark_dirty(s: Pointer); cdecl
+@native('libcairo.so.2::cairo_surface_destroy')
+func cairo_surface_destroy(s: Pointer); cdecl
+@native('libcairo.so.2::cairo_create')
+func cairo_create(s: Pointer): Pointer; cdecl
+@native('libcairo.so.2::cairo_destroy')
+func cairo_destroy(c: Pointer); cdecl
+@native('libcairo.so.2::cairo_save')
+func cairo_save(c: Pointer); cdecl
+@native('libcairo.so.2::cairo_restore')
+func cairo_restore(c: Pointer); cdecl
+@native('libcairo.so.2::cairo_translate')
+func cairo_translate(c: Pointer; x, y: Double); cdecl
+@native('libcairo.so.2::cairo_scale')
+func cairo_scale(c: Pointer; x, y: Double); cdecl
+@native('libcairo.so.2::cairo_reset_clip')
+func cairo_reset_clip(c: Pointer); cdecl
+@native('libcairo.so.2::cairo_clip')
+func cairo_clip(c: Pointer); cdecl
+@native('libcairo.so.2::cairo_new_path')
+func cairo_new_path(c: Pointer); cdecl
+@native('libcairo.so.2::cairo_rectangle')
+func cairo_rectangle(c: Pointer; x, y, w, h: Double); cdecl
+@native('libcairo.so.2::cairo_move_to')
+func cairo_move_to(c: Pointer; x, y: Double); cdecl
+@native('libcairo.so.2::cairo_line_to')
+func cairo_line_to(c: Pointer; x, y: Double); cdecl
+@native('libcairo.so.2::cairo_curve_to')
+func cairo_curve_to(c: Pointer; x1, y1, x2, y2, x, y: Double); cdecl
+@native('libcairo.so.2::cairo_close_path')
+func cairo_close_path(c: Pointer); cdecl
+@native('libcairo.so.2::cairo_fill')
+func cairo_fill(c: Pointer); cdecl
+@native('libcairo.so.2::cairo_stroke')
+func cairo_stroke(c: Pointer); cdecl
+@native('libcairo.so.2::cairo_paint')
+func cairo_paint(c: Pointer); cdecl
+@native('libcairo.so.2::cairo_paint_with_alpha')
+func cairo_paint_with_alpha(c: Pointer; a: Double); cdecl
+@native('libcairo.so.2::cairo_set_line_width')
+func cairo_set_line_width(c: Pointer; w: Double); cdecl
+@native('libcairo.so.2::cairo_set_line_join')
+func cairo_set_line_join(c: Pointer; join: Int32); cdecl
+@native('libcairo.so.2::cairo_set_line_cap')
+func cairo_set_line_cap(c: Pointer; cap: Int32); cdecl
+@native('libcairo.so.2::cairo_set_source_rgba')
+func cairo_set_source_rgba(c: Pointer; r, g, b, a: Double); cdecl
+@native('libcairo.so.2::cairo_set_source_surface')
+func cairo_set_source_surface(c, s: Pointer; x, y: Double); cdecl
+@native('libcairo.so.2::cairo_get_source')
+func cairo_get_source(c: Pointer): Pointer; cdecl
+@native('libcairo.so.2::cairo_pattern_set_filter')
+func cairo_pattern_set_filter(p: Pointer; filter: Int32); cdecl
+@native('libcairo.so.2::cairo_pattern_set_extend')
+func cairo_pattern_set_extend(p: Pointer; extend: Int32); cdecl
+@native('libcairo.so.2::cairo_push_group')
+func cairo_push_group(c: Pointer); cdecl
+@native('libcairo.so.2::cairo_pop_group_to_source')
+func cairo_pop_group_to_source(c: Pointer); cdecl
+
+@native('libpangocairo-1.0.so.0::pango_cairo_create_layout')
+func pango_cairo_create_layout(c: Pointer): Pointer; cdecl
+@native('libpangocairo-1.0.so.0::pango_cairo_show_layout')
+func pango_cairo_show_layout(c, layout: Pointer); cdecl
+@native('libpango-1.0.so.0::pango_layout_set_text')
+func pango_layout_set_text(layout, text: Pointer; len: Int32); cdecl
+@native('libpango-1.0.so.0::pango_layout_set_font_description')
+func pango_layout_set_font_description(layout, desc: Pointer); cdecl
+@native('libpango-1.0.so.0::pango_layout_get_size')
+func pango_layout_get_size(layout, w, h: Pointer); cdecl
+@native('libpango-1.0.so.0::pango_layout_get_baseline')
+func pango_layout_get_baseline(layout: Pointer): Int32; cdecl
+@native('libpango-1.0.so.0::pango_font_description_new')
+func pango_font_description_new(): Pointer; cdecl
+@native('libpango-1.0.so.0::pango_font_description_free')
+func pango_font_description_free(desc: Pointer); cdecl
+@native('libpango-1.0.so.0::pango_font_description_set_family')
+func pango_font_description_set_family(desc, name: Pointer); cdecl
+@native('libpango-1.0.so.0::pango_font_description_set_absolute_size')
+func pango_font_description_set_absolute_size(desc: Pointer; size: Double); cdecl
+@native('libpango-1.0.so.0::pango_font_description_set_weight')
+func pango_font_description_set_weight(desc: Pointer; weight: Int32); cdecl
+@native('libpango-1.0.so.0::pango_font_description_set_style')
+func pango_font_description_set_style(desc: Pointer; style: Int32); cdecl
+@native('libgobject-2.0.so.0::g_object_unref')
+func g_object_unref(o: Pointer); cdecl
+
+// -- drawing ------------------------------------------------------------------
+
+func SetFont(layout: Pointer; font: TFont; scale: Double)
+  var desc := pango_font_description_new()
+  var family := font.Family
+  if family = '' then family := 'Sans'
+  pango_font_description_set_family(desc, Pointer(family))
+  pango_font_description_set_absolute_size(desc, font.Size * scale * 1024)
+  pango_font_description_set_weight(desc, Int32(font.Weight))
+  if font.Italic then pango_font_description_set_style(desc, 2)
+  pango_layout_set_font_description(layout, desc) // it copies desc
+  pango_font_description_free(desc)
+
+type TCairo = class(TSurface)
+  var c, layout: Pointer
+  var used: TFont          // the font that layout has now, and its size there
+  var usedSize: Double
+
+  // for a cairo surface, which may go before this does
+  constructor Create(target: Pointer)
+    self.c := cairo_create(target)
+    self.layout := pango_cairo_create_layout(self.c)
+    cairo_set_line_join(self.c, 0)
+
+  func Release()
+    if self.c = nil then return
+    g_object_unref(self.layout)
+    cairo_destroy(self.c)
+    self.c := nil
+
+  @virtual
+  func Free()
+    self.Release()
+
+  func Source(color: TColor)
+    cairo_set_source_rgba(self.c, Double((color shr 16) and $FF) / 255, Double((color shr 8) and $FF) / 255,
+                          Double(color and $FF) / 255, Opacity(color))
+
+  func Outline(ref steps: array of Double)
+    var i := 0
+    cairo_new_path(self.c)
+    while i < steps.Len() do
+      if steps[i] = 0 then
+        cairo_move_to(self.c, steps[i+1], steps[i+2])
+        i += 3
+      elif steps[i] = 1 then
+        cairo_line_to(self.c, steps[i+1], steps[i+2])
+        i += 3
+      elif steps[i] = 2 then
+        cairo_curve_to(self.c, steps[i+1], steps[i+2], steps[i+3], steps[i+4], steps[i+5], steps[i+6])
+        i += 7
+      else
+        cairo_close_path(self.c)
+        i += 1
+
+  @override
+  func Clip(x, y, w, h: Double)
+    cairo_reset_clip(self.c)
+    cairo_new_path(self.c)
+    cairo_rectangle(self.c, x, y, w, h)
+    cairo_clip(self.c)
+
+  @override
+  func FillRect(x, y, w, h: Double; color: TColor)
+    self.Source(color)
+    cairo_new_path(self.c)
+    cairo_rectangle(self.c, x, y, w, h)
+    cairo_fill(self.c)
+
+  @override
+  func Fill(ref steps: array of Double; color: TColor)
+    self.Outline(steps)
+    self.Source(color)
+    cairo_fill(self.c)
+
+  @override
+  func Stroke(ref steps: array of Double; color: TColor; width: Double)
+    self.Outline(steps)
+    self.Source(color)
+    cairo_set_line_width(self.c, width)
+    cairo_stroke(self.c)
+
+  @override
+  func Draw(data: Pointer; iw, ih: Int; x, y, w, h: Double; smooth: Bool)
+    var img := cairo_image_surface_create_for_data(data, 0, Int32(iw), Int32(ih), Int32(iw * 4))
+    cairo_save(self.c)
+    cairo_translate(self.c, x, y)
+    cairo_scale(self.c, w / iw, h / ih)
+    cairo_set_source_surface(self.c, img, 0, 0)
+    cairo_pattern_set_filter(cairo_get_source(self.c), if(smooth) 1 else 3)
+    cairo_pattern_set_extend(cairo_get_source(self.c), 3) // no soft edge
+    cairo_new_path(self.c)
+    cairo_rectangle(self.c, 0, 0, iw, ih)
+    cairo_fill(self.c)
+    cairo_restore(self.c)
+    cairo_surface_destroy(img)
+
+  @override
+  func Text(s: String; font: TFont; scale: Double; x, y: Double; color: TColor)
+    if (Pointer(self.used) != Pointer(font)) or (self.usedSize != font.Size * scale) then
+      SetFont(self.layout, font, scale)
+      self.used := font
+      self.usedSize := font.Size * scale
+    pango_layout_set_text(self.layout, Pointer(s), Int32(s.Len()))
+    self.Source(color)
+    cairo_move_to(self.c, x, y)
+    pango_cairo_show_layout(self.c, self.layout)
+
+  @override
+  func BeginLayer(opacity: Double)
+    self.opacities.Append(opacity)
+    cairo_push_group(self.c)
+    cairo_reset_clip(self.c)
+
+  @override
+  func EndLayer()
+    cairo_pop_group_to_source(self.c)
+    cairo_paint_with_alpha(self.c, self.opacities.Pop())
+
+  var opacities: array of Double
+
+type TCairoPixels = class(TPixels)
+  var target: Pointer
+  constructor Create(w, h: Int)
+    self.Width  := w
+    self.Height := h
+    self.target := cairo_image_surface_create(0, Int32(w), Int32(h))
+    if cairo_surface_status(self.target) != 0 then
+      raise new Exception('No room for an image of ' + w.ToStr() + ' x ' + h.ToStr())
+    self.Data    := cairo_image_surface_get_data(self.target)
+    self.Surface := new TCairo(self.target)
+
+  @override
+  func Flush()
+    cairo_surface_flush(self.target)
+    cairo_surface_mark_dirty(self.target) // the caller may write there
+
+  @virtual
+  func Free()
+    if self.Surface != nil then (self.Surface as TCairo).Release()
+    cairo_surface_destroy(self.target)
+
+func NewPixels(w, h: Int): TPixels
+  return new TCairoPixels(w, h)
+
+func NativeTextSize(s: String; font: TFont; scale: Double): TTextSize
+  var target := cairo_image_surface_create(0, 1, 1)
+  var c := cairo_create(target)
+  var layout := pango_cairo_create_layout(c)
+  SetFont(layout, font, scale)
+  pango_layout_set_text(layout, Pointer(s), Int32(s.Len()))
+  var w, h: Int32
+  pango_layout_get_size(layout, addr(w), addr(h))
+  Result.w := Double(w) / 1024 / scale
+  Result.h := Double(h) / 1024 / scale
+  Result.ascent := Double(pango_layout_get_baseline(layout)) / 1024 / scale
+  g_object_unref(layout)
+  cairo_destroy(c)
+  cairo_surface_destroy(target)
+
+// -- windows ------------------------------------------------------------------
+
+
+var _display, _im: Pointer
+var _wake: Int32 := -1        // an eventfd: wakes NativeWait
+var _deleteWindow, _protocols, _utf8, _netName: Int
+var _scale: Double
+
+func Atom(name: String): Int
+  ref _display
+  return XInternAtom(_display, Pointer(name), 0)
+
+func CString(p: Pointer): String
+  Result := ''
+  if p = nil then return
+  var c: ^Char := p
+  while c^ != Chr(0) do
+    Result += c^
+    c := c + 1
+
+// What the desktop has for all programs: Xft.dpi, 96 is a scale of 1
+func DisplayScale(): Double
+  ref _display
+  Result := 1
+  var all := CString(XResourceManagerString(_display))
+  var found := 0
+  while (found + 8 <= all.Len()) and (all[found..found + 8] != 'Xft.dpi:') do found += 1
+  var digits := ''
+  for(var i := found + 8; i < all.Len(); i += 1) do
+    if all[i] = Chr(10) then break
+    if Ord(all[i]) > 32 then digits += all[i]
+  var dpi := StrToFloat(digits, 96.0)
+  if (dpi >= 48) and (dpi <= 960) then Result := dpi / 96
+
+type TXWindow = class(TNativeWindow)
+  var owner: TWindowOwner
+  var id: Int
+  var surface, back: Pointer  // of the window, and what it shows: painted there first
+  var backW, backH: Int
+  var ic: Pointer             // turns keys into text
+  var down: Int               // the key that is held, for repeats
+  var lastDown, lastX, lastY, lastButton, clicks: Int
+
+  func MakeBack()
+    if (self.back != nil) and (self.backW = self.Width) and (self.backH = self.Height) then return
+    if self.back != nil then cairo_surface_destroy(self.back)
+    cairo_xlib_surface_set_size(self.surface, Int32(self.Width), Int32(self.Height))
+    self.back  := cairo_surface_create_similar(self.surface, $1000, Int32(self.Width), Int32(self.Height))
+    self.backW := self.Width
+    self.backH := self.Height
+
+  func ShowBack(x, y, w, h: Double)
+    var c := cairo_create(self.surface)
+    cairo_set_source_surface(c, self.back, 0, 0)
+    cairo_rectangle(c, x, y, w, h)
+    cairo_fill(c)
+    cairo_destroy(c)
+    cairo_surface_flush(self.surface)
+
+  @override
+  func Paint(x, y, w, h: Double)
+    ref _display
+    if self.id = 0 then return
+    self.MakeBack()
+    var s := new TCairo(self.back)
+    s.Clip(x, y, w, h)
+    self.owner.NativePaint(s, x, y, w, h)
+    s.Release()
+    if self.id = 0 then return // closed while it was painted
+    self.ShowBack(x, y, w, h)
+    XFlush(_display)
+
+  @override
+  func Show()
+    ref _display
+    XMapWindow(_display, self.id)
+    XFlush(_display)
+
+  @override
+  func SetTitle(s: String)
+    ref _display, _netName, _utf8
+    XStoreName(_display, self.id, Pointer(s))
+    XChangeProperty(_display, self.id, _netName, _utf8, 8, 0, Pointer(s), Int32(s.Len()))
+    XFlush(_display)
+
+  @override
+  func Close()
+    ref _display, _windows
+    if self.id = 0 then return
+    for(var i := _windows.High(); i >= 0; i -= 1) do
+      if Pointer(_windows[i]) = Pointer(self) then _windows.Delete(i)
+    if self.ic != nil then XDestroyIC(self.ic)
+    if self.back != nil then cairo_surface_destroy(self.back)
+    cairo_surface_destroy(self.surface)
+    XDestroyWindow(_display, self.id)
+    XFlush(_display)
+    self.ic := nil
+    self.id := 0
+    self.owner := nil
+
+  func ButtonEvent(p: PXInput)
+    var press := p^.kind = ButtonPress
+    if (p^.code >= 4) and (p^.code <= 7) then
+      if not press then return
+      var e := InputEvent(EEvent.Wheel, p)
+      switch p^.code of
+        case 4: e.Delta  := 1
+        case 5: e.Delta  := -1
+        case 6: e.DeltaX := -1
+        case 7: e.DeltaX := 1
+      self.owner.NativeInput(e)
+      return
+    var e := InputEvent(if(press) EEvent.MouseDown else EEvent.MouseUp, p)
+    switch p^.code of
+      case 1: e.Button := EButton.Left
+      case 2: e.Button := EButton.Middle
+      case 3: e.Button := EButton.Right
+      case 8: e.Button := EButton.Back
+      case 9: e.Button := EButton.Forward
+    if press then
+      if ((self.lastButton = Int(p^.code)) and (p^.time - self.lastDown < 400) and
+          (Abs(p^.x - self.lastX) < 5) and (Abs(p^.y - self.lastY) < 5)) then
+        self.clicks += 1
+      else
+        self.clicks := 1
+      self.lastButton := Int(p^.code)
+      self.lastDown   := p^.time
+      self.lastX      := p^.x
+      self.lastY      := p^.y
+    e.Clicks := self.clicks
+    self.owner.NativeInput(e)
+
+  func KeyEvent(p: PXInput)
+    ref _display
+    var press := p^.kind = KeyPress
+    var e := InputEvent(if(press) EEvent.KeyDown else EEvent.KeyUp, p)
+    e.Key := KeyName(XkbKeycodeToKeysym(_display, UInt8(p^.code), 0, 0))
+    e.Repeated := press and (self.down = Int(p^.code))
+    self.down := if(press) Int(p^.code) else 0
+    if p^.code != 0 then self.owner.NativeInput(e) // (0: only text, from an input method)
+    if (not press) or (self.id = 0) or e.Handled then return
+
+    var buffer: String
+    buffer.SetLen(256)
+    var sym: Int
+    var status, n: Int32
+    if self.ic != nil then
+      n := Xutf8LookupString(self.ic, p, Pointer(buffer), 256, addr(sym), addr(status))
+    else
+      n := XLookupString(p, Pointer(buffer), 256, addr(sym), nil)
+    if (n <= 0) or (n > 256) then return
+    if Ord(buffer[0]) < 32 then return // Enter, Ctrl+C: keys, not text
+    if Ord(buffer[0]) = 127 then return
+    var t := InputEvent(EEvent.Text, p)
+    t.Text := buffer[0..n]
+    self.owner.NativeInput(t)
+
+var _windows: array of TXWindow
+
+func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double): TNativeWindow
+  ref _display, _windows, _scale, _im, _deleteWindow
+  var x := new TXWindow()
+  x.owner  := owner
+  x.Scale  := _scale
+  x.Width  := Max(1, Round(w * _scale))
+  x.Height := Max(1, Round(h * _scale))
+  x.id := XCreateSimpleWindow(_display, XDefaultRootWindow(_display), 0, 0, UInt32(x.Width), UInt32(x.Height), 0, 0, 0)
+  XSetWindowBackgroundPixmap(_display, x.id, 0) // nothing: it flickers otherwise
+  XSelectInput(_display, x.id, EVENTS)
+  XSetWMProtocols(_display, x.id, addr(_deleteWindow), 1)
+  x.surface := cairo_xlib_surface_create(_display, x.id, XDefaultVisual(_display, XDefaultScreen(_display)), Int32(x.Width), Int32(x.Height))
+  if _im != nil then
+    x.ic := XCreateIC(_im, Pointer('inputStyle'), $0408, Pointer('clientWindow'), x.id, nil)
+  _windows.Append(x)
+  x.SetTitle(title)
+  return x
+
+// -- input --------------------------------------------------------------------
+
+func KeyName(sym: Int): String
+  if (sym > 32) and (sym < 127) then return Lowercase('' + Chr(sym))
+  var name := CString(XKeysymToString(sym))
+  switch name of
+    case 'space':            return 'Space'
+    case 'Return':           return 'Enter'
+    case 'KP_Enter':         return 'Enter'
+    case 'BackSpace':        return 'Backspace'
+    case 'Prior':            return 'PageUp'
+    case 'Next':             return 'PageDown'
+    case 'ISO_Left_Tab':     return 'Tab'
+    case 'Shift_L', 'Shift_R':     return 'Shift'
+    case 'Control_L', 'Control_R': return 'Ctrl'
+    case 'Alt_L', 'Alt_R':         return 'Alt'
+    case 'Super_L', 'Super_R':     return 'Meta'
+  return name
+
+func InputEvent(kind: EEvent; p: PXInput): TInputEvent
+  Result := new TInputEvent()
+  Result.Kind  := kind
+  Result.Pos   := [Double(p^.x), Double(p^.y)]
+  Result.Shift := (p^.state and 1)  != 0
+  Result.Ctrl  := (p^.state and 4)  != 0
+  Result.Alt   := (p^.state and 8)  != 0
+  Result.Meta  := (p^.state and 64) != 0
+
+func Handle(event: Pointer)
+  ref _windows, _deleteWindow
+  var x: TXWindow
+  var p := PXEvent(event)
+  for var w in _windows do
+    if w.id = p^.window then x := w
+  if x = nil then return
+  switch p^.kind of
+    case KeyPress, KeyRelease: x.KeyEvent(PXInput(event))
+    case ButtonPress, ButtonRelease: x.ButtonEvent(PXInput(event))
+    case MotionNotify: x.owner.NativeInput(InputEvent(EEvent.MouseMove, PXInput(event)))
+    case LeaveNotify: x.owner.NativeInput(InputEvent(EEvent.MouseLeave, PXInput(event)))
+    case FocusIn, FocusOut:
+      if x.ic != nil then
+        if p^.kind = FocusIn then XSetICFocus(x.ic)
+        else                      XUnsetICFocus(x.ic)
+      x.down := 0
+      var e := new TInputEvent()
+      e.Kind := if(p^.kind = FocusIn) EEvent.Focus else EEvent.Blur
+      x.owner.NativeInput(e)
+    case Expose:
+      var a := PXExpose(event)^
+      if (x.back != nil) and (x.backW = x.Width) and (x.backH = x.Height) then
+        x.ShowBack(a.x, a.y, a.w, a.h)
+    case ConfigureNotify:
+      var c := PXConfigure(event)^
+      if (c.w != x.Width) or (c.h != x.Height) then
+        x.Width  := c.w
+        x.Height := c.h
+        x.owner.NativeResize()
+    case ClientMessage:
+      if PXMessage(event)^.first = _deleteWindow then x.owner.NativeClose()
+
+// -- the loop -----------------------------------------------------------------
+
+func NativeOpen()
+  ref _display, _im, _wake, _deleteWindow, _utf8, _netName, _scale
+  if _wake < 0 then _wake := eventfd(0, $80800) // not blocking, closed by exec
+  _display := XOpenDisplay(nil)
+  if _display = nil then raise new Exception('There is no display to open a window on')
+  _deleteWindow := Atom('WM_DELETE_WINDOW')
+  _utf8         := Atom('UTF8_STRING')
+  _netName      := Atom('_NET_WM_NAME')
+  _scale        := DisplayScale()
+  XkbSetDetectableAutoRepeat(_display, 1, nil)
+  if CString(c_setlocale(0, nil)) = 'C' then c_setlocale(0, Pointer(''))
+  XSetLocaleModifiers(Pointer(''))
+  _im := XOpenIM(_display, nil, nil, nil)
+  if _im = nil then // the input method that XMODIFIERS names is not there
+    XSetLocaleModifiers(Pointer('@im=none'))
+    _im := XOpenIM(_display, nil, nil, nil)
+
+func NativeClose()
+  ref _display, _im, _windows
+  if _display = nil then return
+  while _windows.Len() > 0 do _windows[0].Close()
+  if _im != nil then XCloseIM(_im)
+  _im := nil
+  XCloseDisplay(_display)
+  _display := nil
+
+func NativeEvents()
+  ref _display
+  var event: array of Int
+  event.SetLen(32)
+  while (_display != nil) and (XPending(_display) > 0) do
+    XNextEvent(_display, addr(event[0]))
+    if XFilterEvent(addr(event[0]), 0) = 0 then Handle(addr(event[0]))
+
+func NativeWait(milliseconds: Int)
+  ref _display, _wake
+  var fds: array[0..1] of TPollFd
+  fds[0].fd     := XConnectionNumber(_display)
+  fds[0].events := 1
+  fds[1].fd     := _wake
+  fds[1].events := 1
+  if XPending(_display) = 0 then
+    c_poll(addr(fds[0]), 2, Int32(milliseconds))
+  var n: Int64
+  c_read(_wake, addr(n), 8)
+
+func NativeWake()
+  ref _wake
+  var one: Int64 := 1
+  if _wake >= 0 then c_write(_wake, addr(one), 8)
