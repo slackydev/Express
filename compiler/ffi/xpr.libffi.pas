@@ -587,7 +587,7 @@ begin
   if Copy(Result, 1, 4) = 'ffi_' then Delete(Result, 1, 4);
   case Result of
     'cdecl', 'stdcall', 'sysv', 'thiscall', 'fastcall', 'pascal', 'register',
-    'ms_cdecl', 'mscdecl', 'win64', 'unix64', 'vfp', 'default': ;
+    'winapi', 'ms_cdecl', 'mscdecl', 'win64', 'unix64', 'vfp', 'default': ;
   else
     Result := '';
   end;
@@ -607,6 +607,8 @@ begin
   if (Lower = 'cdecl')                           then Exit(FFI_CDECL);
   if (Lower = 'sysv')                            then Exit(FFI_SYSV);
   if Lower = 'stdcall'                           then Exit(FFI_STDCALL);
+  // the system's own: that of the Windows API there, and C's elsewhere
+  if Lower = 'winapi'                            then Exit({$IFDEF WINDOWS}FFI_STDCALL{$ELSE}FFI_CDECL{$ENDIF});
   if Lower = 'thiscall'                          then Exit(FFI_THISCALL);
   if Lower = 'fastcall'                          then Exit(FFI_FASTCALL);
   if Lower = 'pascal'                            then Exit(FFI_PASCAL);
