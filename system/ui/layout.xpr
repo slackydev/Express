@@ -85,6 +85,10 @@ type
     constructor Create(kids: array of TWidget)
       inherited('column', kids)
 
+    // A height in the style is stronger: editors and lists grow by themselves
+    func Grows(k: TWidget): Bool
+      return (k.GrowBy > 0) and (k.Look.Height < 0)
+
     func WidthOf(k: TWidget; room: Double): Double
       if (self.Look.Align in [EAlign.None, EAlign.Stretch]) and k.Fill and (k.Look.Width < 0) and (room < ENDLESS) then
         return Max(k.Look.MinWidth, Min(k.Look.MaxWidth, room))
@@ -107,12 +111,12 @@ type
       var shares := 0.0
       for var k in self.Kids do
         if k.Visible then
-          if k.GrowBy > 0 then shares += k.GrowBy
+          if self.Grows(k) then shares += k.GrowBy
           else                 left -= k.Wants(self.WidthOf(k, r.w)).y
       for var k in self.Kids do
         if not k.Visible then continue
         var w := self.WidthOf(k, r.w)
-        var h := if(k.GrowBy > 0) Max(k.Look.MinHeight, left * k.GrowBy / shares) else k.Wants(w).y
+        var h := if(self.Grows(k)) Max(k.Look.MinHeight, left * k.GrowBy / shares) else k.Wants(w).y
         var x := r.x
         switch self.Look.Align of
           case EAlign.Center: x += Floor((r.w - w) / 2)

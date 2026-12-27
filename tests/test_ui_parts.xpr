@@ -16,6 +16,18 @@ func pt_check(ok: Bool; what: String)
 const NL: String := Chr(10) + ''
 var pt_dir := ''
 
+// -- layout ------------------------------------------------------------------------
+
+func pt_heights()
+  var win := Window('Heights', 300, 400)
+  var a := Editor('one')
+  var b := Editor('two')
+  win.Content(Column([a, b.Css('height: 60')]).Css('gap: 10'))
+  win.Render(1)
+  pt_check((b.Height = 60) and (a.Height = 290), 'a height in the style is stronger than growing')
+  var add := Button('Add').Icon('plus').IconOnly()
+  pt_check(add.TipAt(1, 1) = 'Add', 'a button with only an icon has its caption as the tip')
+
 // -- text --------------------------------------------------------------------------
 
 func pt_text()
@@ -440,6 +452,7 @@ func pt_spoken()
 
 pt_dir := 'pt_folder'
 MakeFolder(pt_dir)
+pt_heights()
 pt_text()
 pt_editor()
 pt_menus()
