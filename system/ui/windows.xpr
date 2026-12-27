@@ -11,6 +11,9 @@ import 'system/ui/base.xpr' as *
 // See linux.xpr: every layer has these
 func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double): TNativeWindow
 func NewPixels(w, h: Int): TPixels
+// an image file, and the other way: kind is 'png' or 'jpeg'
+func NativeDecode(bytes: String): TPixels
+func NativeEncode(p: TPixels; kind: String): String
 func NativeTextSize(s: String; font: TFont; scale: Double): TTextSize
 func NativeOpen()
 func NativeClose()
@@ -48,6 +51,7 @@ type
   TProcQU  = func(Pointer, Int64, UInt32); stdcall
   TDrawGeometry = func(Pointer, Pointer, Pointer, Single, Pointer); stdcall
   TCreateBitmap = func(Pointer, Int64, Pointer, UInt32, Pointer, Pointer): Int32; stdcall
+  TCreateBitmapBrush = func(Pointer, Pointer, Pointer, Pointer, Pointer): Int32; stdcall
   TDrawBitmap   = func(Pointer, Pointer, Pointer, Single, UInt32, Pointer); stdcall
   TDrawLayout   = func(Pointer, Int64, Pointer, Pointer, UInt32); stdcall
   TCreateFormat = func(Pointer, Pointer, Pointer, UInt32, UInt32, UInt32, Single, Pointer, Pointer): Int32; stdcall
@@ -63,6 +67,7 @@ func Release(o: Pointer)
 
 // ID2D1RenderTarget
 const RT_CREATE_BITMAP   := 4
+const RT_CREATE_BITMAP_BRUSH := 7
 const RT_CREATE_BRUSH    := 8
 const RT_CREATE_LAYER    := 13
 const RT_FILL_RECT       := 17
@@ -156,6 +161,107 @@ func TextLayout(s: String; format: Pointer): Pointer
   Check(create(_dwrite, if(u.Len() = 0) Pointer(addr(_noText)) else Pointer(u), UInt32(u.Len()), format, 1e6, 1e6, addr(Result)), 'CreateTextLayout')
 
 var _noText: Int32
+
+// -- image files, by WIC ---------------------------------------------------------
+
+@native('ole32.dll::CoInitializeEx')
+func CoInitializeEx(p: Pointer; how: UInt32): Int32; stdcall
+@native('ole32.dll::CoCreateInstance')
+func CoCreateInstance(cls, outer: Pointer; where_: UInt32; iid, o: Pointer): Int32; stdcall
+@native('ole32.dll::CreateStreamOnHGlobal')
+func CreateStreamOnHGlobal(h: Pointer; frees: Int32; stream: Pointer): Int32; stdcall
+@native('ole32.dll::GetHGlobalFromStream')
+func GetHGlobalFromStream(stream, h: Pointer): Int32; stdcall
+@native('kernel32.dll::GlobalLock')
+func LockGlobal(p: Pointer): Pointer; stdcall
+@native('kernel32.dll::GlobalUnlock')
+func UnlockGlobal(p: Pointer): Int32; stdcall
+@native('ole32.dll::CLSIDFromString')
+func CLSIDFromString(s, id: Pointer): Int32; stdcall
+
+type
+  TGuid16 = array[0..3] of UInt32
+  TStreamFrom  = func(Pointer, Pointer, UInt32): Int32; stdcall
+  TDecoderFrom = func(Pointer, Pointer, Pointer, UInt32, Pointer): Int32; stdcall
+  TFrameAt     = func(Pointer, UInt32, Pointer): Int32; stdcall
+  TConverterTo = func(Pointer, Pointer, Pointer, UInt32, Pointer, Double, UInt32): Int32; stdcall
+  TCopyPixels  = func(Pointer, Pointer, UInt32, UInt32, Pointer): Int32; stdcall
+  TBitmapFrom  = func(Pointer, UInt32, UInt32, Pointer, UInt32, UInt32, Pointer, Pointer): Int32; stdcall
+  TFrameSize   = func(Pointer, UInt32, UInt32): Int32; stdcall
+  TSeek        = func(Pointer, Int64, UInt32, Pointer): Int32; stdcall
+  TDone        = func(Pointer): Int32; stdcall
+  TOption      = func(Pointer, Pointer, UInt32): Int32; stdcall
+
+func GuidOf(s: String): TGuid16
+  var w := UnicodeString('{' + s + '}' + Chr(0))
+  Check(CLSIDFromString(Pointer(addr(w[0])), addr(Result)), 'CLSIDFromString')
+
+const WIC_PBGRA := '6fddc324-4e03-4bfe-b185-3d77768dc910'
+
+func ImageFactory(): Pointer
+  CoInitializeEx(nil, 0)
+  var cls := GuidOf('cacaf262-9370-4615-a13b-9f5539da4c0a')
+  var iid := GuidOf('ec5ec8a9-c395-4314-9c77-54d7a935ff70')
+  Check(CoCreateInstance(addr(cls), nil, 1, addr(iid), addr(Result)), 'The image library of Windows')
+
+func NativeDecode(bytes: String): TPixels
+  var factory := ImageFactory()
+  var stream, decoder, frame, convert: Pointer
+  Check(TFuncP(Method(factory, 14))(factory, addr(stream)), 'CreateStream')
+  Check(TStreamFrom(Method(stream, 16))(stream, Pointer(bytes), UInt32(bytes.Len())), 'A stream of the image')
+  if TDecoderFrom(Method(factory, 4))(factory, stream, nil, 0, addr(decoder)) < 0 then
+    Release(stream)
+    Release(factory)
+    raise new Exception('This is not an image, or not one of a kind that is known here')
+  Check(TFrameAt(Method(decoder, 13))(decoder, 0, addr(frame)), 'GetFrame')
+  Check(TFuncP(Method(factory, 10))(factory, addr(convert)), 'CreateFormatConverter')
+  var format := GuidOf(WIC_PBGRA)
+  Check(TConverterTo(Method(convert, 8))(convert, frame, addr(format), 0, nil, 0, 0), 'Initialize of a converter')
+  var w, h: UInt32
+  Check(TFuncPP(Method(convert, 3))(convert, addr(w), addr(h)), 'GetSize')
+  Result := NewPixels(Int(w), Int(h))
+  Result.Flush()
+  Check(TCopyPixels(Method(convert, 7))(convert, nil, w * 4, w * h * 4, Result.Data), 'CopyPixels')
+  Result.Flush()
+  Release(convert)
+  Release(frame)
+  Release(decoder)
+  Release(stream)
+  Release(factory)
+
+func NativeEncode(p: TPixels; kind: String): String
+  p.Flush()
+  var factory := ImageFactory()
+  var stream, bitmap, encoder, frame, options: Pointer
+  Check(CreateStreamOnHGlobal(nil, 1, addr(stream)), 'CreateStreamOnHGlobal')
+  var kinds := GuidOf(if(kind = 'jpeg') '19e4a5aa-5662-4fc5-a0c0-1758028e1057' else '1b7cfaf4-713f-473c-bbcd-6137425faeaf')
+  Check(TFuncPPP(Method(factory, 8))(factory, addr(kinds), nil, addr(encoder)), 'CreateEncoder')
+  Check(TOption(Method(encoder, 3))(encoder, stream, 2), 'Initialize of an encoder')
+  Check(TFuncPP(Method(encoder, 10))(encoder, addr(frame), addr(options)), 'CreateNewFrame')
+  Check(TFuncP(Method(frame, 3))(frame, options), 'Initialize of a frame')
+  Check(TFrameSize(Method(frame, 4))(frame, UInt32(p.Width), UInt32(p.Height)), 'SetSize')
+  var format := GuidOf(if(kind = 'jpeg') '6fddc324-4e03-4bfe-b185-3d77768dc90c' else '6fddc324-4e03-4bfe-b185-3d77768dc90f')
+  Check(TFuncP(Method(frame, 6))(frame, addr(format)), 'SetPixelFormat')
+  var from := GuidOf(WIC_PBGRA)
+  Check(TBitmapFrom(Method(factory, 20))(factory, UInt32(p.Width), UInt32(p.Height), addr(from), UInt32(p.Width * 4),
+                                         UInt32(p.Width * p.Height * 4), p.Data, addr(bitmap)), 'CreateBitmapFromMemory')
+  Check(TFuncPP(Method(frame, 11))(frame, bitmap, nil), 'WriteSource')
+  Check(TDone(Method(frame, 12))(frame), 'Commit of a frame')
+  Check(TDone(Method(encoder, 11))(encoder), 'Commit of an image')
+  // the memory is larger than what is in it: where the stream is now is its end
+  var h: Pointer
+  Check(GetHGlobalFromStream(stream, addr(h)), 'GetHGlobalFromStream')
+  var size: Int64
+  Check(TSeek(Method(stream, 5))(stream, 0, 2, addr(size)), 'Seek')
+  Result.SetLen(Int(size))
+  Memmove(LockGlobal(h), Pointer(addr(Result[0])), Int(size))
+  UnlockGlobal(h)
+  Release(options)
+  Release(frame)
+  Release(encoder)
+  Release(bitmap)
+  Release(stream)
+  Release(factory)
 
 func NativeTextSize(s: String; font: TFont; scale: Double): TTextSize
   var format := TextFormat(font, scale)
@@ -294,8 +400,27 @@ type TDirect2D = class(TSurface)
     stroke(self.rt, g, self.Source(color), width, nil)
     Release(g)
 
+  // the image as a brush
+  func FillBitmap(bitmap: Pointer; sx, sy, x, y: Double; smooth: Bool; ref steps: array of Double)
+    var how: array[0..2] of UInt32 // the edges go on outside of it
+    how[2] := if(smooth) 1 else 0
+    var look: array[0..6] of Single
+    look[0] := 1
+    look[1] := sx
+    look[4] := sy
+    look[5] := x
+    look[6] := y
+    var brush: Pointer
+    var make := TCreateBitmapBrush(Method(self.rt, RT_CREATE_BITMAP_BRUSH))
+    Check(make(self.rt, bitmap, addr(how), addr(look), addr(brush)), 'CreateBitmapBrush')
+    var g := self.Outline(steps)
+    var fill := TProcPPP(Method(self.rt, RT_FILL_GEOMETRY))
+    fill(self.rt, g, brush, nil)
+    Release(g)
+    Release(brush)
+
   @override
-  func Draw(data: Pointer; iw, ih: Int; x, y, w, h: Double; smooth: Bool)
+  func Draw(data: Pointer; iw, ih, row: Int; x, y, w, h: Double; smooth: Bool; ref steps: array of Double)
     self.StartDraw()
     var p: TBitmapProps
     p.format := 87 // blue, green, red, alpha
@@ -304,7 +429,11 @@ type TDirect2D = class(TSurface)
     p.dpiY   := 96
     var bitmap: Pointer
     var make := TCreateBitmap(Method(self.rt, RT_CREATE_BITMAP))
-    Check(make(self.rt, Int64(iw) or (Int64(ih) shl 32), data, UInt32(iw * 4), addr(p), addr(bitmap)), 'CreateBitmap')
+    Check(make(self.rt, Int64(iw) or (Int64(ih) shl 32), data, UInt32(row), addr(p), addr(bitmap)), 'CreateBitmap')
+    if steps.Len() > 0 then
+      self.FillBitmap(bitmap, w / iw, h / ih, x, y, smooth, steps)
+      Release(bitmap)
+      return
     var r := RectF(x, y, w, h)
     var draw := TDrawBitmap(Method(self.rt, RT_DRAW_BITMAP))
     draw(self.rt, bitmap, addr(r), 1, if(smooth) UInt32(1) else UInt32(0), nil)

@@ -216,9 +216,54 @@ type
       var pixels := img.Sync()
       if w < 0 then w := pixels.Width
       if h < 0 then h := pixels.Height
+      self.DrawPart(img, 0, 0, pixels.Width, pixels.Height, x, y, w, h, 0, smooth)
+
+    // The same with round corners. All of a round picture has a radius of half its size
+    func DrawRound(img: TDrawable; x, y, w, h, radius: Double)
+      var pixels := img.Sync()
+      self.DrawPart(img, 0, 0, pixels.Width, pixels.Height, x, y, w, h, radius)
+
+    // Only the part of the image at sx, sy, in its pixels, which is sw by sh large
+    func DrawPart(img: TDrawable; sx, sy, sw, sh, x, y, w, h: Double; radius: Double = 0; smooth: Bool = True)
+      var pixels := img.Sync()
       var l := self.PX(x)
       var t := self.PY(y)
-      self.FSurface.Draw(pixels.Data, pixels.Width, pixels.Height, l, t, self.PX(x + w) - l, self.PY(y + h) - t, smooth)
+      var r := self.PX(x + w)
+      var b := self.PY(y + h)
+      if (r <= l) or (b <= t) or (sw <= 0) or (sh <= 0) then return
+      var fx := (r - l) / sw       // pixels here for one of the image
+      var fy := (b - t) / sh
+      // much smaller than it is: one that is half as large already is quick and good
+      var k := 0
+      while smooth and (Max(fx, fy) * 2 <= 1) do
+        var half := img.Halved(k + 1)
+        if half = nil then break
+        k += 1
+        fx := fx * 2
+        fy := fy * 2
+        sx := sx / 2
+        sy := sy / 2
+        sw := sw / 2
+        sh := sh / 2
+        pixels := half
+      self.FSteps.SetLen(0)
+      if radius > 0 then self.RoundSteps(l, t, r, b, radius * self.FNow.scale)
+      // only what is seen, and a little around it
+      var left   := Max(0, Min(pixels.Width,  Floor(sx + Max(0.0, self.FNow.left   - l) / fx) - 2))
+      var top    := Max(0, Min(pixels.Height, Floor(sy + Max(0.0, self.FNow.top    - t) / fy) - 2))
+      var right  := Max(0, Min(pixels.Width,  Ceil(sx + sw - Max(0.0, r - self.FNow.right)  / fx) + 2))
+      var bottom := Max(0, Min(pixels.Height, Ceil(sy + sh - Max(0.0, b - self.FNow.bottom) / fy) + 2))
+      if (right <= left) or (bottom <= top) then return
+      var part := (sx > 0) or (sy > 0) or (sx + sw < pixels.Width) or (sy + sh < pixels.Height)
+      if part and (radius <= 0) then
+        self.FSurface.Clip(Max(l, self.FNow.left), Max(t, self.FNow.top),
+                           Max(0.0, Min(r, self.FNow.right) - Max(l, self.FNow.left)),
+                           Max(0.0, Min(b, self.FNow.bottom) - Max(t, self.FNow.top)))
+      var row := pixels.Width * 4
+      self.FSurface.Draw(pixels.Data + (top * row + left * 4), right - left, bottom - top, row,
+                         l + (left - sx) * fx, t + (top - sy) * fy, (right - left) * fx, (bottom - top) * fy,
+                         smooth, self.FSteps)
+      if part and (radius <= 0) then self.SetClip()
 
     // x, y is the top left of the first line. Chr(10) starts a new one
     func Text(x, y: Double; s: String; color: TColor; font: TFont = nil)
@@ -245,11 +290,53 @@ type
   TImage = class(TDrawable)
     private var FPixels: TPixels
     private var FCanvas: TCanvas
+    private var FHalves: array of TPixels  // each half as large as the one before
+    private var FGiven, FTells: Bool       // somebody can draw on it, and says so
 
     // empty: nothing in it can be seen
     constructor Create(w, h: Int)
       if (w < 1) or (h < 1) then raise new Exception('An image of ' + w.ToStr() + ' x ' + h.ToStr() + ' has no pixels')
       self.FPixels := NewPixels(w, h)
+
+    // (inside) from what a layer has made
+    constructor Create(pixels: TPixels)
+      self.FPixels := pixels
+
+    // Say this after drawing on an image that is shown much smaller than it is, or
+    // that is zoomed: only this part of its smaller copies is made again
+    func Touched(x, y, w, h: Double)
+      self.FTells := True
+      var l := Floor(x)
+      var t := Floor(y)
+      var r := Ceil(x + w)
+      var b := Ceil(y + h)
+      var from := self.Sync()
+      for var half in self.FHalves do
+        l := Max(0, l) div 2
+        t := Max(0, t) div 2
+        r := Min(half.Width,  r div 2 + 1)
+        b := Min(half.Height, b div 2 + 1)
+        if (r <= l) or (b <= t) then return
+        Halve(from, half, l, t, r, b)
+        half.Flush()
+        from := half
+
+    func Touched()
+      self.Touched(0, 0, self.Width, self.Height)
+
+    // (without Touched the smaller copies of an image that can change are not safe)
+    @override
+    func Halved(k: Int): TPixels
+      if self.FGiven and not self.FTells then return nil
+      while self.FHalves.Len() < k do
+        var from := if(self.FHalves.Len() = 0) self.Sync() else self.FHalves[self.FHalves.High()]
+        if (from.Width < 8) or (from.Height < 8) then return nil
+        var half := NewPixels((from.Width + 1) div 2, (from.Height + 1) div 2)
+        half.Flush()
+        Halve(from, half, 0, 0, half.Width, half.Height)
+        half.Flush()
+        self.FHalves.Append(half)
+      return self.FHalves[k - 1]
 
     @override
     func Sync(): TPixels
@@ -263,6 +350,7 @@ type
       return self.FPixels.Height
 
     property Canvas(): TCanvas
+      self.FGiven := True
       if self.FCanvas = nil then
         self.FCanvas := new TCanvas(self.FPixels.Surface, 1, 0, 0, self.Width, self.Height)
       return self.FCanvas
@@ -270,12 +358,14 @@ type
     // The first pixel. 32 bits each, row by row from the top: blue, green, red and
     // alpha, the colours multiplied by the alpha. For loops over many of them
     property Data(): Pointer
+      self.FGiven := True
       return self.Sync().Data
 
     // one pixel, as an ordinary colour. NO_COLOR outside of the image
     property Pixels(x, y: Int): TColor
       if (x < 0) or (y < 0) or (x >= self.Width) or (y >= self.Height) then return NO_COLOR
-      var p: ^UInt32 := self.Data
+      var p: ^UInt32 := self.FPixels.Data
+      self.FPixels.Flush()
       p := p + (y * self.Width + x) * 4
       var v := p^
       var a := v shr 24
@@ -296,6 +386,9 @@ type
         v := v or ((((color shr i) and $FF) * a + 127) div 255 shl i)
       p^ := v
 
+// (inside) this part of to_ from the pixels that are twice as many each way
+func Halve(from, to_: TPixels; left, top, right, bottom: Int)
+
 // the font for text that names none
 func DefaultFont(): TFont
 func DefaultFont(font: TFont)
@@ -307,6 +400,28 @@ func MeasureText(s: String; font: TFont = nil; scale: Double = 1): TTextSize
 
 implementation
 {$hints off}
+{$jit max}
+
+func Halve(from, to_: TPixels; left, top, right, bottom: Int)
+  var w := from.Width
+  var h := from.Height
+  for(var y := top; y < bottom; y += 1) do
+    var a: ^UInt32 := from.Data + (y * 2 * w + left * 2) * 4
+    var down := if(y * 2 + 1 < h) w * 4 else 0
+    var q: ^UInt32 := to_.Data + (y * to_.Width + left) * 4
+    for(var x := left; x < right; x += 1) do
+      var next := if(x * 2 + 1 < w) 4 else 0
+      var p1 := Int64(a^)
+      var p2 := Int64((a + next)^)
+      var p3 := Int64((a + down)^)
+      var p4 := Int64((a + (down + next))^)
+      // two of the four parts at a time
+      var even := (p1 and $FF00FF) + (p2 and $FF00FF) + (p3 and $FF00FF) + (p4 and $FF00FF) + $20002
+      var odd  := ((p1 shr 8) and $FF00FF) + ((p2 shr 8) and $FF00FF) + ((p3 shr 8) and $FF00FF) + ((p4 shr 8) and $FF00FF) + $20002
+      q^ := UInt32(((even shr 2) and $FF00FF) or (((odd shr 2) and $FF00FF) shl 8))
+      a := a + 8
+      q := q + 4
+
 var _font: TFont
 
 func DefaultFont(): TFont

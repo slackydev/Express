@@ -51,6 +51,7 @@ type
     var Focusable: Bool         // gets the keyboard by Tab and by a click
     var TakesText: Bool         // shows that it has the keyboard after a click too
     // for a screen reader, a test, or a program that drives another one
+    var BackArt: TBackArt      // see BackImage
     var Tag: String            // yours: the toolkit does not look at it
     var Role, Title, State: String
 
@@ -691,7 +692,11 @@ type
                    (look.EdgeColor[2] = look.EdgeColor[3]))
       var edge := if(even and (look.Edge[0] > 0)) look.EdgeColor[0] else NO_COLOR
       if (Opacity(look.Back) > 0) or (Opacity(edge) > 0) then
-        c.RoundRect(0, 0, w, h, look.Radius, look.Back, edge, look.Edge[0])
+        c.RoundRect(0, 0, w, h, look.Radius, look.Back, if(look.Art = nil) edge else NO_COLOR, look.Edge[0])
+      if look.Art != nil then
+        PaintArt(self, c, look.Art, w, h, look.Radius)
+        if Opacity(edge) > 0 then c.RoundRect(0, 0, w, h, look.Radius, NO_COLOR, edge, look.Edge[0])
+      if self.BackArt != nil then PaintArt(self, c, self.BackArt, w, h, look.Radius)
       if not even then
         if look.Edge[0] > 0 then c.Rect(0, 0, w, look.Edge[0], look.EdgeColor[0])
         if look.Edge[1] > 0 then c.Rect(w - look.Edge[1], 0, look.Edge[1], h, look.EdgeColor[1])
@@ -1522,6 +1527,11 @@ type
   TMenuOpener = lambda(TWidget, array of TCommand, Double, Double)
   TOutsider   = lambda(TStage, TPopup): Bool
 
+// Paints the art of a background. (Images are the business of image.xpr)
+func PaintArt(w: TWidget; c: TCanvas; art: TBackArt; width, height, radius: Double)
+type TArtPainter = lambda(TWidget, TCanvas, TBackArt, Double, Double, Double)
+var PaintArtImage: TArtPainter
+
 // (inside) popup.xpr has these
 var OpenMenuAt: TMenuOpener
 var OpenOutside: TOutsider
@@ -1572,6 +1582,31 @@ implementation
 {$jit max}
 
 var _commands: array of TCommand
+
+// A gradient is a small image that is drawn large
+func PaintArt(w: TWidget; c: TCanvas; art: TBackArt; width, height, radius: Double)
+  ref PaintArtImage
+  if art.Path != '' then
+    if PaintArtImage != nil then PaintArtImage(w, c, art, width, height, radius)
+    return
+  if art.Image = nil then
+    var steps := 128
+    var straight := art.Angle % 90 = 0
+    var across := straight and (art.Angle % 180 != 0)
+    var iw := if(straight and not across) 1 else steps
+    var ih := if(straight and across) 1 else steps
+    art.Image := new TImage(iw, ih)
+    var dx := Sin(art.Angle * PI / 180)
+    var dy := -Cos(art.Angle * PI / 180)
+    var reach := Abs(dx) + Abs(dy)
+    for(var y := 0; y < ih; y += 1) do
+      for(var x := 0; x < iw; x += 1) do
+        var px := if(iw = 1) 0.0 else Double(x) / (iw - 1) * 2 - 1
+        var py := if(ih = 1) 0.0 else Double(y) / (ih - 1) * 2 - 1
+        var p := ((px * dx + py * dy) / reach + 1) / 2 * art.Colors.High()
+        var i := Max(0, Min(art.Colors.High() - 1, Floor(p)))
+        art.Image.Pixels[x, y] := Mix(art.Colors[i], art.Colors[i + 1], p - i)
+  c.DrawPart(art.Image, 0, 0, art.Image.Width, art.Image.Height, 0, 0, width, height, radius)
 
 func ProgramCommands(): array of TCommand
   ref _commands

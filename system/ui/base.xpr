@@ -125,9 +125,10 @@ type
     @virtual
     func Stroke(ref steps: array of Double; color: TColor; width: Double)
       pass
-    // pixels of 32 bits, blue first, multiplied by their alpha
+    // pixels of 32 bits, blue first, multiplied by their alpha. A row is so many
+    // bytes long. With steps only what is inside of that outline is drawn
     @virtual
-    func Draw(data: Pointer; iw, ih: Int; x, y, w, h: Double; smooth: Bool)
+    func Draw(data: Pointer; iw, ih, row: Int; x, y, w, h: Double; smooth: Bool; ref steps: array of Double)
       pass
     // x, y is the top left of the line
     @virtual
@@ -157,6 +158,10 @@ type
     // the drawing so far is in the pixels after this
     @virtual
     func Sync(): TPixels
+      return nil
+    // the same at half the size k times, or nil if there is none
+    @virtual
+    func Halved(k: Int): TPixels
       return nil
 
   // How a window is made

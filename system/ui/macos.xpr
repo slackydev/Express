@@ -15,6 +15,9 @@ import 'system/ui/base.xpr' as *
 // See linux.xpr: every layer has these
 func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double): TNativeWindow
 func NewPixels(w, h: Int): TPixels
+// an image file, and the other way: kind is 'png' or 'jpeg'
+func NativeDecode(bytes: String): TPixels
+func NativeEncode(p: TPixels; kind: String): String
 func NativeTextSize(s: String; font: TFont; scale: Double): TTextSize
 func NativeOpen()
 func NativeClose()
@@ -166,6 +169,8 @@ func CGContextAddCurveToPoint(c: Pointer; x1, y1, x2, y2, x, y: Double); cdecl
 func CGContextClosePath(c: Pointer); cdecl
 @native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextFillPath')
 func CGContextFillPath(c: Pointer); cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextClip')
+func CGContextClip(c: Pointer); cdecl
 @native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextStrokePath')
 func CGContextStrokePath(c: Pointer); cdecl
 @native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGContextSetAlpha')
@@ -356,12 +361,15 @@ type TQuartz = class(TSurface)
     CGContextStrokePath(self.c)
 
   @override
-  func Draw(data: Pointer; iw, ih: Int; x, y, w, h: Double; smooth: Bool)
+  func Draw(data: Pointer; iw, ih, row: Int; x, y, w, h: Double; smooth: Bool; ref steps: array of Double)
     ref _space
-    var bytes := CFDataCreate(nil, data, iw * ih * 4)
+    var bytes := CFDataCreate(nil, data, (ih - 1) * row + iw * 4)
     var from  := CGDataProviderCreateWithCFData(bytes)
-    var image := CGImageCreate(iw, ih, 8, 32, iw * 4, _space, BGRA, from, nil, if(smooth) UInt8(1) else UInt8(0), 0)
+    var image := CGImageCreate(iw, ih, 8, 32, row, _space, BGRA, from, nil, if(smooth) UInt8(1) else UInt8(0), 0)
     CGContextSaveGState(self.c)
+    if steps.Len() > 0 then
+      self.Outline(steps)
+      CGContextClip(self.c)
     CGContextSetInterpolationQuality(self.c, if(smooth) 3 else 1)
     // the first row of an image is the top one where y goes up
     CGContextTranslateCTM(self.c, x, y + h)
@@ -436,6 +444,73 @@ type TQuartzPixels = class(TPixels)
 
 func NewPixels(w, h: Int): TPixels
   return new TQuartzPixels(w, h)
+
+// -- image files, by ImageIO ------------------------------------------------------
+
+@native('/System/Library/Frameworks/ImageIO.framework/ImageIO::CGImageSourceCreateWithData')
+func CGImageSourceCreateWithData(data, options: Pointer): Pointer; cdecl
+@native('/System/Library/Frameworks/ImageIO.framework/ImageIO::CGImageSourceCreateImageAtIndex')
+func CGImageSourceCreateImageAtIndex(source: Pointer; i: Int; options: Pointer): Pointer; cdecl
+@native('/System/Library/Frameworks/ImageIO.framework/ImageIO::CGImageDestinationCreateWithData')
+func CGImageDestinationCreateWithData(data, kind: Pointer; n: Int; options: Pointer): Pointer; cdecl
+@native('/System/Library/Frameworks/ImageIO.framework/ImageIO::CGImageDestinationAddImage')
+func CGImageDestinationAddImage(d, image, options: Pointer); cdecl
+@native('/System/Library/Frameworks/ImageIO.framework/ImageIO::CGImageDestinationFinalize')
+func CGImageDestinationFinalize(d: Pointer): UInt8; cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGImageGetWidth')
+func CGImageGetWidth(image: Pointer): Int; cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGImageGetHeight')
+func CGImageGetHeight(image: Pointer): Int; cdecl
+@native('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics::CGBitmapContextCreateImage')
+func CGBitmapContextCreateImage(c: Pointer): Pointer; cdecl
+@native('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation::CFDataCreateMutable')
+func CFDataCreateMutable(allocator: Pointer; n: Int): Pointer; cdecl
+@native('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation::CFDataGetLength')
+func CFDataGetLength(data: Pointer): Int; cdecl
+@native('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation::CFDataGetBytePtr')
+func CFDataGetBytePtr(data: Pointer): Pointer; cdecl
+
+func NativeDecode(bytes: String): TPixels
+  var data   := CFDataCreate(nil, Pointer(bytes), bytes.Len())
+  var source := CGImageSourceCreateWithData(data, nil)
+  var image: Pointer
+  if source != nil then
+    image := CGImageSourceCreateImageAtIndex(source, 0, nil)
+    CFRelease(source)
+  CFRelease(data)
+  if image = nil then raise new Exception('This is not an image, or not one of a kind that is known here')
+  var w := CGImageGetWidth(image)
+  var h := CGImageGetHeight(image)
+  Result := NewPixels(w, h)
+  var c := TQuartzPixels(Result).context
+  // y goes down in it, and up in an image
+  CGContextSaveGState(c)
+  CGContextTranslateCTM(c, 0, h)
+  CGContextScaleCTM(c, 1, -1)
+  var r: TRect := [0.0, 0.0, Double(w), Double(h)]
+  CGContextDrawImage(c, r, image)
+  CGContextRestoreGState(c)
+  CFRelease(image)
+  Result.Flush()
+
+func NativeEncode(p: TPixels; kind: String): String
+  p.Flush()
+  var pool  := PoolPush()
+  var image := CGBitmapContextCreateImage(TQuartzPixels(p).context)
+  var data  := CFDataCreateMutable(nil, 0)
+  var to_   := CGImageDestinationCreateWithData(data, NSText('public.' + kind), 1, nil)
+  var ok    := False
+  if to_ != nil then
+    CGImageDestinationAddImage(to_, image, nil)
+    ok := CGImageDestinationFinalize(to_) != 0
+    CFRelease(to_)
+  CFRelease(image)
+  if ok then
+    Result.SetLen(CFDataGetLength(data))
+    Memmove(CFDataGetBytePtr(data), Pointer(addr(Result[0])), Result.Len())
+  CFRelease(data)
+  PoolPop(pool)
+  if not ok then raise new Exception('The image could not be written as ' + kind)
 
 // -- windows --------------------------------------------------------------------
 

@@ -41,7 +41,15 @@ type
   EStyleError = class(Exception)
 
   // One property of a rule, with its value worked out
+  // What is painted on the colour of a background: gradient(180, a, b) or image('x.jpg') cover
+  TBackArt = class
+    var Angle: Double              // where the last colour is. 0 is up, 90 is right
+    var Colors: array of TColor
+    var Path, Fit: String
+    var Image: TImage
+
   TStyleValue = class
+    var Art: TBackArt
     var Prop: EProp
     var Nums: array of Double
     var Paint: TColor
@@ -56,6 +64,7 @@ type
     var PadTop, PadRight, PadBottom, PadLeft, Gap: Double
     var Align: EAlign
     var Back, Color, ShadowColor: TColor
+    var Art: TBackArt                    // on the background, or nil
     var Edge: array[0..3] of Double      // the width of the border: top, right, bottom, left
     var EdgeColor: array[0..3] of TColor
     var Outline: Double                  // a line around it that takes no room
@@ -107,6 +116,7 @@ type
       self.Gap       := o.Gap
       self.Align     := o.Align
       self.Back      := o.Back
+      self.Art       := o.Art
       self.Edge      := o.Edge
       self.EdgeColor := o.EdgeColor
       self.Radius    := o.Radius
@@ -165,7 +175,9 @@ type
           self.PadLeft   := n[3]
         case EProp.Gap:        self.Gap    := n[0]
         case EProp.Align:      self.Align  := EAlign(UInt8(Trunc(n[0])))
-        case EProp.Back:       self.Back   := v.Paint
+        case EProp.Back:
+          self.Back := v.Paint
+          self.Art  := v.Art
         case EProp.Color:      self.Color  := v.Paint
         case EProp.Radius:     self.Radius := n[0]
         case EProp.Border:
@@ -599,8 +611,13 @@ func Parts(s: String; comma: Bool): array of String
 func Expand(theme: TTheme; s, source: String; names: Bool; depth: Int = 0): String
   if depth > 20 then StyleFail(source, 'a variable that needs itself')
   var i := 0
+  var quote := False
   while i < s.Len() do
-    if names and ((s[i] in ['#']) or IsWordChar(s[i])) then
+    if s[i] in ["'"] then quote := not quote
+    if quote then
+      Result += s[i]
+      i += 1
+    elif names and ((s[i] in ['#']) or IsWordChar(s[i])) then
       var start := i
       i += 1
       while (i < s.Len()) and IsWordChar(s[i]) do i += 1
@@ -715,7 +732,28 @@ func ReadValue(theme: TTheme; raw: TRawValue): TStyleValue
       var i := IndexIn(['', 'start', 'center', 'end', 'stretch'], p[0])
       if i < 1 then StyleFail(source, 'align is start, center, end or stretch')
       v.Nums.Append(Double(i))
-    case EProp.Back, EProp.Color:
+    case EProp.Back:
+      most := 9
+      for var s in p do
+        if s[s.High()] in [')'] then
+          if (s.Len() > 9) and (s[0..9] = 'gradient(') then
+            v.Art := new TBackArt()
+            var parts := Parts(s[9..s.High()], True)
+            v.Art.Angle := 180
+            for var one in parts do
+              if IsColorWord(one) then v.Art.Colors.Append(ReadPlainColor(one, source))
+              else                     v.Art.Angle := ReadNumber(one, source)
+            if v.Art.Colors.Len() < 2 then StyleFail(source, 'a gradient wants an angle, and two colours or more')
+            continue
+          if (s.Len() > 6) and (s[0..6] = 'image(') then
+            v.Art := new TBackArt()
+            v.Art.Path := Trimmed(s[6..s.High()])
+            if (v.Art.Path.Len() > 1) and (v.Art.Path[0] in ["'"]) then v.Art.Path := v.Art.Path[1..v.Art.Path.High()]
+            v.Art.Fit := 'cover'
+            continue
+        if (v.Art != nil) and (IndexIn(['cover', 'contain', 'tile', 'none', 'stretch'], s) >= 0) then v.Art.Fit := s
+        else v.Paint := ReadPlainColor(s, source)
+    case EProp.Color:
       v.Paint := ReadPlainColor(p[0], source)
     case EProp.Border, EProp.BorderTop, EProp.BorderRight, EProp.BorderBottom, EProp.BorderLeft, EProp.Outline:
       most := 2

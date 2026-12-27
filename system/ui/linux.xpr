@@ -10,6 +10,9 @@ import 'system/ui/base.xpr' as *
 
 func NewNativeWindow(owner: TWindowOwner; title: String; w, h: Double; style: TWindowStyle): TNativeWindow
 func NewPixels(w, h: Int): TPixels
+// an image file, and the other way: kind is 'png' or 'jpeg'
+func NativeDecode(bytes: String): TPixels
+func NativeEncode(p: TPixels; kind: String): String
 // the size of one line, in logical units
 func NativeTextSize(s: String; font: TFont; scale: Double): TTextSize
 
@@ -453,16 +456,18 @@ type TCairo = class(TSurface)
     cairo_stroke(self.c)
 
   @override
-  func Draw(data: Pointer; iw, ih: Int; x, y, w, h: Double; smooth: Bool)
-    var img := cairo_image_surface_create_for_data(data, 0, Int32(iw), Int32(ih), Int32(iw * 4))
+  func Draw(data: Pointer; iw, ih, row: Int; x, y, w, h: Double; smooth: Bool; ref steps: array of Double)
+    var img := cairo_image_surface_create_for_data(data, 0, Int32(iw), Int32(ih), Int32(row))
     cairo_save(self.c)
+    if steps.Len() > 0 then self.Outline(steps)
     cairo_translate(self.c, x, y)
     cairo_scale(self.c, w / iw, h / ih)
     cairo_set_source_surface(self.c, img, 0, 0)
-    cairo_pattern_set_filter(cairo_get_source(self.c), if(smooth) 1 else 3)
+    cairo_pattern_set_filter(cairo_get_source(self.c), if(not smooth) 3 else if(w < iw / 2) 1 else 4)
     cairo_pattern_set_extend(cairo_get_source(self.c), 3) // no soft edge
-    cairo_new_path(self.c)
-    cairo_rectangle(self.c, 0, 0, iw, ih)
+    if steps.Len() = 0 then
+      cairo_new_path(self.c)
+      cairo_rectangle(self.c, 0, 0, iw, ih)
     cairo_fill(self.c)
     cairo_restore(self.c)
     cairo_surface_destroy(img)
@@ -514,6 +519,99 @@ type TCairoPixels = class(TPixels)
 
 func NewPixels(w, h: Int): TPixels
   return new TCairoPixels(w, h)
+
+// -- image files --------------------------------------------------------------
+// By gdk-pixbuf, which every desktop has. It is loaded when the first image is
+
+type
+  TPixP    = func(Pointer): Pointer; cdecl
+  TPixI    = func(Pointer): Int32; cdecl
+  TPixNew  = func(): Pointer; cdecl
+  TPixPut  = func(Pointer, Pointer, Int, Pointer): Int32; cdecl
+  TPixEnd  = func(Pointer, Pointer): Int32; cdecl
+  TPixFrom = func(Pointer, Int32, Int32, Int32, Int32, Int32, Int32, Pointer, Pointer): Pointer; cdecl
+  TPixSave = func(Pointer, Pointer, Pointer, Pointer, Pointer, Pointer, Pointer): Int32; cdecl
+
+func PixProc(name: String): Pointer
+  Result := OptionalProc('libgdk_pixbuf-2.0.so.0', name)
+  if Result = nil then raise new Exception('Image files need libgdk_pixbuf-2.0.so.0 (package libgdk-pixbuf-2.0-0)')
+
+func NativeDecode(bytes: String): TPixels
+  var create := TPixNew(PixProc('gdk_pixbuf_loader_new'))
+  var put    := TPixPut(PixProc('gdk_pixbuf_loader_write'))
+  var close  := TPixEnd(PixProc('gdk_pixbuf_loader_close'))
+  var loader := create()
+  var ok := put(loader, Pointer(bytes), bytes.Len(), nil)
+  ok := close(loader, nil) and ok
+  var pix: Pointer
+  if ok != 0 then
+    pix := TPixP(PixProc('gdk_pixbuf_loader_get_pixbuf'))(loader)
+    // a photo that was taken on its side
+    if pix != nil then pix := TPixP(PixProc('gdk_pixbuf_apply_embedded_orientation'))(pix)
+  g_object_unref(loader)
+  if pix = nil then raise new Exception('This is not an image, or not one of a kind that is known here')
+  var w := Int(TPixI(PixProc('gdk_pixbuf_get_width'))(pix))
+  var h := Int(TPixI(PixProc('gdk_pixbuf_get_height'))(pix))
+  var n := Int(TPixI(PixProc('gdk_pixbuf_get_n_channels'))(pix))
+  var row  := Int(TPixI(PixProc('gdk_pixbuf_get_rowstride'))(pix))
+  var from := TPixP(PixProc('gdk_pixbuf_get_pixels'))(pix)
+  Result := NewPixels(w, h)
+  Result.Flush()
+  for(var y := 0; y < h; y += 1) do
+    var p: ^UInt8  := from + y * row
+    var q: ^UInt32 := Result.Data + y * w * 4
+    if n = 3 then
+      for(var x := 0; x < w; x += 1) do
+        q^ := $FF000000 or (UInt32(p^) shl 16) or (UInt32((p + 1)^) shl 8) or UInt32((p + 2)^)
+        p := p + 3
+        q := q + 4
+    else
+      for(var x := 0; x < w; x += 1) do
+        var a := UInt32((p + 3)^)
+        q^ := ((a shl 24) or ((UInt32(p^) * a + 127) div 255 shl 16) or
+               ((UInt32((p + 1)^) * a + 127) div 255 shl 8) or ((UInt32((p + 2)^) * a + 127) div 255))
+        p := p + 4
+        q := q + 4
+  Result.Flush()
+  g_object_unref(pix)
+
+func NativeEncode(p: TPixels; kind: String): String
+  p.Flush()
+  var n := if(kind = 'jpeg') 3 else 4
+  var row := (p.Width * n + 3) div 4 * 4
+  var plain: array of UInt8
+  plain.SetLen(row * p.Height)
+  for(var y := 0; y < p.Height; y += 1) do
+    var q: ^UInt32 := p.Data + y * p.Width * 4
+    var at_ := y * row
+    for(var x := 0; x < p.Width; x += 1) do
+      var v := q^
+      var a := v shr 24
+      var r := (v shr 16) and 255
+      var g := (v shr 8) and 255
+      var b := v and 255
+      if (a > 0) and (a < 255) and (n = 4) then
+        r := Min(UInt32(255), (r * 255 + a div 2) div a)
+        g := Min(UInt32(255), (g * 255 + a div 2) div a)
+        b := Min(UInt32(255), (b * 255 + a div 2) div a)
+      plain[at_]     := r
+      plain[at_ + 1] := g
+      plain[at_ + 2] := b
+      if n = 4 then plain[at_ + 3] := a
+      at_ += n
+      q := q + 4
+  var make := TPixFrom(PixProc('gdk_pixbuf_new_from_data'))
+  var pix  := make(Pointer(addr(plain[0])), 0, Int32(n = 4), 8, Int32(p.Width), Int32(p.Height), Int32(row), nil, nil)
+  var data: Pointer
+  var size: Int
+  var none: Pointer
+  var save := TPixSave(PixProc('gdk_pixbuf_save_to_bufferv'))
+  var ok := save(pix, addr(data), addr(size), Pointer(kind), addr(none), addr(none), nil)
+  g_object_unref(pix)
+  if ok = 0 then raise new Exception('The image could not be written as ' + kind)
+  Result.SetLen(size)
+  Memmove(data, Pointer(addr(Result[0])), size)
+  TPixP(PixProc('g_free'))(data)
 
 func NativeTextSize(s: String; font: TFont; scale: Double): TTextSize
   var target := cairo_image_surface_create(0, 1, 1)
