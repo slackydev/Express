@@ -113,8 +113,11 @@ func uw_frames()
   while MarkTime() - t < 1000 do
     for(var i := 0; i < 1000; i += 1) do sum += i * i
   var n := paints - first
-  print 'frames in a second, while the main body calculates:', n
-  uw_check((n > 30) and (n < 65), 'it redraws up to 60 times a second')
+  // (the screen of a virtual machine can have 64 Hz. A second can have a frame
+  // at either end of it)
+  var rate := Min(Max(win.Native.Rate(), 60.0), 240.0)
+  print 'frames in a second, while the main body calculates:', n, 'of', rate
+  uw_check((n > 30) and (n < rate + 3), 'it redraws as often as the screen')
 
   move := False
   Sleep(100)
