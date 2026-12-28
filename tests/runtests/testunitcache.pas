@@ -971,8 +971,8 @@ begin
   Clear(CacheDir);
 end;
 
-// A unit that is there twice, each with a class of its own: what a generic
-// makes of the one is not taken for the other's
+// What a generic makes of a class is one type for all that have the class, also
+// where one names its file in `uses` and another imports it
 procedure TestGenericTwice();
 const
   FIRST: array[0..2] of string = (
@@ -1028,12 +1028,12 @@ begin
     '  Result := new TLooks()',
     '  Result.Add(new TLook())',
     'func Take(l: TLooks): Int => l[0].n + 7']);
-  Run('a unit that is used and imported, its generic types apart', FIRST, '1046', 4, 4);
-  Run('and read from their files',              FIRST,  '1046', 0, 4);
-  Run('the other way around',                   LAST,   '1046', 3, 4); // (with other settings)
+  Run('a unit that is used and imported, and its generic types', FIRST, '1046', 3, 3);
+  Run('and read from their files',              FIRST,  '1046', 0, 3);
+  Run('the other way around',                   LAST,   '1046', 3, 3); // (with other settings)
   Clear(CacheDir);
-  Run('and all compiled that way',                  LAST,   '1046', 5, 4);
-  Run('one type for all who import its class',  SHARED, '77', 3, 4);
+  Run('and all compiled that way',                  LAST,   '1046', 5, 3);
+  Run('one type for all who import its class',  SHARED, '77', 2, 4);
   Run('and read',                               SHARED, '77', 0, 4);
   Clear(Folder);
   Clear(CacheDir);
@@ -1104,6 +1104,53 @@ begin
 end;
 
 // {$unitpath folder}: where the units that a file names are looked for
+// `uses` in Express is `import .. as *`, with the name of the unit in front as
+// well. The same file is then one unit, also for a Pascal unit that uses it.
+procedure TestUses();
+const
+  MAIN: array[0..5] of string = (
+    'uses Pic, view',
+    'import ''pic.xpr'' as P',
+    'import ''old.pas'' as O',
+    'var a := new TPic(4)',
+    'var Result := View(a) * 1000 + Wide(new pic::TPic(2)) * 100 + O::Old(new P::TPic(3)) * 10',
+    'Result += Started + P::Started + pic::Started');
+begin
+  Write('pic.xpr', [
+    'unit Pic',
+    'interface',
+    'type TPic = class',
+    '  var W: Int',
+    '  constructor Create(w: Int)',
+    '    self.W := w',
+    'var Started: Int',
+    'func Wide(p: TPic): Int',
+    'implementation',
+    'func Wide(p: TPic): Int => p.W',
+    'initialization',
+    'Started += 1']);
+  Write('view.xpr', ['uses pic', 'func View(p: TPic): Int => Wide(p) + 1']);
+  Write('old.pas', [
+    'unit old;', 'interface', 'uses pic;',
+    'function Old(p: TPic): Integer;',
+    'implementation',
+    'function Old(p: TPic): Integer; begin Result := p.W * Started + pic.Wide(p); end;',
+    'end.']);
+  Run('one unit, used and imported',      MAIN, '5263', 8, 8);
+  Run('and read from its file',           MAIN, '5263', 0, 8);
+  Run('it comes with what uses it',       ['uses view', 'var Result := View(new TPic(6))'], '7', 0, 2);
+  Run('the names of the program come first', [
+    'uses pic', 'func Wide(p: TPic): Int => 9',
+    'var Result := Wide(new TPic(1)) * 10 + pic::Wide(new TPic(1))'], '91', 0, 1);
+  Run('but not with a Pascal unit that does', [
+    'import ''old.pas'' as *', 'var Result := Started'],
+    Folder + 'program.xpr:2:15: error: Identifier `Started` is not defined: ' +
+    '`pic.xpr` declares it, but this file does not import that' + LineEnding +
+    '  2 | var Result := Started' + LineEnding + '    |               ^~~~~~~', 0, 7);
+  Clear(Folder);
+  Clear(CacheDir);
+end;
+
 procedure TestUnitPath();
 const
   MISSING = 'error: Cannot find the folder `nowhere`';
@@ -1278,6 +1325,7 @@ begin
     TestSameName();
     TestSamePath();
     TestNamed();
+    TestUses();
     TestUnitPath();
     TestImplicit();
     TestImplicitBeside();

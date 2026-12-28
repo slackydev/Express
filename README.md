@@ -179,6 +179,9 @@ or else from one of the host's. It counts for that file only, not for what the f
 A file is one unit, however many files import it and whatever each calls it. Its types are the
 same types under every name, its variables are shared, and what it runs at the start runs once.
 
+`uses Shapes, Colors` is short for `import Shapes as *` and `import Colors as *`, with the
+names `Shapes::Area` as well. It is the same unit that `import` gives.
+
 An imported file, a unit or not, sees what it imports itself (and what that
 imports), never the names of the file that imports it.
 
@@ -222,8 +225,8 @@ Script.Context.ImplicitUnit := 'mylib';
 ```
 
 The program itself does not get it: it has to say `uses mylib` (Express has `uses` too). That is
-the one in the host's folders, also where a file `mylib.xpr` lies beside the program. An
-`import 'mylib.pas'` there would be a second copy of the unit. The unit, all that it imports, and
+the one in the host's folders, also where a file `mylib.xpr` lies beside the program. Of a unit in
+Pascal an `import 'mylib.pas'` there would be a second copy. The unit, all that it imports, and
 Express's own units do not get it either.
 
 #### Compiled units

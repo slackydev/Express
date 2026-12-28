@@ -177,7 +177,9 @@ type
   // An import as it was asked for: enough to do it again
   TUnitImport = record
     Path, Alias: string;
-    UsesUnit: Boolean;          // Pascal `uses`
+    UsesUnit: Boolean;          // a `uses` of a unit that keeps a namespace of its own
+    ByUses: Boolean;            // a `uses` of any other: TCompilerContext.ImportUnit
+    ForItself: Boolean;         // who imports the importer does not get its names
     IsSystem: Boolean;          // what it declares is Express's own (TCompilerContext.SystemDecl)
     NS: string;                 // the namespace of the importer
     Settings: TCompilerSettings; // in force there: the unit starts with them
@@ -201,6 +203,7 @@ type
     Links: array of record
       Alias: string;
       UnitID: Int32;
+      ForItself: Boolean; // not for those that have the names of this unit
     end;
     Key: string;        // of the import that made it (TCompilerContext.UnitIDs)
     NS: string;         // what its names are declared with

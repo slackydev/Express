@@ -566,17 +566,17 @@ type
     procedure NoteUsedNS(const UnitAlias: string);
     function UnitInInterface(): Boolean;
     procedure DeferUnitRest(Rest: TUnitRestProc; Flags: TCompilerFlags; const Names: XStringList);
-    function ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean = False; ResolvedPath: string = ''): string;
+    function ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean = False; ResolvedPath: string = ''; ForItself: Boolean = False): string;
     function UnitKey(const Key, Path: string): string;
     procedure NoteUnitKey(UnitID: Int32; const Key: string);
-    procedure NoteUses(UnitID: Int32; const Alias: string; OwnNamespace: Boolean);
+    procedure NoteUses(UnitID: Int32; const Alias: string; Plain: Boolean; ForItself: Boolean = False);
     procedure StartProgram();
     function HostNative(const Name: string; DocPos: TDocPos): Pointer;
     function HostImport(const Name: string; DocPos: TDocPos; out ABI: Int32; out Consts: string): Pointer;
     function UnitInSight(UnitID: Int32): Boolean;
     function InFunction(Number: Int32): Boolean;
     function AskingUnit(): Int32;
-    procedure MarkReach(UnitID: Int32; var Reach: TUnitSet);
+    procedure MarkReach(UnitID: Int32; var Reach: TUnitSet; Itself: Boolean = False);
     procedure NoteNested(Index: Int32);
     function UnitInReach(UnitID: Int32): Boolean;
     function SplitAlias(const Key: string; out Bare: string; out Named: TUnitSet): Boolean;
@@ -610,6 +610,7 @@ type
     function ImplicitFor(const Path: string): string;
     function ImplicitName(): string;
     procedure DelayedImportUnit(const Key: string; DocPos: TDocPos);
+    function IsSharedSource(const Path: string): Boolean;
     function HasOwnNamespace(UsesUnit: Boolean; const Path: string): Boolean;
     function UnitNamespace(UsesUnit: Boolean; const Alias, Path: string): string;
     function UsedNamespaces(): TStringArray;
@@ -1485,8 +1486,9 @@ begin
   Units[Result].RestSection    := -1;
 end;
 
-// The unit being compiled imports this one
-procedure TCompilerContext.NoteUses(UnitID: Int32; const Alias: string; OwnNamespace: Boolean);
+// The unit being compiled imports this one. Plain: its names are there without
+// the alias too. ForItself: but not for who imports the unit being compiled
+procedure TCompilerContext.NoteUses(UnitID: Int32; const Alias: string; Plain: Boolean; ForItself: Boolean);
 
   procedure Link(const By: string);
   var i: Int32;
@@ -1494,10 +1496,16 @@ procedure TCompilerContext.NoteUses(UnitID: Int32; const Alias: string; OwnNames
     with Units[CurrentUnit] do
     begin
       for i := 0 to High(Links) do
-        if (Links[i].UnitID = UnitID) and (Links[i].Alias = By) then Exit;
+        if (Links[i].UnitID = UnitID) and (Links[i].Alias = By) then
+        begin
+          if not ForItself then Links[i].ForItself := False;
+          FReachOf := 0;
+          Exit;
+        end;
       SetLength(Links, Length(Links) + 1);
       Links[High(Links)].Alias  := By;
       Links[High(Links)].UnitID := UnitID;
+      Links[High(Links)].ForItself := ForItself;
     end;
     FReachOf := 0;
   end;
@@ -1506,7 +1514,7 @@ var i: Int32;
 begin
   Link(Alias);
   // (names with a namespace in front are not in the way of others)
-  if OwnNamespace then Link('');
+  if Plain then Link('');
   for i := 0 to High(Units[CurrentUnit].UsesUnits) do
     if Units[CurrentUnit].UsesUnits[i] = UnitID then Exit;
   Insert(UnitID, Units[CurrentUnit].UsesUnits, Length(Units[CurrentUnit].UsesUnits));
@@ -1695,15 +1703,15 @@ begin
     Result := Max(CurrentUnit, 1);
 end;
 
-// UnitID, and what it imports `as *`
-procedure TCompilerContext.MarkReach(UnitID: Int32; var Reach: TUnitSet);
+// UnitID, and what it imports `as *`. Itself: it is that unit that asks
+procedure TCompilerContext.MarkReach(UnitID: Int32; var Reach: TUnitSet; Itself: Boolean);
 var i: Int32;
 begin
   if Length(Reach) < Length(Units) then SetLength(Reach, Length(Units));
-  if Reach[UnitID] then Exit;
+  if Reach[UnitID] and not Itself then Exit;
   Reach[UnitID] := True;
   for i := 0 to High(Units[UnitID].Links) do
-    if Units[UnitID].Links[i].Alias = '' then
+    if (Units[UnitID].Links[i].Alias = '') and (Itself or not Units[UnitID].Links[i].ForItself) then
       MarkReach(Units[UnitID].Links[i].UnitID, Reach);
 end;
 
@@ -1717,8 +1725,8 @@ begin
   if (FReachOf <> AskingUnit()) or (FReachGeneric <> GenericUnit) then
   begin
     FReach := nil;
-    MarkReach(AskingUnit(), FReach);
-    if GenericUnit > 0 then MarkReach(GenericUnit, FReach);
+    MarkReach(AskingUnit(), FReach, True);
+    if GenericUnit > 0 then MarkReach(GenericUnit, FReach, True);
     FReachOf      := AskingUnit();
     FReachGeneric := GenericUnit;
   end;
@@ -1761,8 +1769,8 @@ begin
 
   From := nil;
   Seen := nil;
-  MarkReach(AskingUnit(), From);
-  if GenericUnit > 0 then MarkReach(GenericUnit, From);
+  MarkReach(AskingUnit(), From, True);
+  if GenericUnit > 0 then MarkReach(GenericUnit, From, True);
   while p > 0 do
   begin
     Alias := Copy(Bare, First, p - First);
@@ -2490,6 +2498,7 @@ begin
   Pos.Column   := 0;
   Import := XTree_ImportUnit.Create(Name, Alias, ctx, Pos);
   Import.UsesUnit := True;
+  Import.ForItself := True;
   if (Length(Body.List) = 1) and (Body.List[0] is XTree_Unit) then
   begin
     Unit_ := XTree_Unit(Body.List[0]);
@@ -2518,6 +2527,14 @@ begin
     Result := XprCase(ChangeFileExt(ExtractFileName(ImplicitUnit), ''));
 end;
 
+// A source file of Express: one unit for all that import it, or name it in
+// `uses`. Pascal source and FPC's units keep a namespace of their own.
+function TCompilerContext.IsSharedSource(const Path: string): Boolean;
+begin
+  Result := (XprCase(ExtractFileExt(Path)) = '.xpr') and not NeedsPascal(Path) and
+            not HasOwnNamespace(False, Path);
+end;
+
 // Are the names of that import declared with its alias in front? Of a source
 // file that is imported they are not: it is one unit under every alias. An
 // exported file has its names in it as they were declared, and a used unit is
@@ -2541,8 +2558,10 @@ begin
 end;
 
 // ResolvedPath: when it is known (what a unit from a file imports)
+// `uses X` of an Express source file is `import X as *` with X::Name as well. What
+// it sets with directives stays in it, as in Pascal.
 // Returns the unit's key, which DelayedImportUnit takes
-function TCompilerContext.ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean; ResolvedPath: string): string;
+function TCompilerContext.ImportUnit(UnitPath, UnitAlias: string; DocPos: TDocPos; UsesUnit: Boolean; ResolvedPath: string; ForItself: Boolean): string;
 var
   UnitAST: XTree_Node;
   LangExt, UnitCode, ImportingFileDir, SavedPrivate, SavedImplicit, CacheKey: string;
@@ -2550,7 +2569,7 @@ var
   UnitTokenizer: TTokenizer;
   i, UnitID: Int32;
   Known: SizeInt;
-  SavedRecord, SavedDeclare, InGroup: Boolean;
+  SavedRecord, SavedDeclare, InGroup, ByUses, Plain: Boolean;
 begin
   NoteSpelling(UnitAlias);
   UnitAlias := Xprcase(UnitAlias);
@@ -2573,6 +2592,13 @@ begin
     if (FCompilingStack.Data[i] = ResolvedPath) and not (UsesUnit and IsPastInterface(ResolvedPath)) then
       RaiseExceptionFmt('Circular import detected: `%s` is already being compiled.',[ResolvedPath], DocPos);
 
+  ByUses := UsesUnit and (UnitAlias <> '') and (ResolvedPath <> '') and IsSharedSource(ResolvedPath);
+  if ByUses then UsesUnit := False;
+  Plain := ByUses or HasOwnNamespace(UsesUnit, ResolvedPath);
+  // in Pascal a unit has the names of the units it uses for itself
+  ForItself := ByUses and (ForItself or ((FCompilingStack.High >= 0) and
+               (XprCase(ExtractFileExt(FCompilingStack.Data[FCompilingStack.High])) <> '.xpr')));
+
   // a used unit is one unit for the whole program, whoever uses it
   if UsesUnit then
   begin
@@ -2593,6 +2619,8 @@ begin
   Import.Path         := UnitPath;
   Import.Alias        := UnitAlias;
   Import.UsesUnit     := UsesUnit;
+  Import.ByUses       := ByUses;
+  Import.ForItself    := ForItself;
   Import.IsSystem     := SystemDecl;
   if HasOwnNamespace(UsesUnit, ResolvedPath) then
     Import.NS         := CurrentNamespace;
@@ -2614,7 +2642,7 @@ begin
   //    Add and DelayedImportUnit use the same key.
   if FUnitASTCache.Get(CacheKey, UnitAST) then
   begin
-    if UnitIDs.Get(CacheKey, Known) then NoteUses(Known, UnitAlias, HasOwnNamespace(UsesUnit, ResolvedPath));
+    if UnitIDs.Get(CacheKey, Known) then NoteUses(Known, UnitAlias, Plain, ForItself);
     Exit;
   end;
 
@@ -2623,12 +2651,12 @@ begin
     UnitID := OnLoadUnit(Self, Import, DocPos);
     if UnitID > 0 then
     begin
-      NoteUses(UnitID, UnitAlias, HasOwnNamespace(UsesUnit, ResolvedPath));
+      NoteUses(UnitID, UnitAlias, Plain, ForItself);
       if RecordUnits then
         Units[CurrentUnit].Imports[High(Units[CurrentUnit].Imports)].InitSection := ImportedInit;
       if (LoadingImports = 0) and (ImportedInit >= 0) and not InGroup then
         Emit(GetInstr(icSECTION, [Immediate(ImportedInit)]), DocPos, FSettings);
-      if not UsesUnit then FSettings := Units[UnitID].EndSettings;
+      if not (UsesUnit or ByUses) then FSettings := Units[UnitID].EndSettings;
       Exit;
     end;
     ImportedInit := -1;
@@ -2649,7 +2677,7 @@ begin
   Self.DeclarePrivate   := False;
   UnitID := NewUnit(ResolvedPath);
   Units[UnitID].NS := CurrentNamespace;
-  NoteUses(UnitID, UnitAlias, HasOwnNamespace(UsesUnit, ResolvedPath));
+  NoteUses(UnitID, UnitAlias, Plain, ForItself);
   NoteUnitKey(UnitID, Import.Key);
   for i := 0 to High(LinkedUnits) do
     if LinkedUnits[i].Key = Import.Key then Units[UnitID].Linked := True;
@@ -2706,7 +2734,7 @@ begin
   FCompilingStack.Pop();
   Units[UnitID].EndSettings := FSettings;
   // the directives of a used unit end with it, as in Pascal
-  if UsesUnit then FSettings := Import.Settings;
+  if UsesUnit or ByUses then FSettings := Import.Settings;
 end;
 
 // In TCompilerContext implementation
