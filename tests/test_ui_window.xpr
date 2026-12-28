@@ -291,7 +291,33 @@ func uw_run()
     d.Wait()
   uw_check(opened = 5, 'one after the other')
 
+// a button and a timer that close their window, and then go on
+func uw_own_close()
+  var said := ''
+  func Make(byTimer: Bool)
+    var win := Window('Closes', 200, 100)
+    var name := 'the ' + 'window'
+    var button := Button('Close').OnClick(lambda()
+      win.Close()
+      var other := 'xxx' + name.Len().ToStr()
+      said += name + other + ' ')
+    win.Content(button)
+    win.Start()
+    if byTimer then
+      win.After(20, lambda()
+        win.Close()
+        said += name + ' ')
+    else
+      win.Sync(lambda()
+        button.ClickIt())
+    win.Wait()
+    uw_check(not win.IsOpen, 'it is closed')
+  Make(False)
+  Make(True)
+  uw_check(said = 'the windowxxx10 the window ', 'what closes its window goes on: ' + said)
+
 uw_calls()
+uw_own_close()
 uw_frames()
 uw_timers()
 uw_run()

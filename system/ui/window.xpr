@@ -771,8 +771,10 @@ func OnUnhandled(f: TErrorProc)
 // Runs f. An exception ends f, not the loop
 func GuardUI(f: TUIJob)
   ref _unhandled
+  // it may close the window that it belongs to
+  var job := f
   try
-    f()
+    job()
   except on e: Exception do
     var tell := _unhandled
     if tell = nil then
