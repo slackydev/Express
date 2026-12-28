@@ -212,14 +212,14 @@ type
       c.Restore()
       var x := 11.0
       if self.IconName != '' then
-        DrawIcon(c, self.IconName, x, (HEAD - 16) / 2 + 1, 16, ink)
+        DrawIcon(c, self.IconName, x, (HEAD - 16) / 2 + 1, 16, ink, True)
         x += 22
       var bold := Font(look.Font.Family, look.Font.Size, 600)
       var room := w - x - (if(self.Problem != '') 30 else 10)
       var title := self.Heading
       if c.TextSize(title, bold).w > room then title := Elide(self, title, room * 0.92) // bold is wider
       c.Text(x, (HEAD - c.TextSize(title, bold).h) / 2 + 1, title, ink, bold)
-      if self.Problem != '' then DrawIcon(c, 'warning', w - 25, (HEAD - 16) / 2 + 1, 16, ink)
+      if self.Problem != '' then DrawIcon(c, 'warning', w - 25, (HEAD - 16) / 2 + 1, 16, ink, True)
       // the text
       var left := 11.0
       for var p in self.Inputs do
@@ -519,21 +519,57 @@ type
     func PortAt_(n: TFlowNode; p: TFlowPort): TPoint
       return [n.Box.x + p.At_.x, n.Box.y + p.At_.y]
 
-    // The way of a wire, in points of a curve: a b c d, and more if it goes back around
-    func Way(a, b: TPoint; around: Double): array of TPoint
+    // The way of a wire, in points of curves: the first, and then three for each piece.
+    // One that goes back runs along at this height, between the boxes
+    func Way(a, b: TPoint; along: Double): array of TPoint
       if b.x >= a.x + 20 then
         var pull := Max(24.0, Min(120.0, (b.x - a.x) / 2))
         return [a, [a.x + pull, a.y], [b.x - pull, b.y], b]
-      // back to what is before it: out at the right, below both, and in at the left
-      var low := Max(around, Max(a.y, b.y) + 40)
-      return [a, [a.x + 50, a.y], [a.x + 50, low], [(a.x + b.x) / 2, low], [b.x - 50, low], [b.x - 50, b.y], b]
+      var way: array of TPoint
+      func Go(x, y: Double)
+        // straight ahead
+        var from := way.Last()
+        var third: TPoint := [from.x + (x - from.x) / 3, from.y + (y - from.y) / 3]
+        var next: TPoint := [from.x + (x - from.x) / 3 * 2, from.y + (y - from.y) / 3 * 2]
+        var to_: TPoint := [x, y]
+        way.Append(third)
+        way.Append(next)
+        way.Append(to_)
+      func Turn(cx, cy, x, y: Double)
+        // around a corner
+        var from := way.Last()
+        var one: TPoint := [from.x + (cx - from.x) * 0.55, from.y + (cy - from.y) * 0.55]
+        var two: TPoint := [x + (cx - x) * 0.55, y + (cy - y) * 0.55]
+        var to_: TPoint := [x, y]
+        way.Append(one)
+        way.Append(two)
+        way.Append(to_)
+      var right := a.x + 24
+      var left  := b.x - 26
+      var r1 := Min(16.0, Abs(along - a.y) / 2) * (if(along < a.y) -1.0 else 1.0)
+      var r2 := Min(16.0, Abs(b.y - along) / 2) * (if(b.y < along) -1.0 else 1.0)
+      way := [a]
+      Go(right - 16, a.y)
+      Turn(right, a.y, right, a.y + r1)
+      Go(right, along - r1)
+      Turn(right, along, right - 16, along)
+      Go(left + 16, along)
+      Turn(left, along, left, along + r2)
+      Go(left, b.y - r2)
+      Turn(left, b.y, left + 16, b.y)
+      Go(b.x, b.y)
+      return way
 
     func WayOf(w: TFlowWire): array of TPoint
       var o := w.From.OutputOf(w.Output)
       var i := w.Into.InputOf(w.Input_)
       if (o = nil) or (i = nil) then return []
-      var low := Max(w.From.Box.y + w.From.Box.h, w.Into.Box.y + w.Into.Box.h) + 34
-      return self.Way(self.PortAt_(w.From, o), self.PortAt_(w.Into, i), low)
+      var f := w.From.Box
+      var t := w.Into.Box
+      var along := Max(f.y + f.h, t.y + t.h) + 22
+      if t.y > f.y + f.h + 24 then along := t.y - 14   // close to where it goes: others are on the way
+      elif f.y > t.y + t.h + 24 then along := t.y + t.h + 14
+      return self.Way(self.PortAt_(w.From, o), self.PortAt_(w.Into, i), along)
 
     func PaintWay(c: TCanvas; way: array of TPoint; color: TColor; width: Double)
       if way.Len() < 4 then return
@@ -606,7 +642,7 @@ type
           var at_ := self.PortAt_(n, p)
           c.Circle(at_.x, at_.y, 5.5, self.ColorOf(p), back, 2)
       if self.FDrag = EFlowDrag.Wire then
-        self.PaintWay(c, self.Way(self.PortAt_(self.FWireNode, self.FWirePort), self.FAt, -1e9), self.ColorOf(self.FWirePort), 2.5)
+        self.PaintWay(c, self.Way(self.PortAt_(self.FWireNode, self.FWirePort), self.FAt, Max(self.FAt.y, self.FWireNode.Box.y + self.FWireNode.Box.h) + 22), self.ColorOf(self.FWirePort), 2.5)
         var n := self.NodeAt(self.FAt.x, self.FAt.y)
         if (n != nil) and (n.Inputs.Len() > 0) then
           c.RoundRect(n.Box.x - 4, n.Box.y - 4, n.Box.w + 8, n.Box.h + 8, 11, NO_COLOR, self.Color('accent'), 2)
