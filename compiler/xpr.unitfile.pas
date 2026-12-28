@@ -76,7 +76,7 @@ uses
 
 const
   // Raise this when the format, or what the compiler puts in it, changes
-  UNIT_FILE_VERSION = 24;
+  UNIT_FILE_VERSION = 25;
   UNIT_FILE_MAGIC   = 'XPRUNIT';
   EXPORT_FILE_MAGIC = 'XPREXPORT';
   UNIT_FILE_EXT     = '.xpu';
@@ -1538,6 +1538,8 @@ begin
   W.PutStr(Import.Path);
   W.PutStr(Import.Alias);
   W.PutBool(Import.UsesUnit);
+  W.PutBool(Import.ByUses);
+  W.PutBool(Import.ForItself);
   W.PutBool(Import.IsSystem);
   W.PutStr(Import.NS);
   PutSettings(W, Import.Settings);
@@ -1552,6 +1554,8 @@ begin
   Result.Path         := R.GetStr();
   Result.Alias        := R.GetStr();
   Result.UsesUnit     := R.GetBool();
+  Result.ByUses       := R.GetBool();
+  Result.ForItself    := R.GetBool();
   Result.IsSystem     := R.GetBool();
   Result.NS           := R.GetStr();
   Result.Settings     := GetSettings(R);
@@ -2803,7 +2807,7 @@ begin
       ctx.ImplicitUnit := Import.Implicit;
       if Import.IsSystem then ctx.FNamespaceStack.Add(Import.NS);
       try
-        ctx.ImportUnit(Import.Path, Import.Alias, NoDocPos, Import.UsesUnit, Import.ResolvedPath);
+        ctx.ImportUnit(Import.Path, Import.Alias, NoDocPos, Import.UsesUnit or Import.ByUses, Import.ResolvedPath, Import.ForItself);
       finally
         if Import.IsSystem then ctx.FNamespaceStack.Pop();
         ctx.SystemDecl := SavedDecl;
@@ -3289,7 +3293,7 @@ begin
   for i := 0 to High(Data.Imports) do
   begin
     Dep := @Data.Imports[i];
-    if ctx.FindUnitFile(Dep^.Import.Path, Folder, Dep^.Import.UsesUnit, Import.ResolvedPath) <> Dep^.Import.ResolvedPath then Exit;
+    if ctx.FindUnitFile(Dep^.Import.Path, Folder, Dep^.Import.UsesUnit or Dep^.Import.ByUses, Import.ResolvedPath) <> Dep^.Import.ResolvedPath then Exit;
     if Data.IsMember(Dep^.Import) then Continue;
     ctx.FCompilingStack.Add(Import.ResolvedPath);
     try

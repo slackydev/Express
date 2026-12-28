@@ -149,6 +149,7 @@ type
     // Pascal `uses`: one unit for the program, in the namespace `UnitAlias::`,
     // which the importer's lookups also fall back to
     UsesUnit: Boolean;
+    ForItself: Boolean; // see TUnitImport
     UnitKey: string; // once compiled: see TCompilerContext.ImportUnit
     IsSystem: Boolean; // see TUnitImport
     ResolvedPath: string; // where it is known already which file it is
@@ -2798,7 +2799,7 @@ begin
   SavedDecl := ctx.SystemDecl;
   if Self.IsSystem then ctx.SystemDecl := True;
   try
-    Self.UnitKey := ctx.ImportUnit(Self.UnitPath, Self.UnitAlias, FDocPos, Self.UsesUnit, Self.ResolvedPath);
+    Self.UnitKey := ctx.ImportUnit(Self.UnitPath, Self.UnitAlias, FDocPos, Self.UsesUnit, Self.ResolvedPath, Self.ForItself);
   finally
     ctx.SystemDecl := SavedDecl;
   end;
@@ -17200,6 +17201,7 @@ function XTree_ImportUnit.Copy(): XTree_Node;
 begin
   Result := XTree_ImportUnit.Create(Self.UnitPath, Self.UnitAlias, FContext, FDocPos);
   XTree_ImportUnit(Result).UsesUnit := Self.UsesUnit;
+  XTree_ImportUnit(Result).ForItself := Self.ForItself;
   XTree_ImportUnit(Result).ResolvedPath := Self.ResolvedPath;
   Result.FSettings   := Self.FSettings;
 end;
