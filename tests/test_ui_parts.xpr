@@ -764,6 +764,29 @@ func pt_flowchart()
   var x := work.Box.x
   Drag(work.Box.x + 60, work.Box.y + 10, work.Box.x + 100, work.Box.y + 50)
   pt_check((work.Box.x = x + 40) and (f.Selected.Len() = 1) and (edits = 3), 'a box moves by its heading')
+  // the end of a wire goes to another box, and so does its begin
+  var other := f.Node('Other').Out('')
+  other.MoveTo(work.Box.x, work.Box.y + 160)
+  win.Render(1)
+  var yes := ask.OutputOf('yes').At_
+  Drag(work.Box.x - 14, work.Box.y + work.Inputs[0].At_.y, other.Box.x + 60, other.Box.y + 10)
+  pt_check((f.Next(ask, 'yes') != nil) and (f.Next(ask, 'yes').Heading = 'Other') and (edits = 4), 'the end of a wire is pulled to another box')
+  Drag(ask.Box.x + yes.x + 14, ask.Box.y + yes.y, work.Box.x + 60, work.Box.y + 10)
+  pt_check((f.Next(ask, 'yes') = nil) and (f.Next(work, '') != nil) and (f.Next(work, '').Heading = 'Other') and (edits = 5), 'and its begin')
+  f.Cut(work, '')
+  // two that are selected
+  f.Select([work, ask])
+  var menu := f.WireCommands()
+  pt_check((menu.Len() = 3) and (menu[0].Title = 'Connect Ask → Work, when yes') and (menu[2].Title = 'Connect Work → Ask'), 'the menu connects two boxes')
+  menu[0].Run()
+  pt_check((f.Next(ask, 'yes') != nil) and (f.Next(ask, 'yes').Heading = 'Work') and (edits = 6), 'connected from the menu')
+  menu := f.WireCommands()
+  menu.Last().Run()
+  pt_check((f.Next(ask, 'yes') = nil) and (edits = 7), 'and taken off there')
+  f.Wire(ask, 'yes', work)
+  f.RemoveNode(other)
+  f.Select([])
+  edits := 3
   var clicked := 0
   button.OnClick(lambda()
     clicked += 1)

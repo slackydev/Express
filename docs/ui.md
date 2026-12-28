@@ -422,14 +422,15 @@ chart.OnEdit(lambda()
 ```
 
 Boxes with wires between them, on a `World`: for automation, dialogues, state machines, build steps. The chart does not know
-what the boxes mean. The user moves boxes, draws a wire from an output to a box, takes one off at its end, selects with a
-frame, and deletes with Del.
+what the boxes mean. The user moves boxes, draws a wire from an output to a box, pulls either end of a wire to another box or
+off, selects with a frame, and deletes with Del. The right button has a menu that connects the boxes that are selected.
 
 - `node.Put(control)` puts any control in a box, `node.Thumb` is a small picture, `node.Problem` a warning sign.
 - `node.Key` is yours, for the id of what the box stands for. `chart.Nodes()` and `chart.Wires` are what there is now, and
   `chart.Next(node, 'yes')` is where an output leads to.
 - `OnLooseWire` tells where a wire was dropped with nothing there: the place to offer a new box.
 - A program that walks the chart sets `node.State_` to `'running'`, `'done'` or `'failed'` and calls `chart.Follow(node)`.
+- `chart.WireCommands()` are the lines of that menu, for a program that has its own with `MenuFrom`.
 - `Tidy()` puts all of it in order, and `ReadOnly` makes it one for looking at.
 
 ![examples/flowchart.xpr](pictures/flowchart.png)

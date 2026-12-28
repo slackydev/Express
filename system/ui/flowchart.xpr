@@ -10,8 +10,9 @@
     f.Wire(ask, 'yes', work).Wire(ask, 'no', stop).Wire(work, '', stop)
     f.Tidy()
 
-  The user drags boxes, draws wires from output to input, takes a wire off at its
-  end, selects with a frame, and deletes with Del. OnEdit tells that something is
+  The user drags boxes, draws wires from output to input, pulls either end of a wire
+  to another box, selects with a frame, and deletes with Del. Two boxes that are
+  selected are connected from the menu of the right button. OnEdit tells that something is
   different now, for Undo and Save. Wheel, middle button and Space move around, as in
   every World. A box can have any controls in it: node.Put(Slider(0, 10, 5)).
 
@@ -244,7 +245,7 @@ type
     var From, Into: TFlowNode
     var Output, Input_: String     // the names of the ports
 
-  EFlowDrag = enum(Nothing, Boxes, Wire, Frame)
+  EFlowDrag = enum(Nothing, Boxes, Wire, Frame, Source)
 
   TNodeProc = lambda(TFlowNode)
   // A wire was let go where there is nothing: a program can offer what could be there
@@ -257,6 +258,11 @@ type
     var ReadOnly: Bool               // for looking at: it can be moved and selected in only
     private var FPicked: array of TFlowNode
     private var FPickedWire: TFlowWire
+    private var FOver: TFlowWire         // the mouse is near this one
+    private var FOverNode: TFlowNode     // or at a port of this box
+    private var FOverPort: TFlowPort
+    private var FHeldWire: TFlowWire     // it comes off when the mouse moves
+    private var FInput: String           // where the wire goes whose begin is dragged
     private var FDrag: EFlowDrag
     private var FAt, FStart: TPoint  // the mouse, in the world
     private var FFrom: array of TPoint
@@ -314,10 +320,94 @@ type
       return if(w != nil) w.Into else nil
 
     func CutQuietly(a: TFlowNode; output: String)
+      self.FOver := nil
       var left: array of TFlowWire
       for var w in self.Wires do
         if (Pointer(w.From) != Pointer(a)) or (w.Output != output) then left.Append(w)
       self.Wires := left
+
+    // As the user does it: an output that leads nowhere yet is taken first
+    func Connect(a, b: TFlowNode; output: String = '?')
+      if (a.Outputs.Len() = 0) or (b.Inputs.Len() = 0) then return
+      if output = '?' then
+        output := a.Outputs[0].Name
+        for(var i := a.Outputs.High(); i >= 0; i -= 1) do
+          if self.WireAt(a, a.Outputs[i].Name) = nil then output := a.Outputs[i].Name
+      self.Wire(a, output, b, b.Inputs[0].Name)
+      self.Edited()
+
+    // What can be done with the wires of what is selected: for the menu of the right
+    // button, which has this unless the program gives it another one with MenuFrom
+    func WireCommands(): array of TCommand
+      if self.ReadOnly then return Result
+      func NameOf(n: TFlowNode): String
+        return if(n.Heading.Len() > 26) n.Heading[0..24] + '..' else n.Heading
+      func To_(a, b: TFlowNode; o: TFlowPort; says: String): TCommand
+        return Command(says, '', lambda()
+          self.Connect(a, b, o.Name)).Icon('link')
+      func Both_(a, b: TFlowNode; ref list: array of TCommand)
+        if b.Inputs.Len() = 0 then return
+        for var o in a.Outputs do
+          if Pointer(self.Next(a, o.Name)) = Pointer(b) then continue
+          var which := if((a.Outputs.Len() = 1) or (o.Label = '')) '' else ', when ' + o.Label
+          list.Append(To_(a, b, o, 'Connect ' + NameOf(a) + ' → ' + NameOf(b) + which))
+      var n := self.FPicked
+      if self.FPickedWire != nil then
+        Result.Append(Command('Take this wire off', '', addr(self.DeleteSelected)).Icon('cut'))
+      elif n.Len() = 2 then
+        // the one that comes first is the one at the left, or above
+        var a := n[0]
+        var b := n[1]
+        if (b.Box.x + b.Box.w <= a.Box.x) or ((b.Box.x < a.Box.x + a.Box.w) and (b.Box.y < a.Box.y)) then
+          a := n[1]
+          b := n[0]
+        Both_(a, b, Result)
+        Both_(b, a, Result)
+      elif n.Len() > 2 then
+        Result.Append(Command('Connect them from left to right', '', addr(self.ConnectRow)).Icon('link'))
+      var wired := False
+      for var w in self.Wires do
+        if (n.Len() > 0) and self.IsPicked(w.From) and (self.IsPicked(w.Into) or (n.Len() = 1)) then wired := True
+        if (n.Len() = 1) and self.IsPicked(w.Into) then wired := True
+      if wired then Result.Append(Command(if(n.Len() = 1) 'Take its wires off' else 'Take the wires between them off', '', addr(self.CutPicked)).Icon('cut'))
+
+    func ConnectRow()
+      var row := self.FPicked
+      for(var i := 1; i < row.Len(); i += 1) do
+        for(var k := i; (k > 0) and (row[k].Box.x < row[k - 1].Box.x); k -= 1) do
+          var n := row[k]
+          row[k] := row[k - 1]
+          row[k - 1] := n
+      for(var i := 0; i + 1 < row.Len(); i += 1) do
+        if (row[i].Outputs.Len() > 0) and (row[i + 1].Inputs.Len() > 0) then self.Wire(row[i], row[i].Outputs[0].Name, row[i + 1], row[i + 1].Inputs[0].Name)
+      self.Edited()
+
+    func CutPicked()
+      var one := self.FPicked.Len() = 1
+      var left: array of TFlowWire
+      for var w in self.Wires do
+        var a := self.IsPicked(w.From)
+        var b := self.IsPicked(w.Into)
+        if not ((a and b) or (one and (a or b))) then left.Append(w)
+      self.Wires := left
+      self.Repaint()
+      self.Edited()
+
+    @override
+    func MenuAt(x, y: Double): array of TCommand
+      Result := inherited(x, y)
+      if Result.Len() = 0 then Result := self.WireCommands()
+
+    // How a wire is drawn is not to be guessed
+    @override
+    func TipAt(x, y: Double): String
+      if self.ReadOnly or (self.FDrag != EFlowDrag.Nothing) then return ''
+      if self.FOverPort != nil then
+        for var p in self.FOverNode.Outputs do
+          if Pointer(p) = Pointer(self.FOverPort) then return 'Drag to another box to connect them'
+        return 'Drag the wire to another box, or away to take it off'
+      if self.FOver != nil then return 'Pull either end to another box. Del takes it off'
+      return inherited(x, y)
 
     func Cut(a: TFlowNode; output: String)
       self.Change(lambda()
@@ -330,6 +420,8 @@ type
         for var w in self.Wires do
           if (Pointer(w.From) != Pointer(n)) and (Pointer(w.Into) != Pointer(n)) then left.Append(w)
         self.Wires := left
+        self.FOver     := nil
+        self.FOverPort := nil
         self.Pick(n, False)
         self.Remove(n))
 
@@ -340,6 +432,10 @@ type
         self.FPicked := []
         self.FPickedWire := nil
         self.FWireNode := nil
+        self.FOver     := nil
+        self.FOverNode := nil
+        self.FOverPort := nil
+        self.FHeldWire := nil
         self.FDrag := EFlowDrag.Nothing
         self.Clear()
         self.Repaint())
@@ -433,6 +529,9 @@ type
       self.FPicked := []
       self.FPickedWire := nil
       self.FWireNode   := nil
+      self.FOver       := nil
+      self.FHeldWire   := nil
+      self.FOverNode   := nil
 
     // -- a program that walks it --------------------------------------------------------
 
@@ -624,6 +723,7 @@ type
         if o = nil then continue
         var way := self.WayOf(w)
         if Pointer(w) = Pointer(self.FPickedWire) then self.PaintWay(c, way, Fade(self.Color('accent'), 0.5), 8)
+        elif Pointer(w) = Pointer(self.FOver) then self.PaintWay(c, way, Fade(self.Color('accent'), 0.25), 8)
         self.PaintWay(c, way, self.ColorOf(o), 2.5)
 
     // The ports, and what is dragged, are above the boxes
@@ -637,11 +737,25 @@ type
           c.RoundRect(n.Box.x - 4, n.Box.y - 4, n.Box.w + 8, n.Box.h + 8, 11, NO_COLOR, color, if(n.State_ = 'running') 3 else 1.5)
         for var p in n.Inputs do
           var at_ := self.PortAt_(n, p)
-          c.Circle(at_.x, at_.y, 5.5, self.ColorOf(p), back, 2)
+          c.Circle(at_.x, at_.y, if(Pointer(p) = Pointer(self.FOverPort)) 8.5 else 5.5, self.ColorOf(p), back, 2)
         for var p in n.Outputs do
           var at_ := self.PortAt_(n, p)
-          c.Circle(at_.x, at_.y, 5.5, self.ColorOf(p), back, 2)
-      if self.FDrag = EFlowDrag.Wire then
+          c.Circle(at_.x, at_.y, if(Pointer(p) = Pointer(self.FOverPort)) 8.5 else 5.5, self.ColorOf(p), back, 2)
+      // the ends of a wire are there to be pulled
+      for var w in [self.FOver, self.FPickedWire] do
+        if (w = nil) or self.ReadOnly or (self.FDrag != EFlowDrag.Nothing) then continue
+        var way := self.WayOf(w)
+        if way.Len() < 4 then continue
+        c.Circle(way[0].x, way[0].y, 7.5, self.Color('accent'), back, 2)
+        c.Circle(way.Last().x, way.Last().y, 7.5, self.Color('accent'), back, 2)
+      if (self.FDrag = EFlowDrag.Source) and (self.FHeldWire = nil) then
+        var into := self.FWireNode.InputOf(self.FInput)
+        if into != nil then
+          self.PaintWay(c, self.Way(self.FAt, self.PortAt_(self.FWireNode, into), Max(self.FAt.y, self.FWireNode.Box.y + self.FWireNode.Box.h) + 22), self.ColorOf(self.FWirePort), 2.5)
+        var n := self.NodeAt(self.FAt.x, self.FAt.y)
+        if (n != nil) and (n.Outputs.Len() > 0) then
+          c.RoundRect(n.Box.x - 4, n.Box.y - 4, n.Box.w + 8, n.Box.h + 8, 11, NO_COLOR, self.Color('accent'), 2)
+      if (self.FDrag = EFlowDrag.Wire) and (self.FHeldWire = nil) then
         self.PaintWay(c, self.Way(self.PortAt_(self.FWireNode, self.FWirePort), self.FAt, Max(self.FAt.y, self.FWireNode.Box.y + self.FWireNode.Box.h) + 22), self.ColorOf(self.FWirePort), 2.5)
         var n := self.NodeAt(self.FAt.x, self.FAt.y)
         if (n != nil) and (n.Inputs.Len() > 0) then
@@ -747,12 +861,31 @@ type
       if not (e.Shift or e.Ctrl) then self.SelectQuietly([])
       self.FPickedWire := w
       self.Picked_()
+      if (w != nil) and (e.Button = EButton.Left) and not self.ReadOnly then
+        // the end that is nearer comes with the mouse
+        var way := self.WayOf(w)
+        var a := way[0]
+        var b := way.Last()
+        self.FHeldWire := w
+        self.FWirePort := w.From.OutputOf(w.Output)
+        self.FInput    := w.Input_
+        if (a.x - p.x) * (a.x - p.x) + (a.y - p.y) * (a.y - p.y) < (b.x - p.x) * (b.x - p.x) + (b.y - p.y) * (b.y - p.y) then
+          self.FWireNode := w.Into
+          self.FDrag := EFlowDrag.Source
+        else
+          self.FWireNode := w.From
+          self.FDrag := EFlowDrag.Wire
       if (w = nil) and (e.Button = EButton.Left) then self.FDrag := EFlowDrag.Frame
       if e.Button = EButton.Left then e.Handled := True
 
     func Drag_(e: TInputEvent)
       self.FAt := self.ToWorld(e.Pos.x, e.Pos.y)
       if self.Far(self.FAt) then self.FMoved := True
+      if self.FMoved and (self.FHeldWire != nil) then
+        self.CutQuietly(self.FHeldWire.From, self.FHeldWire.Output)
+        self.FHeldWire   := nil
+        self.FPickedWire := nil
+        self.FTook := True
       if (self.FDrag = EFlowDrag.Boxes) and self.FMoved then
         for(var i := 0; i < self.FPicked.Len(); i += 1) do
           var x := self.FFrom[i].x + self.FAt.x - self.FStart.x
@@ -764,8 +897,38 @@ type
           self.FPicked[i].Box.y := y
       self.Repaint()
 
+    // What the mouse is at lights up
+    func Hover_(x, y: Double)
+      if self.ReadOnly then return
+      var p := self.ToWorld(x, y)
+      var node: TFlowNode
+      var port := self.Port(p.x, p.y, True, node)
+      if port = nil then
+        port := self.Port(p.x, p.y, False, node)
+        // an input that no wire goes to has nothing to pull at
+        var used := False
+        if port != nil then
+          for var w in self.Wires do
+            if (Pointer(w.Into) = Pointer(node)) and (w.Input_ = port.Name) then used := True
+        if not used then port := nil
+      var wire: TFlowWire
+      if (port = nil) and (self.NodeAt(p.x, p.y) = nil) then wire := self.WireNear(p.x, p.y)
+      if (Pointer(port) = Pointer(self.FOverPort)) and (Pointer(wire) = Pointer(self.FOver)) then return
+      self.FOverPort := port
+      self.FOverNode := if(port = nil) nil else node
+      self.FOver     := wire
+      self.CursorIs(if((port != nil) or (wire != nil)) 'pointer' else '')
+      self.Repaint()
+
     func Drop_()
       var was := self.FDrag
+      if self.FHeldWire != nil then
+        // it was only clicked
+        self.FHeldWire := nil
+        self.FWireNode := nil
+        self.FDrag := EFlowDrag.Nothing
+        self.Repaint()
+        return
       self.FDrag := EFlowDrag.Nothing
       self.Repaint()
       switch was of
@@ -778,6 +941,21 @@ type
               if (n.Box.x < r.x + r.w) and (n.Box.y < r.y + r.h) and (n.Box.x + n.Box.w > r.x) and (n.Box.y + n.Box.h > r.y) then
                 self.Pick(n, True)
             self.Picked_()
+        case EFlowDrag.Source:
+          var n: TFlowNode
+          var o := self.Port(self.FAt.x, self.FAt.y, True, n)
+          var into := self.FWireNode
+          self.FWireNode := nil
+          if o = nil then
+            n := self.NodeAt(self.FAt.x, self.FAt.y)
+            if (n != nil) and (n.Outputs.Len() > 0) then
+              // the one of the same name, or one that is free
+              o := n.OutputOf(self.FWirePort.Name)
+              if (o = nil) or (self.WireAt(n, o.Name) != nil) then
+                for(var i := n.Outputs.High(); i >= 0; i -= 1) do
+                  if (o = nil) or (self.WireAt(n, n.Outputs[i].Name) = nil) then o := n.Outputs[i]
+          if o != nil then self.Wire(n, o.Name, into, self.FInput)
+          self.Edited()
         case EFlowDrag.Wire:
           var n: TFlowNode
           var i := self.Port(self.FAt.x, self.FAt.y, False, n)
@@ -818,6 +996,7 @@ type
           self.Press_(e)
         case EEvent.MouseMove:
           if self.FDrag != EFlowDrag.Nothing then self.Drag_(e)
+          else self.Hover_(e.Pos.x, e.Pos.y)
         case EEvent.MouseUp:
           if self.FDrag != EFlowDrag.Nothing then self.Drop_()
         case EEvent.KeyDown:
