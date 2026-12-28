@@ -314,7 +314,8 @@ func uw_own_close()
     uw_check(not win.IsOpen, 'it is closed')
   Make(False)
   Make(True)
-  uw_check(said = 'the windowxxx10 the window ', 'what closes its window goes on: ' + said)
+  // the window is closed before the timer is done with its work
+  uw_check(uw_until(lambda(): Bool => said = 'the windowxxx10 the window '), 'what closes its window goes on: ' + said)
 
 uw_calls()
 uw_own_close()
