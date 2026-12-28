@@ -802,23 +802,35 @@ end;
 
 // -- import --------------------------------------------------------------------
 
+// import 'path/shapes.xpr' or import Shapes, the file by that name (without its
+// extension), then `as S`, `as *` or nothing for its own name
 function TParser.ParseImport(): XTree_ImportUnit;
 var
   UnitPath, UnitAlias: string;
+  Named: Boolean;
+  Start: TDocPos;
 begin
   Consume(tkKW_IMPORT);
+  Start := DocPos; // the unit: where an error about it points
 
-  if Current.Token <> tkSTRING then
-    RaiseExpected('a string literal for the unit path', FPos);
+  Named := Current.Token = tkIDENT;
+  if not Named and (Current.Token <> tkSTRING) then
+    RaiseExpected('the name of a unit, or its path as a string literal', FPos);
 
   UnitPath := Current.Value;
   Next();
+  UnitAlias := UnitPath;
+  while Named and NextIf(tkDOT) do
+  begin
+    UnitAlias := Consume(tkIDENT).Value;
+    UnitPath  += '.' + UnitAlias;
+  end;
 
   if NextIf(tkKW_AS) then
   begin
     if Current.Token = tkMUL then begin UnitAlias := ''; Next(); end
     else UnitAlias := Consume(tkIDENT).Value;
-  end else
+  end else if not Named then
   begin
     UnitAlias := ChangeFileExt(ExtractFileName(UnitPath), '');
     if UnitAlias = '' then
@@ -826,7 +838,7 @@ begin
         'Could not determine an alias for the imported unit. Please provide one using "as".');
   end;
 
-  Result := XTree_ImportUnit.Create(UnitPath, UnitAlias, FContext, DocPos);
+  Result := XTree_ImportUnit.Create(UnitPath, UnitAlias, FContext, Start);
 end;
 
 // uses SysUtils, Classes: units by their name, as in Pascal. A unit is one for

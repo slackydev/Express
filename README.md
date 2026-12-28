@@ -52,7 +52,7 @@ func HeavyWork(n: Int)
 - Typed exceptions via `try/except on E: SomeType do`, bare `raise` to re-raise, and runtime errors raised as their own classes (`EDivByZero`, `EAccessViolation`, `ERangeError`, ...)
 - Extension methods - attach new methods to any type including built-in arrays
 - Reference counting for strings, arrays and class instances
-- Module imports with `import 'path' as Alias`, and units with `interface`, `implementation`, `initialization` and `finalization` sections
+- Module imports with `import 'path' as Alias` or `import Name`, and units with `interface`, `implementation`, `initialization` and `finalization` sections
 - Pointers, `addr()`, pointer indexing and dereferencing
 - Destructuring assignment from records: `(x, y) := myPoint`
 - Anonymous functions and closures
@@ -158,6 +158,26 @@ print 'Shapes done after ' + calls.ToStr() + ' calls'
 import 'shapes.xpr' as S
 print S::Area(2)
 ```
+
+An import names a file by its path, or a unit by its name. The name is that of the file
+without its extension (`import Shapes` finds `Shapes.xpr` or `shapes.xpr`), not what the `unit`
+line in it says, so give both the same name:
+
+```pascal
+{$unitpath lib/;../shared/}       // more folders to look in, before the imports
+
+import Shapes                     // Shapes::Area(2)
+import Shapes as S                // S::Area(2)
+import Shapes as *                // Area(2)
+import 'lib/shapes.xpr' as S      // the same file by its path
+```
+
+Both are looked for beside the file that imports, then in the folders of its `{$unitpath}`, then
+in those of the host. A folder in `{$unitpath}` is from the folder of the file it is written in,
+or else from one of the host's. It counts for that file only, not for what the file imports.
+
+A file is one unit, however many files import it and whatever each calls it. Its types are the
+same types under every name, its variables are shared, and what it runs at the start runs once.
 
 An imported file, a unit or not, sees what it imports itself (and what that
 imports), never the names of the file that imports it.
