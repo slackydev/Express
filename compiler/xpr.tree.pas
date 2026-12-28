@@ -10738,6 +10738,8 @@ var
   i: Int32;
   Import: PXprNativeImport;
   Structs: Pointer;
+  Held: TXprVar;
+  Changeable: Boolean;
   paramOffset, expectedArgs: Int32;
 begin
   if StaticRewrite() then
@@ -10869,9 +10871,30 @@ begin
   // A `ref` parameter or a function's own `Result` holds the address of the
   // closure or function pointer, not the value: load it before the call, or
   // PUSH_CLOSURE and INVOKE read the pointer slot as if it were the value.
+  Changeable := Func.Reference or Func.IsBorrowedRef or Func.IsGlobal or
+                (not (Method is XTree_Identifier) and not Func.IsTemporary);
   if Func.Reference then
     Func := Func.IfRefDeref(ctx);
 
+  // What a closure captured belongs to it, and the routine can set the field or
+  // variable that holds it: `self.OnClick := nil`, or a window that closes itself.
+  // So the call has a reference of its own, let go at the end of the statement.
+  if Changeable and (Func.VarType is XType_Lambda) then
+  begin
+    Held := ctx.GetTempVar(Func.VarType);
+    Self.Emit(GetInstr(icFILL, [Held, Immediate(Held.VarType.Size()), Immediate(0)]), FDocPos);
+    Held.IsTemporary := False; // for the assignment: it does not count for a temporary
+    with XTree_Assign.Create(op_Asgn, XTree_VarStub.Create(Held, ctx, FDocPos),
+                             XTree_VarStub.Create(Func, ctx, FDocPos), ctx, FDocPos) do
+    try
+      FSettings := ctx.CurrentSetting(Self.FSettings);
+      Compile(NullResVar, Flags);
+    finally
+      Free();
+    end;
+    Held.IsTemporary := True;
+    Func := Held;
+  end;
 
   if (func.VarType is XType_Lambda) and (XType(FuncType) is XType_Lambda) then
     FuncType := XType_Lambda(XType(FuncType)).FieldType('method') as XType_Method;

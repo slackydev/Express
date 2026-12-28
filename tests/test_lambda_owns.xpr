@@ -276,4 +276,55 @@ var ownLater := OwnThing(7)
 OwnSmash(5)
 Assert(ownLater() = 7, 'the object of a method outside of its class')
 
+// a routine that empties the place it is called from goes on with what it captured
+type TOwnJob = lambda()
+type TOwnBox = class
+  var Job: TOwnJob
+  var Get: TOwnInt
+  var All: array of TOwnJob
+var ownFreed := 0
+type TOwnMark = class
+  func Free()
+    ref ownFreed
+    ownFreed += 1
+var ownJob: TOwnJob
+var ownSaid := ''
+func OwnGives()
+  ref ownJob, ownSaid
+  var box := new TOwnBox()
+  var mark := new TOwnMark()
+  var name := 'na' + 'me'
+  box.Job := lambda()
+    box.Job := nil
+    OwnSmash(5)
+    ownSaid += name + (if(mark = nil) '-' else '+')
+  box.Job()
+  box.Get := lambda(x: Int): Int
+    box.Get := nil
+    OwnSmash(5)
+    return x + name.Len()
+  Assert(box.Get(3) = 7, 'a field that is emptied, with a result')
+  box.All += lambda()
+    box.All.SetLen(0)
+    OwnSmash(5)
+    ownSaid += name
+  box.All[0]()
+  box.Job := lambda()
+    box.Job := nil
+    OwnSmash(5)
+    raise new Exception(name)
+  try
+    box.Job()
+  except on e: Exception do
+    ownSaid += e.Message + '!'
+  ownJob := lambda()
+    ownJob := nil
+    OwnSmash(5)
+    ownSaid += name
+  mark := nil
+OwnGives()
+ownJob()
+Assert(ownSaid = 'name+namename!name', 'it goes on with what it captured: ' + ownSaid)
+Assert(ownFreed = 1, 'and lets go of it')
+
 print 'lambdas own OK'
