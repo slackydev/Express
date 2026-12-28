@@ -215,6 +215,7 @@ type
     // specialization has its own
     OwnTypes: XNodeArray;
     GenericNS: string; // the namespace a generic was declared in: its bodies see that unit's uses
+    GenericUnit: Int32; // and the unit, 0: Express's own
     Distinct: Boolean; // type Name = type TypeDef: a type of its own (DistinctOf)
 
     constructor Create(AName:String; ATypeDef: XType; ACTX: TCompilerContext; DocPos: TDocPos); virtual; reintroduce;
@@ -360,6 +361,7 @@ type
   XTree_ClassDecl = class(XTree_Node)
     ClassDeclName: string;
     GenericNS: string; // the namespace a generic was declared in: its bodies see that unit's uses
+    GenericUnit: Int32; // and the unit, 0: Express's own
     ParentName: string;
     ParentExplicitTypes: XTypeArray;
     TypeDecls: XNodeArray;
@@ -3061,7 +3063,7 @@ end;
 function XTree_ImportUnit.DelayedCompile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 begin
   // The compile step simply delegates the work to the compiler context.
-  ctx.DelayedImportUnit(Self.UnitKey, Self.UnitAlias, FDocPos);
+  ctx.DelayedImportUnit(Self.UnitKey, FDocPos);
   Result := NullResVar;
 end;
 
@@ -3085,6 +3087,7 @@ begin
     ctx.SetGenericType(Self.Name, Self);
     ctx.NoteTemplate(Self);
     Self.GenericNS := ctx.CurrentNamespace;
+    Self.GenericUnit := ctx.DeclaringUnit();
     Exit(NullResVar);
   end;
 
@@ -5137,6 +5140,7 @@ begin
     ctx.SetGenericType(Self.ClassDeclName, Self);
     ctx.NoteTemplate(Self);
     Self.GenericNS := ctx.CurrentNamespace;
+    Self.GenericUnit := ctx.DeclaringUnit();
     Exit(NullResVar);
   end;
 

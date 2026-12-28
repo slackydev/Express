@@ -204,7 +204,7 @@ begin
     'type TIntItem = specialize TItem<Int>',
     'var k: TIntItem',
     'k.value := Keep(4)',
-    'var Result := Twice(k.value) + Keep(1)'], '9', 1, 1);
+    'var Result := Twice(k.value) + Keep(1)'], '9', 0, 1);
 end;
 
 // Two files that need the same generic for the same type
@@ -229,8 +229,8 @@ begin
     'type TIntItem = specialize TItem<Int>',
     'func Next(x: TIntItem): TIntItem',
     '  Result.value := Keep(x.value) + 1']);
-  Run('one generic type in several units',     MAIN, '2', 4, 5);
-  Run('one generic type in several units (2)', MAIN, '2', 0, 5);
+  Run('one generic type in several units',     MAIN, '2', 2, 3);
+  Run('one generic type in several units (2)', MAIN, '2', 0, 3);
 end;
 
 // An error is reported as it is without files, and leaves none
@@ -1012,7 +1012,7 @@ begin
     '      if d.TryGetValue(5, known) then return known.n + 6',
     '      return 0']);
   Write('one.xpr', [
-    'import ''look.xpr'' as *',
+    'uses look',
     'func One(): Int => new TBook().Twice() + new TBook().Direct()']);
   // one TLook, so all that is made of it is of one type
   Write('fill.xpr', [
@@ -1028,13 +1028,112 @@ begin
     '  Result := new TLooks()',
     '  Result.Add(new TLook())',
     'func Take(l: TLooks): Int => l[0].n + 7']);
-  Run('a unit twice, its generic types apart',  FIRST,  '1046', 5, 5);
-  Run('and read from their files',              FIRST,  '1046', 0, 5);
-  Run('the other way around',                   LAST,   '1046', 3, 5); // (with other settings)
+  Run('a unit that is used and imported, its generic types apart', FIRST, '1046', 4, 4);
+  Run('and read from their files',              FIRST,  '1046', 0, 4);
+  Run('the other way around',                   LAST,   '1046', 3, 4); // (with other settings)
   Clear(CacheDir);
-  Run('and all compiled that way',                  LAST,   '1046', 5, 5);
-  Run('one type for all who import its class',  SHARED, '77', 4, 4);
+  Run('and all compiled that way',                  LAST,   '1046', 5, 4);
+  Run('one type for all who import its class',  SHARED, '77', 3, 4);
   Run('and read',                               SHARED, '77', 0, 4);
+  Clear(Folder);
+  Clear(CacheDir);
+end;
+
+// A file is one unit whatever it is imported as, and in any order: its classes
+// are the same, its globals are there once, and its names are where they are
+// asked for only
+procedure TestNamed();
+const
+  RESULT_ = 'var Result := new R::TReader().Read(';
+begin
+  Write('pic.xpr', [
+    'unit Pic',
+    'interface',
+    'type TPic = class',
+    '  var W: Int',
+    '  constructor Create(w: Int)',
+    '    self.W := w',
+    'type TSize = record X, Y: Int',
+    'const SIDE := 3',
+    'var Started: Int',
+    'func Bump(): Int',
+    'func Twice<T>(x: T): T => x + x',
+    'implementation',
+    'func Bump(): Int',
+    '  Started += 1',
+    '  return Started',
+    'initialization',
+    'Started += 1']);
+  Write('reader.xpr', [
+    'import ''pic.xpr'' as *',
+    'type TReader = class',
+    '  func Read(p: TPic): Int => p.W * 10 + Bump()',
+    'func Own(): Int => Twice(SIDE)']);
+  Run('a class of a file that is imported by name and with *', [
+    'import ''pic.xpr'' as *', 'import ''reader.xpr'' as R',
+    RESULT_ + 'new TPic(4)) * 10 + Bump()'], '423', 2, 2);
+  Run('the other way around', [
+    'import ''reader.xpr'' as R', 'import ''pic.xpr'' as *',
+    RESULT_ + 'new TPic(4)) * 10 + Bump()'], '423', 0, 2);
+  Run('by two names', [
+    'import ''reader.xpr'' as R', 'import ''pic.xpr'' as P',
+    RESULT_ + 'new P::TPic(4)) * 10 + P::Bump()'], '423', 0, 2);
+  Run('by the name of what imports it', [
+    'import ''reader.xpr'' as R',
+    RESULT_ + 'new R::TPic(R::SIDE)) * 10 + R::Bump()'], '323', 0, 2);
+  Run('by the names of the units', [
+    'import Reader as R', 'import Pic',
+    RESULT_ + 'new Pic::TPic(4)) * 10 + Pic::Bump()'], '423', 0, 2);
+  Run('its names are not in the way of the program''s', [
+    'import ''reader.xpr'' as R',
+    'type TPic = record A: Int',
+    'type TSize = String',
+    'const SIDE := 5',
+    'func Bump(): Int => 7',
+    'func Twice(x: Int): Int => x',
+    'var t: TPic', 't.A := Twice(SIDE)',
+    'var s: TSize := ''ab''',
+    'var Result := t.A * 1000 + Bump() * 100 + R::Own() * 10 + s.Len()'], '5762', 0, 2);
+  Run('nor are they there without the name', [
+    'import ''reader.xpr'' as R',
+    'var Result := Bump()'],
+    Folder + 'program.xpr:2:15: error: Function `Bump` is not defined: it is `R::Bump` here' +
+    LineEnding + '  2 | var Result := Bump()' + LineEnding + '    |               ^~~~', 0, 2);
+  Clear(Folder);
+  Clear(CacheDir);
+end;
+
+// {$unitpath folder}: where the units that a file names are looked for
+procedure TestUnitPath();
+const
+  MISSING = 'error: Cannot find the folder `nowhere`';
+begin
+  ForceDirectories(Folder + 'lib');
+  ForceDirectories(Shipped + 'more');
+  Write('lib/depth.xpr', ['func Deep(): Int => 6']);
+  Write('lib/user.xpr',  ['import Depth as *', 'func Used(): Int => Deep() + 1']);
+  Write('stray.xpr',     ['import Depth as *', 'func Stray(): Int => Deep()']);
+  Write('shipped/more/wide.xpr', ['func Broad(): Int => 8']);
+  Run('folders of the file, and one of those of the host', [
+    '{$unitpath lib/;more}', 'import User', 'import Depth as D', 'import wide',
+    'var Result := User::Used() * 100 + D::Deep() * 10 + wide::Broad()'], '768', 3, 3);
+  Run('a name with a space', [
+    '{$unitpath ''lib/''}', 'import User', 'var Result := User::Used()'], '7', 0, 2);
+  Write('via.xpr', ['{$unitpath lib}', 'import User', 'func Via(): Int => User::Used()']);
+  Run('a file that has one', ['import Via as *', 'var Result := Via()'], '7', 1, 3);
+  Run('and is read from its file', ['import Via as *', 'var Result := Via()'], '7', 0, 3);
+  Run('they are not those of what it imports', [
+    '{$unitpath lib/}', 'import Stray', 'var Result := 1'],
+    Folder + 'stray.xpr:1:18: error: Cannot find unit file: `Depth`' + LineEnding +
+    '  1 | import Depth as *' + LineEnding + '    |                  ^', 0, 0);
+  Run('a folder that is not there', [
+    '{$unitpath nowhere}', 'var Result := 1'],
+    Folder + 'program.xpr:1:1: ' + MISSING + LineEnding +
+    '  1 | {$unitpath nowhere}' + LineEnding + '    | ^', 0, 0);
+  Clear(Folder + 'lib' + PathDelim);
+  RemoveDir(Folder + 'lib');
+  Clear(Shipped + 'more' + PathDelim);
+  RemoveDir(Shipped + 'more');
   Clear(Folder);
   Clear(CacheDir);
 end;
@@ -1178,6 +1277,8 @@ begin
     TestSameCode();
     TestSameName();
     TestSamePath();
+    TestNamed();
+    TestUnitPath();
     TestImplicit();
     TestImplicitBeside();
     TestGenericTwice();

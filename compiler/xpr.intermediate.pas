@@ -197,7 +197,13 @@ type
     StringMap: TStringToIntDict;
     FrameVars: array of TFrameVarArray;
     UsesUnits: array of Int32;  // the units it imports
+    // and by what name: '' for `as *`, whose names it has as if they were its own
+    Links: array of record
+      Alias: string;
+      UnitID: Int32;
+    end;
     Key: string;        // of the import that made it (TCompilerContext.UnitIDs)
+    NS: string;         // what its names are declared with
     Imports: array of TUnitImport; // all it imports, in order
     SourceHash: UInt64;
     Included: TStringArray;        // files its source includes (Pascal)

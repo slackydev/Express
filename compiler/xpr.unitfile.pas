@@ -76,7 +76,7 @@ uses
 
 const
   // Raise this when the format, or what the compiler puts in it, changes
-  UNIT_FILE_VERSION = 23;
+  UNIT_FILE_VERSION = 24;
   UNIT_FILE_MAGIC   = 'XPRUNIT';
   EXPORT_FILE_MAGIC = 'XPREXPORT';
   UNIT_FILE_EXT     = '.xpu';
@@ -104,6 +104,7 @@ type
     Request: string;       // what it was made for (TUnitCache.RequestKey)
     SourceHash: UInt64;
     Included: TStringArray;
+    UnitPaths: TStringArray;     // of its {$unitpath}
     IncludedHash: array of UInt64;
     Imports: array of TUnitDependency;
     IfaceHash: UInt64;
@@ -1052,6 +1053,7 @@ begin
     Out_.PutStr(D^.Key);
     Out_.PutStr(ctx.Spelled(D^.Key));
     Out_.PutByte(Ord(D^.Generated) or (Ord(ctx.IsSystemVar(D^.Index)) shl 1));
+    if ctx.VarUnit(D^.Index) = 0 then Out_.Put(1) else Out_.Put(2 + UnitRef(ctx.VarUnit(D^.Index)));
     PutVar(Out_, V);
     // the value of a constant is part of the interface
     if V.MemPos = mpConst then
@@ -1638,7 +1640,7 @@ function TUnitWriter.Body(): string;
 var
   W: TByteWriter;
   U: ^TCodeUnit;
-  i: Int32;
+  i, n: Int32;
   Known: SizeInt;
 begin
   U := @ctx.Units[UnitID];
@@ -1650,6 +1652,15 @@ begin
     W.PutStr(U^.Included[i]);
     W.PutHash(HashText(LoadFileContents(U^.Included[i])));
   end;
+  // the folders of its {$unitpath}. (an exported unit has what it imports with it)
+  n := 0;
+  if Exporting = nil then
+    for i := 0 to High(ctx.UnitPaths) do
+      if ctx.UnitPaths[i].Source = U^.Name then Inc(n);
+  W.Put(n);
+  if n > 0 then
+    for i := 0 to High(ctx.UnitPaths) do
+      if ctx.UnitPaths[i].Source = U^.Name then W.PutStr(ctx.UnitPaths[i].Folder);
   if U^.Linked then W.Put(U^.IfaceImports) else W.Put(-1);
   W.Put(Length(U^.Imports));
   for i := 0 to High(U^.Imports) do
@@ -2148,7 +2159,7 @@ end;
 
 procedure TUnitReader.GetDeclaredVars(var R: TByteReader);
 var
-  i, k, n, Index: Int32;
+  i, k, n, Index, Owner: Int32;
   Names: TByteReader;
   Key, Spelling: string;
   Kind: Byte;
@@ -2165,6 +2176,7 @@ begin
     Spelling  := Names.GetStr();
     Kind      := Names.GetByte();
     Generated := (Kind and 1) <> 0;
+    Owner     := OwnerOf(Names.Get());
     V         := GetVar(Names);
     if V.MemPos = mpConst then
       if V.VarType.BaseType in XprStringTypes then
@@ -2184,13 +2196,14 @@ begin
         Index := DecodeVarIndex(List.Data[k]).Index;
         Other := ctx.Variables.Data[Index].VarType;
         if (Index <= High(ctx.GeneratedVars)) and ctx.GeneratedVars[Index] and
-           (Other is XType_Method) and Other.Equals(V.VarType) and (Other.Hash() = V.VarType.Hash()) then
+           (ctx.VarUnit(Index) = Owner) and (Other is XType_Method) and Other.Equals(V.VarType) and (Other.Hash() = V.VarType.Hash()) then
           Known := True;
       end;
       if Known then Continue;
     end;
 
     Index := ctx.Variables.Add(V);
+    ctx.NoteVarUnit(Index, Owner);
     if (Kind and 2) <> 0 then ctx.NoteSystemVar(Index);
     if Generated then
     begin
@@ -2303,7 +2316,7 @@ begin
       begin
         Name := XTree_TypeDecl(Generics[i]).Name;
         Name := XprCase(ctx.DeclNamespace(Name, False) + Name);
-        if ctx.TypeDecl[0].GetDef(Name, nil) <> nil then Continue;
+        if ctx.TypeOfUnit(Name, UnitID) <> nil then Continue;
       end;
       Generics[i].Compile(NullResVar, []);
     end;
@@ -2712,6 +2725,9 @@ begin
       Result.IncludedHash[i] := R.GetHash();
     end;
     if Result.Refusal <> '' then Exit;
+    SetLength(Result.UnitPaths, R.GetCount());
+    for i := 0 to High(Result.UnitPaths) do
+      Result.UnitPaths[i] := R.GetStr();
     Result.IfaceImports := Int32(R.Get());
     SetLength(Result.Imports, R.GetCount());
     for i := 0 to High(Result.Imports) do
@@ -2752,13 +2768,13 @@ end;
 procedure TGroupReader.Enter(k: Int32);
 begin
   ctx.FCompilingStack.Add(ctx.Units[Units[k].UnitID].Name);
-  if Units[k].Alias <> '' then ctx.FNamespaceStack.Add(Units[k].Alias + '::');
+  ctx.FNamespaceStack.Add(ctx.Units[Units[k].UnitID].NS);
   ctx.SwapUnit(Units[k].UnitID);
 end;
 
 procedure TGroupReader.Leave(Previous: Int32);
 begin
-  if Units[IndexOf(ctx.CurrentUnit)].Alias <> '' then ctx.FNamespaceStack.Pop();
+  ctx.FNamespaceStack.Pop();
   ctx.FCompilingStack.Pop();
   ctx.SwapUnit(Previous);
 end;
@@ -2805,7 +2821,7 @@ begin
       Visit(m);
       Units[k].InitUnits[i] := m;
     end;
-    ctx.NoteUses(Units[m].UnitID);
+    ctx.NoteUses(Units[m].UnitID, Units[m].Alias, True);
   end;
 end;
 
@@ -2850,6 +2866,7 @@ begin
   Import := Data.Group[k];
   ID     := ctx.NewUnit(Import.ResolvedPath);
   Units[k].UnitID := ID;
+  ctx.Units[ID].NS := ctx.UnitNamespace(Import.UsesUnit, Units[k].Alias, Import.ResolvedPath);
   ctx.NoteUnitKey(ID, Import.Key);
   ctx.Units[ID].FileHash    := Data.IfaceHash;
   ctx.Units[ID].SourceHash  := Data.SourceHash;
@@ -3266,11 +3283,13 @@ begin
     if HashText(LoadFileContents(Data.Included[i])) <> Data.IncludedHash[i] then Exit;
   end;
 
+  for i := 0 to High(Data.UnitPaths) do
+    ctx.AddUnitPath(Import.ResolvedPath, Data.UnitPaths[i]);
   Folder := ExtractFileDir(Import.ResolvedPath);
   for i := 0 to High(Data.Imports) do
   begin
     Dep := @Data.Imports[i];
-    if ctx.FindUnitFile(Dep^.Import.Path, Folder, Dep^.Import.UsesUnit) <> Dep^.Import.ResolvedPath then Exit;
+    if ctx.FindUnitFile(Dep^.Import.Path, Folder, Dep^.Import.UsesUnit, Import.ResolvedPath) <> Dep^.Import.ResolvedPath then Exit;
     if Data.IsMember(Dep^.Import) then Continue;
     ctx.FCompilingStack.Add(Import.ResolvedPath);
     try
