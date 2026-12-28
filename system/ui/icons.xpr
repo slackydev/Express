@@ -51,7 +51,8 @@ func AddIcon(name, path: String; solid: Bool = False)
 func ColorIcon(name: String; color: TColor; inside: TColor = NO_COLOR)
 func HasIcon(name: String): Bool
 func IconNames(): array of String
-func DrawIcon(c: TCanvas; name: String; x, y, size: Double; color: TColor)
+// plain: in this color, whatever ColorIcon says
+func DrawIcon(c: TCanvas; name: String; x, y, size: Double; color: TColor; plain: Bool = False)
 
 // Reads the outline of an SVG path: M L H V C S Q T A Z, also in small letters
 func SvgPath(s: String): TPath
@@ -263,7 +264,7 @@ func IconNames(): array of String
 func Icon(name: String): TIcon
   return new TIcon(name)
 
-func DrawIcon(c: TCanvas; name: String; x, y, size: Double; color: TColor)
+func DrawIcon(c: TCanvas; name: String; x, y, size: Double; color: TColor; plain: Bool = False)
   ref _icons
   if not HasIcon(name) then return
   var icon := _icons[name]
@@ -272,9 +273,9 @@ func DrawIcon(c: TCanvas; name: String; x, y, size: Double; color: TColor)
   c.Scale(size / 24)
   // thin lines in a large icon, and still clear ones in a small one
   var width := Max(1.25 * 24 / size, 1.6)
-  if icon.Color != NO_COLOR then color := icon.Color
+  if (icon.Color != NO_COLOR) and not plain then color := icon.Color
   if icon.Solid then c.Path(icon.Path, color)
-  else               c.Path(icon.Path, icon.Inside, color, width)
+  else               c.Path(icon.Path, if(plain) NO_COLOR else icon.Inside, color, width)
   c.Restore()
 
 func Defaults()

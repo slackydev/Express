@@ -68,6 +68,13 @@ type
     function Copy(): XTree_Node; override;
   end;
 
+  // A text of the string table, which is loaded where it is used
+  XTree_TextStub = class(XTree_VarStub)
+    function Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar; override;
+    function CompileLValue(Dest: TXprVar): TXprVar; override;
+    function Copy(): XTree_Node; override;
+  end;
+
 
   (*
     A stub for all constants
@@ -2538,6 +2545,18 @@ end;
 function XTree_VarStub.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
 begin
   Result := VarDecl;
+end;
+
+function XTree_TextStub.Compile(Dest: TXprVar; Flags: TCompilerFlags): TXprVar;
+begin
+  if Dest <> NullResVar then Result := Dest
+  else                       Result := ctx.GetTempVar(VarDecl.VarType);
+  Self.Emit(GetInstr(icMOV, [Result, VarDecl]), FDocPos);
+end;
+
+function XTree_TextStub.CompileLValue(Dest: TXprVar): TXprVar;
+begin
+  Result := NullResVar;
 end;
 
 function XTree_VarStub.CompileLValue(Dest: TXprVar): TXprVar;
@@ -6606,6 +6625,30 @@ var
     end;
   end;
 
+  // The default of a parameter of a generic, when it is known now
+  function ConstDefault(Param: Int32; Node: XTree_Node; out Value: TXprVar): Boolean;
+  var
+    T: XType;
+    V: Int64;
+  begin
+    T := Self.ArgTypes[Param];
+    if (ctx.Generating = 0) or (method.Passing[Param] = pbRef) then Exit(False);
+    if (T.BaseType in XprIntTypes + XprBoolTypes + XprFloatTypes) and TryConstOrdinal(ctx, Node, V) then
+      Value := ctx.RegConst(Constant(V, T.BaseType))
+    else if (Node is XTree_Float) and (T.BaseType in XprFloatTypes) then
+      Value := ctx.RegConst(Constant(XTree_Float(Node).Value, T.BaseType))
+    else if (Node is XTree_Char) and (T.BaseType = xtAnsiChar) then
+      Value := Node.Compile(NullVar, [])
+    else if (Node is XTree_String) and (T.BaseType = xtAnsiChar) and (Length(XTree_String(Node).StrValue) = 1) then
+      Value := ctx.RegConst(Constant(XTree_String(Node).StrValue[1], xtAnsiChar))
+    else if (Node is XTree_String) and (T.BaseType = xtAnsiString) then
+      Value := ctx.RegConst(XTree_String(Node).StrValue)     // DefaultArg loads it
+    else
+      Exit(False);
+    Value.VarType := T;
+    Result := True;
+  end;
+
 var
   i, numRealParameters, impliedOffset, userIdx: Int32;
   defName: string;
@@ -6728,6 +6771,14 @@ begin
        (userIdx < Length(Self.ArgDefaults)) and
        (Self.ArgDefaults[userIdx] <> nil) then
     begin
+      // A generic is made where it is first called, and the code that sets the variable
+      // runs there: too late for a call that runs before, or never. A constant needs none.
+      if ConstDefault(i, Self.ArgDefaults[userIdx], defVal) then
+      begin
+        method.ParamDefaults[i] := defVal;
+        Continue;
+      end;
+
       defName := '__default_' + Name + '_' + ArgNames[i];
       defVal  := TXprVar.Create(Self.ArgTypes[i], 0);
       ctx.RegGlobalVar(defName, defVal, FDocPos);
@@ -10180,6 +10231,8 @@ function XTree_Invoke.DefaultArg(FuncType: XType; Param: Int32): XTree_Node;
 var Default: XTree_Node; M: XType_Method;
 begin
   M := FuncType as XType_Method;
+  if (M.ParamDefaults[Param].MemPos = mpConst) and (M.ParamDefaults[Param].VarType is XType_String) then
+    Exit(XTree_TextStub.Create(M.ParamDefaults[Param], ctx, FDocPos));
   Default := XTree_VarStub.Create(M.ParamDefaults[Param], ctx, FDocPos);
   // `= nil` of a procedure type: an array that is empty
   if (M.ParamDefaults[Param].VarType is XType_Pointer) and (M.ParamDefaults[Param].VarType.BaseType = xtPointer) and
@@ -17057,6 +17110,12 @@ function XTree_VarStub.Copy(): XTree_Node;
 begin
   Result := XTree_VarStub.Create(Self.VarDecl, FContext, FDocPos);
   Result.FSettings   := Self.FSettings;
+end;
+
+function XTree_TextStub.Copy(): XTree_Node;
+begin
+  Result := XTree_TextStub.Create(Self.VarDecl, FContext, FDocPos);
+  Result.FSettings := Self.FSettings;
 end;
 
 { XTree_Const }

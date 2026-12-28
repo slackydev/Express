@@ -27,6 +27,7 @@
     image      LoadImage, Picture              world     World, Canvas
     job        TJob, Job                       program   TProgram: runs another program
     sidebyside SideBySide: what is different   palette   Palette, CommandPalette
+    flowchart  Flowchart
 
   A program that needs only some of it can import those files. The guide is
   docs/ui.md, and why it is like this is in docs/ui-design.md
@@ -48,3 +49,4 @@ import 'system/ui/frame.xpr' as *
 import 'system/ui/chart.xpr' as *
 import 'system/ui/tray.xpr' as *
 import 'system/ui/world.xpr' as *
+import 'system/ui/flowchart.xpr' as *

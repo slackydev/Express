@@ -1084,6 +1084,8 @@ input.wrong { border: 1 danger; }
 world        { back: field; border: 1 mix(line, text, 14%); radius: 6; }
 canvas       { back: field; border: 1 mix(line, text, 14%); radius: 6; cursor: cross; }
 .node        { back: panel; border: 1 mix(line, text, 14%); radius: 8; pad: 10; gap: 8; shadow: 3 10 #00000055; }
+flow-node    { back: panel; border: 1 mix(line, text, 22%); radius: 8; font: 12 400; shadow: 3 10 #00000055; }
+flow-node:selected { border: 1 accent; outline: 2 accent; }
 path-bar     { back: field; border: 1 mix(line, text, 14%); radius: 6; pad: 2; gap: 0; min-height: 32; align: center; }
 button.path  { back: transparent; border: 0; pad: 3 6; min-width: 0; min-height: 24; }
 button.path:hover { back: hover; }

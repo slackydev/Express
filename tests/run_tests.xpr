@@ -131,3 +131,6 @@ import 'tests/test_distinct_types.xpr'
 
 print 'Running test_method_names:'
 import 'tests/test_method_names.xpr'
+
+print 'Running test_generic_defaults:'
+import 'tests/test_generic_defaults.xpr'

@@ -1,0 +1,33 @@
+// A generic is made where it is first used. Its defaults are there for a call that runs
+// before that, and when that place never runs
+{$assertions on}
+import 'tests/units/generics.xpr' as *
+
+func Look(b: TThing)
+  Assert(b.Half() = 0.5, 'an integer for a Double')
+  Assert(b.Less() = -3, 'Int')
+  Assert(b.Word() = 'text', 'String')
+  Assert(b.Word() + b.Word('s') = 'texts', 'String, given')
+  Assert(b.Tint() = TPaint.Blue, 'enum')
+  Assert(b.Yes(), 'Bool')
+  Assert(b.Small() = 0.25, 'Single')
+  Assert(Ord(b.Letter()) = 113, 'Char')
+
+func Never(b: TThing)
+  b.Half()
+  b.Less()
+  b.Word()
+  b.Tint()
+  b.Yes()
+  b.Small()
+  b.Letter()
+
+var b := new TThing()
+if b.N = 1 then Never(b)      // they are made in there
+Look(b)
+
+func First(a, b: Double): Double
+  return a
+func Use(b: TThing): Double
+  return b.Quarter()
+Assert(First(Use(b), b.Quarter()) = 0.25, 'made for the second argument')

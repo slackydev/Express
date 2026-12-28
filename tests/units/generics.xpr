@@ -1,0 +1,22 @@
+// For test_generic_defaults.xpr
+type
+  TPaint = enum(Red, Green, Blue)
+  TThing = class
+    var N: Int
+
+func T.Half<T>(x: Double = 1): Double
+  return x / 2
+func T.Less<T>(x: Int = -3): Int
+  return x
+func T.Word<T>(x: String = 'text'): String
+  return x
+func T.Tint<T>(x: TPaint = TPaint.Blue): TPaint
+  return x
+func T.Yes<T>(x: Bool = True): Bool
+  return x
+func T.Small<T>(x: Single = 0.25): Single
+  return x
+func T.Letter<T>(x: Char = 'q'): Char
+  return x
+func T.Quarter<T>(x: Double = 1): Double
+  return x / 4

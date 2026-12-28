@@ -1,0 +1,843 @@
+(*
+  Flowcharts to look at and to edit: boxes, and wires from the outputs of one to the
+  next. For automation, dialogues, state machines, build steps: the chart knows
+  nothing of what the boxes mean.
+
+    var f := Flowchart()
+    var ask  := f.Node('Ask', 'Shall we go on?').Icon('question').Out('yes', GreenWire()).Out('no', RedWire())
+    var work := f.Node('Work').Out('')
+    var stop := f.Node('Stop', '', $D05050)
+    f.Wire(ask, 'yes', work).Wire(ask, 'no', stop).Wire(work, '', stop)
+    f.Tidy()
+
+  The user drags boxes, draws wires from output to input, takes a wire off at its
+  end, selects with a frame, and deletes with Del. OnEdit tells that something is
+  different now, for Undo and Save. Wheel, middle button and Space move around, as in
+  every World. A box can have any controls in it: node.Put(Slider(0, 10, 5)).
+
+  A program that walks the chart shows where it is with node.State_ := 'running'.
+*)
+unit UIFlowchart
+
+interface
+{$hints off}
+import 'system/ui/world.xpr' as *
+import 'system/ui/icons.xpr' as *
+{$jit max}
+
+const HEAD: Double := 28
+
+type
+  // Where wires end. One of the outputs has one wire at most, an input any number
+  TFlowPort = class
+    var Name: String
+    var Label: String           // what is written beside it, often the same
+    var Color: TColor
+    var At_: TPoint             // in the box
+
+  TFlowNode = class(TWidget)
+    var Key: String             // yours, as the id of what it stands for
+    var Heading, Detail, IconName: String
+    var Color: TColor           // of its heading. 0 is that of the theme
+    var Thumb: TImage           // a small picture in it
+    var Inputs, Outputs: array of TFlowPort
+    var Problem: String         // there is a warning sign with this as its tooltip
+    var Room: Double            // how wide it is
+    private var FState: String
+    private var FCut: Bool
+    private var FLines: array of String
+    private var FBody, FThumbW, FThumbH: Double
+
+    constructor Create(title: String; detail: String = ''; color: TColor = 0)
+      inherited('flow-node')
+      self.Heading := title
+      self.Detail  := detail
+      self.Color   := color
+      self.Room    := 190
+      self.Role    := 'step'
+      self.Inputs.Append(self.NewPort('', 0))
+
+    func NewPort(name: String; color: TColor): TFlowPort
+      Result := new TFlowPort()
+      Result.Name  := name
+      Result.Label := name
+      Result.Color := color
+
+    func Icon(name: String): TFlowNode
+      self.IconName := name
+      return self
+
+    // Another output. Without a colour it has that of the wires
+    func Out(name: String; color: TColor = 0; says: String = '?'): TFlowNode
+      self.Change(lambda()
+        self.Outputs.Append(self.NewPort(name, color))
+        if says != '?' then self.Outputs.Last().Label := says
+        self.Relayout())
+      return self
+
+    // Another input. There is one without a name already
+    func In_(name: String; color: TColor = 0): TFlowNode
+      self.Change(lambda()
+        self.Inputs.Append(self.NewPort(name, color))
+        self.Relayout())
+      return self
+
+    // Nothing leads here: where a chart begins
+    func NoInput(): TFlowNode
+      self.Change(lambda()
+        self.Inputs := []
+        self.Relayout())
+      return self
+
+    // A control below the text
+    func Put(w: TWidget): TFlowNode
+      self.Add(w)
+      return self
+
+    func MoveTo(x, y: Double): TFlowNode
+      self.Change(lambda()
+        self.Box.x := x
+        self.Box.y := y
+        self.Repaint()
+        if self.Parent != nil then self.Parent.Relayout())
+      return self
+
+    // '', 'running', 'done' or 'failed'
+    property State_(): String
+      return self.FState
+
+    property State_(s: String)
+      self.Change(lambda()
+        self.FState := s
+        if self.Parent != nil then self.Parent.Repaint())
+
+    // What it says is another text now
+    func Says(title, detail: String): TFlowNode
+      self.Change(lambda()
+        self.Heading := title
+        self.Detail  := detail
+        self.Relayout()
+        self.Repaint())
+      return self
+
+    func OutputOf(name: String): TFlowPort
+      for var p in self.Outputs do
+        if p.Name = name then return p
+      return nil
+
+    func InputOf(name: String): TFlowPort
+      for var p in self.Inputs do
+        if p.Name = name then return p
+      return nil
+
+    func LabelRoom(): Double
+      Result := 0
+      for var p in self.Outputs do
+        if p.Label != '' then Result := Max(Result, Ceil(self.TextSize(p.Label).w) + 14)
+      for var p in self.Inputs do
+        if p.Label != '' then Result := Max(Result, Ceil(self.TextSize(p.Label).w) + 14)
+
+    // Its text in lines, the last one with … if there is no end to it
+    func Wrapped(s: String; w: Double; most: Int): array of String
+      Result := BreakLines(self, s, w)
+      if Result.Len() > most then
+        self.FCut := True
+        Result.SetLen(most)
+        Result[most - 1] := Result[most - 1] + '…'
+      for(var i := 0; i < Result.Len(); i += 1) do Result[i] := Elide(self, Result[i], w)
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      var side := self.LabelRoom()
+      var room := self.Room - 22 - side
+      self.FLines := []
+      self.FCut := False
+      if self.Detail != '' then self.FLines := self.Wrapped(self.Detail, room, 3)
+      var h := self.FLines.Len() * self.LineHeight
+      self.FThumbW := 0
+      self.FThumbH := 0
+      if self.Thumb != nil then
+        var fit := Min(1.0, Min(room / self.Thumb.Width, 44.0 / self.Thumb.Height))
+        self.FThumbW := self.Thumb.Width * fit
+        self.FThumbH := self.Thumb.Height * fit
+        h += self.FThumbH + (if(h > 0) 6 else 0)
+      var ports := Max(self.Outputs.Len(), self.Inputs.Len()) * 18.0
+      self.FBody := Max(h, ports)
+      Result.x := self.Room
+      Result.y := HEAD + self.FBody + 14
+      for var k in self.Kids do
+        if k.Visible then Result.y += k.Wants(self.Room - 22).y + 6
+
+    @override
+    func Arrange()
+      var y := HEAD + 7 + self.FBody + 6
+      for var k in self.Kids do
+        if not k.Visible then continue
+        var size := k.Wants(self.Room - 22)
+        k.Place(11, y, self.Room - 22, size.y)
+        y += size.y + 6
+      self.PlacePorts()
+
+    func PlacePorts()
+      for(var i := 0; i < self.Outputs.Len(); i += 1) do
+        self.Outputs[i].At_ := [self.Room, HEAD + 7 + (i + 0.5) * self.FBody / self.Outputs.Len()]
+      // one input is at the heading, where the eye begins
+      for(var i := 0; i < self.Inputs.Len(); i += 1) do
+        self.Inputs[i].At_ := [0.0, if(self.Inputs.Len() = 1) HEAD / 2 else HEAD + 7 + (i + 0.5) * self.FBody / self.Inputs.Len()]
+
+    @override
+    func TipAt(x, y: Double): String
+      if (self.Problem != '') and (y < HEAD) then return self.Problem
+      if self.TipText != '' then return self.TipText
+      return if(self.FCut) self.Detail else ''
+
+    @override
+    func Describe(s: TSpoken)
+      inherited(s)
+      s.Name  := self.Heading + (if(self.Detail != '') ', ' + self.Detail else '')
+      s.Value := self.FState
+
+    @override
+    func Paint(c: TCanvas)
+      var look  := self.Shown
+      var w     := self.Box.w
+      var h     := self.Box.h
+      var paint := if(self.Color = 0) self.Color('control') else self.Color
+      var light := (0.3 * ((paint shr 16) and 255) + 0.59 * ((paint shr 8) and 255) + 0.11 * (paint and 255)) > 165
+      var ink: TColor := if(light) $1F2328 else $FFFFFF
+      // the heading: round at the top only
+      c.Save()
+      c.Clip(1, 1, w - 2, HEAD)
+      c.RoundRect(1, 1, w - 2, HEAD + 12, Max(0.0, look.Radius - 1), paint)
+      c.Restore()
+      var x := 11.0
+      if self.IconName != '' then
+        DrawIcon(c, self.IconName, x, (HEAD - 16) / 2 + 1, 16, ink, True)
+        x += 22
+      var bold := Font(look.Font.Family, look.Font.Size, 600)
+      var room := w - x - (if(self.Problem != '') 30 else 10)
+      var title := self.Heading
+      if c.TextSize(title, bold).w > room then title := Elide(self, title, room * 0.92) // bold is wider
+      c.Text(x, (HEAD - c.TextSize(title, bold).h) / 2 + 1, title, ink, bold)
+      if self.Problem != '' then DrawIcon(c, 'warning', w - 25, (HEAD - 16) / 2 + 1, 16, ink, True)
+      // the text
+      var left := 11.0
+      for var p in self.Inputs do
+        if p.Label != '' then left := 11 + self.LabelRoom()
+      var y := HEAD + 7
+      for var line in self.FLines do
+        c.Text(left, y, line, look.Color, look.Font)
+        y += self.LineHeight
+      if self.Thumb != nil then
+        if self.FLines.Len() > 0 then y += 6
+        c.Draw(self.Thumb, left, y, self.FThumbW, self.FThumbH)
+      // what the ports are
+      for var p in self.Outputs do
+        if p.Label != '' then
+          var size := self.TextSize(p.Label)
+          c.Text(w - 11 - size.w, p.At_.y - size.h / 2, p.Label, if(p.Color = 0) self.Color('muted') else p.Color, look.Font)
+      for var p in self.Inputs do
+        if p.Label != '' then
+          c.Text(11, p.At_.y - self.TextSize(p.Label).h / 2, p.Label, self.Color('muted'), look.Font)
+
+  TFlowWire = class
+    var From, Into: TFlowNode
+    var Output, Input_: String     // the names of the ports
+
+  EFlowDrag = enum(Nothing, Boxes, Wire, Frame)
+
+  TNodeProc = lambda(TFlowNode)
+  // A wire was let go where there is nothing: a program can offer what could be there
+  TLooseWire = lambda(TFlowNode, String, Double, Double)
+
+  TFlowView = class(TPlane)
+    var Wires: array of TFlowWire
+    var Lines: Double                // the distance of the lines behind it, 0 for none
+    var Snap: Double                 // boxes come to rest at multiples of this
+    var ReadOnly: Bool               // for looking at: it can be moved and selected in only
+    private var FPicked: array of TFlowNode
+    private var FPickedWire: TFlowWire
+    private var FDrag: EFlowDrag
+    private var FAt, FStart: TPoint  // the mouse, in the world
+    private var FFrom: array of TPoint
+    private var FWireNode: TFlowNode
+    private var FWirePort: TFlowPort
+    private var FMoved, FTook, FWasRunning: Bool
+    private var FEdit, FSelect: TUIJob
+    private var FOpen: TNodeProc
+    private var FLoose: TLooseWire
+
+    constructor Create()
+      inherited('world')
+      self.Lines := 24
+      self.Snap  := 8
+      self.Least := 0.1
+      self.Most  := 4
+
+    // -- what is in it ----------------------------------------------------------------
+
+    func Node(title: String; detail: String = ''; color: TColor = 0): TFlowNode
+      var n := new TFlowNode(title, detail, color)
+      self.Add(n)
+      return n
+
+    func Nodes(): array of TFlowNode
+      for var k in self.Kids do
+        if k is TFlowNode then Result.Append(TFlowNode(k))
+
+    func NodeOf(key: String): TFlowNode
+      for var k in self.Kids do
+        if (k is TFlowNode) and (TFlowNode(k).Key = key) then return TFlowNode(k)
+      return nil
+
+    // An output leads to one place only: a new wire takes the place of the old one
+    func Wire(a: TFlowNode; output: String; b: TFlowNode; input: String = ''): TFlowView
+      self.Change(lambda()
+        self.CutQuietly(a, output)
+        var w := new TFlowWire()
+        w.From   := a
+        w.Into   := b
+        w.Output := output
+        w.Input_ := input
+        self.Wires.Append(w)
+        self.Repaint())
+      return self
+
+    func WireAt(a: TFlowNode; output: String): TFlowWire
+      for var w in self.Wires do
+        if (Pointer(w.From) = Pointer(a)) and (w.Output = output) then return w
+      return nil
+
+    // Where an output leads to, or nil
+    func Next(a: TFlowNode; output: String): TFlowNode
+      var w := self.WireAt(a, output)
+      return if(w != nil) w.Into else nil
+
+    func CutQuietly(a: TFlowNode; output: String)
+      var left: array of TFlowWire
+      for var w in self.Wires do
+        if (Pointer(w.From) != Pointer(a)) or (w.Output != output) then left.Append(w)
+      self.Wires := left
+
+    func Cut(a: TFlowNode; output: String)
+      self.Change(lambda()
+        self.CutQuietly(a, output)
+        self.Repaint())
+
+    func RemoveNode(n: TFlowNode)
+      self.Change(lambda()
+        var left: array of TFlowWire
+        for var w in self.Wires do
+          if (Pointer(w.From) != Pointer(n)) and (Pointer(w.Into) != Pointer(n)) then left.Append(w)
+        self.Wires := left
+        self.Pick(n, False)
+        self.Remove(n))
+
+    // Nothing is in it any more
+    func Empty()
+      self.Change(lambda()
+        self.Wires := []
+        self.FPicked := []
+        self.FPickedWire := nil
+        self.FWireNode := nil
+        self.FDrag := EFlowDrag.Nothing
+        self.Clear()
+        self.Repaint())
+
+    // -- what is selected -------------------------------------------------------------
+
+    property Selected(): array of TFlowNode
+      return self.FPicked
+
+    property SelectedWire(): TFlowWire
+      return self.FPickedWire
+
+    func IsPicked(n: TFlowNode): Bool
+      for var p in self.FPicked do
+        if Pointer(p) = Pointer(n) then return True
+      return False
+
+    func Pick(n: TFlowNode; yes: Bool)
+      var left: array of TFlowNode
+      for var p in self.FPicked do
+        if Pointer(p) != Pointer(n) then left.Append(p)
+      if yes then left.Append(n)
+      self.FPicked := left
+      n.SetState(EState.Selected, yes)
+      self.Repaint()
+
+    // These and no others
+    func Select(list: array of TFlowNode)
+      self.Change(lambda()
+        self.SelectQuietly(list)
+        self.Picked_())
+
+    func SelectQuietly(list: array of TFlowNode)
+      for var p in self.FPicked do p.SetState(EState.Selected, False)
+      self.FPicked := []
+      self.FPickedWire := nil
+      for var n in list do self.Pick(n, True)
+      self.Repaint()
+
+    func SelectAll()
+      self.Select(self.Nodes())
+
+    func Picked_()
+      if self.FSelect != nil then self.FSelect()
+
+    func Edited()
+      if self.FEdit != nil then self.FEdit()
+
+    // The boxes that are selected go, or the wire
+    func DeleteSelected()
+      if self.ReadOnly then return
+      if (self.FPicked.Len() = 0) and (self.FPickedWire = nil) then return
+      if self.FPickedWire != nil then self.CutQuietly(self.FPickedWire.From, self.FPickedWire.Output)
+      self.FPickedWire := nil
+      var gone := self.FPicked
+      for var n in gone do self.RemoveNode(n)
+      self.Repaint()
+      self.Picked_()
+      self.Edited()
+
+    // -- events -----------------------------------------------------------------------
+
+    // The user moved, wired or removed something. Not told for what the program does
+    func OnEdit(f: TUIJob): TFlowView
+      self.FEdit := f
+      return self
+
+    // Something else is selected
+    func OnSelect(f: TUIJob): TFlowView
+      self.FSelect := f
+      return self
+
+    // A double click on a box
+    func OnOpen(f: TNodeProc): TFlowView
+      self.FOpen := f
+      return self
+
+    // A wire from this output was let go at an empty place of the world
+    func OnLooseWire(f: TLooseWire): TFlowView
+      self.FLoose := f
+      return self
+
+    @override
+    func Forget()
+      inherited()
+      self.FEdit   := nil
+      self.FSelect := nil
+      self.FOpen   := nil
+      self.FLoose  := nil
+      self.Wires   := []
+      self.FPicked := []
+      self.FPickedWire := nil
+      self.FWireNode   := nil
+
+    // -- a program that walks it --------------------------------------------------------
+
+    // Is this box seen? If not, the world moves until it is
+    func Follow(n: TFlowNode)
+      self.Change(lambda()
+        if self.Stage != nil then self.Stage.Prepare()
+        var s := self.Seen
+        if (n.Box.x < s.x) or (n.Box.y < s.y) or (n.Box.x + n.Box.w > s.x + s.w) or (n.Box.y + n.Box.h > s.y + s.h) then
+          self.Center(n.Box.x + n.Box.w / 2, n.Box.y + n.Box.h / 2))
+
+    // No box is running or done
+    func Rest()
+      for var n in self.Nodes() do n.State_ := ''
+
+    // -- order --------------------------------------------------------------------------
+
+    // Puts the boxes in columns, each one to the right of what leads to it
+    func Tidy(gapX: Double = 70; gapY: Double = 28)
+      self.Change(lambda()
+        if self.Stage != nil then self.Stage.Prepare()
+        self.TidyNow(gapX, gapY))
+
+    func TidyNow(gapX, gapY: Double)
+      var all := self.Nodes()
+      var n := all.Len()
+      if n = 0 then return
+      var column, lane: array of Int
+      column.SetLen(n)
+      lane.SetLen(n)
+      for(var i := 0; i < n; i += 1) do column[i] := -1
+      var used: array of Int     // how many boxes a column has
+      func Visit(i, col, row: Int)
+        column[i] := col
+        while used.Len() <= col do used.Append(0)
+        lane[i] := Max(row, used[col])
+        used[col] := lane[i] + 1
+        var down := lane[i]
+        for var p in all[i].Outputs do
+          var to_ := self.Next(all[i], p.Name)
+          if to_ = nil then continue
+          var k := 0
+          while Pointer(all[k]) != Pointer(to_) do k += 1
+          if column[k] < 0 then
+            Visit(k, col + 1, down)
+            down += 1
+      // those that nothing leads to come first, then what only a circle leads to
+      for(var round_ := 0; round_ < 2; round_ += 1) do
+        for(var i := 0; i < n; i += 1) do
+          if column[i] >= 0 then continue
+          var led := False
+          for var w in self.Wires do
+            if (Pointer(w.Into) = Pointer(all[i])) and (Pointer(w.From) != Pointer(all[i])) then led := True
+          if (round_ = 0) and led then continue
+          var row := 0
+          for var u in used do row := Max(row, u)
+          Visit(i, 0, row)
+      var wide, tall: array of Double
+      wide.SetLen(used.Len())
+      for(var i := 0; i < n; i += 1) do
+        while tall.Len() <= lane[i] do tall.Append(0.0)
+        var size := all[i].Wants(1e9)
+        wide[column[i]] := Max(wide[column[i]], size.x)
+        tall[lane[i]]   := Max(tall[lane[i]], size.y)
+      for(var i := 0; i < n; i += 1) do
+        var x := 0.0
+        var y := 0.0
+        for(var k := 0; k < column[i]; k += 1) do x += wide[k] + gapX
+        for(var k := 0; k < lane[i]; k += 1) do y += tall[k] + gapY
+        if self.Snap > 0 then
+          x := Round(x / self.Snap) * self.Snap
+          y := Round(y / self.Snap) * self.Snap
+        all[i].MoveTo(x, y)
+
+    @override
+    func ShowAll()
+      inherited()
+      if self.Zoom > 1 then
+        var s := self.Seen
+        self.Zoom := 1
+
+    // -- painting -----------------------------------------------------------------------
+
+    func PortAt_(n: TFlowNode; p: TFlowPort): TPoint
+      return [n.Box.x + p.At_.x, n.Box.y + p.At_.y]
+
+    // The way of a wire, in points of curves: the first, and then three for each piece.
+    // One that goes back runs along at this height, between the boxes
+    func Way(a, b: TPoint; along: Double): array of TPoint
+      if b.x >= a.x + 20 then
+        var pull := Max(24.0, Min(120.0, (b.x - a.x) / 2))
+        return [a, [a.x + pull, a.y], [b.x - pull, b.y], b]
+      var way: array of TPoint
+      func Go(x, y: Double)
+        // straight ahead
+        var from := way.Last()
+        var third: TPoint := [from.x + (x - from.x) / 3, from.y + (y - from.y) / 3]
+        var next: TPoint := [from.x + (x - from.x) / 3 * 2, from.y + (y - from.y) / 3 * 2]
+        var to_: TPoint := [x, y]
+        way.Append(third)
+        way.Append(next)
+        way.Append(to_)
+      func Turn(cx, cy, x, y: Double)
+        // around a corner
+        var from := way.Last()
+        var one: TPoint := [from.x + (cx - from.x) * 0.55, from.y + (cy - from.y) * 0.55]
+        var two: TPoint := [x + (cx - x) * 0.55, y + (cy - y) * 0.55]
+        var to_: TPoint := [x, y]
+        way.Append(one)
+        way.Append(two)
+        way.Append(to_)
+      var right := a.x + 24
+      var left  := b.x - 26
+      var r1 := Min(16.0, Abs(along - a.y) / 2) * (if(along < a.y) -1.0 else 1.0)
+      var r2 := Min(16.0, Abs(b.y - along) / 2) * (if(b.y < along) -1.0 else 1.0)
+      way := [a]
+      Go(right - 16, a.y)
+      Turn(right, a.y, right, a.y + r1)
+      Go(right, along - r1)
+      Turn(right, along, right - 16, along)
+      Go(left + 16, along)
+      Turn(left, along, left, along + r2)
+      Go(left, b.y - r2)
+      Turn(left, b.y, left + 16, b.y)
+      Go(b.x, b.y)
+      return way
+
+    func WayOf(w: TFlowWire): array of TPoint
+      var o := w.From.OutputOf(w.Output)
+      var i := w.Into.InputOf(w.Input_)
+      if (o = nil) or (i = nil) then return []
+      var f := w.From.Box
+      var t := w.Into.Box
+      var along := Max(f.y + f.h, t.y + t.h) + 22
+      if t.y > f.y + f.h + 24 then along := t.y - 14   // close to where it goes: others are on the way
+      elif f.y > t.y + t.h + 24 then along := t.y + t.h + 14
+      return self.Way(self.PortAt_(w.From, o), self.PortAt_(w.Into, i), along)
+
+    func PaintWay(c: TCanvas; way: array of TPoint; color: TColor; width: Double)
+      if way.Len() < 4 then return
+      var p := new TPath()
+      p.MoveTo(way[0].x, way[0].y)
+      for(var i := 1; i + 2 < way.Len(); i += 3) do
+        p.CurveTo(way[i].x, way[i].y, way[i + 1].x, way[i + 1].y, way[i + 2].x, way[i + 2].y)
+      c.Path(p, NO_COLOR, color, width)
+      // the head of an arrow
+      var e := way.Last()
+      var head := new TPath()
+      head.MoveTo(e.x - 13, e.y - 5).LineTo(e.x - 5, e.y).LineTo(e.x - 13, e.y + 5).Close()
+      c.Path(head, color, color, 1)
+
+    // How far a place is from it
+    func Distance(way: array of TPoint; x, y: Double): Double
+      Result := 1e9
+      for(var i := 0; i + 3 < way.Len(); i += 3) do
+        var lx := way[i].x
+        var ly := way[i].y
+        for(var k := 1; k <= 20; k += 1) do
+          var t := k / 20.0
+          var u := 1 - t
+          var px := u*u*u * way[i].x + 3*u*u*t * way[i+1].x + 3*u*t*t * way[i+2].x + t*t*t * way[i+3].x
+          var py := u*u*u * way[i].y + 3*u*u*t * way[i+1].y + 3*u*t*t * way[i+2].y + t*t*t * way[i+3].y
+          // to the piece of a line between the last point and this one
+          var dx := px - lx
+          var dy := py - ly
+          var len := dx * dx + dy * dy
+          var s := if(len = 0) 0.0 else Max(0.0, Min(1.0, ((x - lx) * dx + (y - ly) * dy) / len))
+          var ex := lx + s * dx - x
+          var ey := ly + s * dy - y
+          Result := Min(Result, Sqrt(ex * ex + ey * ey))
+          lx := px
+          ly := py
+
+    func ColorOf(p: TFlowPort): TColor
+      return if(p.Color = 0) self.Color('muted') else p.Color
+
+    @override
+    func PaintGround(c: TCanvas)
+      if self.Lines > 0 then
+        var step := self.Lines
+        while step * self.Zoom < 12 do step := step * 5
+        var s := self.Seen
+        var color := Fade(self.Shown.Color, 0.05)
+        var width := 1 / self.Zoom
+        for(var i := Floor(s.x / step); i * step < s.x + s.w; i += 1) do c.Rect(i * step, s.y, width, s.h, color)
+        for(var i := Floor(s.y / step); i * step < s.y + s.h; i += 1) do c.Rect(s.x, i * step, s.w, width, color)
+      for var w in self.Wires do
+        var o := w.From.OutputOf(w.Output)
+        if o = nil then continue
+        var way := self.WayOf(w)
+        if Pointer(w) = Pointer(self.FPickedWire) then self.PaintWay(c, way, Fade(self.Color('accent'), 0.5), 8)
+        self.PaintWay(c, way, self.ColorOf(o), 2.5)
+
+    // The ports, and what is dragged, are above the boxes
+    @override
+    func PaintOver(c: TCanvas)
+      var back := self.Color('field')
+      for var n in self.Nodes() do
+        if not n.Visible then continue
+        if n.State_ != '' then
+          var color: TColor := if(n.State_ = 'running') $E5C04B else if(n.State_ = 'failed') $E5645F else $4FB477
+          c.RoundRect(n.Box.x - 4, n.Box.y - 4, n.Box.w + 8, n.Box.h + 8, 11, NO_COLOR, color, if(n.State_ = 'running') 3 else 1.5)
+        for var p in n.Inputs do
+          var at_ := self.PortAt_(n, p)
+          c.Circle(at_.x, at_.y, 5.5, self.ColorOf(p), back, 2)
+        for var p in n.Outputs do
+          var at_ := self.PortAt_(n, p)
+          c.Circle(at_.x, at_.y, 5.5, self.ColorOf(p), back, 2)
+      if self.FDrag = EFlowDrag.Wire then
+        self.PaintWay(c, self.Way(self.PortAt_(self.FWireNode, self.FWirePort), self.FAt, Max(self.FAt.y, self.FWireNode.Box.y + self.FWireNode.Box.h) + 22), self.ColorOf(self.FWirePort), 2.5)
+        var n := self.NodeAt(self.FAt.x, self.FAt.y)
+        if (n != nil) and (n.Inputs.Len() > 0) then
+          c.RoundRect(n.Box.x - 4, n.Box.y - 4, n.Box.w + 8, n.Box.h + 8, 11, NO_COLOR, self.Color('accent'), 2)
+      if self.FDrag = EFlowDrag.Frame then
+        var r := self.Frame_()
+        c.Rect(r.x, r.y, r.w, r.h, Fade(self.Color('accent'), 0.15), self.Color('accent'), 1 / self.Zoom)
+
+    func Frame_(): TRect
+      return [Min(self.FStart.x, self.FAt.x), Min(self.FStart.y, self.FAt.y), Abs(self.FAt.x - self.FStart.x), Abs(self.FAt.y - self.FStart.y)]
+
+    // -- the mouse ----------------------------------------------------------------------
+
+    // Places are those of the world
+    func NodeAt(x, y: Double): TFlowNode
+      for(var i := self.Kids.High(); i >= 0; i -= 1) do
+        var b := self.Kids[i].Box
+        if (self.Kids[i] is TFlowNode) and (x >= b.x) and (y >= b.y) and (x < b.x + b.w) and (y < b.y + b.h) then return TFlowNode(self.Kids[i])
+      return nil
+
+    // A port there, near enough for a hand
+    func Port(x, y: Double; outputs: Bool; ref node: TFlowNode): TFlowPort
+      var best := Max(10.0, 10 / self.Zoom)
+      for var n in self.Nodes() do
+        for var p in (if(outputs) n.Outputs else n.Inputs) do
+          var at_ := self.PortAt_(n, p)
+          var d := Sqrt((at_.x - x) * (at_.x - x) + (at_.y - y) * (at_.y - y))
+          if d < best then
+            best   := d
+            node   := n
+            Result := p
+
+    func WireNear(x, y: Double): TFlowWire
+      var best := Max(6.0, 6 / self.Zoom)
+      for var w in self.Wires do
+        var d := self.Distance(self.WayOf(w), x, y)
+        if d < best then
+          best   := d
+          Result := w
+
+    // What is dragged leaves the chart as it is before the mouse moved this far
+    func Far(p: TPoint): Bool
+      return (Abs(p.x - self.FStart.x) + Abs(p.y - self.FStart.y)) * self.Zoom > 4
+
+    func Press_(e: TInputEvent)
+      var p := self.ToWorld(e.Pos.x, e.Pos.y)
+      self.FStart := p
+      self.FAt    := p
+      self.FMoved := False
+      self.FTook  := False
+      var n: TFlowNode
+      if not self.ReadOnly and (e.Button = EButton.Left) then
+        var o := self.Port(p.x, p.y, True, n)
+        if o != nil then
+          self.FWireNode := n
+          self.FWirePort := o
+          self.FDrag := EFlowDrag.Wire
+          e.Handled := True
+          return
+        // the end of a wire comes off
+        var i := self.Port(p.x, p.y, False, n)
+        if i != nil then
+          for(var k := self.Wires.High(); k >= 0; k -= 1) do
+            var w := self.Wires[k]
+            if (Pointer(w.Into) = Pointer(n)) and (w.Input_ = i.Name) and (w.From.OutputOf(w.Output) != nil) then
+              self.FWireNode := w.From
+              self.FWirePort := w.From.OutputOf(w.Output)
+              self.CutQuietly(w.From, w.Output)
+              self.FTook := True
+              self.FDrag := EFlowDrag.Wire
+              e.Handled := True
+              self.Repaint()
+              return
+      n := self.NodeAt(p.x, p.y)
+      if n != nil then
+        // a control in the box is there to be used
+        var over := self.Stage.Hovered
+        while (over != nil) and (Pointer(over) != Pointer(n)) and (Pointer(over) != Pointer(self)) do
+          if over.Clickable or over.Focusable then return
+          over := over.Parent
+        if e.Shift or e.Ctrl then self.Pick(n, not self.IsPicked(n))
+        elif not self.IsPicked(n) then self.SelectQuietly([n])
+        self.FPickedWire := nil
+        self.Picked_()
+        if e.Button != EButton.Left then return
+        // it comes to the front
+        var i := 0
+        while Pointer(self.Kids[i]) != Pointer(n) do i += 1
+        self.Kids.Delete(i)
+        self.Kids.Append(n)
+        e.Handled := True
+        if e.Clicks = 2 then
+          if self.FOpen != nil then self.FOpen(n)
+          return
+        if self.ReadOnly then return
+        self.FFrom := []
+        for var q in self.FPicked do
+          var from: TPoint := [q.Box.x, q.Box.y]
+          self.FFrom.Append(from)
+        self.FDrag := EFlowDrag.Boxes
+        return
+      var w := self.WireNear(p.x, p.y)
+      if not (e.Shift or e.Ctrl) then self.SelectQuietly([])
+      self.FPickedWire := w
+      self.Picked_()
+      if (w = nil) and (e.Button = EButton.Left) then self.FDrag := EFlowDrag.Frame
+      if e.Button = EButton.Left then e.Handled := True
+
+    func Drag_(e: TInputEvent)
+      self.FAt := self.ToWorld(e.Pos.x, e.Pos.y)
+      if self.Far(self.FAt) then self.FMoved := True
+      if (self.FDrag = EFlowDrag.Boxes) and self.FMoved then
+        for(var i := 0; i < self.FPicked.Len(); i += 1) do
+          var x := self.FFrom[i].x + self.FAt.x - self.FStart.x
+          var y := self.FFrom[i].y + self.FAt.y - self.FStart.y
+          if self.Snap > 0 then
+            x := Round(x / self.Snap) * self.Snap
+            y := Round(y / self.Snap) * self.Snap
+          self.FPicked[i].Box.x := x
+          self.FPicked[i].Box.y := y
+      self.Repaint()
+
+    func Drop_()
+      var was := self.FDrag
+      self.FDrag := EFlowDrag.Nothing
+      self.Repaint()
+      switch was of
+        case EFlowDrag.Boxes:
+          if self.FMoved then self.Edited()
+        case EFlowDrag.Frame:
+          var r := self.Frame_()
+          if self.FMoved then
+            for var n in self.Nodes() do
+              if (n.Box.x < r.x + r.w) and (n.Box.y < r.y + r.h) and (n.Box.x + n.Box.w > r.x) and (n.Box.y + n.Box.h > r.y) then
+                self.Pick(n, True)
+            self.Picked_()
+        case EFlowDrag.Wire:
+          var n: TFlowNode
+          var i := self.Port(self.FAt.x, self.FAt.y, False, n)
+          if i = nil then // anywhere on a box will do
+            n := self.NodeAt(self.FAt.x, self.FAt.y)
+            if (n != nil) and (n.Inputs.Len() > 0) and (self.FMoved or self.FTook) then i := n.Inputs[0]
+          var a := self.FWireNode
+          var o := self.FWirePort.Name
+          self.FWireNode := nil
+          if (i != nil) and (Pointer(n) = Pointer(a)) and not self.FMoved then i := nil
+          if i != nil then
+            self.Wire(a, o, n, i.Name)
+            self.Edited()
+          elif self.FTook then
+            self.Edited()
+          elif self.FMoved and (n = nil) and (self.FLoose != nil) then
+            self.FLoose(a, o, self.FAt.x, self.FAt.y)
+
+    @override
+    func Input(e: TInputEvent)
+      if self.FDrag = EFlowDrag.Nothing then
+        if (e.Kind = EEvent.KeyDown) and not self.ReadOnly and ((e.Key = 'Delete') or (e.Key = 'Backspace')) then
+          e.Handled := True
+          self.DeleteSelected()
+          return
+        if (e.Kind = EEvent.KeyDown) and (e.Shortcut = 'Ctrl+A') then
+          e.Handled := True
+          self.SelectAll()
+          return
+        if self.Navigate(e) then return
+      elif e.Kind = EEvent.Wheel then
+        self.Navigate(e)
+        return
+      switch e.Kind of
+        case EEvent.MouseDown:
+          if e.Button = EButton.Middle then return
+          self.Focus()
+          self.Press_(e)
+        case EEvent.MouseMove:
+          if self.FDrag != EFlowDrag.Nothing then self.Drag_(e)
+        case EEvent.MouseUp:
+          if self.FDrag != EFlowDrag.Nothing then self.Drop_()
+        case EEvent.KeyDown:
+          if (e.Key = 'Escape') and (self.FDrag = EFlowDrag.Wire) and not self.FTook then
+            self.FDrag := EFlowDrag.Nothing
+            self.Repaint()
+
+func Flowchart(): TFlowView
+// The colours of the two outputs that most boxes have
+func GreenWire(): TColor
+func RedWire(): TColor
+
+implementation
+{$hints off}
+
+func Flowchart(): TFlowView
+  return new TFlowView()
+
+func GreenWire(): TColor
+  return $4FB477
+
+func RedWire(): TColor
+  return $E5645F

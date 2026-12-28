@@ -118,6 +118,11 @@ type
     func Paint(c: TCanvas)
       pass
 
+    // On top of the controls in it, if there are any, and moved and zoomed as they are
+    @virtual
+    func PaintOver(c: TCanvas)
+      pass
+
     // What the user does with it. With e.Handled the controls around it don't get it.
     // Click comes from the mouse, Enter and Space
     @virtual
@@ -748,6 +753,7 @@ type
         c.Translate(self.Shift.x, self.Shift.y)
         if self.KidScale != 1 then c.Scale(self.KidScale)
         for var k in self.Kids do k.PaintAll(c)
+        self.PaintOver(c)
       c.Restore()
 
     func PaintBox(c: TCanvas; look: TLook)
