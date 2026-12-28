@@ -1124,8 +1124,8 @@ begin
   Run('and is read from its file', ['import Via as *', 'var Result := Via()'], '7', 0, 3);
   Run('they are not those of what it imports', [
     '{$unitpath lib/}', 'import Stray', 'var Result := 1'],
-    Folder + 'stray.xpr:1:18: error: Cannot find unit file: `Depth`' + LineEnding +
-    '  1 | import Depth as *' + LineEnding + '    |                  ^', 0, 0);
+    Folder + 'stray.xpr:1:8: error: Cannot find unit file: `Depth`' + LineEnding +
+    '  1 | import Depth as *' + LineEnding + '    |        ^~~~~', 0, 0);
   Run('a folder that is not there', [
     '{$unitpath nowhere}', 'var Result := 1'],
     Folder + 'program.xpr:1:1: ' + MISSING + LineEnding +

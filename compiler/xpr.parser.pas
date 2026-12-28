@@ -808,8 +808,10 @@ function TParser.ParseImport(): XTree_ImportUnit;
 var
   UnitPath, UnitAlias: string;
   Named: Boolean;
+  Start: TDocPos;
 begin
   Consume(tkKW_IMPORT);
+  Start := DocPos; // the unit: where an error about it points
 
   Named := Current.Token = tkIDENT;
   if not Named and (Current.Token <> tkSTRING) then
@@ -836,7 +838,7 @@ begin
         'Could not determine an alias for the imported unit. Please provide one using "as".');
   end;
 
-  Result := XTree_ImportUnit.Create(UnitPath, UnitAlias, FContext, DocPos);
+  Result := XTree_ImportUnit.Create(UnitPath, UnitAlias, FContext, Start);
 end;
 
 // uses SysUtils, Classes: units by their name, as in Pascal. A unit is one for
