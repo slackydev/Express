@@ -408,6 +408,32 @@ win.Content(Row([
 
 ![examples/paint.xpr](pictures/paint.png)
 
+## Flowcharts
+
+```pascal
+var chart := Flowchart()
+var ask  := chart.Node('Ask', 'Shall we go on?').Icon('question').Out('yes', GreenWire()).Out('no', RedWire())
+var work := chart.Node('Work').Out('')
+var stop := chart.Node('Stop', '', $A04848)
+chart.Wire(ask, 'yes', work).Wire(ask, 'no', stop).Wire(work, '', stop)
+chart.Tidy()
+chart.OnEdit(lambda()
+  print 'the user made a change')
+```
+
+Boxes with wires between them, on a `World`: for automation, dialogues, state machines, build steps. The chart does not know
+what the boxes mean. The user moves boxes, draws a wire from an output to a box, takes one off at its end, selects with a
+frame, and deletes with Del.
+
+- `node.Put(control)` puts any control in a box, `node.Thumb` is a small picture, `node.Problem` a warning sign.
+- `node.Key` is yours, for the id of what the box stands for. `chart.Nodes()` and `chart.Wires` are what there is now, and
+  `chart.Next(node, 'yes')` is where an output leads to.
+- `OnLooseWire` tells where a wire was dropped with nothing there: the place to offer a new box.
+- A program that walks the chart sets `node.State_` to `'running'`, `'done'` or `'failed'` and calls `chart.Follow(node)`.
+- `Tidy()` puts all of it in order, and `ReadOnly` makes it one for looking at.
+
+![examples/flowchart.xpr](pictures/flowchart.png)
+
 ## Rich text
 
 ```pascal

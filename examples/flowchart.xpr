@@ -1,0 +1,62 @@
+// A flowchart that runs. Drag from an output to a box to wire it, drag a wire to an empty
+// place for a new box, and press Run to see the way through it
+import 'system/ui.xpr' as *
+{$hints off}
+
+var win    := Window('Flowchart', 980, 560)
+var chart  := Flowchart()
+var volume := Slider(0, 10, 7)
+var said   := Text('').Style('muted')
+
+var start  := chart.Node('Start', '', $3D8B5F).Icon('play').NoInput().Out('')
+var ask    := chart.Node('Ask', 'Is it a good day for a walk?', $3F6FB5).Icon('question').Out('yes', GreenWire()).Out('no', RedWire())
+var walk   := chart.Node('Walk', 'Around the lake and back', $7A5BB0).Icon('up').Out('')
+var music  := chart.Node('Music', 'With the volume at', $B0703A).Icon('volume').Put(volume).Out('')
+var finish := chart.Node('Done', '', $A04848).Icon('check')
+chart.Wire(start, '', ask).Wire(ask, 'yes', walk).Wire(ask, 'no', music).Wire(walk, '', finish).Wire(music, '', ask)
+
+chart.OnLooseWire(lambda(from: TFlowNode; output: String; x, y: Double)
+  var n := chart.Node('New step', 'Dropped here').Out('').MoveTo(x, y - 14)
+  chart.Wire(from, output, n))
+
+chart.OnSelect(lambda()
+  said.Text := chart.Selected.Len().ToStr() + ' selected')
+
+var at_: TFlowNode
+var steps := 0
+func Step()
+  ref at_, steps, chart, start, win
+  if at_ != nil then at_.State_ := 'done'
+  else                chart.Rest()
+  var output := ''
+  if at_ != nil then
+    if at_.Outputs.Len() = 2 then output := if(steps < 4) 'no' else 'yes'
+    at_ := chart.Next(at_, output)
+  else
+    steps := 0
+    at_ := start
+  steps += 1
+  if at_ = nil then return
+  at_.State_ := 'running'
+  chart.Follow(at_)
+  win.After(500, lambda()
+    Step())
+
+func InOrder()
+  ref chart
+  chart.Tidy()
+  chart.ShowAll()
+
+win.Content(Column([
+  Row([
+    Button('Run').Icon('play').Style('primary').OnClick(lambda()
+      Step()),
+    Button('Tidy up').Icon('layers').OnClick(lambda()
+      InOrder()),
+    said.Grow()
+  ]).Style('toolbar'),
+  chart.Grow()
+]).Style('full').Css('pad: 0'))
+win.After(1, lambda()
+  InOrder())
+win.Run()

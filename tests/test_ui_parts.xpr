@@ -715,6 +715,77 @@ func pt_world()
   win.Click(box)
   pt_check(clicks = 1, 'and a control in it still works')
 
+func pt_flowchart()
+  var win := Window('Flowchart', 800, 400)
+  var f := Flowchart()
+  win.Content(f)
+  var start := f.Node('Start').NoInput().Out('')
+  var ask   := f.Node('Ask', 'Shall we?').Out('yes', GreenWire()).Out('no', RedWire())
+  var button := Button('Here')
+  var work  := f.Node('Work').Put(button).Out('')
+  var edits := 0
+  var loose := ''
+  var opened := ''
+  f.OnEdit(lambda()
+    edits += 1)
+  f.OnOpen(lambda(n: TFlowNode)
+    opened := n.Heading)
+  f.OnLooseWire(lambda(n: TFlowNode; output: String; x, y: Double)
+    loose := n.Heading + ' ' + output)
+  f.Wire(start, '', ask).Wire(ask, 'yes', work)
+  f.Tidy()
+  win.Render(1)
+  pt_check((start.Box.x < ask.Box.x) and (ask.Box.x < work.Box.x), 'a chart in order goes from left to right')
+  pt_check(edits = 0, 'what the program does is not an edit')
+
+  func Drag(x1, y1, x2, y2: Double)
+    var o := f.Origin
+    var a := f.FromWorld(x1, y1)
+    var b := f.FromWorld(x2, y2)
+    a.x += o.x
+    a.y += o.y
+    b.x += o.x
+    b.y += o.y
+    win.MouseTo(a.x, a.y)
+    win.Press()
+    win.MouseTo((a.x + b.x) / 2, (a.y + b.y) / 2)
+    win.MouseTo(b.x, b.y)
+    win.Release()
+    win.Render(1)
+  f.ZoomAt(0.8, 0, 0)
+  f.Pan(40, 40)
+  var no := ask.OutputOf('no').At_
+  Drag(ask.Box.x + no.x, ask.Box.y + no.y, work.Box.x + 60, work.Box.y + 10)
+  pt_check((f.Next(ask, 'no') != nil) and (f.Next(ask, 'no').Heading = 'Work') and (edits = 1), 'a wire drawn with the mouse')
+  Drag(ask.Box.x + no.x, ask.Box.y + no.y, ask.Box.x + 100, ask.Box.y + 220)
+  pt_check((loose = 'Ask no') and (f.Next(ask, 'no') != nil), 'a wire to nowhere is told, and what was there stays')
+  Drag(work.Box.x, work.Box.y + work.Inputs[0].At_.y, ask.Box.x + 100, ask.Box.y + 220)
+  pt_check((f.Next(ask, 'no') = nil) and (f.Next(ask, 'yes') != nil) and (edits = 2), 'the end of a wire comes off')
+  var x := work.Box.x
+  Drag(work.Box.x + 60, work.Box.y + 10, work.Box.x + 100, work.Box.y + 50)
+  pt_check((work.Box.x = x + 40) and (f.Selected.Len() = 1) and (edits = 3), 'a box moves by its heading')
+  var clicked := 0
+  button.OnClick(lambda()
+    clicked += 1)
+  win.Click(button)
+  pt_check((clicked = 1) and (edits = 3), 'a button in a box is still a button')
+  Drag(-10, 300, ask.Box.x + 20, -10)
+  pt_check(f.Selected.Len() = 2, 'a frame around two of them')
+  win.Key('Delete')
+  pt_check((f.Nodes().Len() = 1) and (f.Wires.Len() = 0) and (edits = 4), 'deleted, with their wires')
+  var p := f.FromWorld(work.Box.x + 60, work.Box.y + 10)
+  var twice := new TInputEvent()
+  twice.Kind   := EEvent.MouseDown
+  twice.Button := EButton.Left
+  twice.Clicks := 2
+  twice.Pos    := [p.x + f.Origin.x, p.y + f.Origin.y]
+  win.Send(twice)
+  win.Release()
+  pt_check(opened = 'Work', 'a double click opens it')
+  f.ReadOnly := True
+  win.Key('Delete')
+  pt_check(f.Nodes().Len() = 1, 'nothing is deleted in one that is for looking at')
+
 // -- text with a look, and numbers ------------------------------------------------------
 
 func pt_rich()
@@ -810,6 +881,7 @@ pt_fields()
 pt_files()
 if pt_can_images() then pt_images()
 pt_world()
+pt_flowchart()
 pt_rich()
 pt_charts()
 pt_jobs()
