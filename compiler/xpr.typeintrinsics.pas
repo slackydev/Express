@@ -88,13 +88,13 @@ const
     'self[Index] := Value'                              + LineEnding;
 
   SRC_REMOVE =
-    'var i := self.system::IndexOf(Value)'                      + LineEnding +
+    'var i := self.system::IndexOf(Value)'               + LineEnding +
     'if(i >= 0) then'                                   + LineEnding +
-    '  self.system::Delete(i)'                                  + LineEnding;
+    '  self.system::Delete(i)'                          + LineEnding;
 
   SRC_REVERSE =
     'if(self = nil) then return'                        + LineEnding +
-    'var l := self.system::Len()'                               + LineEnding +
+    'var l := self.system::Len()'                       + LineEnding +
     JIT_RC_STATE                                        + LineEnding +
     'for(var lo := 0; lo < l / 2; lo += 1) do'          + LineEnding +
     '  var hi := (l-1) - lo'                            + LineEnding +
@@ -113,49 +113,67 @@ const
     '  self[j+1] := key                                         ' + LineEnding;
 
   SRC_SORT =
-    'const RUN := 24                                           ' + LineEnding +
-    'var loc := self;                                          ' + LineEnding +
-    'var buf: TypeOf(self)                                     ' + LineEnding +
-    JIT_RC_STATE                                                 + LineEnding +
-    'func Merge(L, M, R: Int)                                  ' + LineEnding +
-    '  var I := L;                                             ' + LineEnding +
-    '  var J := M + 1;                                         ' + LineEnding +
-    '  var K := L;                                             ' + LineEnding +
-    '  while (I <= M) and (J <= R) do                          ' + LineEnding +
-    '    if loc[I] <= loc[J] then                              ' + LineEnding +
-    '      buf[K] := loc[I]                                    ' + LineEnding +
-    '      i+=1                                                ' + LineEnding +
-    '    else                                                  ' + LineEnding +
-    '      buf[K] := loc[J]                                    ' + LineEnding +
-    '      j+=1                                                ' + LineEnding +
-    '    k+=1                                                  ' + LineEnding +
-    '                                                          ' + LineEnding +
-    '  {rest}                                                  ' + LineEnding +
-    '                                                          ' + LineEnding +
-    'var N := loc.system::len();                                       ' + LineEnding +
-    'if N <= 1 then return;                                    ' + LineEnding +
-    'var L := 0;                                               ' + LineEnding +
-    'while L < N do                                            ' + LineEnding +
-    '  var E := L + RUN - 1                                    ' + LineEnding +
-    '  if E >= N then E := N - 1                               ' + LineEnding +
-    '  Self.system::InsertionSort(L, E)                                ' + LineEnding +
-    '  L += RUN                                                ' + LineEnding +
-    '                                                          ' + LineEnding +
-    'buf.system::SetLen(N)                                             ' + LineEnding +
-    'var width := RUN                                          ' + LineEnding +
-    JIT_RC_STATE                                                 + LineEnding +
-    'while width < N do                                        ' + LineEnding +
-    '  L := 0                                                  ' + LineEnding +
-    '  while L < N do                                          ' + LineEnding +
-    '    var M := L + width - 1                                ' + LineEnding +
-    '    if M >= N - 1 then break                              ' + LineEnding +
-    '    var R := L + 2 * width - 1                            ' + LineEnding +
-    '    if R >= N then R := N - 1                             ' + LineEnding +
-    '    if loc[M] > loc[M + 1] then                           ' + LineEnding +
-    '      Merge(L, M, R)                                      ' + LineEnding +
-    '    L += 2 * width                                        ' + LineEnding +
-    '  width *= 2;                                             ' + LineEnding +
-    'buf.system::setlen(0);loc.system::setlen(0);                              ' + LineEnding;
+      'const RUN := 24                                           ' + LineEnding +
+      'var loc := self;                                          ' + LineEnding +
+      'var buf: TypeOf(self)                                     ' + LineEnding +
+      'var N := loc.system::len();                               ' + LineEnding +
+      'if N <= 1 then return;                                    ' + LineEnding +
+      'var L := 0;                                               ' + LineEnding +
+      JIT_RC_STATE                                                 + LineEnding +
+      'while L < N do                                            ' + LineEnding +
+      '  var E := L + RUN - 1                                    ' + LineEnding +
+      '  if E >= N then E := N - 1                               ' + LineEnding +
+      '  Self.system::InsertionSort(L, E)                        ' + LineEnding +
+      '  L += RUN                                                ' + LineEnding +
+      '                                                          ' + LineEnding +
+      'buf.system::SetLen(N)                                     ' + LineEnding +
+      'var width := RUN                                          ' + LineEnding +
+      'var flipped := False                                      ' + LineEnding +
+      JIT_RC_STATE                                                 + LineEnding +
+      'while width < N do                                        ' + LineEnding +
+      '  var M := width - 1                                      ' + LineEnding +
+      '  while (M < N - 1) and (loc[M] <= loc[M + 1]) do         ' + LineEnding +
+      '    M += width                                            ' + LineEnding +
+      '  if M >= N - 1 then break                                ' + LineEnding +
+      '                                                          ' + LineEnding +
+      '  L := 0                                                  ' + LineEnding +
+      '  while L < N do                                          ' + LineEnding +
+      '    M := L + width - 1                                    ' + LineEnding +
+      '    if M >= N then M := N - 1                             ' + LineEnding +
+      '    var R := L + 2 * width - 1                            ' + LineEnding +
+      '    if R >= N then R := N - 1                             ' + LineEnding +
+      '    var I := L                                            ' + LineEnding +
+      '    var J := M + 1                                        ' + LineEnding +
+      '    var K := L                                            ' + LineEnding +
+      '    if (J <= R) and (loc[M] > loc[J]) then                ' + LineEnding +
+      '      while (I <= M) and (J <= R) do                      ' + LineEnding +
+      '        if loc[I] <= loc[J] then                          ' + LineEnding +
+      '          buf[K] := loc[I]                                ' + LineEnding +
+      '          I += 1                                          ' + LineEnding +
+      '        else                                              ' + LineEnding +
+      '          buf[K] := loc[J]                                ' + LineEnding +
+      '          J += 1                                          ' + LineEnding +
+      '        K += 1                                            ' + LineEnding +
+      '    while I <= M do                                       ' + LineEnding +
+      '      buf[K] := loc[I]                                    ' + LineEnding +
+      '      I += 1                                              ' + LineEnding +
+      '      K += 1                                              ' + LineEnding +
+      '    while J <= R do                                       ' + LineEnding +
+      '      buf[K] := loc[J]                                    ' + LineEnding +
+      '      J += 1                                              ' + LineEnding +
+      '      K += 1                                              ' + LineEnding +
+      '    L += 2 * width                                        ' + LineEnding +
+      '                                                          ' + LineEnding +
+      '  var tmp := loc                                          ' + LineEnding +
+      '  loc := buf                                              ' + LineEnding +
+      '  buf := tmp                                              ' + LineEnding +
+      '  flipped := not flipped                                  ' + LineEnding +
+      '  width *= 2                                              ' + LineEnding +
+      '                                                          ' + LineEnding +
+      'if flipped then                                           ' + LineEnding +
+      '  for (var i := 0; i < N; i += 1) do                      ' + LineEnding +
+      '    self[i] := loc[i]                                     ' + LineEnding +
+      'buf.system::setlen(0);loc.system::setlen(0);              ' + LineEnding;
 
   // The end of a merge: what is left of one run, and all of it back. Raw where
   // the items hold no references, else counted as the rest of the merge is.
